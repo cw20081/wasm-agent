@@ -1731,6 +1731,13 @@ impl AcpClient {
             .map_err(js_error)
     }
 
+    #[wasm_bindgen(js_name = resolvePluginLaunch)]
+    pub fn resolve_plugin_launch(&self, id: String, settings: String) -> Result<String, JsValue> {
+        self.ui_broker()?
+            .resolve_plugin_launch(&id, &settings)
+            .map_err(js_error)
+    }
+
     #[wasm_bindgen(js_name = savePluginState)]
     pub fn save_plugin_state(&self, id: String, state: String) -> Result<(), JsValue> {
         self.ui_broker()?

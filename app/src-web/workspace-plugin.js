@@ -99,7 +99,7 @@ export async function downloadWorkspacePlugin(value,source,signal) {
         throw Error(`Plugin resource download failed: ${path} (origin ${url?.origin ?? 'inline'}; ${status})`);
       }
       total+=bytes.length;
-      if(total>maxPluginBytes) throw Error('Package exceeds 128 MiB');
+      if(total>maxPluginBytes) throw Error('Package exceeds 512 MiB');
       if(sha256) { const actual=await digest(bytes); if(actual!==sha256) throw Error(`Workspace asset SHA-256 mismatch: ${path} (expected ${sha256}, received ${actual}, source ${url?.href ?? 'inline'})`); }
       await write(path,bytes);
     }

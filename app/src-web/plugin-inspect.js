@@ -65,7 +65,7 @@ export async function workspacePackageFiles(path, signal) {
         if (files.length >= 4096) throw Error('Package exceeds 4096 files');
         const file = await handle.getFile();
         total += file.size;
-        if (file.size > maxBytes || total > maxBytes) throw Error('Package exceeds 128 MiB');
+        if (file.size > maxBytes || total > maxBytes) throw Error('Package exceeds 512 MiB');
         files.push({path:relative,file});
       } else throw Error('Unsupported package entry');
     }
@@ -82,7 +82,7 @@ export async function fetchBytes(url, signal) {
   if (!response.ok) throw Error(`HTTP ${response.status}`);
   const finalUrl = new URL(response.url);
   if (!['http:', 'https:'].includes(finalUrl.protocol) || (parsed.protocol === 'https:' && finalUrl.protocol !== 'https:')) throw Error('Unsafe download redirect');
-  if (Number(response.headers.get('content-length')) > maxBytes) throw Error('Artifact exceeds 128 MiB');
+  if (Number(response.headers.get('content-length')) > maxBytes) throw Error('Artifact exceeds 512 MiB');
   const reader = response.body?.getReader();
   if (!reader) throw Error('Response body unavailable');
   const chunks = []; let size = 0;
@@ -91,7 +91,7 @@ export async function fetchBytes(url, signal) {
       const {value, done} = await reader.read();
       if (done) break;
       size += value.length;
-      if (size > maxBytes) throw Error('Artifact exceeds 128 MiB');
+      if (size > maxBytes) throw Error('Artifact exceeds 512 MiB');
       chunks.push(value);
     }
   } finally { await reader.cancel().catch(() => {}); }
@@ -172,7 +172,7 @@ export async function inspectPlugin(source, signal, validateManifest) {
         conclusion:'Files were enumerated without executing them. A directory listing does not establish installability or a supported bridge.'};
     }
     const file = await workspaceFile(source);
-    if (file.size > maxBytes) throw Error('Artifact exceeds 128 MiB');
+    if (file.size > maxBytes) throw Error('Artifact exceeds 512 MiB');
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (file.name.toLowerCase().endsWith('.wasm')) return {source, ...await inspectWasm(bytes,signal)};
     if (file.name.toLowerCase().endsWith('.wit')) return {source,...inspectWit(bytes)};

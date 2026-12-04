@@ -470,6 +470,31 @@ impl Broker {
         storage::set(STORAGE_KEY, &file.to_json()?)
     }
 
+    // Resolve `!secret.<name>` references in an already-merged launch config
+    // (manifest workspaceLaunchDefaults overlaid with the saved launch blob).
+    // plugin_launch only resolves the saved blob, so defaults shipped by the
+    // manifest were passed to the frame unresolved. Missing credentials fail
+    // here with `ui.secrets.missing: <name>` instead of reaching the plugin
+    // as a literal "!secret.…" string.
+    pub fn resolve_plugin_launch(&self, id: &str, settings: &str) -> Result<String, BrokerError> {
+        if !secret_name(id) || settings.len() > 64 * 1024 {
+            return Err(BrokerError::Agent("ui.tools.invalid".into()));
+        }
+        let mut value: serde_json::Value = serde_json::from_str(settings)?;
+        if !value.is_object() {
+            return Err(BrokerError::Agent("ui.tools.invalid".into()));
+        }
+        let (file, _) = self.profile_file()?;
+        let mut references = std::collections::BTreeSet::new();
+        collect_plugin_references(&value, &mut references, 0)?;
+        let secrets = self.secrets(&file)?;
+        if let Some(name) = references.iter().find(|name| !secrets.contains_key(*name)) {
+            return Err(BrokerError::Agent(format!("ui.secrets.missing: {name}")));
+        }
+        resolve_plugin_references(&mut value, &secrets, &references, 0)?;
+        Ok(serde_json::to_string(&value)?)
+    }
+
     pub fn plugin_state(&self, id: &str) -> Result<String, BrokerError> {
         if !secret_name(id) {
             return Err(BrokerError::Agent("ui.tools.invalid".into()));

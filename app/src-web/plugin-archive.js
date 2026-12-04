@@ -1,6 +1,7 @@
 // Generic, bounded extraction of pinned package archives.
 import {unzipSync} from 'fflate';
-const MAX=128*1024*1024, COUNT=4096;
+import {maxPluginBytes as MAX} from './plugin-fetch.js';
+const COUNT=4096;
 function safePath(name) {
   if(typeof name!=='string' || !name || name.startsWith('/') || name.includes('\\') || name.includes('\0') || name.split('/').some(x=>x==='..' || x==='.' || !x)) throw Error('Invalid archive path');
   return name;
@@ -9,7 +10,7 @@ async function gunzip(bytes) {
   if(typeof DecompressionStream!=='function')throw Error('Gzip decompression is unavailable');
   const reader=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
   const chunks=[];let size=0;
-  try {for(;;){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>MAX)throw Error('Archive exceeds 128 MiB');chunks.push(value);}}
+  try {for(;;){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>MAX)throw Error('Archive exceeds 512 MiB');chunks.push(value);}}
   finally {await reader.cancel().catch(()=>{});}
   const result=new Uint8Array(size);let offset=0;for(const chunk of chunks){result.set(chunk,offset);offset+=chunk.length;}return result;
 }
