@@ -37,6 +37,15 @@
 // - opts.fetch / opts.WebSocket / opts.derpURL / opts.onMapResponse have no
 //   effect: the Go side uses the browser globals. opts.controlPublicKey is
 //   likewise unused (the Go control client fetches the key itself).
+// - DNS: exitDNS points at Quad100 (100.100.100.100:53), the node's own
+//   resolver, instead of the netmap resolvers / 1.1.1.1+8.8.8.8 fallback.
+//   The SDK forwards guest queries there as raw UDP packets; the WASM
+//   side intercepts Quad100:53 in ts_packet_send and answers via the
+//   node's dns.Manager (ExitDNS DoH to the exit node over the tailnet).
+//   Forwarding to public resolvers through the exit node depends on the
+//   exit node's UDP egress, which sandboxes block ("sendto: operation
+//   not permitted"), so it always ended in SERVFAIL. sendPacket lets
+//   Quad100 through although it is in the reserved list.
 // - status().control is a ControlStatus string derived from the mapped
 //   state; per-peer lastHandshake/txBytes/rxBytes are 0 (the ts_* API does
 //   not expose them); peer ids are 1-based positions in the netmap (the
@@ -293,7 +302,18 @@ class TailscaleClient {
 
   sendPacket(ip) {
     const exp = this.#exp;
-    if (!exp || ip.length < 20 || (ip[0] >> 4) !== 4 || !this.#ipv4 || u32(ip, 12) !== this.#ipv4 || !this.routesIPv4(u32(ip, 16))) {
+    if (!exp || ip.length < 20 || (ip[0] >> 4) !== 4 || !this.#ipv4 || u32(ip, 12) !== this.#ipv4) {
+      this.stats.noRoute++;
+      return false;
+    }
+    const dst = u32(ip, 16);
+    // Quad100 (100.100.100.100) is in the reserved list, so
+    // routesIPv4 refuses it — but DNS forwarded to Quad100:53 is
+    // answered by the node's own resolver (ts_packet_send intercepts
+    // it); that is the only traffic the SDK sends to Quad100 (see
+    // dnsForward), so let it through here without touching routesIPv4,
+    // which the SDK also uses to decide what to tunnel.
+    if (dst !== parseIp4("100.100.100.100") && !this.routesIPv4(dst)) {
       this.stats.noRoute++;
       return false;
     }
@@ -327,15 +347,21 @@ class TailscaleClient {
 
   get exitDNS() {
     if (!this.#exitChoice || this.#closed) return null;
-    if (!this.#exitUsable) return [];
-    const own = [];
-    for (const r of this.#netmap?.dns?.resolvers ?? []) {
-      const m = /^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$/.exec(r ?? "");
-      const ip = m ? parseIp4(m[1]) : null;
-      const port = m?.[2] ? Number(m[2]) : 53;
-      if (ip !== null && port > 0 && port < 65536 && !this.#reserved.some((x) => ip >= x.lo && ip <= x.hi) && !own.some((x) => x.ip === ip && x.port === port)) own.push({ ip, port });
-    }
-    return own.length ? own : EXIT_FALLBACK_RESOLVERS.map((a) => ({ ip: parseIp4(a), port: 53 }));
+    // Guest DNS is answered by the node's own resolver at Quad100
+    // (100.100.100.100:53), NOT by forwarding raw UDP to public
+    // resolvers through the exit node: the exit node's UDP egress is
+    // blocked in sandboxed environments (its netstack logs "sendto:
+    // operation not permitted"), so dnsForward to 1.1.1.1/8.8.8.8
+    // always times out and the SDK answers SERVFAIL. The node's
+    // resolver instead forwards external names via the exit node's
+    // peerapi DoH service (TCP over the tailnet), and answers MagicDNS
+    // locally; the WASM side intercepts Quad100:53 in ts_packet_send
+    // and replies through the packet queue (see wasm_export.go).
+    // Before Running there is no resolver yet: [] makes the SDK fail
+    // fast (SERVFAIL) instead of falling back to the WISP backend's
+    // fake-IP lookup.
+    if (!this.#ipv4) return [];
+    return [{ ip: parseIp4("100.100.100.100"), port: 53 }];
   }
 
   route(dst) {
