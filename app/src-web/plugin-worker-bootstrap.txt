@@ -1,0 +1,58 @@
+// Fixed, package-agnostic worker bridge. The first message contains the
+// read-only resource map; no plugin-specific source code is generated.
+const nativeFetch = globalThis.fetch.bind(globalThis);
+const NativeWorker = globalThis.Worker;
+addEventListener('message', function initialize(event) {
+  event.stopImmediatePropagation();
+  removeEventListener('message', initialize, true);
+  const {config, entry, bootstrap} = event.data;
+  const networkPort=event.ports[0];let sequence=0;const pendingNetwork=new Map();
+  if(networkPort)networkPort.onmessage=({data})=>{const wait=pendingNetwork.get(data?.id);if(!wait)return;pendingNetwork.delete(data.id);if(data.error)wait.reject(Error(data.error));else wait.resolve(new Response(data.result.data,{status:data.result.status,statusText:data.result.statusText,headers:data.result.headers}));};
+  const networkFetch=(input,options)=>{if(!networkPort)return Promise.reject(Error('Plugin network broker unavailable'));const req=new Request(input,options);if(req.method!=='GET'||[...req.headers].length)return Promise.reject(Error('Plugin network broker supports GET without custom headers'));const id=++sequence;return new Promise((resolve,reject)=>{pendingNetwork.set(id,{resolve,reject});networkPort.postMessage({id,url:req.url});});};
+  const resolve = (value, base = entry) => {
+    value = String(value);
+    if (Object.hasOwn(config.resources, value)) return config.resources[value];
+    const url = new URL(value, config.origin + '/' + base);
+    if (url.origin !== config.origin) throw Error('Unsupported package resource');
+    const path = decodeURIComponent(url.pathname.slice(1));
+    if (!Object.hasOwn(config.assets, path)) throw Error('Missing package resource: ' + path);
+    return path;
+  };
+  globalThis.wasmAgentPackageSpecifier = (value, base) => {
+    if (/^(blob:|data:)/.test(String(value))) return String(value);
+    const path = resolve(value, base);
+    return config.modules[path] || config.assets[path];
+  };
+  globalThis.fetch = (input, options) => {
+    const value = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
+    if (/^(blob:|data:)/.test(value)) return nativeFetch(input, options);
+    if (/^https?:/i.test(value) && !value.startsWith(config.origin+'/')) return networkFetch(input,options);
+    try {
+      const method=(options?.method ?? input?.method ?? 'GET').toUpperCase();
+      if(method!=='GET' && method!=='HEAD') throw Error('Package resources are read-only');
+      const url=config.assets[resolve(value)];
+      if(method==='HEAD')return nativeFetch(url,{signal:options?.signal}).then(response=>response.blob()).then(file=>new Response(null,{status:200,headers:{'Content-Length':String(file.size),'Content-Type':file.type || 'application/octet-stream','Accept-Ranges':'bytes'}}));
+      return nativeFetch(url, options);
+    }
+    catch (error) { return Promise.reject(error); }
+  };
+  if (NativeWorker) globalThis.Worker = class extends NativeWorker {
+    constructor(reference, options) {
+      const value = String(reference);
+      const blobModule=value.startsWith('blob:');
+      if (blobModule && options?.type!=='module') { super(value, options); return; }
+      const path = blobModule ? value : resolve(value);
+      if (options?.type !== 'module') { super(config.assets[path], options); return; }
+      super(bootstrap, {...options, type: 'classic'});
+      const link=new MessageChannel();link.port1.onmessage=async ({data})=>{if(!Number.isSafeInteger(data?.id))return;try {const response=await networkFetch(data.url,{method:'GET'});const bytes=await response.arrayBuffer();link.port1.postMessage({id:data.id,result:{data:bytes,status:response.status,statusText:response.statusText,headers:[...response.headers]}},[bytes]);}catch(error){link.port1.postMessage({id:data.id,error:String(error.message||error)});}};
+      this.postMessage({config, entry: path, bootstrap},[link.port2]);
+    }
+  };
+  const pending = [];
+  const buffer = e => { e.stopImmediatePropagation(); pending.push(e); };
+  addEventListener('message', buffer, true);
+  import(entry.startsWith('blob:') ? entry : config.modules[entry]).then(() => {
+    removeEventListener('message', buffer, true);
+    for (const e of pending) dispatchEvent(new MessageEvent('message', {data:e.data,ports:e.ports,origin:e.origin}));
+  }).catch(error => { setTimeout(() => { throw error; }); });
+}, true);

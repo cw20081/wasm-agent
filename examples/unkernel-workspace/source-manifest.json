@@ -1,0 +1,400 @@
+{
+  "manifestVersion": 2,
+  "id": "unkernel",
+  "name": "unkernel",
+  "version": "0.3.0",
+  "componentWorld": "wasm-agent:ui-plugin/plugin@1.0.0",
+  "bridge": "javascript",
+  "workspaceStartupError": "#boot-error:not([hidden])",
+  "workspaceStorage": "vault",
+  "view": "index.html",
+  "viewFallback": "index.html?worker=0&cpus=1",
+  "workspaceMethods": {
+    "js_write": {
+      "path": [
+        "vm",
+        "write"
+      ],
+      "arguments": [
+        "text"
+      ]
+    },
+    "js_execute": {
+      "path": [
+        "vm",
+        "write"
+      ],
+      "arguments": [
+        "text"
+      ],
+      "append": "\n"
+    },
+    "js_read": {
+      "kind": "text",
+      "selector": "#term",
+      "arguments": []
+    }
+  },
+  "workspaceResources": {
+    "https://mirror.unkernel.dev/github/pithings/unkernel/releases/download/v0.3.0-261202-b033dc7/unkernel-up.wasm.gz": "unkernel-up.wasm.gz",
+    "https://mirror.unkernel.dev/github/pithings/unkernel/releases/download/v0.3.0-261202-b033dc7/unkernel-smp.wasm.gz": "unkernel-smp.wasm.gz"
+  },
+  "workspaceAssets": [
+    {
+      "path": "assets/logo-Cv3wHR3E.svg",
+      "sha256": "fd7da35fde0cea55314ad69454b962fe082f85be0e9cd9671f5b346b1f13d33d",
+      "url": "https://unkernel.dev/assets/logo-Cv3wHR3E.svg"
+    },
+    {
+      "path": "assets/index-V-t34CTT.js",
+      "sha256": "0bec40689619956cf3dbf9698e4eb688f0beb944bfd1ca71b5c7d7382f66d6ec",
+      "url": "https://unkernel.dev/assets/index-V-t34CTT.js"
+    },
+    {
+      "path": "assets/load-Ciz9f-wI.js",
+      "sha256": "0a492bdb5fdc60f40e80d712034718e895aa37d39e9a3a56a2f8d06051013862",
+      "url": "https://unkernel.dev/assets/load-Ciz9f-wI.js"
+    },
+    {
+      "path": "assets/net-tunnel-DtVUAEOx.js",
+      "sha256": "fa5106815a94ad5554be6b2e253fc6a5ccbdb930f9f45479f2aa121438a51891",
+      "url": "https://unkernel.dev/assets/net-tunnel-DtVUAEOx.js"
+    },
+    {
+      "path": "assets/keys-BCAkqKUd.js",
+      "sha256": "cf534ed0dbcfb0db8bb1e95da4700fd8378dbae3afd96e36b3b1ed439263c55e",
+      "url": "https://unkernel.dev/assets/keys-BCAkqKUd.js"
+    },
+    {
+      "path": "assets/bottom-3FTYRL7h.js",
+      "sha256": "64fb44ed1dc3c9d6345d92fba7c1aea2f798c4f5ef2ae17d131e4df6d3ec2de2",
+      "url": "https://unkernel.dev/assets/bottom-3FTYRL7h.js"
+    },
+    {
+      "path": "assets/media-LFyvN_0w.js",
+      "sha256": "09d54f674afca1f410d9fd8d8dd94ad02bc208b2a851c3e5541cd3b32ab48445",
+      "url": "https://unkernel.dev/assets/media-LFyvN_0w.js"
+    },
+    {
+      "path": "assets/Tabs-CL0D0-NJ.js",
+      "sha256": "7a42a2311baf9de3955bfd9f39541b7afda6cc5a7e68e9dcc7e1977c19c50b3c",
+      "url": "https://unkernel.dev/assets/Tabs-CL0D0-NJ.js"
+    },
+    {
+      "path": "assets/TopBar-DtlWZMRa.js",
+      "sha256": "80d4933fb7fb4397fe2dae7ee62bd5404312d0fdee35343cef49ef342ad8de88",
+      "url": "https://unkernel.dev/assets/TopBar-DtlWZMRa.js"
+    },
+    {
+      "path": "assets/Dialog-BdEFczQV.js",
+      "sha256": "d0aa878aaa7407842265ab112c62776df98e21388b689d264118843c43e954bd",
+      "url": "https://unkernel.dev/assets/Dialog-BdEFczQV.js"
+    },
+    {
+      "path": "assets/index-CzaZsurf.css",
+      "sha256": "1a7a224e415bfc3d5768e0f2a8a33bad91ecbe4bfb6e84015fef233e5ddfecd5",
+      "url": "https://unkernel.dev/assets/index-CzaZsurf.css"
+    },
+    {
+      "path": "assets/boot-4mv6Lcrq.js",
+      "sha256": "ae401d8b3b24816cf7877ce45ae737e94ad3ba982d746bd7e7bd9a1dcd8aa66c",
+      "url": "https://unkernel.dev/assets/boot-4mv6Lcrq.js"
+    },
+    {
+      "path": "assets/web-cpu-entry-BL-vSefX.js",
+      "sha256": "940cd63f95f2cc4c7438e688ac7519396cfa62da484fddf16e86b4241d50f934",
+      "url": "https://unkernel.dev/assets/web-cpu-entry-BL-vSefX.js"
+    },
+    {
+      "path": "assets/client-DeG0PfdI.js",
+      "sha256": "610c55b10a39dd1d00f9abc80024f25d2906fcb4f875dcbcf973d019a8b9e3b9",
+      "url": "https://unkernel.dev/assets/client-DeG0PfdI.js"
+    },
+    {
+      "path": "assets/web-worker-entry-itXGAGEd.js",
+      "sha256": "5718e5c530dcaf95c45efb8c24da62dcdc9d732c0c0e6d627ec904c3ddf08bc6",
+      "url": "https://unkernel.dev/assets/web-worker-entry-itXGAGEd.js"
+    },
+    {
+      "path": "assets/vk-host-Cze6tRos.js",
+      "sha256": "0e9c589853ef6abd80d1a3b1341e94741889a157af9768907269feb5dfd72967",
+      "url": "https://unkernel.dev/assets/vk-host-Cze6tRos.js"
+    },
+    {
+      "path": "assets/vk-shader-C4ANj_3-.js",
+      "sha256": "cefd7cc1fa1be5c2558e7b82aeaf0542a5901a2f7b984f75bc55bc188bf232e7",
+      "url": "https://unkernel.dev/assets/vk-shader-C4ANj_3-.js"
+    },
+    {
+      "path": "assets/showcase-DzplmP8u.js",
+      "sha256": "89389932fedbbfef641b39751b3c9ed9933e8a6ee1a00ad5f921409ad1130521",
+      "url": "https://unkernel.dev/assets/showcase-DzplmP8u.js"
+    },
+    {
+      "path": "assets/client-mRGICAy3.js",
+      "sha256": "0fcc53d9bb8ef39fda8f1fedfb6b405195fa30f2fdf7f42af63da2ccdc28c92e",
+      "url": "https://unkernel.dev/assets/client-mRGICAy3.js"
+    },
+    {
+      "path": "assets/wland-BWaZ2AyC.js",
+      "sha256": "32071a7008176c7c132a36780a62e47fe2ccb545b629e351d8e24c029d01995c",
+      "url": "https://unkernel.dev/assets/wland-BWaZ2AyC.js"
+    },
+    {
+      "path": "assets/data-worker-CNSIq8sc.js",
+      "sha256": "93a9fa999f572f46dd62a81481e9179b211154c9a4d64c3d4c4ae5401a0b0b75",
+      "url": "https://unkernel.dev/assets/data-worker-CNSIq8sc.js"
+    },
+    {
+      "path": "assets/gnome-DCR-4Zju.js",
+      "sha256": "6063178bfe212ea01db27265afbce137c98177b9c61ad3481f9fe951618e36ec",
+      "url": "https://unkernel.dev/assets/gnome-DCR-4Zju.js"
+    },
+    {
+      "path": "assets/kde-CnUWwS0i.js",
+      "sha256": "04322a5783a335b7c597dc77e173c6baa33b8b89b492bcd90e1840b6e9450dac",
+      "url": "https://unkernel.dev/assets/kde-CnUWwS0i.js"
+    },
+    {
+      "path": "assets/ios-Ccr4XRCo.js",
+      "sha256": "d265d5c0c0f51f5798eebc8611323d78fb0e17109b64b2edafdef07297674361",
+      "url": "https://unkernel.dev/assets/ios-Ccr4XRCo.js"
+    },
+    {
+      "path": "assets/android-SFflYEPl.js",
+      "sha256": "4ee135ce96eec181044ff1e182a54301d4f72f7390993da0163d1b32d96f14b5",
+      "url": "https://unkernel.dev/assets/android-SFflYEPl.js"
+    },
+    {
+      "path": "assets/win2k-BpMM2lkB.js",
+      "sha256": "6f9e8bc90d6f8ddf4ad18b14eefabd34d26de974a9e592c8c3c63cead09b3f1d",
+      "url": "https://unkernel.dev/assets/win2k-BpMM2lkB.js"
+    },
+    {
+      "path": "assets/geist-cyrillic-ext-wght-normal-DjL33-gN.woff2",
+      "sha256": "2317fa4bb293c9c0b110e18315d529235c47a0ddd3338cea3d8c7955e927899e",
+      "url": "https://unkernel.dev/assets/geist-cyrillic-ext-wght-normal-DjL33-gN.woff2"
+    },
+    {
+      "path": "assets/geist-cyrillic-wght-normal-BEAKL7Jp.woff2",
+      "sha256": "6894439694946a589d157ece003086960a6a4013d74a813dab7602efdb3d8c09",
+      "url": "https://unkernel.dev/assets/geist-cyrillic-wght-normal-BEAKL7Jp.woff2"
+    },
+    {
+      "path": "assets/geist-vietnamese-wght-normal-6IgcOCM7.woff2",
+      "sha256": "8fa40e5d248247735eb97a0bd593b8852440430600d6ba01364c31fe0abc1fe1",
+      "url": "https://unkernel.dev/assets/geist-vietnamese-wght-normal-6IgcOCM7.woff2"
+    },
+    {
+      "path": "assets/geist-latin-ext-wght-normal-DC-KSUi6.woff2",
+      "sha256": "824f485b5d26e2f2da3c2b236132ece1bc8e4e43373452950bb0e40548b4313f",
+      "url": "https://unkernel.dev/assets/geist-latin-ext-wght-normal-DC-KSUi6.woff2"
+    },
+    {
+      "path": "assets/geist-latin-wght-normal-BgDaEnEv.woff2",
+      "sha256": "19f9c92546aa300c312235e3125af1b81394d8db9a4bc4a425cd5b641d2d54e1",
+      "url": "https://unkernel.dev/assets/geist-latin-wght-normal-BgDaEnEv.woff2"
+    },
+    {
+      "path": "assets/geist-mono-cyrillic-ext-wght-normal-X_5orZeX.woff2",
+      "sha256": "cd8800999070b729e1cc0bf7a48da6c3ac096a044251171b9a7574b56d96d4b4",
+      "url": "https://unkernel.dev/assets/geist-mono-cyrillic-ext-wght-normal-X_5orZeX.woff2"
+    },
+    {
+      "path": "assets/geist-mono-cyrillic-wght-normal-DiZS0aHC.woff2",
+      "sha256": "4866787fc952dbdbd591d6923d67bc21c2d894b93f34ab69d0cdf25d47bfb2df",
+      "url": "https://unkernel.dev/assets/geist-mono-cyrillic-wght-normal-DiZS0aHC.woff2"
+    },
+    {
+      "path": "assets/geist-mono-symbols2-wght-normal-CO5SzqOn.woff2",
+      "sha256": "5bb66d8319ba1602bb2eb67dce8d79c2b4687be8ce183a0574433e949b3c60ad",
+      "url": "https://unkernel.dev/assets/geist-mono-symbols2-wght-normal-CO5SzqOn.woff2"
+    },
+    {
+      "path": "assets/geist-mono-vietnamese-wght-normal-DadHysG0.woff2",
+      "sha256": "d39b60889a94a527a7f73c7988a2d6efb6c081614aef683b0b386c02d74c2175",
+      "url": "https://unkernel.dev/assets/geist-mono-vietnamese-wght-normal-DadHysG0.woff2"
+    },
+    {
+      "path": "assets/geist-mono-latin-ext-wght-normal-Bwz-egvJ.woff2",
+      "sha256": "1a189eb997c3e2ece68373e387afaec9e8617424186c4b1ab3cff7c54ba6223b",
+      "url": "https://unkernel.dev/assets/geist-mono-latin-ext-wght-normal-Bwz-egvJ.woff2"
+    },
+    {
+      "path": "assets/geist-mono-latin-wght-normal-XN7g48iV.woff2",
+      "sha256": "684ad5b531f81d43c1e8c7038262d5db7cdc1f68006e04d6c7769efa8d33c8cc",
+      "url": "https://unkernel.dev/assets/geist-mono-latin-wght-normal-XN7g48iV.woff2"
+    },
+    {
+      "path": "assets/web-wasi-entry-B3A3B82w.js",
+      "sha256": "3579749e3c43b4d5172e5e568f6483b3f37ede7bf6836c4fc498237396424e9a",
+      "url": "https://unkernel.dev/assets/web-wasi-entry-B3A3B82w.js"
+    },
+    {
+      "path": "assets/wasm-inline-DmWnZdLT.js",
+      "sha256": "bfaa0c3f552f3ab84b77ed8ba6bf40084b69264791c3c6ad98b870968ab027b6",
+      "url": "https://unkernel.dev/assets/wasm-inline-DmWnZdLT.js"
+    },
+    {
+      "path": "assets/wland-DzhhliP8.wasm",
+      "sha256": "21b260f6719cfd76242f898bf6ea8d33babe00476fcad9f2ed177ba8bd866ac0",
+      "url": "https://unkernel.dev/assets/wland-DzhhliP8.wasm"
+    },
+    {
+      "path": "assets/applications-system-symbolic-Ei06Nrrs.svg",
+      "sha256": "76c8e673df6c429c4537a97a981b9089edad086c08a7936212917052a8f678b9",
+      "url": "https://unkernel.dev/assets/applications-system-symbolic-Ei06Nrrs.svg"
+    },
+    {
+      "path": "assets/emblem-system-symbolic-Sry63SBf.svg",
+      "sha256": "30e76c3fc3bd2cd0c20cfc5eefe8078789df9f6072228dcdbc3de18288878c01",
+      "url": "https://unkernel.dev/assets/emblem-system-symbolic-Sry63SBf.svg"
+    },
+    {
+      "path": "assets/applications-internet-symbolic-B39E5azU.svg",
+      "sha256": "1f0d88001f148b5283ba2e9cca65f40a6e66a4ca98424181a3d7f3c7d0cb836f",
+      "url": "https://unkernel.dev/assets/applications-internet-symbolic-B39E5azU.svg"
+    },
+    {
+      "path": "assets/PanelShell-B0xjhQ1b.js",
+      "sha256": "14b7f63cf5b66f1e5b95999ce15384601d21ac890b56a5539cf3c7e618bdb3df",
+      "url": "https://unkernel.dev/assets/PanelShell-B0xjhQ1b.js"
+    },
+    {
+      "path": "index.html",
+      "url": "https://unkernel.dev/",
+      "sha256": "1bd64c28e4915e5b2f6b88d2e13f38039e41782d6f7bb7f6c7476bd3461c0be2"
+    },
+    {
+      "path": "unkernel-up.wasm.gz",
+      "url": "https://github.com/pithings/unkernel/releases/download/v0.3.0-261202-b033dc7/unkernel-up.wasm.gz",
+      "sha256": "b5781ec2d6b6aa2759f7050da0ef58d05e29b0e1fc2d5190fcb75b9883e73a58"
+    },
+    {
+      "path": "unkernel-smp.wasm.gz",
+      "url": "https://github.com/pithings/unkernel/releases/download/v0.3.0-261202-b033dc7/unkernel-smp.wasm.gz",
+      "sha256": "0648feb8041058a2873e8d129154aee01db5c7fb6c9cf47d24e9b7dec45541f5"
+    },
+    {
+      "path": "assets/gnome-DlaNP4UP.css",
+      "url": "https://unkernel.dev/assets/gnome-DlaNP4UP.css",
+      "sha256": "3fe27a5b42371c5b3f03e9061645f9e4080a21805a1307a7e84502d0ed1d9f79"
+    },
+    {
+      "path": "assets/kde-COxNC-NL.css",
+      "url": "https://unkernel.dev/assets/kde-COxNC-NL.css",
+      "sha256": "7504aad93c73058e0df03060ff21f480928820131b21643fc5b7aab2400f1ad7"
+    },
+    {
+      "path": "assets/ios-DFDPjDoK.css",
+      "url": "https://unkernel.dev/assets/ios-DFDPjDoK.css",
+      "sha256": "a8138e24ed69a85f7cf70fe49256d69f93ccd31cefac10d3750b23840bebc132"
+    },
+    {
+      "path": "assets/android-DZtSUfDM.css",
+      "url": "https://unkernel.dev/assets/android-DZtSUfDM.css",
+      "sha256": "9c434fc595839626dcc4abb3cc65cbc37e01635edf5fa6f6b747ff0de7cb9efd"
+    },
+    {
+      "path": "assets/win2k-D5IvIIzO.css",
+      "url": "https://unkernel.dev/assets/win2k-D5IvIIzO.css",
+      "sha256": "30c0c3b476c5f5d4b2e90ba3f23239c0eaf920f523a5bc7a0c74b31e84978e1f"
+    },
+    {
+      "path": "assets/boot-rxV9bt3R.css",
+      "url": "https://unkernel.dev/assets/boot-rxV9bt3R.css",
+      "sha256": "8ab64225ca2256ab19fd7ceb939f3b7b051cb4a93f3660722807bc970b433c5f"
+    },
+    {
+      "path": "assets/flex-sans-latin-BalLZQbx.woff2",
+      "url": "https://unkernel.dev/assets/flex-sans-latin-BalLZQbx.woff2",
+      "sha256": "2fb425b2ddffc1d013ab09d80d796b77f421cb44e15b3aecdc7e4b6b69af7888"
+    },
+    {
+      "path": "assets/AdwaitaSans-Regular-CteUfY43.woff2",
+      "url": "https://unkernel.dev/assets/AdwaitaSans-Regular-CteUfY43.woff2",
+      "sha256": "81f9516cd9eba96cc1a326a9a96ccb9145ad4d13b7f1d296d8b075b8529bbc05"
+    },
+    {
+      "path": "assets/AdwaitaMono-Regular-hoN72Ntt.woff2",
+      "url": "https://unkernel.dev/assets/AdwaitaMono-Regular-hoN72Ntt.woff2",
+      "sha256": "4e13b723b375748fb2e5d5026ec77cce3355844ea8c750625f7d041926dba7d7"
+    },
+    {
+      "path": "assets/adwaita-d-Cof4dD90.webp",
+      "url": "https://unkernel.dev/assets/adwaita-d-Cof4dD90.webp",
+      "sha256": "89d2f6a1834278f797de1503969c0a72cd133048c35b612280fe68ff5e1ee45d"
+    },
+    {
+      "path": "assets/adwaita-l-CDJqI-hW.webp",
+      "url": "https://unkernel.dev/assets/adwaita-l-CDJqI-hW.webp",
+      "sha256": "69d152d1b2d2bb6a70760c1c2eea78a0a74147efe768d7a495ea8f7e5ed586ac"
+    },
+    {
+      "path": "assets/noto-sans-latin-wght-normal-BYSzYMf3.woff2",
+      "url": "https://unkernel.dev/assets/noto-sans-latin-wght-normal-BYSzYMf3.woff2",
+      "sha256": "51ca196f49a33e79e7870ff88ebd2829a3f627a51e7d690986618f0e7ad2b52d"
+    },
+    {
+      "path": "assets/hanabi-dark-C4JgaQui.webp",
+      "url": "https://unkernel.dev/assets/hanabi-dark-C4JgaQui.webp",
+      "sha256": "5dd3fe31ec124afda1fd606a41b470a5b35bcf9753cdbb801e3456b205c66abc"
+    },
+    {
+      "path": "assets/hanabi-light-MCmKAe99.webp",
+      "url": "https://unkernel.dev/assets/hanabi-light-MCmKAe99.webp",
+      "sha256": "2a0b734b1d44701cf2f1fedff6b6f6c7f312956b3eeae5f9064f2221c83ed65d"
+    }
+  ],
+  "tools": [
+    {
+      "name": "js_execute",
+      "description": "Submit a shell command: writes text followed by Enter. Use js_write for raw text or terminal control characters. Submission does not indicate completion; read and verify output.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "null"
+      }
+    },
+    {
+      "name": "js_write",
+      "description": "Write text to the Linux terminal. End a command with a newline.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "null"
+      }
+    },
+    {
+      "name": "js_read",
+      "description": "Read the visible Linux terminal output.",
+      "inputSchema": {
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "string"
+      }
+    }
+  ],
+  "workspaceStorageDefaults": {
+    "kw.settings": "{\"data\":\"0\",\"wisp\":\"0\",\"distro\":\"none\"}"
+  }
+}

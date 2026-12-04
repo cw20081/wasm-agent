@@ -1,0 +1,265 @@
+{
+  "manifestVersion": 2,
+  "id": "unkernel_terminal",
+  "name": "unkernel terminal",
+  "version": "0.3.2",
+  "componentWorld": "wasm-agent:ui-plugin/plugin@1.0.0",
+  "bridge": "javascript",
+  "headless": true,
+  "view": "terminal.html",
+  "workspaceStartupError": "#startup-error:not([hidden])",
+  "workspaceMethods": {
+    "js_exec": {
+      "path": [
+        "terminal",
+        "exec"
+      ],
+      "arguments": [
+        "command",
+        "stdin"
+      ]
+    },
+    "js_write": {
+      "path": [
+        "terminal",
+        "write"
+      ],
+      "arguments": [
+        "text"
+      ]
+    },
+    "js_read": {
+      "path": [
+        "terminal",
+        "read"
+      ],
+      "arguments": []
+    },
+    "js_file_put": {
+      "path": [
+        "terminal",
+        "put"
+      ],
+      "arguments": [
+        "name",
+        "offset",
+        "data",
+        "eof"
+      ]
+    },
+    "js_file_get": {
+      "path": [
+        "terminal",
+        "get"
+      ],
+      "arguments": [
+        "name",
+        "offset"
+      ]
+    }
+  },
+  "workspaceAssets": [
+    {
+      "path": "terminal.html",
+      "sha256": "216a52160202ebeb03090f8358c3c186d7d4aeeed62f4a72f2c983ddf44e6fe7",
+      "base64": "PCFkb2N0eXBlIGh0bWw+CjxtZXRhIGNoYXJzZXQ9InV0Zi04Ij4KPHRpdGxlPnVua2VybmVsIHRlcm1pbmFsPC90aXRsZT4KPHN0eWxlPgogIGh0bWwsIGJvZHkgeyBoZWlnaHQ6IDEwMCU7IG1hcmdpbjogMDsgYmFja2dyb3VuZDogIzEwMTExNDsgfQogIC50ZXJtaW5hbCB7IGhlaWdodDogMTAwJTsgZGlzcGxheTogZmxleDsgZmxleC1kaXJlY3Rpb246IGNvbHVtbjsgY29sb3I6ICNlNGU3ZWY7IH0KICAjc2NyZWVuIHsgZmxleDogMTsgbWluLWhlaWdodDogMDsgcGFkZGluZzogOHB4OyB9CiAgI3N0YXJ0dXAtZXJyb3IgeyBjb2xvcjogI2ZmODc5ODsgfQo8L3N0eWxlPgo8bGluayByZWw9InN0eWxlc2hlZXQiIGhyZWY9Ii4vY3NzL3h0ZXJtLmNzcyI+CjxkaXYgY2xhc3M9InRlcm1pbmFsIj4KICA8cCBpZD0ic3RhcnR1cC1lcnJvciIgcm9sZT0iYWxlcnQiIGhpZGRlbj48L3A+CiAgPGRpdiBpZD0ic2NyZWVuIiBhcmlhLWxhYmVsPSJUZXJtaW5hbCI+PC9kaXY+CjwvZGl2Pgo8c2NyaXB0IHNyYz0iLi9saWIveHRlcm0uanMiPjwvc2NyaXB0Pgo8c2NyaXB0IHNyYz0iLi9saWIvYWRkb24tZml0LmpzIj48L3NjcmlwdD4KPHNjcmlwdCB0eXBlPSJtb2R1bGUiPgpjb25zdCBjaGluZXNlID0gKGRvY3VtZW50LmRvY3VtZW50RWxlbWVudC5sYW5nIHx8IG5hdmlnYXRvci5sYW5ndWFnZSkudG9Mb3dlckNhc2UoKS5zdGFydHNXaXRoKCd6aCcpOwpjb25zdCBkaXNwbGF5ID0gbmV3IFRlcm1pbmFsKHtjdXJzb3JCbGluazp0cnVlLCBjb252ZXJ0RW9sOnRydWUsIHNjcm9sbGJhY2s6MTAwMDAsIHRoZW1lOntiYWNrZ3JvdW5kOicjMTAxMTE0Jyxmb3JlZ3JvdW5kOicjZTRlN2VmJ319KTsKY29uc3QgZml0ID0gbmV3IEZpdEFkZG9uLkZpdEFkZG9uKCk7CmRpc3BsYXkubG9hZEFkZG9uKGZpdCk7CmRpc3BsYXkub3Blbihkb2N1bWVudC5xdWVyeVNlbGVjdG9yKCcjc2NyZWVuJykpOwpsZXQgYWN0aXZlVm07CmNvbnN0IHJlc2l6ZT0oKT0+ewogIGlmKCFkb2N1bWVudC5xdWVyeVNlbGVjdG9yKCcjc2NyZWVuJykuY2xpZW50V2lkdGggfHwgIWRvY3VtZW50LnF1ZXJ5U2VsZWN0b3IoJyNzY3JlZW4nKS5jbGllbnRIZWlnaHQpcmV0dXJuOwogIGZpdC5maXQoKTsKICBhY3RpdmVWbT8ucmVzaXplKGRpc3BsYXkuY29scyxkaXNwbGF5LnJvd3MpOwp9OwpuZXcgUmVzaXplT2JzZXJ2ZXIocmVzaXplKS5vYnNlcnZlKGRvY3VtZW50LnF1ZXJ5U2VsZWN0b3IoJyNzY3JlZW4nKSk7CmRpc3BsYXkub25EYXRhKHRleHQ9PmFjdGl2ZVZtPy53cml0ZSh0ZXh0KSk7CmNvbnN0IGRlY29kZXIgPSBuZXcgVGV4dERlY29kZXIoKTsKbGV0IHRyYW5zY3JpcHQgPSAnJzsKZnVuY3Rpb24gc2hvdyhieXRlcykgewogIGNvbnN0IHRleHQgPSBkZWNvZGVyLmRlY29kZShieXRlcywge3N0cmVhbTogdHJ1ZX0pOwogIHRyYW5zY3JpcHQgPSAodHJhbnNjcmlwdCArIHRleHQpLnNsaWNlKC0yNDAwMCk7CiAgZGlzcGxheS53cml0ZSh0ZXh0KTsKfQp0cnkgewogIGNvbnN0IHtjcmVhdGVLZXJuZWwsTWVtb3J5RnN9ID0gYXdhaXQgaW1wb3J0KCcuL2Rpc3Qvd2ViLm1qcycpOwogIGNvbnN0IHtrZXJuZWw6a2VybmVsU291cmNlLCAuLi5vcHRpb25zfSA9IGdsb2JhbFRoaXMud2FzbUFnZW50TGF1bmNoQ29uZmlnID8/IHt9OwogIC8vIFRoZSBTREsgdHJlYXRzIGEgc3RyaW5nIGFzIGFuIGltYWdlIFVSTC4gIm5vbmUiIGlzIGEgVUkgc2VudGluZWwsCiAgLy8gbm90IGFuIGltYWdlOyBsZWF2ZSB0aGUgU0RLIG9wdGlvbiB1bnNldCB0byBib290IHRoZSBiYXNlIHNoZWxsLgogIGlmIChvcHRpb25zLmRpc3RybyA9PT0gJ25vbmUnIHx8IG9wdGlvbnMuZGlzdHJvID09PSAnJykgZGVsZXRlIG9wdGlvbnMuZGlzdHJvOwogIGVsc2UgaWYgKG9wdGlvbnMuZGlzdHJvID09PSAnYWxwaW5lJyB8fCBvcHRpb25zLmRpc3RybyA9PT0gJ2RlYmlhbicpIHsKICAgIC8vIFNESyBIVFRQIGRpc2tzIGNhbiByZWFkIHRoZSBwYWNrYWdlJ3MgdmlydHVhbCBVUkxzIHdpdGggcmFuZ2UgcmVxdWVzdHMuCiAgICBvcHRpb25zLmRpc3RybyA9IG5ldyBVUkwoJy4vZGlzdHJvcy8nK29wdGlvbnMuZGlzdHJvKycuZXJvZnMnLCBnbG9iYWxUaGlzLndhc21BZ2VudFdvcmtzcGFjZUJhc2UpLmhyZWY7CiAgfQogIGlmICghTnVtYmVyLmlzSW50ZWdlcihvcHRpb25zLmNwdXMpIHx8IG9wdGlvbnMuY3B1cyA8IDEgfHwKICAgICAgIU51bWJlci5pc0ludGVnZXIob3B0aW9ucy5tZW1vcnlNaUIpIHx8IG9wdGlvbnMubWVtb3J5TWlCIDwgNjQgfHwKICAgICAgKG9wdGlvbnMuY3B1cyA+IDEgJiYgKG9wdGlvbnMud29ya2VyID09PSBmYWxzZSB8fCAhY3Jvc3NPcmlnaW5Jc29sYXRlZCkpKSB7CiAgICB0aHJvdyBFcnJvcihjaGluZXNlID8gJ+iri+aqouafpSBDUFXjgIHoqJjmhrbpq5Tlj4rlpJrmoLjlv4PmiYDpnIDnmoQgV29ya2VyIOiIh+i3qOS+hua6kOmalOmbouOAgicgOgogICAgICAnQ2hlY2sgQ1BVIGNvdW50LCBtZW1vcnksIGFuZCB0aGUgd29ya2VyIGFuZCBjcm9zcy1vcmlnaW4gaXNvbGF0aW9uIHJlcXVpcmVkIGZvciBTTVAuJyk7CiAgfQogIGNvbnN0IGV4Y2hhbmdlID0gbmV3IE1lbW9yeUZzKCk7CiAgY29uc3QgcGF0aEZvciA9IG5hbWUgPT4gewogICAgaWYgKHR5cGVvZiBuYW1lICE9PSAnc3RyaW5nJyB8fCAhbmFtZS50cmltKCkgfHwgbmFtZS5sZW5ndGggPiAyNTUgfHwKICAgICAgICBuYW1lID09PSAnLicgfHwgbmFtZSA9PT0gJy4uJyB8fCAvW1wvXFxceDAwLVx4MWZdLy50ZXN0KG5hbWUpKSB0aHJvdyBFcnJvcigndWkudG9vbHMuaW52YWxpZCcpOwogICAgcmV0dXJuICcvJytuYW1lOwogIH07CiAgY29uc3Qgc291cmNlID0ga2VybmVsU291cmNlIHx8IChvcHRpb25zLmNwdXMgPiAxID8gJy4vZGlzdC91bmtlcm5lbC1zbXAud2FzbScgOiAnLi9kaXN0L3Vua2VybmVsLndhc20nKTsKICBjb25zdCBrZXJuZWwgPSBhd2FpdCBXZWJBc3NlbWJseS5jb21waWxlU3RyZWFtaW5nKGZldGNoKHNvdXJjZSkpOwogIGNvbnN0IHZtID0gYXdhaXQgY3JlYXRlS2VybmVsKHsKICAgIC4uLm9wdGlvbnMsCiAgICB3b3JrZXI6IG9wdGlvbnMud29ya2VyID8/IG9wdGlvbnMuY3B1cyA+IDEsCiAgICBrZXJuZWwsCiAgICBtb3VudHM6IHsuLi5vcHRpb25zLm1vdW50cywnL21udC9leGNoYW5nZSc6ZXhjaGFuZ2V9LAogICAgb25PdXRwdXQ6IHNob3csCiAgfSk7CiAgYWN0aXZlVm09dm07CiAgcmVzaXplKCk7CiAgZG9jdW1lbnQucXVlcnlTZWxlY3RvcignI3NjcmVlbicpLmRhdGFzZXQucmVhZHk9J3RydWUnOwogIGNvbnN0IGNodW5rU2l6ZSA9IDEyKjEwMjQ7CiAgY29uc3QgbWF4RmlsZSA9IDE2KjEwMjQqMTAyNDsKICBsZXQgaW5jb21pbmcsIG91dGdvaW5nOwogIGdsb2JhbFRoaXMudGVybWluYWwgPSB7CiAgICBhc3luYyBleGVjKGNvbW1hbmQsIHN0ZGluKSB7CiAgICAgIGlmICh0eXBlb2YgY29tbWFuZCAhPT0gJ3N0cmluZycgfHwgIWNvbW1hbmQudHJpbSgpIHx8IGNvbW1hbmQubGVuZ3RoID4gMTYwMDAgfHwKICAgICAgICAgIHR5cGVvZiBzdGRpbiAhPT0gJ3N0cmluZycgfHwgc3RkaW4ubGVuZ3RoID4gNDgwMDApIHRocm93IEVycm9yKCd1aS50b29scy5pbnZhbGlkJyk7CiAgICAgIGNvbnN0IHtzdGRvdXQsIHN0ZGVyciwgZXhpdENvZGUsIHNpZ25hbH0gPSBhd2FpdCB2bS5leGVjKCcvYmluL3NoJywgWyctYycsIGNvbW1hbmRdLCB7CiAgICAgICAgaW5wdXQ6IHN0ZGluLCBtYXhCdWZmZXI6IDI0MDAwLCBzaWduYWw6IEFib3J0U2lnbmFsLnRpbWVvdXQoMzAwMDApLAogICAgICB9KTsKICAgICAgcmV0dXJuIHtzdGRvdXQsIHN0ZGVyciwgLi4uKGV4aXRDb2RlID09PSBudWxsID8ge30gOiB7ZXhpdENvZGV9KSwKICAgICAgICAuLi4oc2lnbmFsID09PSBudWxsID8ge30gOiB7c2lnbmFsfSl9OwogICAgfSwKICAgIHdyaXRlKHRleHQpIHsKICAgICAgaWYgKHR5cGVvZiB0ZXh0ICE9PSAnc3RyaW5nJyB8fCB0ZXh0Lmxlbmd0aCA+IDE2MDAwKSB0aHJvdyBFcnJvcigndWkudG9vbHMuaW52YWxpZCcpOwogICAgICB2bS53cml0ZSh0ZXh0KTsKICAgIH0sCiAgICByZWFkKCkgewogICAgICBjb25zdCByZXN1bHQgPSB0cmFuc2NyaXB0OwogICAgICB0cmFuc2NyaXB0ID0gJyc7CiAgICAgIHJldHVybiByZXN1bHQ7CiAgICB9LAogICAgcHV0KG5hbWUsIG9mZnNldCwgZGF0YSwgZW9mKSB7CiAgICAgIGNvbnN0IHBhdGggPSBwYXRoRm9yKG5hbWUpOwogICAgICBpZiAodHlwZW9mIGRhdGEgIT09ICdzdHJpbmcnIHx8IGRhdGEubGVuZ3RoID4gY2h1bmtTaXplKjQvMyB8fAogICAgICAgICAgIU51bWJlci5pc1NhZmVJbnRlZ2VyKG9mZnNldCkgfHwgb2Zmc2V0IDwgMCB8fCB0eXBlb2YgZW9mICE9PSAnYm9vbGVhbicpIHRocm93IEVycm9yKCd1aS50b29scy5pbnZhbGlkJyk7CiAgICAgIGNvbnN0IGJ5dGVzID0gVWludDhBcnJheS5mcm9tKGF0b2IoZGF0YSksIGMgPT4gYy5jaGFyQ29kZUF0KDApKTsKICAgICAgaWYgKG9mZnNldCA9PT0gMCkgaW5jb21pbmcgPSB7cGF0aCwgc2l6ZTogMCwgcGFydHM6IFtdfTsKICAgICAgaWYgKGluY29taW5nPy5wYXRoICE9PSBwYXRoIHx8IGluY29taW5nLnNpemUgIT09IG9mZnNldCB8fCAoIWVvZiAmJiAhYnl0ZXMubGVuZ3RoKSkgdGhyb3cgRXJyb3IoJ3VpLnRvb2xzLmludmFsaWQnKTsKICAgICAgaWYgKG9mZnNldCArIGJ5dGVzLmxlbmd0aCA+IG1heEZpbGUpIHRocm93IEVycm9yKCd1aS50b29scy5maWxlX2xpbWl0Jyk7CiAgICAgIGluY29taW5nLnBhcnRzLnB1c2goYnl0ZXMpOwogICAgICBpbmNvbWluZy5zaXplICs9IGJ5dGVzLmxlbmd0aDsKICAgICAgaWYgKGVvZikgewogICAgICAgIGNvbnN0IGFsbCA9IG5ldyBVaW50OEFycmF5KGluY29taW5nLnNpemUpOwogICAgICAgIGxldCBwb3NpdGlvbiA9IDA7CiAgICAgICAgZm9yIChjb25zdCBwYXJ0IG9mIGluY29taW5nLnBhcnRzKSB7IGFsbC5zZXQocGFydCwgcG9zaXRpb24pOyBwb3NpdGlvbiArPSBwYXJ0Lmxlbmd0aDsgfQogICAgICAgIGV4Y2hhbmdlLndyaXRlRmlsZShwYXRoLGFsbCk7CiAgICAgICAgaW5jb21pbmcgPSB1bmRlZmluZWQ7CiAgICAgIH0KICAgIH0sCiAgICBnZXQobmFtZSwgb2Zmc2V0KSB7CiAgICAgIGNvbnN0IHBhdGggPSBwYXRoRm9yKG5hbWUpOwogICAgICBpZiAoIU51bWJlci5pc1NhZmVJbnRlZ2VyKG9mZnNldCkgfHwgb2Zmc2V0IDwgMCkgdGhyb3cgRXJyb3IoJ3VpLnRvb2xzLmludmFsaWQnKTsKICAgICAgaWYgKG9mZnNldCA9PT0gMCkgewogICAgICAgIGlmICgoZXhjaGFuZ2Uuc3RhdChwYXRoKT8uc2l6ZSA/PyAwKSA+IG1heEZpbGUpIHRocm93IEVycm9yKCd1aS50b29scy5maWxlX2xpbWl0Jyk7CiAgICAgICAgb3V0Z29pbmcgPSB7cGF0aCwgYnl0ZXM6IGV4Y2hhbmdlLnJlYWRGaWxlKHBhdGgpLCBvZmZzZXQ6IDB9OwogICAgICB9CiAgICAgIGlmIChvdXRnb2luZz8ucGF0aCAhPT0gcGF0aCB8fCBvZmZzZXQgIT09IG91dGdvaW5nLm9mZnNldCkgdGhyb3cgRXJyb3IoJ3VpLnRvb2xzLmludmFsaWQnKTsKICAgICAgY29uc3QgYnl0ZXMgPSBvdXRnb2luZy5ieXRlcy5zdWJhcnJheShvZmZzZXQsb2Zmc2V0K2NodW5rU2l6ZSk7CiAgICAgIGNvbnN0IGVvZiA9IG9mZnNldCtieXRlcy5sZW5ndGggPj0gb3V0Z29pbmcuYnl0ZXMubGVuZ3RoOwogICAgICBvdXRnb2luZy5vZmZzZXQgKz0gYnl0ZXMubGVuZ3RoOwogICAgICBpZiAoZW9mKSBvdXRnb2luZyA9IHVuZGVmaW5lZDsKICAgICAgcmV0dXJuIHtkYXRhOmJ0b2EoU3RyaW5nLmZyb21DaGFyQ29kZSguLi5ieXRlcykpLGVvZn07CiAgICB9LAogIH07Cn0gY2F0Y2ggKGVycm9yKSB7CiAgY29uc3Qgc3RhdHVzID0gZG9jdW1lbnQucXVlcnlTZWxlY3RvcignI3N0YXJ0dXAtZXJyb3InKTsKICBzdGF0dXMudGV4dENvbnRlbnQgPSBlcnJvci5tZXNzYWdlOwogIHN0YXR1cy5oaWRkZW4gPSBmYWxzZTsKfQo8L3NjcmlwdD4K"
+    },
+    {
+      "path": "distros/alpine.erofs",
+      "url": "https://github.com/pithings/unkernel/releases/download/v0.3.0-261130-3ef745b/alpine.erofs",
+      "sha256": "b7f5c84d35dbcb999a8b59e57928fc3411e5f153d7cbf8422dd8efee60da15af"
+    },
+    {
+      "path": "distros/debian.erofs",
+      "url": "https://github.com/pithings/unkernel/releases/download/v0.3.0-261130-3ef745b/debian.erofs",
+      "sha256": "3287d779063081d036e1e616ef0b41c601736ad46ad778ad048644a26eaa7450"
+    }
+  ],
+  "workspaceArchives": [
+    {
+      "url": "https://github.com/pithings/unkernel/releases/download/v0.3.0-261130-3ef745b/unkernel.tgz",
+      "format": "tar.gz",
+      "sha256": "5c1c7de2663a6ef5a66ac527c8e5eb6cbc2b815f0f5d8d08a0f6275dab77ee90",
+      "stripPrefix": "package/",
+      "files": [
+        "dist/web.mjs",
+        "dist/_chunks/core.mjs",
+        "dist/_chunks/client.mjs",
+        "dist/unkernel.wasm"
+      ]
+    },
+    {
+      "url": "https://github.com/pithings/unkernel/releases/download/v0.3.0-261130-3ef745b/unkernel-smp.wasm.gz",
+      "format": "gzip",
+      "path": "dist/unkernel-smp.wasm",
+      "sha256": "527a787e45dc19ac2cbb3ba2eb6eabdc4d4b866d87973d3f7bfe9d2162fa343e"
+    },
+    {
+      "url": "https://registry.npmjs.org/@xterm/xterm/-/xterm-5.5.0.tgz",
+      "format": "tar.gz",
+      "sha256": "bd954fa721872170188cc5d7e83e88db3c83c9a18a4e8d24c2783d26491f59d2",
+      "stripPrefix": "package/",
+      "files": [
+        "lib/xterm.js",
+        "css/xterm.css"
+      ]
+    },
+    {
+      "url": "https://registry.npmjs.org/@xterm/addon-fit/-/addon-fit-0.10.0.tgz",
+      "format": "tar.gz",
+      "sha256": "917ac44972453d5eed52edc1e50260c76398ce48cf2290c2e60671102bba0b33",
+      "stripPrefix": "package/",
+      "files": [
+        "lib/addon-fit.js"
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "name": "js_exec",
+      "description": "Run a Linux shell command and wait for stdout, stderr and exit status. Supply stdin as an empty string when unused.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "stdin": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "command",
+          "stdin"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "stdout": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          },
+          "exitCode": {
+            "type": "integer"
+          },
+          "signal": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stdout",
+          "stderr"
+        ]
+      }
+    },
+    {
+      "name": "js_write",
+      "description": "Send raw text to the interactive terminal. Use a literal newline to submit a command and Ctrl+C (U+0003) to interrupt.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "outputSchema": {
+        "type": "null"
+      }
+    },
+    {
+      "name": "js_read",
+      "description": "Read and clear buffered interactive terminal output.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "outputSchema": {
+        "type": "string"
+      }
+    },
+    {
+      "name": "js_file_put",
+      "description": "File exchange protocol. Prefer the plugin management send_file and receive_file tools for workspace paths.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "data": {
+            "type": "string",
+            "maxLength": 16384
+          },
+          "eof": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "offset",
+          "data",
+          "eof"
+        ]
+      },
+      "outputSchema": {
+        "type": "null"
+      }
+    },
+    {
+      "name": "js_file_get",
+      "description": "File exchange protocol. Prefer the plugin management send_file and receive_file tools for workspace paths.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "offset": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "offset"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "string",
+            "maxLength": 16384
+          },
+          "eof": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "eof"
+        ]
+      }
+    }
+  ],
+  "workspaceLaunchDefaults": {
+    "cpus": 1,
+    "memoryMiB": 128,
+    "disks": [],
+    "jit": true,
+    "distro": "none"
+  },
+  "workspaceFileExchange": true
+}

@@ -1,0 +1,448 @@
+import {NetworkSettings} from './network-settings.jsx';
+import {Maintenance} from './maintenance.jsx';
+import {Backup} from './backup.jsx';
+import {CredentialStore} from './credential-store.jsx';
+import {StorageUsage} from './storage-usage.jsx';
+import {ToolPanel} from './tool-panel.jsx';
+import {ToolPackages,usePackages} from './tool-packages.jsx';
+import {bindToolHost,editorPackage,isEnabledPlugin,watchPackages} from './tool-registry.js';
+import {invokeBinary} from './plugin-binary.js';
+import {awaitToolPort} from './tool-rpc.js';
+import {useCompanions} from './companions.jsx';
+import React, {useEffect, useLayoutEffect, useRef, useState} from 'react';
+import {HtmlView} from './html-view.js';
+import {MantineProvider, Popover, Button, ActionIcon, Combobox, Select, TextInput, Loader, Modal, Tabs, Switch, useCombobox} from '@mantine/core';
+import {AcpSettings,acpSettings} from './acp-settings.jsx';
+import {BackgroundJobs} from './background-jobs.jsx';
+import {WorkspaceSettings} from './workspace-settings.jsx';
+import {ProviderDialog} from './provider-dialog.jsx';
+import {Sessions, Transcript, Activity, Permission} from './conversation.jsx';
+
+const defaults={openai:'https://api.openai.com/v1',anthropic:'https://api.anthropic.com',chatgptplan:'https://api.openai.com/v1',google:'https://generativelanguage.googleapis.com/v1beta',openrouter:'https://openrouter.ai/api/v1',responses:'https://api.openai.com/v1'};
+const initial={client:null,busy:false,snapshot:null,prefs:{locale:'zh-Hant',light:false,idle_minutes:15},status:'ui.locked.4bd7d013',prompt:'',stream:'',sidebar:false,dialog:'',provider:{},providerAction:'setup',providerOriginal:{},acp:{servers:[],selected:''},model:'',appliedModel:'',effort:'',catalog:[],modelQuery:'',profiles:null,passkeys:[],workspaceName:'ui.sandbox.05fdf304',recovery:'',recoveryDescription:'',pending:[],optimistic:{},forceLocal:false};
+
+export function HtmlApp({AcpClient, i18n}) {
+  const [data,setData]=useState(initial), ref=useRef(data), activity=useRef(Date.now()), history=useRef([]), historyIndex=useRef(-1), draft=useRef(''), scroll=useRef({follow:true,loading:false}), explicitLocale=useRef(false), dialogs=useRef({});
+  const recoveryInput=useRef(null);
+  const availableCompanions=useCompanions();
+  const [editorOpen,setEditorOpen]=useState(false),editorDirty=useRef(false);
+  const [sidebarCollapsed,setSidebarCollapsed]=useState(false);
+  const [panelRatio,setPanelRatio]=useState(0.48);
+  const [resizing,setResizing]=useState(false);
+  const layoutRef=useRef(null);
+  const updatePanelWidth=clientX=>{
+    const layout=layoutRef.current;
+    const main=layout?.querySelector('main');
+    if(!layout||!main)return;
+    const bounds=layout.getBoundingClientRect();
+    const available=bounds.right-main.getBoundingClientRect().left;
+    if(available>0)setPanelRatio(Math.max(0.2,Math.min(0.8,(bounds.right-clientX)/available)));
+  };
+  const tools=usePackages(),enabledTools=tools.filter(row=>isEnabledPlugin(row)&&row.view);
+  const [headlessRevisions,setHeadlessRevisions]=useState([]);
+  const [launchGenerations,setLaunchGenerations]=useState({});
+  const restartPlugin=id=>setLaunchGenerations(current=>({...current,[id]:(current[id]??0)+1}));
+  const [selectedId,setSelectedTool]=useState(editorPackage.id);
+  const selectedTool=enabledTools.find(row=>row.id===selectedId)||editorPackage;
+  const activeTool=useRef(selectedTool),cancelTool=useRef(()=>{});
+  const closeToolPanel=()=>{cancelTool.current();setEditorOpen(false);};
+  activeTool.current=selectedTool;
+  const selectTool=id=>{
+    cancelTool.current();
+    setSelectedTool(id);
+    const pkg=enabledTools.find(row=>row.id===id);
+    if(pkg?.headless)setHeadlessRevisions(current=>current.includes(pkg.revision)?current:[...current,pkg.revision]);
+  };
+  const discardEditor=()=>!editorDirty.current||confirm(tr('ui.editor.discard'));
+  useEffect(()=>{
+    setHeadlessRevisions([]);
+    if(!data.client)return;
+    let active=true,busy=false;
+    const currentCall= new AbortController();
+    const unbind=bindToolHost(async ({pkg,tool},args,signal)=>{
+      if(!active)throw Error('ui.tools.unavailable');
+      if(busy)throw Error('ui.tools.busy');
+      if(pkg.view && !pkg.headless && activeTool.current.id!==pkg.id && !discardEditor())throw Error('ui.tools.cancelled');
+      const cancel=new AbortController();
+      const abort=()=>cancel.abort(Error('ui.tools.cancelled'));
+      busy=true;
+      if(!pkg.headless)cancelTool.current=abort;
+      currentCall.signal.addEventListener('abort',abort,{once:true});
+      signal.addEventListener('abort',abort,{once:true});
+      const unwatch=watchPackages(rows=>{if(!rows.some(row=>isEnabledPlugin(row)&&row.revision===pkg.revision))abort();});
+      try {
+        if(signal.aborted || currentCall.signal.aborted)abort();
+        cancel.signal.throwIfAborted();
+        if(pkg.artifact)return await invokeBinary(pkg,args,cancel.signal);
+        if(pkg.headless) {
+          setHeadlessRevisions(current=>current.includes(pkg.revision)?current:[...current,pkg.revision]);
+        } else {
+          setSelectedTool(pkg.id);
+          setEditorOpen(true);
+        }
+        const call=await awaitToolPort(pkg,cancel.signal);
+        return await call(tool.name,args,cancel.signal);
+      } finally {
+        unwatch();
+        busy=false;
+        cancelTool.current=()=>{};
+        currentCall.signal.removeEventListener('abort',abort);
+        signal.removeEventListener('abort',abort);
+      }
+    });
+    return()=>{active=false;currentCall.abort();unbind();};
+  },[data.client]);
+  const catalogLoading=useRef(false);
+  const [attachments,setAttachments]=useState({});
+  const [online,setOnline]=useState(navigator.onLine);
+  const [commands,setCommands]=useState([]);
+  const [browserOptions,setBrowserOptions]=useState(()=>{try{return JSON.parse(localStorage.getItem('wasm-agent-browser-controller')) || {};}catch{return {};}});
+  const saveBrowserOption=(key,value)=>setBrowserOptions(current=>{const next={...current,[key]:value};localStorage.setItem('wasm-agent-browser-controller',JSON.stringify(next));return next;});
+  const [commandReply,setCommandReply]=useState('');
+  const [search,setSearch]=useState({open:false,query:'',results:[],searched:false,busy:false,error:''});
+  const modelCombo=useCombobox();
+  const update=change=>{const next={...ref.current,...(typeof change==='function'?change(ref.current):change)};ref.current=next;setData(next);};
+  const tr=(x,args)=>i18n.t(x,args);
+  const report=e=>update({status:String(e?.message||e),error:String(e?.message||e)});
+  const run=fn=>Promise.resolve().then(fn).catch(report);
+  const state=()=>JSON.parse(ref.current.client.state());
+  const refresh=()=>{if(!ref.current.client)return;const snapshot=state();update({snapshot,status:snapshot.warning||tr('ui.unlocked_state.368ce5a9',{state:tr(snapshot.running?'ui.running.60850418':'ui.ready.68ddad7f')})});};
+  const request=(method,params={})=>ref.current.client.request(method,JSON.stringify(params));
+  const scoped=async fn=>{if(ref.current.busy)return;update({busy:true});try{await fn();}finally{if(ref.current.client)update({busy:!!state().running});else update({busy:false});}};
+  const [jobToOpen,setJobToOpen]=useState(()=>new URLSearchParams(location.hash.slice(1)).get('background'));
+  const openBackground=async id=>{
+    await request('_wasm_agent/background/open',{
+      id, title:tr('ui.background.session_title'), fallback:tr('ui.background.run_failed'), toolFailure:tr('BG_TOOL_CALLS_UNEXECUTED'),
+    });
+    scroll.current.follow=true;
+    update({dialog:''});
+    refresh();
+  };
+  useEffect(()=>{
+    if(!data.client)return;
+    const client=data.client;
+    let cancelled=false, syncing=false;
+    const sync=async()=>{
+      if(cancelled||syncing||ref.current.client!==client||ref.current.busy||ref.current.snapshot?.running)return;
+      syncing=true;
+      try {
+        const result=JSON.parse(await client.request('_wasm_agent/background/sync',JSON.stringify({title:tr('ui.background.session_title'),fallback:tr('ui.background.run_failed'),toolFailure:tr('BG_TOOL_CALLS_UNEXECUTED')})));
+        if(!cancelled&&ref.current.client===client&&result.imported)refresh();
+      } catch(error) { console.warn('Background session synchronization failed:',error); }
+      finally { syncing=false; }
+    };
+    void sync();
+    const timer=setInterval(sync,15000);
+    return()=>{cancelled=true;clearInterval(timer);};
+  },[data.client]);
+  useEffect(()=>{
+    const hash=()=>setJobToOpen(new URLSearchParams(location.hash.slice(1)).get('background'));
+    const message=event=>{
+      if(event.source===navigator.serviceWorker.controller&&event.data?.type==='wasm-agent-job-open')
+        setJobToOpen(event.data.id);
+    };
+    window.addEventListener('hashchange',hash);
+    navigator.serviceWorker?.addEventListener('message',message);
+    return ()=>{
+      window.removeEventListener('hashchange',hash);
+      navigator.serviceWorker?.removeEventListener('message',message);
+    };
+  },[]);
+  useEffect(()=>{
+    if(!jobToOpen||!data.client||data.busy||data.snapshot?.running)return;
+    setJobToOpen(null);
+    if(new URLSearchParams(location.hash.slice(1)).get('background')===jobToOpen)
+      window.history.replaceState(null,'',location.pathname+location.search);
+    void run(()=>openBackground(jobToOpen));
+  },[jobToOpen,data.client,data.busy,data.snapshot?.running]);
+  const follow=()=>{if(!scroll.current.follow)return;requestAnimationFrame(()=>{const el=document.querySelector('.conversation-scroll');if(el)el.scrollTo(0,el.scrollHeight);});};
+  const onEvent=raw=>{const frame=JSON.parse(raw);if(frame.method==='session/request_permission')update(x=>({pending:[...x.pending,frame]}));else if(frame.method==='session/update'&&frame.params.update.sessionUpdate==='agent_message_chunk'){update(x=>({stream:x.stream+frame.params.update.content.text}));follow();}else if(frame.method==='session/update'||frame.method==='_wasm_agent/state')refresh();};
+  const security=()=>update({passkeys:JSON.parse(ref.current.client.passkeys())});
+  const profiles=()=>update({profiles:JSON.parse(ref.current.client.profiles())});
+  const stopForMaintenance=async()=>{const c=ref.current.client;closeToolPanel();if(c){update({...initial,prefs:ref.current.prefs});await c.close();c.free();}};
+  const lock=async destination=>{if(!discardEditor())return;closeToolPanel();const c=ref.current.client;if(!c)return;update({...initial,prefs:ref.current.prefs,busy:true});history.current=[];setAttachments({});await c.close();c.free();if(destination)location.assign(destination);else location.reload();};
+  const unlock=passkey=>run(()=>scoped(async()=>{let key=recoveryInput.current?.value||'';if(recoveryInput.current)recoveryInput.current.value='';update({status:tr('ui.unlocking_and_starting_agent.85a19f7b')});const c=passkey?await(ref.current.forceLocal?AcpClient.unlockPasskeyLocal():AcpClient.unlockPasskey()):await(ref.current.forceLocal?AcpClient.unlockRecoveryLocal(key):AcpClient.unlockRecovery(key));key='';c.subscribe(onEvent);let prefs=JSON.parse(c.preferences());if(explicitLocale.current){prefs.locale=ref.current.prefs.locale;c.savePreferences(JSON.stringify(prefs));}explicitLocale.current=false;i18n.setLocale(prefs.locale);const acp=JSON.parse(await c.request(acpSettings,'{}')),config=JSON.parse(c.publicConfig());update({client:c,prefs,acp,model:config.model,appliedModel:config.model,effort:config.reasoning_effort||''});refresh();security();update({workspaceName:await c.restoreWorkspace(false)});activity.current=Date.now();requestAnimationFrame(()=>document.getElementById('prompt')?.focus());}));
+  const send=()=>run(async()=>{const x=ref.current,text=x.prompt.trim();if(!x.client||x.busy)return;const c=x.client,id=state().active;
+    if(text==='/help'||text==='/?'){setCommandReply('');update({prompt:'/',status:''});return;}
+    const files=attachments[id]||[];
+    if (!text && !files.length) return;setCommandReply('');scroll.current.follow=true;history.current=history.current.at(-1)===text?history.current:[...history.current.slice(-99),text];historyIndex.current=-1;draft.current='';update({busy:true,prompt:'',stream:'',optimistic:{...x.optimistic,[id]:{text,base:(x.snapshot?.transcript||[]).length}}});try{const blocks=[];for(const file of files){if(file.block){blocks.push(file.block);continue;}const bytes=new Uint8Array(await file.file.arrayBuffer());if(x.snapshot?.backend==='goose'){if(file.file.type.startsWith('image/')||bytes.length<=128*1024)blocks.push(JSON.parse(c.remoteAttachment(id,file.name,file.file.type,bytes)));else {const path=await c.uploadRemote(id,'uploads/'+file.name,bytes);blocks.push({type:'text',text:path});}}else {const path=await c.uploadFile(file.name,bytes);blocks.push({type:'text',text:'/workspace/'+path});}}const result=JSON.parse(await c.request('session/prompt',JSON.stringify({sessionId:id,prompt:[...(text?[{type:'text',text}]:[]),...blocks],_meta:{wasm_agent:{attachments:files.length>0}}})));if(ref.current.client!==c)return;
+    if(files.length)setAttachments(all=>{const next={...all};delete next[id];return next;});
+    if(state().active!==id)return;refresh();if(text.startsWith('/')&&result._meta?.wasm_agent?.reply)setCommandReply(result._meta.wasm_agent.reply);update({stream:''});}catch(e){if(ref.current.client===c){if(state().active===id)update({prompt:text});report(e);}}finally{if(ref.current.client===c)update(x=>{const optimistic={...x.optimistic};delete optimistic[id];return {optimistic,pending:x.pending.filter(p=>p.params.sessionId!==id),busy:!!state().running};});}});
+  const providerOpen=action=>{const c=ref.current.client,original=c&&action==='edit'?JSON.parse(c.publicConfig()):{},kind=original.kind||'openai',p=c?JSON.parse(c.profiles()):null;update({providerAction:action,providerOriginal:original,provider:{name:action==='edit'?p.entries.find(x=>x.id===p.active)?.name||'Default':'Default',kind,url:original.base_url||defaults[kind],model:original.model||'auto',secret:'',transport:original.userscript_proxy?'userscript':original.extension_proxy?'extension':'direct',login:original.device_login?'device':'callback',max:original.max_tokens||1024,budget:original.thinking_budget??'',auth:original.requires_auth!==false,cache:!!original.disable_prompt_cache,thinking:!!original.preserve_thinking,catalog:''},dialog:'provider-dialog'});};
+  const saveProvider=()=>run(async()=>{const x=ref.current,p=x.provider,config={...x.providerOriginal,kind:p.kind,base_url:p.url.trim(),model:p.model.trim(),max_tokens:Number(p.max),thinking_budget:p.budget===''?null:Number(p.budget),requires_auth:p.auth,disable_prompt_cache:p.cache,preserve_thinking:p.thinking,extension_proxy:p.transport!=='direct',userscript_proxy:p.transport==='userscript',device_login:p.login==='device'};let secret=p.secret;update({provider:{...p,secret:''}});if(p.kind==='chatgptplan'&&!secret&&(x.providerAction!=='edit'||p.transport==='userscript'))secret='auto';if(x.providerAction==='setup'){const result=JSON.parse(await AcpClient.setupVault(JSON.stringify(config),secret,p.name.trim()));secret='';update({dialog:'recovery-dialog',recovery:result.recovery,recoveryDescription:'ui.this_recovery_key_is_shown_only.96ba6ef4',status:result.passkeyEnabled?'ui.vault_created_save_the_recovery_key.b80860f3':'ui.passkey_prf_is_unavailable_save_the.00206795'});}else{x.client.saveProvider(p.name.trim(),JSON.stringify(config),secret,x.providerAction==='create');secret='';update({dialog:''});await lock();}});
+  useEffect(()=>{document.documentElement.dataset.clientReady='true';return()=>{delete document.documentElement.dataset.clientReady;};},[]);
+  useEffect(()=>{const refresh=()=>setOnline(navigator.onLine);window.addEventListener('online',refresh);window.addEventListener('offline',refresh);return()=>{window.removeEventListener('online',refresh);window.removeEventListener('offline',refresh);};},[]);
+  useEffect(()=>{document.documentElement.dataset.theme=data.prefs.light?'light':'dark';i18n.setLocale(data.prefs.locale);},[data.prefs.light,data.prefs.locale]);
+  useEffect(()=>{document.documentElement.classList.toggle('sidebar-open',data.sidebar);return()=>document.documentElement.classList.remove('sidebar-open');},[data.sidebar]);
+  useEffect(()=>{const escape=e=>{if(e.key==='Escape'&&ref.current.sidebar)update({sidebar:false});};document.addEventListener('keydown',escape);return()=>document.removeEventListener('keydown',escape);},[]);
+  useEffect(()=>{if(data.pending.length)document.querySelector('#permissions button')?.focus();},[data.pending.length]);
+  useEffect(()=>{for(const [id,el] of Object.entries(dialogs.current)){if(!el)continue;if(id===data.dialog&&!el.open)el.showModal();else if(id!==data.dialog&&el.open)el.close();}},[data.dialog]);
+  useEffect(()=>{const touch=()=>{activity.current=Date.now();};for(const type of ['keydown','pointerdown','input'])document.addEventListener(type,touch,{capture:true,passive:true});const timer=setInterval(()=>{const x=ref.current;if(x.client&&x.prefs.idle_minutes>0&&Date.now()-activity.current>=x.prefs.idle_minutes*60000)run(async()=>{closeToolPanel();editorDirty.current=false;await lock();});},1000);return()=>{clearInterval(timer);for(const type of ['keydown','pointerdown','input'])document.removeEventListener(type,touch,true);};},[]);
+  useLayoutEffect(()=>{follow();},[data.snapshot?.transcript,data.snapshot?.running,data.stream,data.optimistic]);
+  useLayoutEffect(()=>{
+    const dock=document.querySelector('.composer-dock'), main=dock?.closest('main');
+    if(!dock||!main)return;
+    const updateHeight=()=>{main.style.setProperty('--composer-dock-height',`${dock.offsetHeight}px`);follow();};
+    const observer=new ResizeObserver(updateHeight);
+    observer.observe(dock);updateHeight();
+    return()=>{observer.disconnect();main.style.removeProperty('--composer-dock-height');};
+  },[!!data.client]);
+  useEffect(()=>{update({catalog:[],modelQuery:'',catalogError:''});},[data.snapshot?.backend,data.snapshot?.active]);
+  useEffect(()=>{if(data.snapshot?.backend==='goose')update({model:data.snapshot.models?.currentModelId||'',appliedModel:data.snapshot.models?.currentModelId||''});},[data.snapshot?.backend,data.snapshot?.active,data.snapshot?.models?.currentModelId]);
+  const loadModels=async()=>{const x=ref.current;if(!x.client||catalogLoading.current)return;if(x.snapshot?.backend==='goose'){update({catalog:(x.snapshot.models?.availableModels||[]).map(m=>({id:m.modelId,name:m.name||m.modelId})),catalogLoading:false});return;}catalogLoading.current=true;const c=x.client,active=x.snapshot?.active;update({catalogLoading:true});try{const models=JSON.parse(await c.modelCatalog());if(ref.current.client===c&&ref.current.snapshot?.active===active)update({catalog:models.map(m=>({id:m.name,name:m.name})),catalogError:''});}catch(e){if(ref.current.client===c&&ref.current.snapshot?.active===active){update({catalogError:String(e?.message||e)});report(e);}}finally{catalogLoading.current=false;if(ref.current.client===c)update({catalogLoading:false});}};
+  const applyModel=(model,effort)=>run(()=>scoped(async()=>{try{const s=state(),id=model.trim();if(!id||/\s/.test(id))throw Error(tr('ui.enter_a_single_model_id.f1f7b985'));const result=JSON.parse(await request(s.backend==='goose'?'session/set_model':'session/prompt',s.backend==='goose'?{sessionId:s.active,modelId:id}:{sessionId:s.active,prompt:[{type:'text',text:'/model '+id+(effort?' '+effort:'')}] }));update({model:id,appliedModel:id,status:result._meta?.wasm_agent?.reply||'ui.applied.c0edb04e'});}catch(error){update({model:ref.current.appliedModel});throw error;}}));
+  const setField=(field,value)=>update({[field]:value});
+  const setProvider=(field,value)=>update(x=>({provider:{...x.provider,[field]:value}}));
+  const settingsRequest=async(method,params)=>JSON.parse(await request(method,params));
+  const updateAcp=async params=>{
+    const client=ref.current.client;
+    const acp=await settingsRequest(acpSettings,params);
+    if(ref.current.client===client){update({acp});refresh();}
+    return acp;
+  };
+  const doSession=(method,params)=>run(()=>scoped(async()=>{await request(method,params);refresh();}));
+  const appendPath=path=>update(x=>({prompt:x.prompt+(x.prompt?'\n':'')+path}));
+  const upload=files=>run(async()=>{for(const file of files){const path=await ref.current.client.uploadFile(file.name,new Uint8Array(await file.arrayBuffer()));appendPath('/workspace/'+path);}document.getElementById('prompt')?.focus();});
+  const uploadDirectory=files=>run(async()=>{const roots=new Map();for(const file of files){const parts=file.webkitRelativePath.split('/');if(parts.length<2)continue;const name=parts.shift();if(!roots.has(name))roots.set(name,await ref.current.client.uploadRoot(name));await ref.current.client.uploadDirectory(roots.get(name)+'/'+parts.join('/'),new Uint8Array(await file.arrayBuffer()));}for(const root of roots.values())appendPath('/workspace/uploads/'+root);});
+  const remoteFiles=(files, mode)=>run(()=>scoped(async()=>{
+    const {client,snapshot}=ref.current;
+    if (!client || snapshot?.backend !== 'goose') return;
+    const id=snapshot.active;
+    const pending=[];
+    if(mode==='attach'&&(attachments[id]||[]).length+files.length>4)throw Error(tr('ui.attach_up_to_four_files_per.7ac0e8c4'));
+    for (const file of files) {
+      if(file.size > (mode==='attach'?3:16)*1024*1024) throw Error(tr('ui.file_is_too_large.649718f4'));
+      const bytes=new Uint8Array(await file.arrayBuffer());
+      if(ref.current.client!==client||ref.current.snapshot?.active!==id)return;
+      if(mode==='attach'){
+        const block=JSON.parse(client.remoteAttachment(id,file.name,file.type,bytes));
+        pending.push({name:file.name,block});
+      }else{
+        const path=await client.uploadRemote(id,'uploads/'+(file.webkitRelativePath||file.name),bytes);
+        if(ref.current.client===client&&ref.current.snapshot?.active===id)appendPath(path);
+      }
+    }
+    if(pending.length)setAttachments(all=>({...all,[id]:[...(all[id]||[]),...pending]}));
+  }));
+  const stageFiles=files=>run(async()=>{const x=ref.current,id=x.snapshot?.active;if(!id||!x.client||x.busy)return;const pending=[];for(const file of files){const max=x.snapshot?.backend!=='goose' && /\.wasm$/i.test(file.name)?128*1024*1024:16*1024*1024;if(file.size>max)throw Error(tr('ui.file_is_too_large.649718f4'));const preview=file.type.startsWith('image/')?await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(reader.error);reader.readAsDataURL(file);}):null;pending.push({name:file.name,file,preview});}if(ref.current.client===x.client)setAttachments(all=>({...all,[id]:[...(all[id]||[]),...pending]}));});
+  const slashQuery=/^\/[^\s/]*$/.test(data.prompt)?data.prompt.toLowerCase():'';
+  const commandSession=data.snapshot?.active;
+  const remoteCommands=JSON.stringify(data.snapshot?.commands||[]);
+  useEffect(()=>{
+    let alive=true;
+    if(!slashQuery||!data.client||data.busy){setCommands([]);return;}
+    request('_wasm_agent/settings/commands').then(raw=>{if(alive)setCommands(JSON.parse(raw));})
+      .catch(error=>{if(alive){setCommands([]);report(error);}});
+    return ()=>{alive=false;};
+  },[!!slashQuery,data.client,data.busy,commandSession,remoteCommands]);
+  const insertCommand=prompt=>{update({prompt,dialog:''});requestAnimationFrame(()=>document.getElementById('prompt')?.focus());};
+  const commandOptions=slashQuery?commands.filter(command=>command.name.toLowerCase().startsWith(slashQuery)).slice(0,16):[];
+  const active=data.client&&data.snapshot, s=data.snapshot||{}, locked=!data.client, busy=data.busy;
+  const acpServer=data.acp.servers.find(server=>server.id===data.acp.selected);
+  const pendingMessage=data.optimistic[s.active], transcript=s.transcript||[];
+  const showPending=pendingMessage?.text&&!transcript.slice(pendingMessage.base).some(([user,text])=>user&&text===pendingMessage.text);
+  const sessionLabels={newChat:tr('ui.new_chat.a09bb84d'),options:tr('ui.conversation_options.5b12342a'),rename:tr('ui.rename.a605609f'),delete:tr('ui.delete.3c8f5b36')};
+  const sessionProps={labels:sessionLabels,remoteCanDelete:s.remote_can_delete,onSelect:item=>{update({sidebar:false});if(!item.active)doSession('session/load',{sessionId:item.id,cwd:'/workspace',mcpServers:[]});},onRename:item=>run(async()=>{const title=window.prompt(tr('ui.chat_title.2bdacec2'),item.title);if(title?.trim()){await request('_wasm_agent/session/rename',{sessionId:item.id,title:title.trim()});refresh();}}),onDelete:item=>run(async()=>{if(confirm(tr('ui.delete_this_conversation.f8edf104'))){await request('_wasm_agent/session/delete',{sessionId:item.id});refresh();}})};
+  const snapshotMode=s.backend==='goose'?(s.modes||[]):[{id:'smart',name:tr('ui.ask_before_changes.a8d65832')},{id:'approve',name:tr('ui.ask_every_time.cf7aef73')},{id:'auto',name:tr('ui.run_automatically.b1360bce')},{id:'chat',name:tr('ui.chat_only.585bf7c5')}];
+  const copy=text=>run(()=>navigator.clipboard.writeText(text));
+  const language=id=><label className="language-setting">{tr('ui.language.df028fd6')} <select id={id} value={data.prefs.locale} onChange={e=>{if(!discardEditor())return;closeToolPanel();const prefs={...ref.current.prefs,locale:e.target.value};i18n.setLocale(prefs.locale);explicitLocale.current=!ref.current.client;if(ref.current.client)ref.current.client.savePreferences(JSON.stringify(prefs));update({prefs});}}><option value="zh-Hant">正體中文</option><option value="en">English</option></select></label>;
+  const searchLocal=()=>run(async()=>{setSearch(x=>({...x,busy:true,error:''}));try{const results=JSON.parse(await request('_wasm_agent/settings/memory',{action:'recall',key:search.query.trim()}));setSearch(x=>({...x,results,searched:true,busy:false}));}catch(e){setSearch(x=>({...x,busy:false,error:String(e?.message||e)}));}});
+  const openResult=item=>run(async()=>{await request('session/load',{sessionId:item.session_id,cwd:'/workspace',mcpServers:[]});scroll.current.follow=false;refresh();setSearch(x=>({...x,open:false}));update({sidebar:false});requestAnimationFrame(()=>requestAnimationFrame(()=>document.querySelector(`[data-message-index="${Number(item.message_index)}"]`)?.scrollIntoView({block:'center'})));});
+  const controls={
+    'auth':{hidden:!locked},'workspace':{hidden:locked},'empty-state':{hidden:!active||!!s.transcript?.length||s.running},
+    'remote-sessions':{hidden:!acpServer,'data-connected':!!s.remote_connected},'refresh-sessions':{hidden:!acpServer,disabled:busy||s.sessions_loading,children:tr(s.remote_connected?'ui.refresh_sessions.ab49ae88':'ui.acp.connect'),onClick:()=>doSession(s.remote_connected?'session/list':'_wasm_agent/server/connect',{})},
+    'more-sessions':{hidden:!s.sessions_has_more,disabled:s.sessions_loading,onClick:()=>doSession('_wasm_agent/sessions/more',{})},
+    'older-history':{hidden:!s.history_has_more,disabled:busy,onClick:()=>run(()=>scoped(async()=>{const main=document.querySelector('.conversation-scroll'),height=main.scrollHeight,top=main.scrollTop;scroll.current.follow=false;await request('_wasm_agent/history/more',{});refresh();requestAnimationFrame(()=>{main.scrollTop=top+main.scrollHeight-height;});}))},
+    'sidebar-toggle':{'aria-expanded':data.sidebar,onClick:()=>update({sidebar:!data.sidebar})},'sidebar-backdrop':{hidden:!data.sidebar,onClick:()=>update({sidebar:false})},
+    'local-session-items':{children:<Sessions {...sessionProps} sessions={(s.sessions||[]).filter(x=>x.backend!=='goose')}/>},
+    'remote-session-items':{children:<Sessions {...sessionProps} sessions={(s.sessions||[]).filter(x=>x.backend==='goose')}/>,onScroll:e=>{const el=e.currentTarget;if(!ref.current.client||scroll.current.loading||!state().sessions_has_more||state().sessions_loading||el.scrollHeight-el.scrollTop-el.clientHeight>80)return;scroll.current.loading=true;run(async()=>{try{await request('_wasm_agent/sessions/more',{});refresh();}finally{scroll.current.loading=false;}});}},
+    'history':{children:<Transcript messages={showPending?[...transcript,[true,pendingMessage.text]]:transcript} labels={{user:tr('ui.you.a0c77166'),assistant:tr('ui.agent.650a8d0f'),copy:tr('ui.copy_message.22a6fd0f'),copyCode:tr('ui.copy_code.7fd7e098')}} eventsFor={text=>JSON.parse(AcpClient.markdownEvents(text))} onCopy={copy}/>},
+    'activity-items':{children:<Activity details={s.details||[]} labels={{thought:tr('ui.reasoning_summary.c71d5942'),completed:tr('ui.completed.c0b3fbff'),failed:tr('ui.failed.37d266e0'),running:tr('ui.running.f51b8fa9'),input:tr('ui.arguments.247f0687'),output:tr('ui.result.e3bf3a62')}}/>},
+    'permissions':{hidden:!data.pending.length,children:<Permission frame={data.pending[0]} labels={{allow_once:tr('ui.allow_once.14c936b6'),allow_always:tr('ui.always_allow_in_this_chat.34712163'),reject_once:tr('ui.deny.0f7e826a')}} onSelect={option=>run(()=>{const frame=ref.current.pending[0];ref.current.client.respond(JSON.stringify(frame.id),JSON.stringify({outcome:{outcome:'selected',optionId:option.optionId}}));update(x=>({pending:x.pending.slice(1)}));})}/>},
+    'stream':{children:data.stream},'status':{children:tr(data.status)},'backend-status':{children:s.backend==='goose'?(acpServer?.name||'ACP'):'Local'},'storage-status':{children:tr(s.backend==='goose'?'ui.history_is_stored_on_the_goose.ae946985':'ui.encrypted_local_storage_cloud_sync_is.f9dd9ee5')},
+    'key':{ref:recoveryInput},'force-local':{checked:data.forceLocal,onChange:e=>setField('forceLocal',e.target.checked)},'recovery':{disabled:busy,onClick:()=>unlock(false)},'passkey':{disabled:busy,onClick:()=>unlock(true)},'create-vault':{disabled:busy,onClick:()=>providerOpen('setup')},
+    'prompt':{value:data.prompt,onPaste:e=>{const images=[...e.clipboardData.items].filter(item=>item.kind==='file'&&item.type.startsWith('image/')).map(item=>item.getAsFile()).filter(Boolean);if(images.length){e.preventDefault();stageFiles(images);return;}const text=e.clipboardData.getData('text/plain');if(text.length>10000){e.preventDefault();stageFiles([new File([text],`pasted-${Date.now()}.txt`,{type:'text/plain'})]);}},onChange:e=>{setCommandReply('');setField('prompt',e.target.value);},onKeyDown:e=>{if(e.isComposing||e.nativeEvent.isComposing)return;if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send();}else if(e.key==='ArrowUp'&&e.currentTarget.selectionStart===0&&history.current.length){e.preventDefault();if(historyIndex.current<0){draft.current=data.prompt;historyIndex.current=history.current.length;}historyIndex.current=Math.max(0,historyIndex.current-1);update({prompt:history.current[historyIndex.current]});}else if(e.key==='ArrowDown'&&historyIndex.current>=0&&e.currentTarget.selectionEnd===data.prompt.length){e.preventDefault();historyIndex.current++;if(historyIndex.current>=history.current.length){historyIndex.current=-1;update({prompt:draft.current});}else update({prompt:history.current[historyIndex.current]});}}},
+    'send':{disabled:locked||busy,onClick:send},'cancel':{disabled:locked||!busy,onClick:()=>data.client?.cancel()},'lock':{disabled:locked,onClick:()=>run(()=>lock())},
+    'new-session':{disabled:locked||busy,onClick:()=>{update({sidebar:false});doSession('session/new',{backend:'local',cwd:'/workspace',mcpServers:[]});}},'new-server-session':{disabled:locked||busy||!s.remote_connected,onClick:()=>{update({sidebar:false});doSession('session/new',{backend:'goose'});}},
+    'executor':{disabled:locked||busy,children:<><option value="local">Local</option>{(acpServer || s.backend==='goose')&&<option value="goose">{acpServer?.name || 'ACP'}</option>}</>,value:s.backend==='goose'?'goose':'local',onChange:e=>{const backend=e.target.value;if(backend===s.backend)return;if(confirm(tr('ui.continue_this_conversation_in_the_selected.29c7970b')))doSession('_wasm_agent/session/executor',{sessionId:s.active,backend,filesReady:true});}},
+    'mode':{disabled:locked||busy,value:s.mode||'smart',children:snapshotMode.map(m=><option value={m.id} key={m.id}>{tr(m.name)}</option>),onChange:e=>doSession('session/set_mode',{sessionId:s.active,modeId:e.target.value})},
+    'effort':{disabled:s.backend==='goose'||busy,value:data.effort,onChange:e=>{const value=e.target.value;update({effort:value});if(ref.current.model.trim())applyModel(ref.current.model,value);}},
+    'language':{value:data.prefs.locale,onChange:e=>{if(!discardEditor())return;closeToolPanel();const prefs={...data.prefs,locale:e.target.value};i18n.setLocale(prefs.locale);explicitLocale.current=!data.client;if(data.client)data.client.savePreferences(JSON.stringify(prefs));update({prefs});}},
+    'settings-toggle':{disabled:locked,'aria-expanded':data.dialog==='settings',onClick:()=>{profiles();update({dialog:'settings'});}},'settings-close':{onClick:()=>update({dialog:''})},'activity-toggle':{disabled:locked,onClick:()=>update({dialog:'activity'})},'activity-close':{onClick:()=>update({dialog:''})},
+    'settings-notice':{children:tr(data.status)},'provider-error':{children:tr(data.status)},
+
+    'theme':{value:data.prefs.light?'light':'dark',onChange:e=>savePreferences({light:e.target.value==='light'})},'idle':{value:String(data.prefs.idle_minutes),onChange:e=>savePreferences({idle_minutes:Number(e.target.value)})},
+    'workspace-name':{children:tr(data.workspaceName)},'pick-workspace':{onClick:()=>run(async()=>{if(!discardEditor())return;const name=await data.client.pickWorkspace();if(name){closeToolPanel();update({workspaceName:name});}})},'reauthorize-workspace':{onClick:()=>run(async()=>{if(!discardEditor())return;const name=await data.client.restoreWorkspace(true);closeToolPanel();update({workspaceName:name});})},'sandbox-workspace':{onClick:()=>run(async()=>{if(!discardEditor())return;await data.client.useSandbox();closeToolPanel();update({workspaceName:tr('ui.sandbox.05fdf304')});})},
+    'read-only':{checked:!!s.local_read_only,disabled:busy,onChange:e=>doSession('_wasm_agent/settings/local-read-only',{readOnly:e.target.checked})},
+    'edit-provider':{onClick:()=>providerOpen('edit')},'add-provider':{onClick:()=>providerOpen('create')},'provider-cancel':{onClick:()=>update({dialog:''})},'provider-form':{onSubmit:e=>{e.preventDefault();saveProvider();}},
+    'forget-plan':{onClick:()=>run(async()=>{if(confirm(tr('ui.clear_chatgpt_sign_in_authorize_on.382ce59d')))await data.client.forgetPlanLogin();})},
+    'add-passkey':{disabled:busy,onClick:()=>run(()=>scoped(async()=>{await data.client.addPasskey();security();update({status:'ui.passkey_added_and_verified.eb09df8c'});} ))},
+    'rotate':{disabled:busy,onClick:()=>run(()=>{if(confirm(tr('ui.the_old_recovery_key_will_stop.2699fd20')))update({recovery:data.client.regenerateRecovery(),recoveryDescription:'ui.the_old_key_no_longer_works.a3aedae2',dialog:'recovery-dialog'});})},
+    'new-recovery':{children:data.recovery},'recovery-description':{children:tr(data.recoveryDescription)},'copy-recovery':{onClick:()=>copy(data.recovery)},'close-recovery':{onClick:()=>update({recovery:'',dialog:''})},
+    'upload':{onChange:e=>{upload([...e.target.files]);e.target.value='';}},'upload-directory':{onChange:e=>{uploadDirectory([...e.target.files]);e.target.value='';}},
+  };
+  function savePreferences(change){run(()=>{const prefs={...ref.current.prefs,...change};ref.current.client.savePreferences(JSON.stringify(prefs));update({prefs});});}
+  controls.profiles={children:data.profiles?.entries.map(entry=><div key={entry.id}><span>{entry.name}{entry.id===data.profiles.active?' ✓':''}{entry.id===data.profiles.default?' ★':''}</span>{entry.id!==data.profiles.active&&<button onClick={()=>run(async()=>{data.client.selectProfile(entry.id,false);await lock();})}>{tr('ui.use.cdfd0b34')}</button>}{entry.id!==data.profiles.default&&<button onClick={()=>run(async()=>{data.client.selectProfile(entry.id,true);await lock();})}>{tr('ui.set_default.a02e4c13')}</button>}{data.profiles.entries.length>1&&entry.id!==data.profiles.active&&<button onClick={()=>run(async()=>{if(confirm(tr('ui.confirm_deletion_of_profile_and_sign.7996f37c'))){await data.client.deleteProfile(entry.id);profiles();}})}>{tr('ui.delete.3c8f5b36')}</button>}</div>)};
+  controls.passkeys={children:data.passkeys.map(([credential,label])=><div key={credential}><span>Passkey · {label}…</span><button onClick={()=>run(()=>{if(!busy&&confirm(tr('ui.remove_this_passkey_s_access_to.25e041a6'))){data.client.removePasskey(credential);security();}})}>{tr('ui.remove.6135d415')}</button></div>)};
+  const catalog=JSON.parse(AcpClient.providerCatalog());
+  controls['provider-catalog']={value:data.provider.catalog||'',children:[<option value="" key="custom">{tr('ui.custom.1fe98839')}</option>,...catalog.map((p,i)=><option value={i} key={i}>{p.name}</option>)],onChange:e=>{const index=e.target.value;if(index===''){setProvider('catalog','');return;}const c=catalog[Number(index)].config;update(x=>({providerOriginal:c,provider:{...x.provider,catalog:index,kind:c.kind,url:c.base_url,model:c.model,auth:c.requires_auth!==false}}));}};
+  for(const [id,field] of Object.entries({'provider-name':'name','provider-url':'url','provider-model':'model','provider-secret':'secret','provider-transport':'transport','provider-login':'login','provider-max':'max','provider-budget':'budget'}))controls[id]={value:data.provider[field]??'',onChange:e=>setProvider(field,e.target.value)};
+  for(const [id,field] of Object.entries({'provider-auth':'auth','provider-cache':'cache','provider-thinking':'thinking'}))controls[id]={checked:!!data.provider[field],onChange:e=>setProvider(field,e.target.checked)};
+  controls['provider-kind']={value:data.provider.kind||'openai',onChange:e=>{const kind=e.target.value;update(x=>({provider:{...x.provider,kind,url:defaults[kind],model:kind==='chatgptplan'?'auto':''}}));}};
+  for(const id of ['settings','activity','recovery-dialog'])controls[id]={ref:el=>{dialogs.current[id]=el;},onClose:()=>{if(ref.current.dialog===id)update({dialog:'',...(id==='recovery-dialog'?{recovery:''}:{})});}};
+  const dragEnter=e=>{if(!e.dataTransfer?.types.includes('Files')||!ref.current.client)return;e.preventDefault();e.currentTarget.classList.add('file-drag');};
+  const dragLeave=e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.classList.remove('file-drag');};
+  const dropFiles=e=>{e.currentTarget.classList.remove('file-drag');if(!e.dataTransfer?.types.includes('Files'))return;e.preventDefault();const items=[...e.dataTransfer.items].filter(item=>item.kind==='file').map(item=>({entry:item.webkitGetAsEntry?.(),file:item.getAsFile()}));const files=items.filter(item=>!item.entry?.isDirectory).map(item=>item.file).filter(Boolean);if(files.length)stageFiles(files);const dirs=items.filter(item=>item.entry?.isDirectory);if(dirs.length)run(async()=>{const x=ref.current;if(x.snapshot?.backend==='goose')throw Error(tr('ui.choose_upload_folder_to_remote_workspace.81b8384c'));for(const {entry} of dirs){const root=await x.client.uploadRoot(entry.name);const walk=async(dir,prefix)=>{const reader=dir.createReader();for(;;){const children=await new Promise((resolve,reject)=>reader.readEntries(resolve,reject));if(!children.length)break;for(const child of children){const path=prefix+'/'+child.name;if(child.isDirectory)await walk(child,path);else{const file=await new Promise((resolve,reject)=>child.file(resolve,reject));await x.client.uploadDirectory(path,new Uint8Array(await file.arrayBuffer()));}}}};await walk(entry,root);if(ref.current.client===x.client&&ref.current.snapshot?.active===x.snapshot.active)appendPath('/workspace/uploads/'+root);}});};
+
+  function decorate(node){
+    if(typeof node==='string'){const trimmed=node.trim();return trimmed?node.replace(trimmed,tr(trimmed)):node;}
+    if(!React.isValidElement(node))return node;
+    if(node.type==='header')return null;
+    if(['status','activity','activity-toggle'].includes(node.props.id))return null;
+    if(node.props.id==='provider-dialog')return <ProviderDialog opened={data.dialog==='provider-dialog'} close={()=>update({dialog:'',provider:{...ref.current.provider,secret:''}})} save={saveProvider} provider={data.provider} set={setProvider} setKind={kind=>update(x=>({provider:{...x.provider,kind,url:defaults[kind],model:kind==='chatgptplan'?'auto':''}}))} chooseCatalog={index=>{if(index===''){setProvider('catalog','');return;}const c=catalog[Number(index)].config;update(x=>({providerOriginal:c,provider:{...x.provider,catalog:index,kind:c.kind,url:c.base_url,model:c.model,auth:c.requires_auth!==false}}));}} catalog={catalog} tr={tr} status={data.status}/>;
+    const props={...controls[node.props.id]};
+    if(node.type==='option'&&['none','minimal','low','medium','high','xhigh'].includes(node.props.children)){props.value=node.props.children;props.children=tr({none:'ui.none.da5930e5',minimal:'ui.minimal.8b5f2a61',low:'ui.low.aa9e366f',medium:'ui.medium.a567bdaa',high:'ui.high.b1c27820',xhigh:'ui.extra_high.8672864e'}[node.props.children]);}
+    for(const attr of ['aria-label','placeholder','title'])if(typeof node.props[attr]==='string')props[attr]=tr(node.props[attr]);
+    let children=Object.hasOwn(props,'children')?props.children:React.Children.map(node.props.children,decorate);
+    if(node.props.id==='auth')children=<>{children}{language('language-auth')}{data.error&&<p role="alert">{tr(data.error)}</p>}</>;
+    if(node.props.id==='auth')children=<>{children}<Backup tr={tr} AcpClient={AcpClient} locked/><Maintenance tr={tr} stop={stopForMaintenance} compact/></>;
+    if(node.props.id==='workspace'){props.className=(node.props.className||'layout')+(editorOpen?' editor-open':'')+(sidebarCollapsed?' sidebar-collapsed':'')+(resizing?' panel-resizing':'');props.ref=layoutRef;props.style={...props.style,'--editor-ratio':panelRatio};children=<><button id="sidebar-toggle" aria-controls="session-sidebar" aria-expanded={data.sidebar} aria-label={tr('ui.open_conversations.9b5a774f')} onClick={()=>update({sidebar:!data.sidebar})}><Icon name="menu"/></button><ActionIcon id="editor-toggle" className="editor-toggle" aria-label={tr('ui.editor.expand')} title={tr('ui.editor.expand')} aria-expanded={editorOpen} variant="subtle" onClick={()=>setEditorOpen(true)}><Icon name="panel"/></ActionIcon>{children}{editorOpen&&data.client&&<div className="panel-resize" role="separator" tabIndex={0} aria-orientation="vertical" aria-label={tr('ui.editor.resize')} aria-valuemin={20} aria-valuemax={80} aria-valuenow={Math.round(panelRatio*100)} onPointerDown={e=>{if(e.button!==0)return;e.currentTarget.setPointerCapture(e.pointerId);setResizing(true);updatePanelWidth(e.clientX);}} onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))updatePanelWidth(e.clientX);}} onPointerUp={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);setResizing(false);}} onLostPointerCapture={()=>setResizing(false)} onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();setPanelRatio(value=>Math.max(.2,Math.min(.8,value+(e.key==='ArrowLeft'?.02:-.02))));}}}/ >}{editorOpen&&data.client&&!selectedTool.headless&&<ToolPanel client={data.client} tr={tr} locale={data.prefs.locale} workspace={data.workspaceName} selected={selectedTool} generation={launchGenerations[selectedTool.id]} packages={enabledTools} onSelect={selectTool} onDirty={value=>{editorDirty.current=value;}} onClose={closeToolPanel}/>}{data.client&&enabledTools.filter(pkg=>pkg.headless&&(headlessRevisions.includes(pkg.revision)||(editorOpen&&selectedTool.id===pkg.id))).map(pkg=><ToolPanel key={pkg.revision} client={data.client} tr={tr} locale={data.prefs.locale} workspace={data.workspaceName} selected={pkg} generation={launchGenerations[pkg.id]} visible={editorOpen&&selectedTool.id===pkg.id} packages={enabledTools} onSelect={selectTool} onClose={closeToolPanel}/>)}</>;}
+    if(node.props.id==='graphics-settings'||node.props.id==='goose-capabilities')return null;
+    if(node.props.className==='settings-content'){
+      const fields=React.Children.toArray(children);
+      const field=id=>fields.find(child=>child.props?.id===id);
+      const workspace=category=><WorkspaceSettings {...{category,tr,insertCommand,acpServer}} request={settingsRequest}
+        remoteSession={s.backend==='goose'?s.active:null}/>;
+      const tabs=[
+        ['models','ui.settings.models'],['chat','ui.settings.chat'],['agent','ui.settings.agent'],
+        ['prompts','ui.settings.prompts'],['extensions','ui.settings.extensions'],['recipes','ui.settings.recipes'],
+        ['keyboard','ui.settings.keyboard'],['auth','ui.settings.auth'],['app','ui.settings.app'],
+      ];
+      children=<Tabs defaultValue="models" keepMounted={false}>
+        <Tabs.List>{tabs.map(([value,label])=><Tabs.Tab key={value} value={value}>{tr(label)}</Tabs.Tab>)}</Tabs.List>
+        <Tabs.Panel value="models">{field('settings-models')}</Tabs.Panel>
+        <Tabs.Panel value="chat"><section className="settings-block">
+          <Select label={tr('ui.permissions.2133803e')} value={s.mode||'smart'} comboboxProps={{withinPortal:false}}
+            data={snapshotMode.map(mode=>({value:mode.id,label:tr(mode.name)}))}
+            disabled={busy||!snapshotMode.length} onChange={modeId=>{if(modeId)doSession('session/set_mode',{sessionId:s.active,modeId});}}/>
+        </section></Tabs.Panel>
+        <Tabs.Panel value="agent">
+          <section className="settings-block"><AcpSettings catalog={data.acp} updateCatalog={updateAcp} disabled={busy||s.sessions_loading} tr={tr}/></section>
+          {field('settings-workspace')}
+          {workspace('agent')}
+          <section className="settings-block" id="settings-background"><h3>{tr('ui.background.title')}</h3><BackgroundJobs openSession={openBackground} request={settingsRequest} tr={tr}/></section>
+        </Tabs.Panel>
+        <Tabs.Panel value="prompts">{workspace('prompts')}</Tabs.Panel>
+        <Tabs.Panel value="extensions">
+          {workspace('extensions')}
+          <section className="settings-block">
+            <h3>{tr('ui.browser_controller.163d0907')}</h3>
+            <label htmlFor="browser-controller-transport">{tr('ui.browser_control_companion.07e55989')}</label>
+            <select id="browser-controller-transport" value={availableCompanions[(browserOptions.transport||'extension')+'Browser']?(browserOptions.transport||'extension'):''} onChange={e=>saveBrowserOption('transport',e.currentTarget.value)}>
+              <option value="" disabled>{tr('ui.proxy.unavailable')}</option>
+              {availableCompanions.extensionBrowser&&<option value="extension">Extension</option>}
+              {availableCompanions.userscriptBrowser&&<option value="userscript">Userscript</option>}
+            </select>
+            {availableCompanions[(browserOptions.transport||'extension')+'Browser']&&<>
+              <p>{tr('ui.browser_control_window.54872644')}</p>
+              <Switch label={tr('ui.use_private_window.6dbb88e3')} checked={!!browserOptions.private} onChange={e=>saveBrowserOption('private',e.currentTarget.checked)}/>
+              <Switch label={tr('ui.open_in_foreground.a8890e99')} checked={!!browserOptions.foreground} onChange={e=>saveBrowserOption('foreground',e.currentTarget.checked)}/>
+              <p>{browserOptions.transport==='userscript'?tr('browser.userscript.window_capabilities'):tr('ui.private_windows_require_permission_for_the.89ac65c3')}</p>
+              <p>{tr('ui.the_browser_control_companion_is_configured.982a3ffa')}</p>
+            </>}
+          </section>
+          <section className="settings-block"><h3>{tr('ui.tools.title')}</h3><ToolPackages tr={tr} rows={tools} client={data.client} onLaunchChange={restartPlugin}/></section>
+        </Tabs.Panel>
+        <Tabs.Panel value="recipes">{workspace('recipes')}</Tabs.Panel>
+        <Tabs.Panel value="keyboard"><section className="settings-block"><dl>
+          <dt><kbd>Enter</kbd></dt><dd>{tr('ui.send.c5636489')}</dd>
+          <dt><kbd>Shift</kbd> + <kbd>Enter</kbd></dt><dd>{tr('ui.settings.newline')}</dd>
+          <dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>{tr('ui.settings.draft_history')}</dd>
+        </dl></section></Tabs.Panel>
+        <Tabs.Panel value="auth">
+          {field('settings-auth')}{field('settings-idle')}
+          {data.client&&<section className="settings-block"><h3>{tr('ui.secrets.title')}</h3><CredentialStore client={data.client} tr={tr}/></section>}
+        </Tabs.Panel>
+        <Tabs.Panel value="app">
+          <NetworkSettings tr={tr} packages={tools}/>
+          {language('language-settings')}{field('settings-appearance')}
+          <section className="settings-block"><h3>{tr('ui.storage.title')}</h3>
+            <StorageUsage client={data.client} tr={tr} locale={data.prefs.locale}/><small>{tr('ui.storage.scope')}</small>
+            <div><Backup tr={tr} client={data.client} AcpClient={AcpClient} running={busy||s.running}/></div>
+          </section>
+          <Maintenance tr={tr} stop={stopForMaintenance}/>
+        </Tabs.Panel>
+        {field('settings-notice')}
+      </Tabs>;
+    }
+    if(node.props.id==='remote-sessions'&&acpServer){
+      const [heading,refreshButton,...rows]=React.Children.toArray(children);
+      children=<>{heading}{data.acp.servers.length>1
+        ? <select id="acp-session-server" aria-label={tr('ui.acp.server')} value={data.acp.selected} disabled={busy||s.sessions_loading}
+            onChange={event=>{const id=event.currentTarget.value;run(()=>updateAcp({action:'select',id}));}}>
+          {data.acp.servers.map(server=><option key={server.id} value={server.id}>{server.name}</option>)}
+        </select>
+        : <p className="acp-server-name">{acpServer.name}</p>}
+        {refreshButton}
+        {!s.remote_connected&&s.warning&&<p className="acp-connection-warning" role="status">{tr(s.warning)}</p>}
+        {rows}</>;
+    }
+    if(node.props.id==='local-sessions')children=<><Button variant="subtle" onClick={()=>setSearch(x=>({...x,open:true}))}>{tr('ui.search_local_sessions.4053fbbb')}</Button>{children}</>;
+    if(node.props.id==='session-sidebar')children=<><div className="sidebar-heading"><strong className="sidebar-brand">WASM AGENT</strong><ActionIcon className="sidebar-collapse" aria-label={tr(sidebarCollapsed?'ui.sidebar.expand':'ui.sidebar.collapse')} title={tr(sidebarCollapsed?'ui.sidebar.expand':'ui.sidebar.collapse')} aria-expanded={!sidebarCollapsed} variant="subtle" onClick={()=>setSidebarCollapsed(value=>!value)}><Icon name="panel"/></ActionIcon></div><div className="sidebar-content">{children}</div><div className="sidebar-actions"><ActionIcon id="settings-toggle" aria-expanded={data.dialog==='settings'} aria-label={tr('ui.settings.0d8619aa')} title={tr('ui.settings.0d8619aa')} variant="subtle" onClick={()=>{profiles();update({dialog:'settings',sidebar:false});}}><Icon name="settings"/></ActionIcon><ActionIcon id="lock" aria-label={tr('ui.lock.f0dcdd26')} title={tr('ui.lock.f0dcdd26')} variant="subtle" onClick={()=>run(()=>lock())}><Icon name="lock"/></ActionIcon></div></>;
+    if(node.type==='main'){
+      const nodes=React.Children.toArray(node.props.children);
+      const composer=nodes.find(child=>React.isValidElement(child)&&child.props.className==='composer');
+      const conversation=nodes.filter(child=>child!==composer);
+      children=<><div className="conversation-scroll" onScroll={e=>{const el=e.currentTarget;scroll.current.follow=el.scrollHeight-el.scrollTop-el.clientHeight<60;}}>{conversation.map(decorate)}{(s.running||!!data.optimistic[s.active])&&<div className="agent-running" role="status" aria-live="polite"><span>{tr('ui.running.60850418')}</span><span className="agent-running-dots" aria-hidden="true"><i/><i/><i/></span></div>}</div><div className="composer-dock">{decorate(composer)}</div></>;
+    }
+    if(node.props.className==='controls'){
+      const list=React.Children.toArray(node.props.children);
+      const pick=(ids)=>list.filter(n=>React.isValidElement(n)&&ids.includes(n.props.id||n.props.htmlFor)).map(decorate);
+      children=<><Popover position="top-start" withArrow shadow="md"><Popover.Target><ActionIcon variant="light" radius="xl" size="lg" aria-label={tr('ui.files.a11ac5ef')}><Icon name="plus"/></ActionIcon></Popover.Target><Popover.Dropdown className="composer-framework-popover">{s.backend==='goose'?<>
+        {[
+          ['attach',tr('ui.attach_to_remote_message.ed96fc00')],
+          ['upload',tr('ui.upload_files_to_remote_workspace.fef11d27')],
+          ['directory',tr('ui.upload_folder_to_remote_workspace.9091a9e7')],
+        ].map(([kind,label])=><label className="upload-button" key={kind}>{label}
+          <input type="file" hidden multiple webkitdirectory={kind==='directory'?'':undefined}
+            onChange={e=>{remoteFiles([...e.currentTarget.files],kind);e.currentTarget.value='';}}/>
+        </label>)}
+      </>:pick(['upload','upload-directory'])}</Popover.Dropdown></Popover><Popover position="top-start" withArrow shadow="md" onChange={opened=>{if(opened){update({modelQuery:''});loadModels();}else modelCombo.closeDropdown();}}><Popover.Target><Button variant="subtle" className="model-menu-trigger" size="xs" rightSection={<Icon name="chevron"/>}>{data.model||tr('ui.model.c98e118e')}</Button></Popover.Target><Popover.Dropdown className="composer-framework-popover">{pick(['executor'])}<Combobox store={modelCombo} withinPortal={false} onDropdownOpen={()=>{if(!ref.current.catalog.length)loadModels();}} onOptionSubmit={value=>{modelCombo.closeDropdown();update({model:value});applyModel(value,ref.current.effort);}}><Combobox.Target><TextInput id="model" label={tr('ui.model.c98e118e')} value={data.model} disabled={locked||busy} autoComplete="off" rightSection={data.catalogLoading?<Loader size="xs"/>:<Combobox.Chevron/>} onFocus={()=>modelCombo.openDropdown()} onClick={()=>modelCombo.openDropdown()} onChange={e=>{update({model:e.currentTarget.value,modelQuery:e.currentTarget.value});modelCombo.openDropdown();}} onKeyDown={e=>{if(e.key==='Enter'&&(!modelCombo.dropdownOpened||modelCombo.getSelectedOptionIndex()<0)){e.preventDefault();modelCombo.closeDropdown();applyModel(ref.current.model,ref.current.effort);}}}/></Combobox.Target><Combobox.Dropdown><Combobox.Options>{data.catalog.filter(m=>!data.modelQuery||m.name.toLowerCase().includes(data.modelQuery.toLowerCase())||m.id.toLowerCase().includes(data.modelQuery.toLowerCase())).map(m=><Combobox.Option value={m.id} key={m.id}>{m.name}</Combobox.Option>)}{!data.catalog.length&&<Combobox.Empty>{data.catalogLoading?tr('ui.loading.1145661d'):data.catalogError||tr('ui.no_models_available.354792fa')}</Combobox.Empty>}</Combobox.Options></Combobox.Dropdown></Combobox>{pick(['effort'])}</Popover.Dropdown></Popover><div className="composer-spacer"/>{pick(['mode','cancel','send'])}</>;
+    }
+    if(node.props.className==='composer'){
+      const queued=attachments[s.active]||[];
+      Object.assign(props,{onDragEnter:dragEnter,onDragOver:dragEnter,onDragLeave:dragLeave,onDrop:dropFiles});
+      children=<>{queued.length>0&&<div className="queued-attachments">
+        {queued.map((file,index)=><div className="attachment-card" key={index}>{file.preview?<img src={file.preview} alt={file.name}/>:<details><summary><Icon name="file"/> {file.name}</summary>{file.file?.type==='text/plain'&&<TextPreview file={file.file}/>}</details>}<button type="button" disabled={busy} aria-label={file.name+' · '+tr('ui.remove.6135d415')} onClick={()=>setAttachments(all=>({...all,[s.active]:all[s.active].filter((_,i)=>i!==index)}))}><Icon name="close"/></button></div>)}
+      </div>}
+      {(commandOptions.length>0||commandReply)&&<div className="slash-options" aria-label={tr('ui.slash_commands.52dbd41a')}>
+        {commandReply&&<pre>{commandReply}</pre>}
+        {commandOptions.map(command=><Button key={command.name} aria-label={command.name} size="compact-sm" variant="subtle"
+          title={command.description||undefined}
+          onClick={()=>{insertCommand(command.name+command.suffix);setCommands([]);}}>{command.name}{command.description&&<span className="slash-description">{tr(command.description)}</span>}</Button>)}
+      </div>}
+      {children}</>;
+      return <React.Fragment key="composer-area">{(s.details||[]).length>0&&<details className="inline-activity"><summary>{tr('ui.tools_reasoning.d2255ad9')} · {s.details.length}</summary><div className="inline-activity-items"><Activity details={s.details} labels={{thought:tr('ui.reasoning_summary.c71d5942'),completed:tr('ui.completed.c0b3fbff'),failed:tr('ui.failed.37d266e0'),running:tr('ui.running.f51b8fa9'),input:tr('ui.arguments.247f0687'),output:tr('ui.result.e3bf3a62')}}/></div></details>}{React.cloneElement(node,props,children)}</React.Fragment>;
+    }
+    delete props.children;
+    if(node.type==='button'&&['settings-close','activity-close'].includes(node.props.id))return <ActionIcon {...node.props} {...props} aria-label={tr('ui.off.c7fdddf7')} variant="subtle"><Icon name="close"/></ActionIcon>;
+    if(node.type==='button'&&['send','cancel'].includes(node.props.id))return <ActionIcon {...node.props} {...props} aria-label={tr(node.props.id==='send'?'ui.send.c5636489':'ui.stop.ca4d973c')} title={tr(node.props.id==='send'?'ui.send.c5636489':'ui.stop.ca4d973c')} variant={node.props.id==='send'?'filled':'subtle'} radius="xl" size="lg"><Icon name={node.props.id}/></ActionIcon>;
+    if(node.type==='button'&&['new-session','new-server-session','settings-toggle','activity-toggle','lock'].includes(node.props.id))return <Button {...node.props} {...props} variant={node.props.id==='send'?'filled':'subtle'} size="compact-sm">{children}</Button>;
+    if(Object.hasOwn(props,'value'))props.defaultValue=undefined;
+    if(Object.hasOwn(props,'checked'))props.defaultChecked=undefined;
+    return React.cloneElement(node,props,children);
+  }
+  return <MantineProvider forceColorScheme={data.prefs.light?'light':'dark'}>{decorate(HtmlView())}
+    {!online&&<div className="offline-notice" role="status">{tr('ui.the_browser_is_offline_features_requiring.625349ef')}</div>}
+    {data.error&&!locked&&<div className="ui-error" role="alert">{tr(data.error)}<button aria-label={tr('ui.off.c7fdddf7')} onClick={()=>update({error:''})}><Icon name="close"/></button></div>}
+    <Modal opened={search.open} onClose={()=>setSearch(x=>({...x,open:false}))} title={tr('ui.search_local_sessions.4053fbbb')} closeButtonProps={{'aria-label':tr('ui.off.c7fdddf7')}}>
+      <form onSubmit={e=>{e.preventDefault();searchLocal();}}><TextInput label={tr('ui.search_local_sessions.4053fbbb')} value={search.query} onChange={e=>{const query=e.currentTarget.value;setSearch(x=>({...x,query}));}}/><Button type="submit" disabled={search.busy||!search.query.trim()}>{tr('ui.search.03c481a6')}</Button></form>
+      {search.error&&<p role="alert">{tr(search.error)}</p>}{search.searched&&!search.results.length&&<p>{tr('ui.no_matching_sessions.f5d91437')}</p>}
+      {search.results.map((item,index)=><button className="search-result" key={index} onClick={()=>openResult(item)}><strong>{item.title||item.session_id}</strong><span>{item.text}</span></button>)}
+    </Modal>
+
+  </MantineProvider>;
+}
+
+function Icon({name}) { const paths={panel:<><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/></>,menu:<path d="M4 6h16M4 12h16M4 18h16"/>,chevron:<path d="m6 9 6 6 6-6"/>,send:<path d="M12 19V5m-6 6 6-6 6 6"/>,cancel:<rect x="6" y="6" width="12" height="12" rx="2"/>,plus:<path d="M12 5v14M5 12h14"/>,close:<path d="M6 6l12 12M18 6 6 18"/>,file:<><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h4M9 13h6M9 17h6"/></>,lock:<><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></>,settings:<><circle cx="12" cy="12" r="3"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19"/><circle cx="12" cy="12" r="7"/></>};return <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>; }
+function TextPreview({file}) {const [text,setText]=useState('');useEffect(()=>{let active=true;file.text().then(value=>{if(active)setText(value);});return()=>{active=false;};},[file]);return <pre className="attachment-preview">{text}</pre>;}

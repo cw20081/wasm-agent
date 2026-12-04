@@ -1,0 +1,132 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>unkernel terminal</title>
+<style>
+  html, body { height: 100%; margin: 0; background: #101114; }
+  .terminal { height: 100%; display: flex; flex-direction: column; color: #e4e7ef; }
+  #screen { flex: 1; min-height: 0; padding: 8px; }
+  #startup-error { color: #ff8798; }
+</style>
+<link rel="stylesheet" href="./css/xterm.css">
+<div class="terminal">
+  <p id="startup-error" role="alert" hidden></p>
+  <div id="screen" aria-label="Terminal"></div>
+</div>
+<script src="./lib/xterm.js"></script>
+<script src="./lib/addon-fit.js"></script>
+<script type="module">
+const chinese = (document.documentElement.lang || navigator.language).toLowerCase().startsWith('zh');
+const display = new Terminal({cursorBlink:true, convertEol:true, scrollback:10000, theme:{background:'#101114',foreground:'#e4e7ef'}});
+const fit = new FitAddon.FitAddon();
+display.loadAddon(fit);
+display.open(document.querySelector('#screen'));
+let activeVm;
+const resize=()=>{
+  if(!document.querySelector('#screen').clientWidth || !document.querySelector('#screen').clientHeight)return;
+  fit.fit();
+  activeVm?.resize(display.cols,display.rows);
+};
+new ResizeObserver(resize).observe(document.querySelector('#screen'));
+display.onData(text=>activeVm?.write(text));
+const decoder = new TextDecoder();
+let transcript = '';
+function show(bytes) {
+  const text = decoder.decode(bytes, {stream: true});
+  transcript = (transcript + text).slice(-24000);
+  display.write(text);
+}
+try {
+  const {createKernel,MemoryFs} = await import('./dist/web.mjs');
+  const {kernel:kernelSource, ...options} = globalThis.wasmAgentLaunchConfig ?? {};
+  // The SDK treats a string as an image URL. "none" is a UI sentinel,
+  // not an image; leave the SDK option unset to boot the base shell.
+  if (options.distro === 'none' || options.distro === '') delete options.distro;
+  else if (options.distro === 'alpine' || options.distro === 'debian') {
+    // SDK HTTP disks can read the package's virtual URLs with range requests.
+    options.distro = new URL('./distros/'+options.distro+'.erofs', globalThis.wasmAgentWorkspaceBase).href;
+  }
+  if (!Number.isInteger(options.cpus) || options.cpus < 1 ||
+      !Number.isInteger(options.memoryMiB) || options.memoryMiB < 64 ||
+      (options.cpus > 1 && (options.worker === false || !crossOriginIsolated))) {
+    throw Error(chinese ? '請檢查 CPU、記憶體及多核心所需的 Worker 與跨來源隔離。' :
+      'Check CPU count, memory, and the worker and cross-origin isolation required for SMP.');
+  }
+  const exchange = new MemoryFs();
+  const pathFor = name => {
+    if (typeof name !== 'string' || !name.trim() || name.length > 255 ||
+        name === '.' || name === '..' || /[\/\\\x00-\x1f]/.test(name)) throw Error('ui.tools.invalid');
+    return '/'+name;
+  };
+  const source = kernelSource || (options.cpus > 1 ? './dist/unkernel-smp.wasm' : './dist/unkernel.wasm');
+  const kernel = await WebAssembly.compileStreaming(fetch(source));
+  const vm = await createKernel({
+    ...options,
+    worker: options.worker ?? options.cpus > 1,
+    kernel,
+    mounts: {...options.mounts,'/mnt/exchange':exchange},
+    onOutput: show,
+  });
+  activeVm=vm;
+  resize();
+  document.querySelector('#screen').dataset.ready='true';
+  const chunkSize = 12*1024;
+  const maxFile = 16*1024*1024;
+  let incoming, outgoing;
+  globalThis.terminal = {
+    async exec(command, stdin) {
+      if (typeof command !== 'string' || !command.trim() || command.length > 16000 ||
+          typeof stdin !== 'string' || stdin.length > 48000) throw Error('ui.tools.invalid');
+      const {stdout, stderr, exitCode, signal} = await vm.exec('/bin/sh', ['-c', command], {
+        input: stdin, maxBuffer: 24000, signal: AbortSignal.timeout(30000),
+      });
+      return {stdout, stderr, ...(exitCode === null ? {} : {exitCode}),
+        ...(signal === null ? {} : {signal})};
+    },
+    write(text) {
+      if (typeof text !== 'string' || text.length > 16000) throw Error('ui.tools.invalid');
+      vm.write(text);
+    },
+    read() {
+      const result = transcript;
+      transcript = '';
+      return result;
+    },
+    put(name, offset, data, eof) {
+      const path = pathFor(name);
+      if (typeof data !== 'string' || data.length > chunkSize*4/3 ||
+          !Number.isSafeInteger(offset) || offset < 0 || typeof eof !== 'boolean') throw Error('ui.tools.invalid');
+      const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+      if (offset === 0) incoming = {path, size: 0, parts: []};
+      if (incoming?.path !== path || incoming.size !== offset || (!eof && !bytes.length)) throw Error('ui.tools.invalid');
+      if (offset + bytes.length > maxFile) throw Error('ui.tools.file_limit');
+      incoming.parts.push(bytes);
+      incoming.size += bytes.length;
+      if (eof) {
+        const all = new Uint8Array(incoming.size);
+        let position = 0;
+        for (const part of incoming.parts) { all.set(part, position); position += part.length; }
+        exchange.writeFile(path,all);
+        incoming = undefined;
+      }
+    },
+    get(name, offset) {
+      const path = pathFor(name);
+      if (!Number.isSafeInteger(offset) || offset < 0) throw Error('ui.tools.invalid');
+      if (offset === 0) {
+        if ((exchange.stat(path)?.size ?? 0) > maxFile) throw Error('ui.tools.file_limit');
+        outgoing = {path, bytes: exchange.readFile(path), offset: 0};
+      }
+      if (outgoing?.path !== path || offset !== outgoing.offset) throw Error('ui.tools.invalid');
+      const bytes = outgoing.bytes.subarray(offset,offset+chunkSize);
+      const eof = offset+bytes.length >= outgoing.bytes.length;
+      outgoing.offset += bytes.length;
+      if (eof) outgoing = undefined;
+      return {data:btoa(String.fromCharCode(...bytes)),eof};
+    },
+  };
+} catch (error) {
+  const status = document.querySelector('#startup-error');
+  status.textContent = error.message;
+  status.hidden = false;
+}
+</script>

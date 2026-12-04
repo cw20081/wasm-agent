@@ -1,0 +1,15 @@
+/target
+/app/target
+/app/dist
+/app/runtime/ui-plugin/
+*:Zone.Identifier
+
+/extension/runtime/
+/extension/web-ext-artifacts/
+/extension/.amo-upload-uuid
+/examples/unkernel-workspace/upstream/
+/.agents/
+/.aws/
+/.codex/
+.cargo-ok
+__pycache__/

@@ -1,0 +1,48 @@
+import React from 'react';
+
+function Markdown({events, copyLabel, onCopy}) {
+  const root = {children: []}, stack = [root];
+  for (const [op, value] of events) {
+    const parent = stack.at(-1);
+    if (op === 'open' || op === 'link') {
+      const node = {tag: op === 'link' ? 'a' : value, children: [], href: op === 'link' ? value : undefined};
+      parent.children.push(node); stack.push(node);
+    } else if (op === 'close') { if (stack.length > 1) stack.pop(); }
+    else if (op === 'text') parent.children.push(value);
+    else if (op === 'code') parent.children.push({tag:'code', children:[value]});
+    else if (op === 'break' || op === 'rule') parent.children.push({tag:op === 'break' ? 'br' : 'hr', children:[]});
+  }
+  function node(item, key) {
+    if (typeof item === 'string') return item;
+    const props = {key};
+    if (item.tag === 'a') {
+      try { const u = new URL(item.href, location.href); if (['http:', 'https:', 'mailto:'].includes(u.protocol)) {props.href=u.href; props.target='_blank'; props.rel='noopener noreferrer';} } catch {}
+    }
+    const element = React.createElement(item.tag, props, ...item.children.map(node));
+    if (item.tag !== 'pre') return element;
+    const text = item.children.map(function extract(x) { return typeof x === 'string' ? x : x.children.map(extract).join(''); }).join('');
+    return <React.Fragment key={key}><button type="button" onClick={() => onCopy(text)}>{copyLabel}</button>{element}</React.Fragment>;
+  }
+  return <div>{root.children.map(node)}</div>;
+}
+function Sessions({sessions, labels, onSelect, onRename, onDelete, remoteCanDelete}) {
+  return sessions.map(s => <div className="session-row" key={s.id}>
+    <button data-title={s.title} data-backend={s.backend} aria-current={String(s.active)} onClick={() => onSelect(s)}>{s.untitled ? labels.newChat : s.title}</button>
+    <details className="session-menu"><summary aria-label={labels.options}><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg></summary><div>
+      <button onClick={e => {e.currentTarget.closest('details').open=false; onRename(s);}}>{labels.rename}</button>
+      {(s.backend !== 'goose' || remoteCanDelete) && <button onClick={e => {e.currentTarget.closest('details').open=false; onDelete(s);}}>{labels.delete}</button>}
+    </div></details>
+  </div>);
+}
+function Transcript({messages, labels, eventsFor, onCopy}) {
+  return messages.map(([user,text], i) => <article data-message-index={i} data-user={String(user)} key={i}><strong>{user ? labels.user : labels.assistant}</strong><button onClick={() => onCopy(text)}>{labels.copy}</button><Markdown events={eventsFor(text)} copyLabel={labels.copyCode} onCopy={onCopy}/></article>);
+}
+function Activity({details, labels}) {
+  return details.map(d => <details data-id={d.id} key={d.id}><summary>{d.kind === 'thought' ? labels.thought : d.title} · {labels[d.status] || labels.running}</summary><pre>{d.kind === 'tool' && d.input !== null ? labels.input+'\n'+d.input+(d.output !== null ? '\n\n'+labels.output+'\n'+d.output : '') : d.body}</pre></details>);
+}
+function Permission({frame, labels, onSelect}) {
+  if (!frame) return null;
+  return <><h2>{frame.params.backend === 'goose' ? 'ACP · ' : 'Local · '}{frame.params.toolCall.title}</h2>{frame.params.options.map(option => <button key={option.optionId} onClick={() => onSelect(option)}>{labels[option.kind] || option.name}</button>)}</>;
+}
+
+export {Sessions, Transcript, Activity, Permission};

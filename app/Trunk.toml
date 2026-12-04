@@ -1,0 +1,30 @@
+[build]
+target = "index.html"
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 8080
+open = false
+csp = ["script-src 'self' 'wasm-unsafe-eval' 'nonce-{{NONCE}}'", "worker-src 'self' blob:", "style-src 'self' 'unsafe-inline'"]
+
+# Keep cross-origin isolation for plugins that require SharedArrayBuffer.
+headers = { "Cross-Origin-Embedder-Policy" = "require-corp", "Cross-Origin-Opener-Policy" = "same-origin" }
+
+[[hooks]]
+stage = "pre_build"
+command = "sh"
+command_arguments = ["../tools/build-agent-runtime.sh"]
+
+[[hooks]]
+stage = "pre_build"
+command = "sh"
+command_arguments = ["../tools/build-ui.sh"]
+
+[[hooks]]
+stage = "post_build"
+command = "sh"
+command_arguments = ["../tools/build-app-assets.sh"]
+
+[watch]
+watch = [".", "../crates", "../vendor/goose-context-management", "../components/ui-plugin", "../components/plugin-runtime"]
+ignore = ["runtime", "runtime/**", "dist", "dist/**", "target", "target/**", "generated", "generated/**", "node_modules", "node_modules/**"]

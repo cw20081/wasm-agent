@@ -1,0 +1,30 @@
+{
+  "dependencies": {
+    "@a2ui/react": "^0.14.0",
+    "@a2ui/web_core": "^0.14.0",
+    "@bjorn3/browser_wasi_shim": "0.4.2",
+    "@codemirror/lang-css": "^6.3.1",
+    "@codemirror/lang-html": "^6.4.12",
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/lang-python": "^6.2.1",
+    "@codemirror/lang-rust": "^6.0.2",
+    "@codemirror/lang-yaml": "^6.1.3",
+    "@mantine/core": "^7.17.8",
+    "@mantine/hooks": "^7.17.8",
+    "codemirror": "^6.0.2",
+    "es-module-lexer": "1.7.0",
+    "esbuild": "0.25.12",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "fflate": "^0.8.2"
+  },
+  "private": true,
+  "scripts": {
+    "build": "esbuild src-web/shell.jsx --bundle --format=esm --minify --outfile=generated/react-shell.js && esbuild src-web/plugin-binary-worker.js --bundle --format=iife --minify --outfile=generated/plugin-binary-worker.js && esbuild src-web/plugin-frame.js --loader:.txt=text --bundle --format=iife --minify --outfile=generated/plugin-frame.js && node ../tools/build-plugin-frame.mjs && esbuild src-web/code-editor.js --bundle --format=esm --minify --outfile=generated/code-editor.js"
+  },
+  "devDependencies": {
+    "@bytecodealliance/jco": "1.42.0"
+  }
+}

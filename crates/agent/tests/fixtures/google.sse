@@ -1,0 +1,2 @@
+data: {"candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": "hello"}, {"functionCall": {"name": "read_file", "args": {"path": "a.txt"}, "id": "call1"}}]}, "finishReason": "STOP"}], "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5, "totalTokenCount": 15}}
+

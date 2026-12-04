@@ -1,0 +1,55 @@
+//! Synthetic recovery-only vault for local UI tests. Never use real credentials here.
+fn main() {
+    let vault = vault::Vault::generate().unwrap();
+    let mut file = vault::VaultFile::new([9; 32]);
+    let (slot, recovery) = vault.add_recovery_slot().unwrap();
+    file.slots.push(slot);
+    let mut cfg = llm::ProviderConfig::new(
+        llm::ProviderKind::OpenAi,
+        std::env::args().nth(2).as_deref().unwrap_or("p5-main"),
+    );
+    cfg.base_url = std::env::args()
+        .nth(1)
+        .unwrap_or("http://127.0.0.1:8081/v1".into());
+    cfg.context_limit = Some(128000);
+    file.blobs.insert(
+        "provider_config".into(),
+        vault
+            .seal("provider_config", &serde_json::to_vec(&cfg).unwrap())
+            .unwrap(),
+    );
+    file.blobs.insert(
+        "api_key".into(),
+        vault.seal("api_key", b"p5-fake-api-key").unwrap(),
+    );
+    if std::env::args().any(|arg| arg == "--stale-session") {
+        let registry = serde_json::json!({"active":{}, "handoffs":{}, "selectedSession":"local:deleted-session"});
+        file.blobs.insert(
+            "remote_registry".into(),
+            vault
+                .seal("remote_registry", &serde_json::to_vec(&registry).unwrap())
+                .unwrap(),
+        );
+    }
+    if std::env::args().any(|arg| arg == "--legacy-acp") {
+        let origin = cfg.base_url.trim_end_matches("/v1");
+        for (label, endpoint, secret) in [
+            ("remote_goose", "/acp/one", "test-acp-one"),
+            ("acp_delegate", "/acp/two", "test-acp-two"),
+        ] {
+            let profile = serde_json::json!({
+                "enabled":true,"endpoint":format!("{origin}{endpoint}"),"cwd":"/test","secret":secret
+            });
+            file.blobs.insert(
+                label.into(),
+                vault
+                    .seal(label, &serde_json::to_vec(&profile).unwrap())
+                    .unwrap(),
+            );
+        }
+    }
+    println!(
+        "{}",
+        serde_json::json!({"vault":file.to_json().unwrap(),"recovery":recovery.to_display().as_str()})
+    );
+}

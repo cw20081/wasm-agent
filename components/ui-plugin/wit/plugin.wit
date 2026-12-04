@@ -1,0 +1,38 @@
+package wasm-agent:ui-plugin@1.0.0;
+
+interface tool {
+    record point {
+        x: f64,
+        y: f64,
+    }
+
+    record drag-motion {
+        start: point,
+        end: point,
+    }
+
+    record javascript-invocation {
+        operation: string,
+        arguments-json: string,
+    }
+
+    variant browser-action {
+        open-workspace-file(string),
+        canvas-snapshot,
+        canvas-click(point),
+        canvas-drag(drag-motion),
+        canvas-scroll(point),
+        javascript-call(javascript-invocation),
+    }
+
+    variant invocation {
+        json-value(string),
+        browser-action(browser-action),
+    }
+
+    invoke: func(operation: string, arguments-json: string) -> result<invocation, string>;
+}
+
+world plugin {
+    export tool;
+}

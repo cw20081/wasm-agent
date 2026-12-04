@@ -1,0 +1,39 @@
+[package]
+name = "agent"
+description = "goose GDK agent loop (goose-agent) wired to our broker through a custom Provider. wasm32-first."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+goose-agent.workspace = true
+goose-sdk-types.workspace = true
+serde_yaml = "0.9"
+url = "2"
+globset = "0.4"
+goose-provider-types.workspace = true
+goose-context-management.workspace = true
+llm = { path = "../llm" }
+broker = { path = "../broker" }
+agent-wire = { path = "../agent-wire" }
+anyhow = "1"
+serde_json = "1"
+sha2 = "0.10"
+async-trait = "0.1"
+futures = { version = "0.3", default-features = false, features = ["std"] }
+rmcp = { version = "3.4", default-features = false, features = ["schemars", "server"] }
+tokio = { version = "1", default-features = false, features = ["sync"] }
+serde = { version = "1", features = ["derive"] }
+tokio-util = { version = "0.7", default-features = false }
+uuid = { version = "1", default-features = false, features = ["v4"] }
+web-time = "1"
+chrono = { version = "0.4", features = ["clock", "wasmbind"] }
+
+[dev-dependencies]
+vault = {path="../vault"}
+tokio = { version = "1", default-features = false, features = ["macros", "rt"] }
+
+# Same split goose-agent itself uses: `local` (non-Send futures) only on wasm32.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rmcp = { version = "3.4", default-features = false, features = ["schemars", "local"] }

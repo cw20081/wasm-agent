@@ -1,0 +1,264 @@
+// Runs only in the opaque package frame. Files arrive from the host as snapshots.
+import {init,parse} from 'es-module-lexer';
+import {moduleSpecifier,packagePath} from './workspace-web-graph.js';
+import workerBootstrap from './plugin-worker-bootstrap.txt';
+
+const virtualOrigin = 'https://workspace-plugin.invalid';
+const virtualUrl = path => virtualOrigin + '/' + path.split('/').map(encodeURIComponent).join('/');
+const scriptTypes = new Set(['','text/javascript','application/javascript','module']);
+const mime = {
+  js:'text/javascript', mjs:'text/javascript', css:'text/css', wasm:'application/wasm',
+  json:'application/json', svg:'image/svg+xml', png:'image/png', gif:'image/gif',
+  webp:'image/webp', jpg:'image/jpeg', jpeg:'image/jpeg', ico:'image/x-icon',
+  woff:'font/woff', woff2:'font/woff2', ttf:'font/ttf',
+};
+
+async function mount({entry,files,resources={},bridge,storageState,launchConfig},storagePort,networkPort) {
+  await init;
+  if(launchConfig!==undefined)
+    Object.defineProperty(globalThis,'wasmAgentLaunchConfig',{value:launchConfig});
+  if(storageState && storagePort) {
+    const data=new Map(Object.entries(storageState).filter(([key,value])=>typeof key==='string' && typeof value==='string'));
+    const save=()=>storagePort.postMessage({state:Object.fromEntries(data)});
+    const storage={get length(){return data.size;},key:index=>[...data.keys()][index] ?? null,
+      getItem:key=>data.get(String(key)) ?? null,
+      setItem(key,value){data.set(String(key),String(value));save();},
+      removeItem(key){data.delete(String(key));save();},clear(){data.clear();save();}};
+    Object.defineProperty(globalThis,'localStorage',{configurable:true,value:storage});
+  }
+  const byPath = new Map(files.map(({path,file})=>[path,file]));
+  const urls = new Map(), modules = new Map(), stylesInProgress = new Set();
+  const decoder = new TextDecoder('utf-8',{fatal:true});
+  const nativeFetch = globalThis.fetch.bind(globalThis);
+  let networkSequence=0;
+  const networkWaiting=new Map();
+  if(networkPort)networkPort.onmessage=({data})=>{
+    const waiting=networkWaiting.get(data?.id);if(!waiting)return;networkWaiting.delete(data.id);
+    if(data.error)waiting.reject(Error(data.error));
+    else waiting.resolve(new Response(data.result.data,{status:data.result.status,statusText:data.result.statusText,headers:data.result.headers}));
+  };
+  const networkFetch=(input,options)=>{
+    if(!networkPort)return Promise.reject(Error('Plugin network broker unavailable'));
+    const request=new Request(input,options);
+    if(request.method!=='GET'||[...request.headers].length)return Promise.reject(Error('Plugin network broker supports GET without custom headers'));
+    if(request.signal.aborted)return Promise.reject(request.signal.reason);
+    const id=++networkSequence;
+    return new Promise((resolve,reject)=>{networkWaiting.set(id,{resolve,reject});networkPort.postMessage({id,request:{url:request.url,method:request.method}});});
+  };
+  const resourceResponse=(file,input,options)=>{
+    const method=(options?.method ?? input?.method ?? 'GET').toUpperCase();
+    const headers=new Headers(input instanceof Request ? input.headers : undefined);
+    new Headers(options?.headers).forEach((value,key)=>headers.set(key,value));
+    if(method!=='GET' && method!=='HEAD') throw Error('Package resources are read-only');
+    const common={'Accept-Ranges':'bytes','Content-Length':String(file.size),'Content-Type':file.type || 'application/octet-stream'};
+    if(method==='HEAD') return Promise.resolve(new Response(null,{status:200,headers:common}));
+    const range=headers.get('range');
+    if(!range)return Promise.resolve(new Response(file,{status:200,headers:common}));
+    const match=/^bytes=(\d*)-(\d*)$/i.exec(range.trim());
+    if(!match || (!match[1]&&!match[2]))return Promise.resolve(new Response(null,{status:416,headers:{'Content-Range':`bytes */${file.size}`}}));
+    const suffix=!match[1];
+    let start=suffix?Math.max(0,file.size-Number(match[2])):Number(match[1]);
+    let end=suffix?file.size-1:match[2]?Math.min(Number(match[2]),file.size-1):file.size-1;
+    if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start>end||start>=file.size)
+      return Promise.resolve(new Response(null,{status:416,headers:{'Content-Range':`bytes */${file.size}`}}));
+    return Promise.resolve(new Response(file.slice(start,end+1),{status:206,headers:{...common,'Content-Length':String(end-start+1),'Content-Range':`bytes ${start}-${end}/${file.size}`}}));
+  };
+  // Some engines expose the property to feature detection, but its getter
+  // throws in this frame. Advertise the actual absence to packaged apps.
+  try {void navigator.serviceWorker;}
+  catch {
+    if (Object.getOwnPropertyDescriptor(Navigator.prototype,'serviceWorker')?.configurable)
+      delete Navigator.prototype.serviceWorker;
+  }
+  const blob = (data,type) => URL.createObjectURL(new Blob([data],{type}));
+  const get = path => {
+    const file = byPath.get(path);
+    if (!file) throw Error('Missing package resource: '+path);
+    return file;
+  };
+  function resolve(base,reference) {
+    if (Object.hasOwn(resources,reference)) return resources[reference];
+    if (reference.startsWith(virtualOrigin+'/')) reference=reference.slice(virtualOrigin.length);
+    const path=packagePath(base,reference);
+    if (!path) throw Error('Unsupported package resource: '+reference);
+    return path;
+  }
+  function asset(path) {
+    if (urls.has(path)) return urls.get(path);
+    const url=blob(get(path),mime[path.split('.').at(-1).toLowerCase()] || 'application/octet-stream');
+    urls.set(path,url);
+    return url;
+  }
+  function translateModule(path,source) {
+    const [imports]=parse(source);
+    const replacements=[];
+    for (const item of imports) {
+      if (item.d === -2) {
+        // Preserve a hierarchical URL for new URL("./resource", import.meta.url).
+        const property=/^\s*\.\s*(url|resolve)\b/.exec(source.slice(item.e));
+        if (property) {
+          const value=property[1]==='url' ? JSON.stringify(virtualUrl(path)) :
+            '(reference=>globalThis.wasmAgentPackageSpecifier(reference,'+JSON.stringify(path)+'))';
+          replacements.push([item.s,item.e+property[0].length,value]);
+        }
+        continue;
+      }
+      const raw=source.slice(item.s,item.e);
+      const literal=moduleSpecifier(source,item);
+      if (literal === undefined && item.d>=0) {
+        // Vite's dynamic imports resolve against the module, not the bootstrap document.
+        replacements.push([item.s,item.e,'globalThis.wasmAgentPackageSpecifier('+source.slice(item.s,item.e)+','+JSON.stringify(path)+')']);
+        continue;
+      }
+      if (item.d>=0 && /^(?:node:|data:|blob:)/.test(literal ?? '')) continue;
+      if (!literal || !literal.startsWith('.') && !literal.startsWith('/') && !literal.startsWith(virtualOrigin+'/'))
+        throw Error('Unsupported module specifier in '+path+': '+raw);
+      const target=virtualUrl(resolve(path,literal));
+      replacements.push([item.s,item.e,item.d>=0?JSON.stringify(target):target]);
+    }
+    for (const [start,end,value] of replacements.reverse()) source=source.slice(0,start)+value+source.slice(end);
+    return source;
+  }
+  globalThis.wasmAgentWorkspaceBase=virtualUrl(entry);
+  globalThis.wasmAgentPackageSpecifier=(reference,base)=>{
+    const value=String(reference);
+    return /^(blob:|data:|node:)/.test(value)?value:virtualUrl(resolve(base,value));
+  };
+  const href=Object.getOwnPropertyDescriptor(HTMLLinkElement.prototype,'href');
+  Object.defineProperty(HTMLLinkElement.prototype,'href',{...href,set(value){
+    if(this.rel==='modulepreload') {
+      // The module loader already fetches every transitive dependency.
+      return;
+    }
+    if(this.rel==='stylesheet' && !String(value).startsWith('blob:')) {
+      stylesheet(resolve(entry,String(value))).then(url=>href.set.call(this,url),
+        ()=>this.dispatchEvent(new Event('error')));
+      return;
+    }
+    href.set.call(this,value);
+  }});
+  globalThis.fetch=(input,options)=>{
+    const value=typeof input==='string' || input instanceof URL ? String(input) : input.url;
+    if (/^(blob:|data:)/.test(value)) return nativeFetch(input,options);
+    if (/^https?:/i.test(value) && !value.startsWith(virtualOrigin+'/')) return networkFetch(input,options);
+    try {
+      const path=resolve(entry,value);
+      options?.signal?.throwIfAborted();
+      return resourceResponse(get(path),input,options);
+    } catch(error) { return Promise.reject(error); }
+  };
+  const NativeWorker=globalThis.Worker;
+  if (NativeWorker) globalThis.Worker=class extends NativeWorker {
+    constructor(reference,options) {
+      const value=String(reference);
+      const blobModule=value.startsWith('blob:');
+      if(blobModule && options?.type!=='module') {super(value,options);return;}
+      const path=blobModule ? value : resolve(entry,value);
+      if(options?.type!=='module') {super(asset(path),options);return;}
+      const config={origin:virtualOrigin,resources,assets:Object.fromEntries([...byPath.keys()].map(key=>[key,asset(key)])),
+        modules:Object.fromEntries([...modules].map(([url,blob])=>[decodeURIComponent(new URL(url).pathname.slice(1)),blob]))};
+      const bootstrap=blob(workerBootstrap,'text/javascript');
+      super(bootstrap,{...options,type:'classic'});
+      const link=new MessageChannel();
+      link.port1.onmessage=async ({data})=>{if(!Number.isSafeInteger(data?.id))return;
+        try {const response=await networkFetch(data.url,{method:'GET'});const bytes=await response.arrayBuffer();link.port1.postMessage({id:data.id,result:{data:bytes,status:response.status,statusText:response.statusText,headers:[...response.headers]}},[bytes]);}
+        catch(error){link.port1.postMessage({id:data.id,error:String(error.message||error)});}
+      };
+      this.postMessage({config,entry:path,bootstrap},[link.port2]);
+      this.addEventListener('error',event=>console.error('[WASM Plugin] module worker failed:',path,event.message || 'worker load error'));
+    }
+  };
+  const template=document.createElement('template');
+  template.innerHTML=await get(entry).text();
+  const content=template.content;
+  if(content.querySelector('base, iframe, frame, object, embed, script[type="importmap"], meta[http-equiv]'))
+    throw Error('Unsupported element in package entry');
+  async function css(path,source) {
+    const pattern=/@import\s+(?:url\(\s*)?(?:"([^"]+)"|'([^']+)'|([^\s;)]+))\s*\)?|url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s)]*))\s*\)/gi;
+    const replacements=[];
+    for (const match of source.matchAll(pattern)) {
+      const reference=match.slice(1).find(value=>value!==undefined);
+      if(!reference || /^(?:data:|#)/i.test(reference)) continue;
+      const target=resolve(path,reference);
+      const style=match[0].toLowerCase().startsWith('@import');
+      const url=style ? await stylesheet(target):asset(target);
+      replacements.push([match.index,match.index+match[0].length,(style?'@import ':'')+'url("'+url+'")']);
+    }
+    for(const [start,end,value] of replacements.reverse()) source=source.slice(0,start)+value+source.slice(end);
+    return source;
+  }
+  async function stylesheet(path) {
+    if (stylesInProgress.has(path)) throw Error('Cyclic CSS @import: '+path);
+    if (urls.has(path)) return urls.get(path);
+    stylesInProgress.add(path);
+    try {
+      const url=blob(await css(path,await get(path).text()),'text/css');
+      urls.set(path,url);
+      return url;
+    } finally {stylesInProgress.delete(path);}
+  }
+  for (const el of content.querySelectorAll('link[rel="stylesheet"][href]'))
+    el.setAttribute('href',await stylesheet(resolve(entry,el.getAttribute('href'))));
+  for (const el of content.querySelectorAll('style,[style]')) {
+    if(el.hasAttribute('style')) el.setAttribute('style',await css(entry,el.getAttribute('style')));
+    if(el.localName==='style') el.textContent=await css(entry,el.textContent);
+  }
+  for (const el of content.querySelectorAll('img[src],source[src],audio[src],video[src],video[poster]')) {
+    for(const attr of ['src','poster']) {
+      const value=el.getAttribute(attr);
+      if(value && !value.startsWith('data:')) el.setAttribute(attr,asset(resolve(entry,value)));
+    }
+  }
+  for (const el of content.querySelectorAll('link:not([rel="stylesheet"])')) el.remove();
+
+  const scripts=[];
+  const classicPaths=new Set();
+  for (const el of content.querySelectorAll('script')) {
+    const type=el.getAttribute('type')?.trim().toLowerCase() || '';
+    if(!scriptTypes.has(type)) continue;
+    const src=el.getAttribute('src');
+    const path=src?resolve(entry,src):entry;
+    if(src && type!=='module') classicPaths.add(path);
+    scripts.push({type,path,attributes:[...el.attributes].map(({name,value})=>[name,value]),src,text:el.textContent});
+    el.replaceWith(document.createComment('package script'));
+  }
+  if(bridge) scripts.push({type:'module',path:bridge.script,src:true,attributes:[
+    ['type','module'],['data-wasm-agent-javascript',''],['data-config',bridge.config],
+  ]});
+  for (const [path,file] of byPath) {
+    if (/\.m?js$/i.test(path) && !classicPaths.has(path)) {
+      const source=decoder.decode(await file.arrayBuffer());
+      modules.set(virtualUrl(path),blob(translateModule(path,source),'text/javascript'));
+    }
+  }
+  const map=document.createElement('script');
+  map.type='importmap';
+  map.textContent=JSON.stringify({imports:Object.fromEntries(modules)});
+  document.head.append(map);
+
+  document.body.replaceChildren(content);
+  for (const {type,path,attributes,src,text} of scripts) {
+    const script=document.createElement('script');
+    for (const [name,value] of attributes) if(!['src','integrity','crossorigin','async','defer'].includes(name)) script.setAttribute(name,value);
+    script.async=false;
+    script.src=type==='module'
+      ? src ? modules.get(virtualUrl(path)) : blob(translateModule(path,text),'text/javascript')
+      : src ? asset(path) : blob(text,'text/javascript');
+    await new Promise((resolve,reject)=>{
+      script.onload=resolve;
+      script.onerror=()=>reject(Error('Unable to load package script: '+path));
+      document.body.append(script);
+    });
+  }
+}
+
+if (parent!==window && (self.origin==='null' || self.origin===location.origin)) {
+  const accept=event=>{
+    if(event.source!==parent || event.data?.type!=='wasm-agent-workspace-mount' || event.ports.length<1 || event.ports.length>3) return;
+    removeEventListener('message',accept);
+    const port=event.ports[0];
+    mount(event.data,event.data.hasStorage?event.ports[1]:undefined,event.data.hasNetwork?event.ports[event.data.hasStorage?2:1]:undefined).then(()=>port.postMessage({ok:true}),error=>port.postMessage({error:String(error.message || error)}))
+      .finally(()=>port.close());
+  };
+  addEventListener('message',accept);
+}

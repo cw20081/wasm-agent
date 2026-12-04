@@ -1,0 +1,63 @@
+// Keep artifact limits consistent across inspection, installation and companion downloads.
+export const maxPluginBytes = 128 * 1024 * 1024;
+// Cross-origin artifacts should use an available companion first. Trying the
+// page first generates a CORS failure even when the companion would succeed.
+export async function fetchPlugin(url, {signal} = {}) {
+  const target=new URL(url,location.href);
+  if(target.origin!==location.origin) await globalThis.wasmAgentAuthorizeNetwork(target.href);
+  if(target.origin!==location.origin && globalThis.wasmAgentPlan) {
+    let available=globalThis.wasmAgentCompanions;
+    if(!available?.extension && !available?.userscript && globalThis.wasmAgentProbeCompanions)
+      available=await globalThis.wasmAgentProbeCompanions();
+    signal?.throwIfAborted();
+    const transports=[...(available?.extension ? ['auto'] : []),...(available?.userscript ? ['userscript'] : [])];
+    if(transports.length) {
+      let failure;
+      const outdated=[];
+      for(const transport of transports) {
+        try {return await fetchThroughCompanion(transport,target.href,signal);}
+        catch(error) {
+          if(signal?.aborted) throw error;
+          if(error?.code==='auth.provider.unknown_route' || error?.code==='auth.bridge.unknown_provider_operation')
+            outdated.push(transport==='auto'?'extension':'userscript');
+          else failure=error;
+        }
+      }
+      if(!failure && outdated.length) {
+        const key='ui.tools.companion_artifact_update';
+        const detail=outdated.join(' / ');
+        const message=globalThis.wasmAgentTranslate?.(key,{companion:detail});
+        throw Error(message && message!==key ? message : `Update ${detail}: installed companion does not support plugin downloads (artifact route).`);
+      }
+      throw failure;
+    }
+  }
+  return fetch(target.href,{credentials:'omit',redirect:'follow',cache:'no-store',signal});
+}
+
+async function fetchThroughCompanion(transport, url, signal) {
+    const request = globalThis.wasmAgentPlan(transport, 'http', JSON.stringify({route:'artifact',url}));
+    const cancel = () => request.cancel?.();
+    signal?.addEventListener('abort', cancel, {once:true});
+    try {
+      signal?.throwIfAborted();
+      const stream = await request;
+      if (!stream?.reader || !stream.url) throw Error('Plugin download requires an updated companion');
+      const chunks = [];
+      let size = 0;
+      for (;;) {
+        signal?.throwIfAborted();
+        const {done,value} = await stream.reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxPluginBytes) throw Error('Artifact exceeds 128 MiB');
+        chunks.push(value);
+      }
+      const response = new Response(new Blob(chunks), {status:200});
+      Object.defineProperty(response, 'url', {value:stream.url});
+      return response;
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+      request.cancel?.();
+    }
+}

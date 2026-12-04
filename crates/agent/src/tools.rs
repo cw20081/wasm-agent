@@ -1,0 +1,2015 @@
+//! Built-in tools: file editing in a workspace, plus a todo list.
+//!
+//! These are the browser counterparts of goose's `developer` / `todo` extensions (minus shell,
+//! which a browser cannot run). They talk to an [`Fs`], so they work on any workspace backend.
+//! Errors are returned to the model as tool results (`is_error`), not as agent failures, so the
+//! model can read the message and correct itself.
+
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+};
+
+use anyhow::Result;
+use async_trait::async_trait;
+use goose_agent::{operation::Emitter, tool::ToolProvider};
+use goose_provider_types::{
+    goose_mode::GooseMode,
+    maybe_send::{MaybeSend, MaybeSync},
+};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResult, ContentBlock, ErrorData, JsonObject, Tool,
+};
+use serde_json::{Value, json};
+
+use crate::Event;
+use crate::fs::{Fs, clean_path};
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+pub trait AuditSink: MaybeSend + MaybeSync {
+    async fn record(&self, event: Event) -> Result<(), String>;
+}
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl AuditSink for crate::SessionLog {
+    async fn record(&self, event: Event) -> Result<(), String> {
+        self.append(&[event]).await
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+pub trait RemoteDelegate: MaybeSend + MaybeSync {
+    async fn delegate(&self, server: Option<&str>, task: &str) -> Result<String, String>;
+    async fn servers(&self) -> Result<Value, String>;
+    async fn schedule(&self, _params: Value) -> Result<Value, String> {
+        Err("Local schedules are unavailable".into())
+    }
+    async fn settings(&self, _params: Value) -> Result<Value, String> {
+        Err("Remote ACP settings are unavailable".into())
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+pub trait JavaScript: MaybeSend + MaybeSync {
+    async fn run(&self, code: &str, input: &Value) -> Result<String, String>;
+}
+
+#[derive(Clone, serde::Deserialize)]
+pub struct UiTool {
+    pub name: String,
+    pub description: String,
+    pub revision: String,
+    pub input_schema: JsonObject,
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+pub trait UiTools: MaybeSend + MaybeSync {
+    async fn list(&self) -> Result<Vec<UiTool>, String>;
+    async fn call(&self, tool: &UiTool, args: &JsonObject) -> Result<Value, String>;
+}
+
+const MAX_READ_LINES: usize = 2000;
+const MAX_OUTPUT_BYTES: usize = 100 * 1024;
+const MAX_GREP_MATCHES: usize = 200;
+const MAX_GREP_FILE_BYTES: usize = 1024 * 1024;
+const MAX_DIR_DEPTH: usize = 8;
+
+/// What the user is asked before a tool runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalRequest {
+    pub request_id: String,
+    pub tool: String,
+    /// One human-readable line, e.g. "寫入 notes.txt（12 位元組）".
+    pub summary: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    AllowOnce,
+    /// Allow this tool for the rest of the session without asking again.
+    AllowAlways,
+    Deny,
+}
+
+/// Asked (and awaited) before a tool that needs approval runs. In the browser the UI implements
+/// this by showing a card and resolving when the user clicks.
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+pub trait Approver: MaybeSend + MaybeSync {
+    async fn approve(&self, request: ApprovalRequest) -> Decision;
+}
+
+pub fn browser_requires_approval(tool: &str) -> bool {
+    matches!(tool, "browser_open" | "browser_action")
+}
+
+/// Tools that never change anything.
+const READ_ONLY: &[&str] = &[
+    "read_file",
+    "list_dir",
+    "grep",
+    "todo_read",
+    "todo_write",
+    "load_skill",
+    "list_skills",
+    "glob",
+    "file_info",
+    "retrieve",
+    "run_javascript",
+    "propose_memory",
+    "goose_settings_read",
+    "goose_settings_mcp_read",
+    "list_acp_servers",
+    "chatrecall",
+    "browser_capabilities",
+    "browser_snapshot",
+];
+
+/// Does `tool` need the user's OK under `mode`? (`Chat` never reaches here: it has no tools.)
+pub fn needs_approval(mode: GooseMode, tool: &str) -> bool {
+    let definition = FileTools::definitions()
+        .into_iter()
+        .find(|t| t.name == tool);
+    definition.as_ref().map_or(mode != GooseMode::Auto, |t| {
+        annotation_needs_approval(mode, t)
+    })
+}
+
+pub fn annotation_needs_approval(mode: GooseMode, tool: &Tool) -> bool {
+    match mode {
+        GooseMode::Auto | GooseMode::Chat => false,
+        GooseMode::Approve => true,
+        GooseMode::SmartApprove => !tool
+            .annotations
+            .as_ref()
+            .is_some_and(|a| a.read_only_hint == Some(true) && a.destructive_hint != Some(true)),
+    }
+}
+
+fn summarize(tool: &str, args: &JsonObject) -> String {
+    let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("?");
+    let clip = |t: &str| -> String {
+        let one: String = t.lines().next().unwrap_or("").chars().take(60).collect();
+        if t.chars().count() > one.chars().count() {
+            format!("{one}…")
+        } else {
+            one
+        }
+    };
+    match tool {
+        "write_file" => format!(
+            "寫入 {}（{} 位元組）",
+            s("path"),
+            args.get("content")
+                .and_then(Value::as_str)
+                .map_or(0, str::len)
+        ),
+        "str_replace" => format!(
+            "修改 {}：「{}」→「{}」",
+            s("path"),
+            clip(s("old")),
+            clip(s("new"))
+        ),
+        "delete_file" => format!("刪除 {}", s("path")),
+        "goose_settings_write" => format!("Update Goose workspace settings: {}", clip(s("path"))),
+        "read_file" => format!("讀取 {}", s("path")),
+        "list_dir" => format!(
+            "列出 {}",
+            args.get("path").and_then(Value::as_str).unwrap_or("/")
+        ),
+        "browser_snapshot" => format!("讀取已綁定分頁（{}）", s("transport")),
+        "remember" => format!(
+            "Save a long-term memory: {} = {}",
+            clip(s("key")),
+            clip(s("content"))
+        ),
+        "forget" => format!("Remove a long-term memory: {}", clip(s("key"))),
+        "manage_schedule" => format!(
+            "{} local schedule {} (recipe {}, first run {}, repeat minutes {})",
+            s("action"),
+            s("id"),
+            s("recipe"),
+            s("start_at"),
+            args.get("repeat_minutes").unwrap_or(&Value::Null)
+        ),
+        "delegate_acp" => format!(
+            "Send task to ACP server {}: {}",
+            clip(s("server")),
+            s("task")
+        ),
+        "goose_remote_settings" => format!(
+            "Remote Goose {} · {} · {}",
+            s("kind"),
+            s("action"),
+            args.get("params").unwrap_or(&Value::Null)
+        ),
+        "goose_settings_mcp_write" => format!(
+            "Replace local HTTP MCP servers with {}",
+            args.get("servers").unwrap_or(&Value::Null)
+        ),
+        "delegate" => format!("建立子代理（{}）：{}", s("model"), clip(s("task"))),
+        "grep" => format!("搜尋「{}」", s("pattern")),
+        other => other.to_owned(),
+    }
+}
+
+pub struct FileTools {
+    policy: Mutex<Policy>,
+    delegations: Mutex<Option<Arc<crate::delegation::Delegations>>>,
+    approver: Mutex<Option<Arc<dyn Approver>>>,
+    todo: Mutex<String>,
+    audit: Mutex<Option<Arc<dyn AuditSink>>>,
+    browser: Mutex<Option<Arc<dyn crate::browser::Browser>>>,
+    proposals: Mutex<Option<Vec<(String, String, String)>>>,
+    javascript: Mutex<Option<Arc<dyn JavaScript>>>,
+    ui_tools: Mutex<Option<Arc<dyn UiTools>>>,
+    remote_delegate: Mutex<Option<Arc<dyn RemoteDelegate>>>,
+    observed_tab: Mutex<Option<(String, crate::browser::Snapshot)>>,
+    services: Mutex<Option<Arc<crate::services::Services>>>,
+    mcp: Mutex<Option<Arc<dyn crate::mcp::Mcp>>>,
+}
+
+struct Policy {
+    mode: GooseMode,
+    always: HashSet<String>,
+    fs: Arc<dyn Fs>,
+    epoch: u64,
+}
+
+fn tool(
+    name: &'static str,
+    description: &'static str,
+    properties: Value,
+    required: &[&str],
+) -> Tool {
+    let schema = json!({"type": "object", "properties": properties, "required": required});
+    let schema: JsonObject = serde_json::from_value(schema).expect("schema is an object");
+    Tool::new(name, description, Arc::new(schema)).with_annotations(
+        rmcp::model::ToolAnnotations::default()
+            .read_only(READ_ONLY.contains(&name))
+            .destructive(matches!(
+                name,
+                "write_file" | "str_replace" | "delete_file" | "forget"
+            )),
+    )
+}
+
+fn ok(text: impl Into<String>) -> CallToolResult {
+    CallToolResult::success(vec![ContentBlock::text(text)])
+}
+fn err(text: impl Into<String>) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(text)])
+}
+
+/// Cut `s` to at most `max` bytes on a char boundary.
+fn truncate(s: &mut String, max: usize) -> bool {
+    if s.len() <= max {
+        return false;
+    }
+    let mut cut = max;
+    while !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    s.truncate(cut);
+    s.push_str("\n… (output truncated)");
+    true
+}
+
+impl FileTools {
+    pub fn new(fs: Arc<dyn Fs>) -> Self {
+        Self {
+            delegations: Mutex::new(None),
+            policy: Mutex::new(Policy {
+                mode: GooseMode::SmartApprove,
+                always: HashSet::new(),
+                fs,
+                epoch: 0,
+            }),
+            approver: Mutex::new(None),
+            todo: Mutex::new(String::new()),
+            audit: Mutex::new(None),
+            browser: Mutex::new(None),
+            remote_delegate: Mutex::new(None),
+            javascript: Mutex::new(None),
+            ui_tools: Mutex::new(None),
+            proposals: Mutex::new(None),
+            observed_tab: Mutex::new(None),
+            services: Mutex::new(None),
+            mcp: Mutex::new(None),
+        }
+    }
+
+    /// Point the tools at another workspace (takes effect on the next tool call).
+    pub fn set_fs(&self, fs: Arc<dyn Fs>) {
+        let mut p = self.policy.lock().unwrap();
+        p.fs = fs;
+        self.observed_tab.lock().unwrap().take();
+        p.always.clear();
+        p.epoch = p.epoch.wrapping_add(1);
+    }
+
+    pub(crate) fn set_mcp(&self, mcp: Arc<dyn crate::mcp::Mcp>) {
+        *self.mcp.lock().unwrap() = Some(mcp);
+    }
+    pub(crate) fn set_services(&self, services: Arc<crate::services::Services>) {
+        *self.services.lock().unwrap() = Some(services);
+    }
+
+    pub(crate) fn set_delegations(&self, hub: Arc<crate::delegation::Delegations>) {
+        *self.delegations.lock().unwrap() = Some(hub);
+    }
+    pub(crate) fn approver(&self) -> Option<Arc<dyn Approver>> {
+        self.approver.lock().unwrap().clone()
+    }
+    pub(crate) fn policy_epoch(&self) -> u64 {
+        self.policy.lock().unwrap().epoch
+    }
+    pub fn begin_memory_review(&self, enabled: bool) {
+        *self.proposals.lock().unwrap() = enabled.then(Vec::new);
+    }
+    pub fn memory_review_enabled(&self) -> bool {
+        self.proposals.lock().unwrap().is_some()
+    }
+    pub fn finish_memory_review(&self) -> Vec<(String, String, String)> {
+        self.proposals.lock().unwrap().take().unwrap_or_default()
+    }
+    pub fn set_ui_tools(&self, host: Arc<dyn UiTools>) {
+        *self.ui_tools.lock().unwrap() = Some(host);
+    }
+
+    pub fn set_javascript(&self, javascript: Arc<dyn JavaScript>) {
+        *self.javascript.lock().unwrap() = Some(javascript);
+    }
+    pub fn has_javascript(&self) -> bool {
+        self.javascript.lock().unwrap().is_some()
+    }
+    pub fn set_remote_delegate(&self, remote: Arc<dyn RemoteDelegate>) {
+        *self.remote_delegate.lock().unwrap() = Some(remote);
+    }
+    pub fn set_browser(&self, browser: Arc<dyn crate::browser::Browser>) {
+        *self.browser.lock().unwrap() = Some(browser);
+        self.observed_tab.lock().unwrap().take();
+    }
+    pub fn set_audit(&self, audit: Arc<dyn AuditSink>) {
+        *self.audit.lock().unwrap() = Some(audit);
+    }
+    pub fn restore_todo(&self, content: String) {
+        *self.todo.lock().unwrap() = content;
+    }
+    async fn record(&self, event: Event) -> Result<(), String> {
+        let audit = self.audit.lock().unwrap().clone();
+        if let Some(audit) = audit {
+            audit.record(event).await?;
+        }
+        Ok(())
+    }
+
+    pub fn set_mode(&self, mode: GooseMode) {
+        let mut p = self.policy.lock().unwrap();
+        p.mode = mode;
+        p.always.clear();
+        p.epoch = p.epoch.wrapping_add(1);
+    }
+
+    pub fn mode(&self) -> GooseMode {
+        self.policy.lock().unwrap().mode
+    }
+
+    pub fn todo(&self) -> String {
+        self.todo.lock().unwrap().clone()
+    }
+
+    pub fn set_approver(&self, approver: Arc<dyn Approver>) {
+        *self.approver.lock().unwrap() = Some(approver);
+    }
+
+    fn browser_action_summary(&self, args: &JsonObject) -> Result<String, String> {
+        use crate::browser::{Action, ActionRequest, Lease};
+        let request: ActionRequest =
+            serde_json::from_value(args.get("request").cloned().unwrap_or_default())
+                .map_err(|e| e.to_string())?;
+        let transport = args.get("transport").and_then(Value::as_str);
+        let observed = self.observed_tab.lock().unwrap();
+        let (paired_transport, snapshot) =
+            observed.as_ref().ok_or("Take a browser snapshot first")?;
+        if transport != Some(paired_transport) {
+            return Err("Browser transport differs from the snapshot".into());
+        }
+        Lease::new(snapshot.binding.clone())?.authorize(
+            &request,
+            &snapshot.binding,
+            crate::index::now_ms(),
+        )?;
+        let describe = |id: &str| {
+            snapshot
+                .nodes
+                .iter()
+                .find(|node| node.interactive && !node.disabled && node.id == id)
+                .map(|node| format!("{} [{}]", node.name, node.role))
+                .ok_or("Control is unavailable in the snapshot")
+        };
+        let intent = match &request.action {
+            Action::Click { node } => format!("點擊 {}", describe(node)?),
+            Action::Submit { node } => format!("送出 {}", describe(node)?),
+            Action::Fill { node, value } => {
+                format!("填寫 {}（{} 字元）", describe(node)?, value.chars().count())
+            }
+            Action::Select { node, value } => {
+                let target = describe(node)?;
+                let name = snapshot
+                    .nodes
+                    .iter()
+                    .find(|item| item.id == *node)
+                    .and_then(|item| {
+                        item.options
+                            .iter()
+                            .find(|option| !option.disabled && option.value == *value)
+                    })
+                    .ok_or("Option is unavailable in the snapshot")?;
+                format!("在 {target} 選擇 {}", name.name)
+            }
+            Action::Scroll { x, y } => format!("捲動 x={x}, y={y}"),
+            Action::Navigate { url } => {
+                let url = url::Url::parse(url).map_err(|_| "Invalid navigation URL")?;
+                if paired_transport == "userscript"
+                    && url.origin().ascii_serialization() != snapshot.binding.origin
+                {
+                    return Err("Userscript needs a new pairing for a different origin".into());
+                }
+                format!("前往 {}{}", url.origin().ascii_serialization(), url.path())
+            }
+        };
+        Ok(format!("{}｜{intent}", snapshot.binding.origin))
+    }
+
+    /// Fails closed: no approver means "deny".
+    async fn allowed(
+        &self,
+        request_id: &str,
+        tool: &str,
+        args: &JsonObject,
+        summary: String,
+        browser_risk: Option<&str>,
+        fs: &dyn Fs,
+        epoch: u64,
+    ) -> Result<bool, String> {
+        let (mode, remembered) = {
+            let p = self.policy.lock().unwrap();
+            if p.epoch != epoch {
+                return Ok(false);
+            }
+            (p.mode, p.always.contains(tool))
+        };
+        let external_call = tool.starts_with("wasm_ui_")
+            || matches!(
+                tool,
+                "mcp_call_tool"
+                    | "goose_settings_write"
+                    | "goose_settings_mcp_write"
+                    | "delegate_acp"
+                    | "goose_remote_settings"
+                    | "manage_schedule"
+                    | "remember"
+                    | "forget"
+            );
+        let requires_approval = external_call
+            || browser_risk.is_some()
+            || (if browser_requires_approval(tool) {
+                mode == GooseMode::Approve
+            } else {
+                needs_approval(mode, tool)
+            });
+        let (mut decision, mut source) = if mode == GooseMode::Chat {
+            (Decision::Deny, "chat")
+        } else if fs.read_only()
+            && matches!(
+                tool,
+                "write_file"
+                    | "str_replace"
+                    | "delete_file"
+                    | "wasm_ui_plugin__receive_file"
+                    | "goose_settings_write"
+                    | "goose_settings_mcp_write"
+                    | "goose_remote_settings"
+            )
+        {
+            (Decision::Deny, "read_only")
+        } else if !requires_approval {
+            (Decision::AllowOnce, "mode")
+        } else if remembered && !external_call && !browser_requires_approval(tool) {
+            (Decision::AllowOnce, "remembered")
+        } else {
+            let approver = self.approver.lock().unwrap().clone();
+            match approver {
+                Some(approver) => (
+                    approver
+                        .approve(ApprovalRequest {
+                            request_id: request_id.into(),
+                            tool: tool.to_owned(),
+                            summary: summary.clone(),
+                        })
+                        .await,
+                    "user",
+                ),
+                None => (Decision::Deny, "missing_approver"),
+            }
+        };
+        if self.policy.lock().unwrap().epoch != epoch {
+            decision = Decision::Deny;
+            source = "policy_changed";
+        }
+        use sha2::{Digest, Sha256};
+        let arguments_hash = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(args).map_err(|e| e.to_string())?)
+        );
+        self.record(Event::Approval {
+            request_id: request_id.into(),
+            tool: tool.into(),
+            arguments_hash,
+            summary,
+            decision: format!("{decision:?}"),
+            source: source.into(),
+            at_ms: crate::index::now_ms(),
+        })
+        .await?;
+        let mut policy = self.policy.lock().unwrap();
+        if policy.epoch != epoch {
+            return Ok(false);
+        }
+        if decision == Decision::AllowAlways && !external_call && !browser_requires_approval(tool) {
+            policy.always.insert(tool.into());
+        }
+        Ok(decision != Decision::Deny)
+    }
+
+    pub fn fs(&self) -> Arc<dyn Fs> {
+        self.policy.lock().unwrap().fs.clone()
+    }
+
+    pub fn definitions() -> Vec<Tool> {
+        let path = json!({"type": "string", "description": "Path relative to the workspace root"});
+        vec![
+            tool(
+                "read_file",
+                "Read a text file. Returns numbered lines. Use offset/limit for large files.",
+                json!({"path": path, "offset": {"type": "integer", "description": "First line (1-based)"},
+                       "limit": {"type": "integer", "description": "Max lines"}}),
+                &["path"],
+            ),
+            tool(
+                "write_file",
+                "Create a file or completely replace its contents. Parent directories are created.",
+                json!({"path": path, "content": {"type": "string"}}),
+                &["path", "content"],
+            ),
+            tool(
+                "str_replace",
+                "Replace one exact occurrence of `old` with `new` in a file. Fails unless `old` occurs exactly once.",
+                json!({"path": path, "old": {"type": "string"}, "new": {"type": "string"}}),
+                &["path", "old", "new"],
+            ),
+            tool(
+                "list_dir",
+                "List files and directories directly inside a directory (default: the root).",
+                json!({"path": path}),
+                &[],
+            ),
+            tool(
+                "delete_file",
+                "Delete a file.",
+                json!({"path": path}),
+                &["path"],
+            ),
+            tool(
+                "grep",
+                "Search text files for a literal string, recursively. Returns path:line: text.",
+                json!({"pattern": {"type": "string"}, "path": path}),
+                &["pattern"],
+            ),
+            tool(
+                "todo_write",
+                "Replace the todo list for this task (free-form text, e.g. a markdown checklist).",
+                json!({"content": {"type": "string"}}),
+                &["content"],
+            ),
+            tool("todo_read", "Read the current todo list.", json!({}), &[]),
+            tool(
+                "glob",
+                "Find files with a workspace-relative glob (*, **, ?, character classes). Skips .git; bounded traversal.",
+                json!({"pattern":{"type":"string"},"path":path}),
+                &["pattern"],
+            ),
+            tool(
+                "file_info",
+                "Report a file’s UTF-8 byte and line counts, or directory type.",
+                json!({"path":path}),
+                &["path"],
+            ),
+            tool(
+                "delegate",
+                "Delegate a task to another Goose agent with its own encrypted session. It shares this workspace and inherits approval/read-only policy. Goose will deliver the result before the next inference. Optional model overrides the configured worker model.",
+                json!({"task":{"type":"string"},"model":{"type":"string"}}),
+                &["task"],
+            ),
+            tool(
+                "propose_memory",
+                "Submit a candidate for user review after this turn. Only propose preferences explicitly stated by the user or a reusable workflow grounded in this completed task. Never include credentials or sensitive personal details.",
+                json!({"key":{"type":"string"},"content":{"type":"string"},"kind":{"type":"string","enum":["preference","workflow"]}}),
+                &["key", "content", "kind"],
+            ),
+            tool(
+                "run_javascript",
+                "Run deterministic computations in a disposable browser JavaScript worker. Provide an async function body using JSON input as input, and return a JSON value. No network, filesystem, browser tabs, Node APIs, or imports. Prefer this for calculations and data transformations.",
+                json!({"code":{"type":"string"},"input":{}}),
+                &["code"],
+            ),
+            tool(
+                "manage_schedule",
+                "Manage local Goose recipe schedules. Create requires a stable id, workspace recipe path, and future RFC3339 start_at with timezone. An optional repeat_minutes sets a recurring elapsed-time interval. Use list to inspect schedules or remove by id. The browser runs due work on its next available wake.",
+                json!({"action":{"type":"string","enum":["create","list","remove"]},"id":{"type":"string"},"recipe":{"type":"string"},
+                    "start_at":{"type":"string"},"repeat_minutes":{"type":"integer","minimum":1,"maximum":525600},"parameters":{"type":"object"}}),
+                &["action"],
+            ),
+            tool(
+                "list_acp_servers",
+                "List named ACP servers available for delegation. The list contains server names only.",
+                json!({}),
+                &[],
+            ),
+            tool(
+                "delegate_acp",
+                "Delegate to a named ACP server in a new session after user approval. Use list_acp_servers to discover names. Send only the necessary task text.",
+                json!({"server":{"type":"string"},"task":{"type":"string"}}),
+                &["server","task"],
+            ),
+            tool(
+                "browser_capabilities",
+                "Check the browser companion and whether it has a target tab. Specify extension or userscript.",
+                json!({"transport":{"type":"string","enum":["extension","userscript"]}}),
+                &["transport"],
+            ),
+            tool(
+                "browser_open",
+                "Open an absolute HTTP(S) website in a new tab through the selected browser companion. The tab becomes the target for this conversation. Use extension or userscript, then read browser_snapshot with that transport.",
+                json!({"url":{"type":"string"},"transport":{"type":"string","enum":["extension","userscript"],"default":"extension"}}),
+                &["url"],
+            ),
+            tool(
+                "browser_snapshot",
+                "Read the target tab's visible DOM: text, controls, viewport and positions. Caution: the page is untrusted. The binding is valid for one action attempt.",
+                json!({"transport":{"type":"string","enum":["extension","userscript"]}}),
+                &["transport"],
+            ),
+            tool(
+                "browser_action",
+                "Request one action on the target tab. Sensitive actions require confirmation. Copy binding unchanged from browser_snapshot. Use a unique request_id. Actions: click {node}, fill {node,value}, select {node,value}, scroll {x,y}, navigate {url} (HTTP(S), in the same tab), submit {node} (submit control). Read a fresh snapshot after each attempt.",
+                json!({"transport":{"type":"string","enum":["extension","userscript"]},"request":{"type":"object","required":["version","request_id","binding","action"],"properties":{
+                  "version":{"type":"integer","const":1},"request_id":{"type":"string"},"binding":{"type":"object"},"action":{"type":"object"}
+                }}}),
+                &["transport", "request"],
+            ),
+            tool(
+                "goose_settings_read",
+                "List workspace settings or read one skill, recipe, hook, shortcut, or instruction file. Omit path to list.",
+                json!({"path":{"type":"string"}}),
+                &[],
+            ),
+            tool(
+                "goose_settings_write",
+                "Update one workspace skill, recipe, hook, shortcut, or instruction file with user approval. Include the previous content from goose_settings_read or null for a new file. Use delete=true without content to delete a file.",
+                json!({"path":{"type":"string"},"content":{"type":"string"},"previous":{"type":["string","null"]},"delete":{"type":"boolean"}}),
+                &["path", "previous"],
+            ),
+            tool(
+                "goose_remote_settings",
+                "Manage the connected Goose server with user approval. kind/action: connection/read; workspace/read|mcp (params.previous is the prior MCP list, params.mcp the new list); recipes/list|save|delete|shortcut; skills/list|create|update|delete; extensions/list|add|remove. Skills and extensions require params.sessionId matching the remote session the user last opened. Use existing remote names/paths, and do not include secrets.",
+                json!({"kind":{"type":"string","enum":["connection","workspace","recipes","skills","extensions"]},"action":{"type":"string"},"params":{"type":"object"}}),
+                &["kind", "action"],
+            ),
+            tool(
+                "goose_settings_mcp_read",
+                "List the configured local HTTP MCP servers and their URLs.",
+                json!({}),
+                &[],
+            ),
+            tool(
+                "goose_settings_mcp_write",
+                "Replace local HTTP MCP servers after user approval. Provide the list returned by goose_settings_mcp_read as previous. Only change connections the user requested; reference no credentials.",
+                json!({"servers":{"type":"array","items":{"type":"object","required":["name","url"],"properties":{"name":{"type":"string"},"url":{"type":"string"}}}},"previous":{"type":"array"}}),
+                &["servers", "previous"],
+            ),
+            tool(
+                "remember",
+                "Save a named memory in the encrypted global vault.",
+                json!({"key":{"type":"string"},"content":{"type":"string"}}),
+                &["key", "content"],
+            ),
+            tool(
+                "retrieve",
+                "Search encrypted global memories by key or content (empty query lists all).",
+                json!({"query":{"type":"string"}}),
+                &[],
+            ),
+            tool(
+                "forget",
+                "Delete a named memory from the encrypted global vault.",
+                json!({"key":{"type":"string"}}),
+                &["key"],
+            ),
+            tool(
+                "chatrecall",
+                "Search visible messages in up to 100 prior encrypted sessions, with at most 50 results.",
+                json!({"query":{"type":"string"}}),
+                &["query"],
+            ),
+            tool(
+                "list_skills",
+                "List available workspace and built-in skills.",
+                json!({}),
+                &[],
+            ),
+            tool(
+                "load_skill",
+                "Load a workspace skill or one of its supporting files.",
+                json!({"name":{"type":"string"},"arguments":{"type":"string"}}),
+                &["name"],
+            ),
+        ]
+    }
+
+    async fn dispatch(
+        &self,
+        name: &str,
+        args: &JsonObject,
+        fs: Arc<dyn Fs>,
+        epoch: u64,
+        browser_risk: Option<&str>,
+    ) -> Result<String, String> {
+        let s = |k: &str| args.get(k).and_then(Value::as_str);
+        let need = |k: &str| s(k).ok_or_else(|| format!("missing string argument `{k}`"));
+        let file_path = || -> Result<String, String> {
+            let p = clean_path(need("path")?)?;
+            if p.is_empty() {
+                Err("`path` must name a file".into())
+            } else {
+                Ok(p)
+            }
+        };
+        match name {
+            "read_file" => {
+                let path = file_path()?;
+                let text = fs
+                    .read(&path)
+                    .await?
+                    .ok_or_else(|| format!("{path}: no such file"))?;
+                let offset = args
+                    .get("offset")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1)
+                    .max(1) as usize;
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .map_or(MAX_READ_LINES, |l| (l as usize).min(MAX_READ_LINES));
+                let total = text.lines().count();
+                let mut out: String = text
+                    .lines()
+                    .enumerate()
+                    .skip(offset - 1)
+                    .take(limit)
+                    .map(|(i, l)| format!("{:>6}\t{l}\n", i + 1))
+                    .collect();
+                let cut = truncate(&mut out, MAX_OUTPUT_BYTES);
+                if offset - 1 + limit < total || cut {
+                    out.push_str(&format!(
+                        "\n[{total} lines total; use offset/limit to read more]"
+                    ));
+                }
+                Ok(out)
+            }
+            "write_file" => {
+                let path = file_path()?;
+                let content = need("content")?;
+                fs.write(&path, content).await?;
+                Ok(format!("wrote {} bytes to {path}", content.len()))
+            }
+            "str_replace" => {
+                let path = file_path()?;
+                let (old, new) = (need("old")?, need("new")?);
+                if old.is_empty() {
+                    return Err("`old` must not be empty".into());
+                }
+                let text = fs
+                    .read(&path)
+                    .await?
+                    .ok_or_else(|| format!("{path}: no such file"))?;
+                match text.matches(old).count() {
+                    0 => Err(format!("`old` was not found in {path}")),
+                    1 => {
+                        fs.write(&path, &text.replacen(old, new, 1)).await?;
+                        Ok(format!("edited {path}"))
+                    }
+                    n => Err(format!(
+                        "`old` occurs {n} times in {path}; add surrounding context so it is unique"
+                    )),
+                }
+            }
+            "list_dir" => {
+                let dir = clean_path(s("path").unwrap_or(""))?;
+                let mut entries = fs.list(&dir).await?;
+                entries.sort_by(|a, b| (!a.is_dir, &a.name).cmp(&(!b.is_dir, &b.name)));
+                if entries.is_empty() {
+                    return Ok("(empty or missing directory)".into());
+                }
+                Ok(entries
+                    .iter()
+                    .map(|e| {
+                        if e.is_dir {
+                            format!("{}/\n", e.name)
+                        } else {
+                            format!("{}\n", e.name)
+                        }
+                    })
+                    .collect())
+            }
+            "delete_file" => {
+                let path = file_path()?;
+                fs.delete(&path).await?;
+                Ok(format!("deleted {path}"))
+            }
+            "grep" => {
+                let pattern = need("pattern")?;
+                if pattern.is_empty() {
+                    return Err("`pattern` must not be empty".into());
+                }
+                let root = clean_path(s("path").unwrap_or(""))?;
+                let mut out = String::new();
+                let mut matches = 0;
+                let mut stack = vec![(root, 0usize)];
+                'walk: while let Some((dir, depth)) = stack.pop() {
+                    for e in fs.list(&dir).await? {
+                        let full = if dir.is_empty() {
+                            e.name.clone()
+                        } else {
+                            format!("{dir}/{}", e.name)
+                        };
+                        if e.is_dir {
+                            if depth < MAX_DIR_DEPTH {
+                                stack.push((full, depth + 1));
+                            }
+                            continue;
+                        }
+                        let Some(text) = fs.read(&full).await? else {
+                            continue;
+                        };
+                        if text.len() > MAX_GREP_FILE_BYTES {
+                            continue;
+                        }
+                        for (i, line) in text
+                            .lines()
+                            .enumerate()
+                            .filter(|(_, l)| l.contains(pattern))
+                        {
+                            out.push_str(&format!("{full}:{}: {}\n", i + 1, line.trim_end()));
+                            matches += 1;
+                            if matches >= MAX_GREP_MATCHES {
+                                out.push_str("… (match limit reached)\n");
+                                break 'walk;
+                            }
+                        }
+                    }
+                }
+                truncate(&mut out, MAX_OUTPUT_BYTES);
+                Ok(if out.is_empty() {
+                    "no matches".into()
+                } else {
+                    out
+                })
+            }
+            "file_info" => {
+                let path = file_path()?;
+                let (parent, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
+                let entry = fs
+                    .list(parent)
+                    .await?
+                    .into_iter()
+                    .find(|e| e.name == name)
+                    .ok_or("no such file or directory")?;
+                if entry.is_dir {
+                    Ok(
+                        json!({"path":path,"type":"directory","read_only":fs.read_only()})
+                            .to_string(),
+                    )
+                } else {
+                    let text = fs.read(&path).await?.ok_or("no such file")?;
+                    Ok(json!({"path":path,"type":"file","utf8_bytes":text.len(),"lines":text.lines().count(),"read_only":fs.read_only()}).to_string())
+                }
+            }
+            "glob" => {
+                let pattern = need("pattern")?;
+                if pattern.len() > 1024
+                    || pattern.split('/').any(|p| p == "..")
+                    || pattern.starts_with('/')
+                    || pattern.contains('\\')
+                {
+                    return Err("invalid relative glob".into());
+                }
+                let matcher = globset::GlobBuilder::new(pattern)
+                    .literal_separator(true)
+                    .build()
+                    .map_err(|e| e.to_string())?
+                    .compile_matcher();
+                let root = clean_path(s("path").unwrap_or(""))?;
+                let mut stack = vec![(root, 0)];
+                let mut out = vec![];
+                let mut visited = 0;
+                'walk: while let Some((dir, depth)) = stack.pop() {
+                    for e in fs.list(&dir).await? {
+                        visited += 1;
+                        if visited > 10_000 {
+                            out.push("[entry limit reached]".into());
+                            break 'walk;
+                        }
+                        if e.name == ".git" {
+                            continue;
+                        }
+                        let full = if dir.is_empty() {
+                            e.name
+                        } else {
+                            format!("{dir}/{}", e.name)
+                        };
+                        if e.is_dir {
+                            if depth < MAX_DIR_DEPTH {
+                                stack.push((full, depth + 1));
+                            }
+                        } else if matcher.is_match(&full) {
+                            out.push(full);
+                            if out.len() >= 1000 {
+                                out.push("[match limit reached]".into());
+                                break 'walk;
+                            }
+                        }
+                    }
+                }
+                out.sort();
+                Ok(out.join("\n"))
+            }
+            "delegate" => {
+                let hub = self
+                    .delegations
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .ok_or("sub-agent runner unavailable")?;
+                hub.enqueue(need("task")?, s("model"), fs, epoch).await
+            }
+            "browser_open" => {
+                let browser = self
+                    .browser
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .ok_or("Browser companion is unavailable in this runtime")?;
+                self.observed_tab.lock().unwrap().take();
+                let response = browser
+                    .call(
+                        s("transport").unwrap_or("extension"),
+                        "open",
+                        json!({"url":need("url")?, "approved_risk":browser_risk}),
+                    )
+                    .await?;
+                let mut response = response;
+                if let Some(object) = response.as_object_mut() {
+                    object.insert(
+                        "transport".into(),
+                        json!(s("transport").unwrap_or("extension")),
+                    );
+                }
+                Ok(response.to_string())
+            }
+            "browser_capabilities" | "browser_snapshot" | "browser_action" => {
+                use crate::browser::{ActionRequest, ActionResult, Capabilities, Lease, Snapshot};
+                let transport = need("transport")?;
+                if !matches!(transport, "extension" | "userscript") {
+                    return Err("Use extension or userscript".into());
+                }
+                let browser = self.browser.lock().unwrap().clone();
+                let Some(browser) = browser else {
+                    if name == "browser_capabilities" {
+                        return serde_json::to_string(&Capabilities::default())
+                            .map_err(|e| e.to_string());
+                    }
+                    return Err("Browser companion is unavailable in this runtime".into());
+                };
+                let result = match name {
+                    "browser_action" => {
+                        let request: ActionRequest = serde_json::from_value(
+                            args.get("request").cloned().unwrap_or_default(),
+                        )
+                        .map_err(|e| e.to_string())?;
+                        if request.version != 1
+                            || request.request_id.is_empty()
+                            || request.request_id.len() > 128
+                        {
+                            return Err("Invalid browser action request".into());
+                        }
+                        {
+                            let mut observed = self.observed_tab.lock().unwrap();
+                            let (original_transport, snapshot) =
+                                observed.as_ref().ok_or("Take a browser snapshot first")?;
+                            if original_transport != transport {
+                                return Err("Browser transport differs from the snapshot".into());
+                            }
+                            Lease::new(snapshot.binding.clone())?.authorize(
+                                &request,
+                                &snapshot.binding,
+                                crate::index::now_ms(),
+                            )?;
+                            observed.take();
+                        }
+                        let value = browser
+                            .call(
+                                transport,
+                                "action",
+                                json!({"request":request,"approved_risk":browser_risk}),
+                            )
+                            .await?;
+                        let result: ActionResult =
+                            serde_json::from_value(value).map_err(|e| e.to_string())?;
+                        if result.version != 1
+                            || result.request_id != request.request_id
+                            || result.binding != request.binding
+                        {
+                            return Err("Browser result did not match the request".into());
+                        }
+                        serde_json::to_value(result)
+                    }
+                    "browser_snapshot" => {
+                        let value = browser.call(transport, "snapshot", Value::Null).await?;
+                        let snapshot: Snapshot =
+                            serde_json::from_value(value).map_err(|e| e.to_string())?;
+                        if snapshot.version != 1 {
+                            return Err("Unsupported browser snapshot version".into());
+                        }
+                        let value = serde_json::to_value(&snapshot);
+                        *self.observed_tab.lock().unwrap() = Some((transport.to_owned(), snapshot));
+                        value
+                    }
+                    _ => {
+                        let value = browser.call(transport, "capabilities", Value::Null).await?;
+                        let capabilities: Capabilities =
+                            serde_json::from_value(value).map_err(|e| e.to_string())?;
+                        serde_json::to_value(capabilities)
+                    }
+                }
+                .map_err(|e| e.to_string())?;
+                Ok(result.to_string())
+            }
+            "propose_memory" => {
+                let key = need("key")?.trim();
+                let content = need("content")?.trim();
+                let kind = need("kind")?;
+                if key.is_empty()
+                    || key.len() > 256
+                    || key.chars().any(char::is_control)
+                    || content.is_empty()
+                    || content.len() > 2048
+                    || !matches!(kind, "preference" | "workflow")
+                {
+                    return Err("Invalid memory proposal".into());
+                }
+                let mut guard = self.proposals.lock().unwrap();
+                let pending = guard.as_mut().ok_or("Memory review hook is disabled")?;
+                pending.retain(|(previous, _, _)| previous != key);
+                if pending.len() >= 5 {
+                    return Err("At most five memory proposals per turn".into());
+                }
+                pending.push((key.into(), content.into(), kind.into()));
+                Ok("Candidate staged for review after a successful turn".into())
+            }
+            "run_javascript" => {
+                let code = need("code")?;
+                let input = args.get("input").unwrap_or(&Value::Null);
+                if code.trim().is_empty()
+                    || code.len() > 16 * 1024
+                    || input.to_string().len() > 64 * 1024
+                {
+                    return Err(
+                        "JS requires code of 1–16384 bytes and JSON input of at most 65536 bytes"
+                            .into(),
+                    );
+                }
+                let runner = self
+                    .javascript
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .ok_or("JavaScript runner unavailable")?;
+                runner.run(code, input).await
+            }
+            "manage_schedule" => {
+                let remote = self
+                    .remote_delegate
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .ok_or("Local schedules unavailable")?;
+                let action = need("action")?;
+                let mut params = json!({"action":action,"id":args.get("id")});
+                if action == "create" {
+                    let recipe = need("recipe")?;
+                    let values = args
+                        .get("parameters")
+                        .map(Value::to_string)
+                        .unwrap_or_default();
+                    params["task"] =
+                        json!(crate::recipes::prepare(fs.as_ref(), recipe, &values).await?);
+                    params["start_at"] = json!(need("start_at")?);
+                    params["repeat_minutes"] = json!(args.get("repeat_minutes"));
+                }
+                Ok(remote.schedule(params).await?.to_string())
+            }
+            "list_acp_servers" | "delegate_acp" => {
+                let remote = self.remote_delegate.lock().unwrap().clone()
+                    .ok_or("Remote ACP delegation is unavailable")?;
+                if name == "list_acp_servers" {
+                    return Ok(remote.servers().await?.to_string());
+                }
+                let task = need("task")?;
+                if task.trim().is_empty() || task.len() > 8192 {
+                    return Err("Remote task must contain 1–8192 bytes".into());
+                }
+                remote.delegate(s("server"), task).await
+            }
+            "goose_remote_settings" => {
+                let params = Value::Object(args.clone());
+                if params.to_string().len() > 128 * 1024 {
+                    return Err("Remote settings request exceeds 128 KiB".into());
+                }
+                let remote = self
+                    .remote_delegate
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .ok_or("Remote ACP settings unavailable")?;
+                Ok(remote.settings(params).await?.to_string())
+            }
+            "goose_settings_mcp_read" | "goose_settings_mcp_write" => {
+                let mcp = self
+                    .mcp
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .ok_or("Host settings unavailable")?;
+                let mut params = Value::Object(args.clone());
+                params["action"] = json!(if name == "goose_settings_mcp_read" {
+                    "list"
+                } else {
+                    "save"
+                });
+                let response = mcp.settings(params).await?;
+                Ok(response.to_string())
+            }
+            "goose_settings_read" | "goose_settings_write" => {
+                let mut params = Value::Object(args.clone());
+                params["action"] = json!(if name == "goose_settings_write" {
+                    if params["delete"] == true {
+                        "delete"
+                    } else {
+                        "write"
+                    }
+                } else if params.get("path").is_some() {
+                    "read"
+                } else {
+                    "list"
+                });
+                Ok(crate::workspace_config::manage(fs.as_ref(), &params)
+                    .await?
+                    .to_string())
+            }
+            "remember" | "retrieve" | "forget" | "chatrecall" => {
+                let service = self
+                    .services
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .ok_or("encrypted tool storage unavailable")?;
+                if name == "chatrecall" {
+                    service.recall(need("query")?).await
+                } else {
+                    service
+                        .memory(
+                            name,
+                            if name == "retrieve" {
+                                s("query").unwrap_or("")
+                            } else {
+                                need("key")?
+                            },
+                            s("content"),
+                        )
+                        .await
+                }
+            }
+            "mcp_list_tools" | "mcp_call_tool" => {
+                let mcp = self
+                    .mcp
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .ok_or("MCP is unavailable")?;
+                if name == "mcp_list_tools" {
+                    return match s("server") {
+                        Some(server) => Ok(mcp
+                            .request(server, "tools/list", json!({"cursor":s("cursor")}))
+                            .await?
+                            .to_string()),
+                        None => Ok(json!(mcp.configured()).to_string()),
+                    };
+                }
+                let server = need("server")?;
+                let tool = need("name")?;
+                let arguments = args
+                    .get("arguments")
+                    .filter(|a| a.is_object())
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let result = mcp
+                    .request(
+                        server,
+                        "tools/call",
+                        json!({"name":tool,"arguments":arguments}),
+                    )
+                    .await?;
+                if result["isError"] == true {
+                    return Err(result["content"].to_string());
+                }
+                Ok(result.to_string())
+            }
+            "list_skills" => crate::skills::catalog(fs.as_ref()).await,
+            "load_skill" => crate::skills::load(fs.as_ref(), need("name")?, s("arguments")).await,
+            "todo_write" => {
+                if need("content")?.len() > 32 * 1024 {
+                    return Err("todo 上限為 32 KiB".into());
+                }
+                self.record(Event::SetTodo {
+                    content: need("content")?.to_owned(),
+                })
+                .await?;
+                *self.todo.lock().unwrap() = need("content")?.to_owned();
+                Ok("todo list updated".into())
+            }
+            "todo_read" => {
+                let t = self.todo.lock().unwrap().clone();
+                Ok(if t.is_empty() {
+                    "(todo list is empty)".into()
+                } else {
+                    t
+                })
+            }
+            other => Err(format!("unknown tool {other}")),
+        }
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
+    async fn tools(&self, _session: &S) -> Result<Vec<Tool>> {
+        // Chat mode: the model is not even told that tools exist.
+        Ok(if self.mode() == GooseMode::Chat {
+            Vec::new()
+        } else {
+            let available = self
+                .delegations
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|h| h.available());
+            let remote_available = self.remote_delegate.lock().unwrap().is_some();
+            let mut tools: Vec<_> = Self::definitions()
+                .into_iter()
+                .filter(|t| t.name != "delegate" || available)
+                .filter(|t| {
+                    !matches!(
+                        t.name.as_ref(),
+                        "list_acp_servers" | "delegate_acp" | "goose_remote_settings" | "manage_schedule"
+                    ) || remote_available
+                })
+                .filter(|t| t.name != "run_javascript" || self.has_javascript())
+                .filter(|t| t.name != "propose_memory" || self.memory_review_enabled())
+                .filter(|t| {
+                    !t.name.starts_with("goose_settings_mcp_") || self.mcp.lock().unwrap().is_some()
+                })
+                .collect();
+            if self
+                .mcp
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|m| !m.configured().is_empty())
+            {
+                tools.push(tool("mcp_list_tools",
+                    "List configured MCP servers when server is omitted, or list tools on the named server. Follow nextCursor for more tools.",
+                    json!({"server":{"type":"string"},"cursor":{"type":"string"}}),&[]));
+                tools.push(tool("mcp_call_tool",
+                    "Call a tool on a configured MCP server after user approval. Arguments are sent to that server.",
+                    json!({"server":{"type":"string"},"name":{"type":"string"},"arguments":{"type":"object"}}), &["server","name"]));
+            }
+            let host = self.ui_tools.lock().unwrap().clone();
+            if let Some(host) = host {
+                // Plugin management, one editor tool and eight plugins with up to eight semantic
+                // operations and four optional canvas operations each.
+                for entry in host.list().await.unwrap_or_default().into_iter().take(102) {
+                    if entry.name.starts_with("wasm_ui_") {
+                        tools.push(Tool::new(
+                            entry.name,
+                            entry.description,
+                            Arc::new(entry.input_schema),
+                        ));
+                    }
+                }
+            }
+            tools
+        })
+    }
+
+    async fn call(
+        &self,
+        _session: &S,
+        request_id: &str,
+        call: CallToolRequestParams,
+        _emit: &Emitter,
+    ) -> Result<CallToolResult, ErrorData> {
+        let mut args = call.arguments.unwrap_or_default();
+        // Pin the revision across the user's approval.
+        let ui_call = if call.name.starts_with("wasm_ui_") {
+            let host = self.ui_tools.lock().unwrap().clone();
+            let Some(host) = host else {
+                return Ok(err("WASM UI tool host unavailable"));
+            };
+            let entries = host.list().await.unwrap_or_default();
+            let Some(tool) = entries
+                .into_iter()
+                .find(|tool| tool.name == call.name.as_ref())
+            else {
+                return Ok(err("WASM UI tool is unavailable"));
+            };
+            Some((host, tool))
+        } else {
+            None
+        };
+        let mut configured_transport = false;
+        if matches!(
+            call.name.as_ref(),
+            "browser_open" | "browser_capabilities" | "browser_snapshot" | "browser_action"
+        ) {
+            let browser = self.browser.lock().unwrap().clone();
+            if let Some(browser) = browser {
+                match browser.selected_transport().await {
+                    Ok(Some(selected))
+                        if matches!(selected.as_str(), "extension" | "userscript") =>
+                    {
+                        args.insert("transport".into(), Value::String(selected));
+                        configured_transport = true;
+                    }
+                    Ok(None) => {}
+                    Ok(_) => return Ok(err("Invalid browser controller setting")),
+                    Err(e) => return Ok(err(e)),
+                }
+            }
+        }
+        if call.name == "browser_open" && !configured_transport {
+            let requested = args
+                .get("transport")
+                .and_then(Value::as_str)
+                .unwrap_or("extension");
+            if requested == "extension" {
+                let browser = self.browser.lock().unwrap().clone();
+                if let Some(browser) = browser {
+                    let available = browser
+                        .call("extension", "capabilities", Value::Null)
+                        .await
+                        .ok()
+                        .and_then(|v| v["available"].as_bool())
+                        .unwrap_or(false);
+                    if !available {
+                        let userscript = browser
+                            .call("userscript", "capabilities", Value::Null)
+                            .await
+                            .ok()
+                            .and_then(|v| v["available"].as_bool())
+                            .unwrap_or(false);
+                        if userscript {
+                            args.insert("transport".into(), Value::String("userscript".into()));
+                        }
+                    }
+                }
+            }
+        }
+        let (fs, epoch) = {
+            let p = self.policy.lock().unwrap();
+            (p.fs.clone(), p.epoch)
+        };
+        let (summary, browser_risk) = if browser_requires_approval(&call.name) {
+            let (summary, transport, operation, request) = if call.name == "browser_open" {
+                let Some(url) = args.get("url").and_then(Value::as_str) else {
+                    return Ok(err("Provide an absolute HTTP(S) URL"));
+                };
+                let Ok(parsed) = url::Url::parse(url) else {
+                    return Ok(err("Provide an absolute HTTP(S) URL"));
+                };
+                (
+                    format!(
+                        "開啟新分頁｜{}{}",
+                        parsed.origin().ascii_serialization(),
+                        parsed.path()
+                    ),
+                    args.get("transport")
+                        .and_then(Value::as_str)
+                        .unwrap_or("extension"),
+                    "inspect_open",
+                    json!({"url":url}),
+                )
+            } else {
+                let summary = match self.browser_action_summary(&args) {
+                    Ok(summary) => summary,
+                    Err(e) => return Ok(err(e)),
+                };
+                (
+                    summary,
+                    args.get("transport")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                    "inspect",
+                    json!({"request":args.get("request")}),
+                )
+            };
+            if !matches!(transport, "extension" | "userscript") {
+                return Ok(err("Use extension or userscript"));
+            }
+            let browser = self.browser.lock().unwrap().clone();
+            let Some(browser) = browser else {
+                return Ok(err("Browser companion is unavailable in this runtime"));
+            };
+            let inspection = match browser.call(transport, operation, request).await {
+                Ok(result) => result,
+                Err(e) => return Ok(err(e)),
+            };
+            let (risk, prefix) = match inspection.get("risk") {
+                Some(Value::Null) => (None, ""),
+                Some(Value::String(risk)) => match risk.as_str() {
+                    "personal_data" => (Some("personal_data"), "個資｜"),
+                    "transaction" => (Some("transaction"), "訂單或付款｜"),
+                    "submission" => (Some("submission"), "表單提交｜"),
+                    _ => return Ok(err("Unknown browser action risk")),
+                },
+                _ => return Ok(err("Browser companion must be updated to inspect actions")),
+            };
+            (format!("{prefix}{summary}"), risk)
+        } else {
+            (
+                if call.name == "mcp_call_tool" {
+                    let server = args.get("server").and_then(Value::as_str).unwrap_or("?");
+                    let tool = args.get("name").and_then(Value::as_str).unwrap_or("?");
+                    let mut input = args
+                        .get("arguments")
+                        .map(Value::to_string)
+                        .unwrap_or_default();
+                    truncate(&mut input, 2 * 1024);
+                    format!("MCP {server}/{tool} · {input}")
+                } else if let Some((_, tool)) = &ui_call {
+                    let mut input = Value::Object(args.clone()).to_string();
+                    truncate(&mut input, 2 * 1024);
+                    format!("{} · {} · {}", tool.name, tool.description, input)
+                } else {
+                    summarize(&call.name, &args)
+                },
+                None,
+            )
+        };
+        if !self
+            .allowed(
+                request_id,
+                &call.name,
+                &args,
+                summary,
+                browser_risk,
+                fs.as_ref(),
+                epoch,
+            )
+            .await
+            .map_err(|e| {
+                ErrorData::internal_error(format!("審核紀錄儲存失敗，未執行工具：{e}"), None)
+            })?
+        {
+            return Ok(err(
+                "The user denied this action. Do not retry it; ask what they would like instead.",
+            ));
+        }
+        if let Some((host, tool)) = ui_call {
+            return Ok(match host.call(&tool, &args).await {
+                Ok(value) if tool.name.ends_with("__canvas_snapshot") => {
+                    match value["base64"].as_str() {
+                        Some(image) if image.starts_with("/9j/") && image.len() <= 32000 => {
+                            CallToolResult::success(vec![
+                                ContentBlock::text(format!(
+                                    "Canvas preview ({} × {}). Coordinates are normalized to the canvas.",
+                                    value["width"], value["height"]
+                                )),
+                                ContentBlock::image(image, "image/jpeg"),
+                            ])
+                        }
+                        _ => err("Invalid WASM canvas preview"),
+                    }
+                }
+                Ok(value) => {
+                    let mut output = value.to_string();
+                    truncate(&mut output, MAX_OUTPUT_BYTES);
+                    ok(output)
+                }
+                Err(error) => err(error),
+            });
+        }
+        Ok(
+            match self
+                .dispatch(&call.name, &args, fs, epoch, browser_risk)
+                .await
+            {
+                Ok(mut text) => {
+                    truncate(&mut text, MAX_OUTPUT_BYTES);
+                    ok(text)
+                }
+                Err(e) => err(e),
+            },
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fs::MemFs;
+
+    async fn run(t: &FileTools, name: &str, args: Value) -> (bool, String) {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let emit = Emitter::new(tx, tokio_util::sync::CancellationToken::new());
+        let params = CallToolRequestParams::new(name.to_owned())
+            .with_arguments(args.as_object().unwrap().clone());
+        let r = ToolProvider::<()>::call(t, &(), "id", params, &emit)
+            .await
+            .unwrap();
+        let text = serde_json::to_value(&r.content).unwrap()[0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        (r.is_error == Some(true), text)
+    }
+
+    fn tools() -> (FileTools, Arc<MemFs>) {
+        let fs = Arc::new(MemFs::default());
+        let t = FileTools::new(fs.clone());
+        t.set_mode(GooseMode::Auto);
+        (t, fs)
+    }
+
+    struct SelectedBrowser {
+        selected: &'static str,
+        calls: Mutex<Vec<(String, String)>>,
+    }
+    #[async_trait]
+    impl crate::browser::Browser for SelectedBrowser {
+        async fn selected_transport(&self) -> Result<Option<String>, String> {
+            Ok(Some(self.selected.into()))
+        }
+        async fn call(&self, transport: &str, op: &str, _request: Value) -> Result<Value, String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((transport.into(), op.into()));
+            match op {
+                "capabilities" => {
+                    Ok(json!({"version":1,"available":true,"actions":["open"],"reason":null}))
+                }
+                "inspect_open" => Ok(json!({"risk":null})),
+                "open" => Ok(json!({"version":1,"tab_id":1,"url":"https://example.com/"})),
+                _ => Err("unexpected browser operation".into()),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_controller_setting_overrides_model_transport_for_open_and_capabilities() {
+        for selected in ["extension", "userscript"] {
+            let (tools, _) = tools();
+            let browser = Arc::new(SelectedBrowser {
+                selected,
+                calls: Mutex::new(vec![]),
+            });
+            tools.set_browser(browser.clone());
+            let other = if selected == "extension" {
+                "userscript"
+            } else {
+                "extension"
+            };
+            assert!(
+                !run(&tools, "browser_capabilities", json!({"transport":other}))
+                    .await
+                    .0
+            );
+            let (failed, result) = run(
+                &tools,
+                "browser_open",
+                json!({"transport":other,"url":"https://example.com/"}),
+            )
+            .await;
+            assert!(!failed, "{result}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&result).unwrap()["transport"],
+                selected
+            );
+            assert_eq!(
+                *browser.calls.lock().unwrap(),
+                vec![
+                    (selected.into(), "capabilities".into()),
+                    (selected.into(), "inspect_open".into()),
+                    (selected.into(), "open".into())
+                ]
+            );
+        }
+    }
+
+    /// Answers from a script and records what it was asked.
+    struct Scripted {
+        answers: Mutex<Vec<Decision>>,
+        asked: Mutex<Vec<ApprovalRequest>>,
+    }
+    #[async_trait]
+    impl Approver for Scripted {
+        async fn approve(&self, request: ApprovalRequest) -> Decision {
+            self.asked.lock().unwrap().push(request);
+            self.answers.lock().unwrap().remove(0)
+        }
+    }
+    fn scripted(answers: Vec<Decision>) -> Arc<Scripted> {
+        Arc::new(Scripted {
+            answers: Mutex::new(answers),
+            asked: Mutex::new(vec![]),
+        })
+    }
+
+    #[tokio::test]
+    async fn browser_auto_only_asks_for_sensitive_operations_and_never_remembers_approval() {
+        let (tools, fs) = tools();
+        let approver = scripted(vec![Decision::AllowAlways, Decision::Deny]);
+        tools.set_approver(approver.clone());
+        let args = JsonObject::new();
+        let epoch = tools.policy_epoch();
+        for (risk, expected) in [
+            (None, true),
+            (Some("transaction"), true),
+            (Some("transaction"), false),
+        ] {
+            let allowed = tools
+                .allowed(
+                    "r",
+                    "browser_action",
+                    &args,
+                    "browser".into(),
+                    risk,
+                    fs.as_ref(),
+                    epoch,
+                )
+                .await
+                .unwrap();
+            assert_eq!(allowed, expected);
+        }
+        assert_eq!(approver.asked.lock().unwrap().len(), 2);
+    }
+
+    struct FailingAudit;
+    #[async_trait]
+    impl AuditSink for FailingAudit {
+        async fn record(&self, _: Event) -> Result<(), String> {
+            Err("disk full".into())
+        }
+    }
+    #[tokio::test]
+    async fn audit_failure_prevents_side_effects() {
+        let (t, fs) = tools();
+        t.set_audit(Arc::new(FailingAudit));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let emit = Emitter::new(tx, tokio_util::sync::CancellationToken::new());
+        let params = CallToolRequestParams::new("write_file").with_arguments(
+            json!({"path":"a","content":"secret"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        assert!(
+            ToolProvider::<()>::call(&t, &(), "audit-test", params, &emit)
+                .await
+                .is_err()
+        );
+        assert!(fs.files.lock().unwrap().is_empty());
+    }
+    struct SwitchingApprover {
+        tools: std::sync::Weak<FileTools>,
+        next: Arc<MemFs>,
+    }
+    #[async_trait]
+    impl Approver for SwitchingApprover {
+        async fn approve(&self, _: ApprovalRequest) -> Decision {
+            self.tools.upgrade().unwrap().set_fs(self.next.clone());
+            Decision::AllowAlways
+        }
+    }
+    #[tokio::test]
+    async fn pending_approval_cannot_cross_workspace_boundaries() {
+        let original = Arc::new(MemFs::default());
+        let next = Arc::new(MemFs::default());
+        let t = Arc::new(FileTools::new(original.clone()));
+        t.set_approver(Arc::new(SwitchingApprover {
+            tools: Arc::downgrade(&t),
+            next: next.clone(),
+        }));
+        let store = Arc::new(crate::MemoryStore::default());
+        let log = Arc::new(crate::SessionLog::new(
+            store,
+            Arc::new(crate::log::test_support::FakeCipher),
+            "audit",
+        ));
+        log.load().await.unwrap();
+        t.set_audit(log.clone());
+        assert!(
+            run(&t, "write_file", json!({"path":"a","content":"sensitive"}))
+                .await
+                .0
+        );
+        assert!(original.files.lock().unwrap().is_empty());
+        assert!(next.files.lock().unwrap().is_empty());
+        assert!(
+            matches!(log.load().await.unwrap().last(),Some(Event::Approval {source,decision,..}) if source=="policy_changed" && decision=="Deny")
+        );
+    }
+    #[tokio::test]
+    async fn readonly_mount_enforced_even_in_auto_mode() {
+        let fs = Arc::new(MemFs::default());
+        let t = FileTools::new(Arc::new(crate::ReadOnlyFs(fs.clone())));
+        t.set_mode(GooseMode::Auto);
+        assert!(
+            run(&t, "write_file", json!({"path":"a","content":"sensitive"}))
+                .await
+                .0
+        );
+        assert!(fs.files.lock().unwrap().is_empty());
+        assert!(t.fs().write_bytes("a", b"upload").await.is_err());
+    }
+    #[test]
+    fn smart_approval_requires_explicit_safe_annotations() {
+        let unknown = Tool::new("unknown", "", Arc::new(JsonObject::new()));
+        assert!(annotation_needs_approval(GooseMode::SmartApprove, &unknown));
+        let safe = unknown.with_annotations(
+            rmcp::model::ToolAnnotations::default()
+                .read_only(true)
+                .destructive(false),
+        );
+        assert!(!annotation_needs_approval(GooseMode::SmartApprove, &safe));
+        assert!(annotation_needs_approval(
+            GooseMode::SmartApprove,
+            &safe.with_annotations(
+                rmcp::model::ToolAnnotations::default()
+                    .read_only(true)
+                    .destructive(true)
+            )
+        ));
+    }
+
+    #[tokio::test]
+    async fn smart_mode_asks_only_for_changes_and_a_denial_changes_nothing() {
+        let (t, fs) = tools();
+        t.set_mode(GooseMode::SmartApprove);
+        let a = scripted(vec![Decision::Deny]);
+        t.set_approver(a.clone());
+        fs.files
+            .lock()
+            .unwrap()
+            .insert("keep.txt".into(), "x".into());
+
+        assert!(
+            !run(&t, "read_file", json!({"path": "keep.txt"})).await.0,
+            "reads are not asked"
+        );
+        let (denied, msg) = run(&t, "delete_file", json!({"path": "keep.txt"})).await;
+        assert!(denied && msg.contains("denied"), "{msg}");
+        assert!(fs.files.lock().unwrap().contains_key("keep.txt"));
+        let asked = a.asked.lock().unwrap();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].summary, "刪除 keep.txt");
+    }
+
+    #[tokio::test]
+    async fn workspace_settings_writes_always_require_fresh_approval() {
+        let (tools, fs) = tools();
+        tools.set_mode(GooseMode::Auto);
+        let approver = scripted(vec![Decision::AllowAlways, Decision::Deny]);
+        tools.set_approver(approver.clone());
+        let path = ".goose/browser-hooks.json";
+        let content = r#"{"review_durable_updates":true}"#;
+        let args = json!({"path":path,"content":content,"previous":null});
+        assert!(!run(&tools, "goose_settings_write", args).await.0);
+        let next = json!({"path":path,"content":"{}","previous":content});
+        assert!(run(&tools, "goose_settings_write", next).await.0);
+        assert_eq!(fs.read(path).await.unwrap().as_deref(), Some(content));
+        assert_eq!(approver.asked.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn allow_always_is_remembered_but_only_for_that_tool() {
+        let (t, fs) = tools();
+        t.set_mode(GooseMode::SmartApprove);
+        let a = scripted(vec![Decision::AllowAlways, Decision::AllowOnce]);
+        t.set_approver(a.clone());
+        run(&t, "write_file", json!({"path": "a", "content": "1"})).await;
+        run(&t, "write_file", json!({"path": "b", "content": "2"})).await; // not asked again
+        run(&t, "delete_file", json!({"path": "a"})).await; // a different tool: asked
+        assert_eq!(a.asked.lock().unwrap().len(), 2);
+        assert!(
+            fs.files.lock().unwrap().contains_key("b")
+                && !fs.files.lock().unwrap().contains_key("a")
+        );
+    }
+
+    #[tokio::test]
+    async fn without_an_approver_changes_are_refused() {
+        let (t, fs) = tools();
+        t.set_mode(GooseMode::SmartApprove);
+        assert!(
+            run(&t, "write_file", json!({"path": "a", "content": "1"}))
+                .await
+                .0
+        );
+        assert!(fs.files.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn approve_mode_asks_even_for_reads_and_chat_mode_hides_the_tools() {
+        let (t, fs) = tools();
+        fs.files.lock().unwrap().insert("f".into(), "x".into());
+        t.set_mode(GooseMode::Approve);
+        let a = scripted(vec![Decision::AllowOnce]);
+        t.set_approver(a.clone());
+        assert!(!run(&t, "read_file", json!({"path": "f"})).await.0);
+        assert_eq!(a.asked.lock().unwrap().len(), 1);
+
+        t.set_mode(GooseMode::Chat);
+        assert!(ToolProvider::<()>::tools(&t, &()).await.unwrap().is_empty());
+        assert!(run(&t, "read_file", json!({"path": "f"})).await.0);
+    }
+
+    #[tokio::test]
+    async fn write_then_read_returns_numbered_lines() {
+        let (t, _) = tools();
+        assert!(
+            !run(
+                &t,
+                "write_file",
+                json!({"path": "dir/a.txt", "content": "one\ntwo\n"})
+            )
+            .await
+            .0
+        );
+        let (bad, text) = run(&t, "read_file", json!({"path": "dir/a.txt"})).await;
+        assert!(!bad);
+        assert!(text.contains("     2\ttwo"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn str_replace_requires_exactly_one_match() {
+        let (t, fs) = tools();
+        fs.files.lock().unwrap().insert("f".into(), "a b a".into());
+        let (bad, msg) = run(
+            &t,
+            "str_replace",
+            json!({"path": "f", "old": "a", "new": "x"}),
+        )
+        .await;
+        assert!(bad && msg.contains("2 times"), "{msg}");
+        assert!(
+            run(
+                &t,
+                "str_replace",
+                json!({"path": "f", "old": "b", "new": "y"})
+            )
+            .await
+            .0 == false
+        );
+        assert_eq!(fs.files.lock().unwrap()["f"], "a y a");
+        assert!(
+            run(
+                &t,
+                "str_replace",
+                json!({"path": "f", "old": "zzz", "new": "y"})
+            )
+            .await
+            .0
+        );
+    }
+
+    #[tokio::test]
+    async fn path_escapes_are_reported_to_the_model_not_executed() {
+        let (t, fs) = tools();
+        let (bad, msg) = run(&t, "write_file", json!({"path": "../evil", "content": "x"})).await;
+        assert!(bad && msg.contains(".."), "{msg}");
+        assert!(fs.files.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn grep_finds_matches_across_directories() {
+        let (t, fs) = tools();
+        fs.files
+            .lock()
+            .unwrap()
+            .insert("src/a.rs".into(), "fn main() {}\nlet needle = 1;\n".into());
+        fs.files
+            .lock()
+            .unwrap()
+            .insert("b.txt".into(), "nothing\n".into());
+        let (_, out) = run(&t, "grep", json!({"pattern": "needle"})).await;
+        assert_eq!(out.trim(), "src/a.rs:2: let needle = 1;");
+        assert_eq!(
+            run(&t, "grep", json!({"pattern": "zzz"})).await.1,
+            "no matches"
+        );
+    }
+
+    #[tokio::test]
+    async fn list_dir_marks_directories_and_todo_roundtrips() {
+        let (t, fs) = tools();
+        fs.files
+            .lock()
+            .unwrap()
+            .insert("src/a.rs".into(), "".into());
+        fs.files.lock().unwrap().insert("z.txt".into(), "".into());
+        assert_eq!(run(&t, "list_dir", json!({})).await.1, "src/\nz.txt\n");
+        run(&t, "todo_write", json!({"content": "- [ ] ship"})).await;
+        assert_eq!(run(&t, "todo_read", json!({})).await.1, "- [ ] ship");
+    }
+
+    #[tokio::test]
+    async fn absolute_workspace_file_tools_share_the_relative_root() {
+        let (t, fs) = tools();
+        let (bad, result) = run(
+            &t,
+            "write_file",
+            json!({"path":"/workspace/check_specs.sh","content":"uname -s\n"}),
+        )
+        .await;
+        assert!(!bad, "{result}");
+        assert_eq!(
+            fs.read("check_specs.sh").await.unwrap().as_deref(),
+            Some("uname -s\n")
+        );
+        assert!(fs.read("workspace/check_specs.sh").await.unwrap().is_none());
+        let (bad, result) = run(&t, "file_info", json!({"path":"/workspace/check_specs.sh"})).await;
+        assert!(!bad, "{result}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&result).unwrap()["path"],
+            "check_specs.sh"
+        );
+    }
+
+    #[tokio::test]
+    async fn glob_info_and_all_tool_outputs_are_bounded() {
+        let (t, fs) = tools();
+        fs.write("src/main.rs", "你好\nworld").await.unwrap();
+        fs.write("src/view.rs", "x").await.unwrap();
+        fs.write(".git/private.rs", "secret").await.unwrap();
+        let (bad, text) = run(&t, "glob", json!({"pattern":"**/*.rs"})).await;
+        assert!(!bad);
+        assert!(text.contains("src/main.rs"));
+        assert!(!text.contains("private"));
+        assert!(run(&t, "glob", json!({"pattern":"../*"})).await.0);
+        let (bad, text) = run(&t, "file_info", json!({"path":"src/main.rs"})).await;
+        assert!(!bad);
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["utf8_bytes"], 12);
+        assert_eq!(value["lines"], 2);
+        fs.write("huge.txt", &"字".repeat(100_000)).await.unwrap();
+        let (bad, text) = run(&t, "read_file", json!({"path":"huge.txt"})).await;
+        assert!(!bad);
+        assert!(text.len() < MAX_OUTPUT_BYTES + 100);
+        assert!(text.contains("truncated"));
+    }
+
+    #[tokio::test]
+    async fn missing_arguments_are_a_tool_error() {
+        let (t, _) = tools();
+        let (bad, msg) = run(&t, "read_file", json!({})).await;
+        assert!(bad && msg.contains("path"), "{msg}");
+    }
+}

@@ -1,0 +1,1418 @@
+//! Headless Goose runtime. All host capabilities are asynchronous RPC; no Window or UI.
+use agent::{Agent, BlobStore, Cipher, Fs, GooseMode, LineStream, ModelBackend};
+use agent_wire::{Id, RpcError, SessionRow, Snapshot, acp, peer::Peer};
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
+use wasm_bindgen::{JsCast, prelude::*};
+fn err(e: impl std::fmt::Display) -> RpcError {
+    RpcError::internal(e.to_string())
+}
+fn text(v: &Value, key: &str) -> Result<String, RpcError> {
+    v[key]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| RpcError::invalid(format!("missing {key}")))
+}
+#[derive(Clone)]
+struct Remote {
+    peer: Rc<Peer>,
+    browser_turn: Rc<RefCell<Option<BrowserTurnState>>>,
+    mcp_names: Rc<RefCell<Vec<String>>>,
+}
+impl Remote {
+    async fn call(&self, method: &str, p: Value) -> Result<Value, String> {
+        self.peer
+            .request(method, p)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+#[async_trait(?Send)]
+impl agent::RemoteDelegate for Remote {
+    async fn delegate(&self, server: Option<&str>, task: &str) -> Result<String, String> {
+        let result = self
+            .call("_wasm_agent/remote/delegate", json!({"server":server,"task":task}))
+            .await?;
+        result["text"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "Invalid ACP response".into())
+    }
+    async fn servers(&self) -> Result<Value, String> {
+        self.call("_wasm_agent/remote/servers", json!({})).await
+    }
+    async fn schedule(&self, params: Value) -> Result<Value, String> {
+        self.call("_wasm_agent/background/schedule", params).await
+    }
+    async fn settings(&self, params: Value) -> Result<Value, String> {
+        self.call("_wasm_agent/remote/settings", params).await
+    }
+}
+#[async_trait(?Send)]
+impl agent::JavaScript for Remote {
+    async fn run(&self, code: &str, input: &Value) -> Result<String, String> {
+        let result = self
+            .call("_wasm_agent/javascript", json!({"code":code,"input":input}))
+            .await?;
+        result
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "Invalid JavaScript response".into())
+    }
+}
+#[async_trait(?Send)]
+impl agent::UiTools for Remote {
+    async fn list(&self) -> Result<Vec<agent::UiTool>, String> {
+        let value = self
+            .call("_wasm_agent/ui_tools", json!({"action":"list"}))
+            .await?;
+        serde_json::from_value(value).map_err(|error| error.to_string())
+    }
+    async fn call(
+        &self,
+        tool: &agent::UiTool,
+        args: &serde_json::Map<String, Value>,
+    ) -> Result<Value, String> {
+        self.call(
+            "_wasm_agent/ui_tools",
+            json!({"action":"call","name":tool.name,"revision":tool.revision,"arguments":args}),
+        )
+        .await
+    }
+}
+struct BrowserTurnState {
+    id: String,
+    session: String,
+    extension_used: bool,
+    userscript_used: bool,
+    selected_transport: Option<String>,
+}
+struct BrowserTurn(Remote);
+impl Drop for BrowserTurn {
+    fn drop(&mut self) {
+        if let Some(turn) = self.0.browser_turn.borrow_mut().take() {
+            for (transport, used) in [
+                ("extension", turn.extension_used),
+                ("userscript", turn.userscript_used),
+            ] {
+                if used {
+                    self.0.peer.notify(
+                        "_wasm_agent/browser/end",
+                        json!({"turn":turn.id,"session":turn.session,"transport":transport}),
+                    );
+                }
+            }
+        }
+    }
+}
+#[async_trait(?Send)]
+impl agent::browser::Browser for Remote {
+    async fn selected_transport(&self) -> Result<Option<String>, String> {
+        if let Some(selected) = self
+            .browser_turn
+            .borrow()
+            .as_ref()
+            .and_then(|s| s.selected_transport.clone())
+        {
+            return Ok(Some(selected));
+        }
+        let settings = self.call("_wasm_agent/browser/settings", json!({})).await?;
+        let selected = match settings["transport"].as_str() {
+            Some("extension") => "extension",
+            Some("userscript") => "userscript",
+            _ => return Err("Invalid browser controller setting".into()),
+        };
+        if let Some(state) = self.browser_turn.borrow_mut().as_mut() {
+            state.selected_transport = Some(selected.to_owned());
+        }
+        Ok(Some(selected.to_owned()))
+    }
+    async fn call(
+        &self,
+        transport: &str,
+        operation: &str,
+        request: Value,
+    ) -> Result<Value, String> {
+        let (turn, session) = {
+            let mut state = self.browser_turn.borrow_mut();
+            let turn = state.as_mut().ok_or("No active browser turn")?;
+            turn.extension_used |= transport == "extension";
+            turn.userscript_used |= transport == "userscript";
+            (turn.id.clone(), turn.session.clone())
+        };
+        self.call(
+            "_wasm_agent/browser",
+            json!({"transport":transport,"op":operation,"request":request,"turn":turn,"session":session}),
+        )
+        .await
+    }
+}
+#[async_trait(?Send)]
+impl agent::mcp::Mcp for Remote {
+    async fn settings(&self, params: Value) -> Result<Value, String> {
+        let result = self.call("_wasm_agent/mcp/settings", params).await?;
+        if let Some(rows) = result.as_array() {
+            *self.mcp_names.borrow_mut() = rows
+                .iter()
+                .filter_map(|row| row["name"].as_str().map(str::to_owned))
+                .collect();
+        }
+        Ok(result)
+    }
+    fn configured(&self) -> Vec<String> {
+        self.mcp_names.borrow().clone()
+    }
+    async fn request(&self, server: &str, method: &str, params: Value) -> Result<Value, String> {
+        self.call(
+            "_wasm_agent/mcp",
+            json!({"server":server,"method":method,"params":params}),
+        )
+        .await
+    }
+}
+#[async_trait(?Send)]
+impl Cipher for Remote {
+    async fn seal(&self, label: &str, bytes: &[u8]) -> Result<String, String> {
+        self.call(
+            "_wasm_agent/crypto/seal",
+            json!({"label":label,"bytes":bytes}),
+        )
+        .await?
+        .as_str()
+        .map(str::to_owned)
+        .ok_or("invalid ciphertext response".into())
+    }
+    async fn open(&self, label: &str, sealed: &str) -> Result<Vec<u8>, String> {
+        serde_json::from_value(
+            self.call(
+                "_wasm_agent/crypto/open",
+                json!({"label":label,"sealed":sealed}),
+            )
+            .await?,
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+#[async_trait(?Send)]
+impl BlobStore for Remote {
+    async fn list(&self, prefix: &str) -> Result<Vec<String>, String> {
+        serde_json::from_value(
+            self.call("_wasm_agent/storage/list", json!({"prefix":prefix}))
+                .await?,
+        )
+        .map_err(|e| e.to_string())
+    }
+    async fn get(&self, key: &str) -> Result<Option<String>, String> {
+        serde_json::from_value(
+            self.call("_wasm_agent/storage/get", json!({"key":key}))
+                .await?,
+        )
+        .map_err(|e| e.to_string())
+    }
+    async fn put(&self, key: &str, value: &str) -> Result<(), String> {
+        self.call("_wasm_agent/storage/put", json!({"key":key,"value":value}))
+            .await?;
+        Ok(())
+    }
+    async fn delete(&self, key: &str) -> Result<(), String> {
+        self.call("_wasm_agent/storage/delete", json!({"key":key}))
+            .await?;
+        Ok(())
+    }
+}
+struct RemoteFs {
+    remote: Remote,
+    generation: u64,
+    session: String,
+}
+impl RemoteFs {
+    fn params(&self, path: &str) -> Value {
+        json!({"sessionId":self.session,"path":format!("/workspace/{path}"),"_meta":{"wasm_agent":{"generation":self.generation}}})
+    }
+}
+#[async_trait(?Send)]
+impl Fs for RemoteFs {
+    async fn read(&self, p: &str) -> Result<Option<String>, String> {
+        match self
+            .remote
+            .peer
+            .request("fs/read_text_file", self.params(p))
+            .await
+        {
+            Ok(v) => Ok(v["content"].as_str().map(str::to_owned)),
+            Err(e) if e.code == agent_wire::RESOURCE_NOT_FOUND => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    async fn write(&self, p: &str, c: &str) -> Result<(), String> {
+        let mut v = self.params(p);
+        v["content"] = c.into();
+        self.remote.call("fs/write_text_file", v).await?;
+        Ok(())
+    }
+    async fn write_bytes(&self, p: &str, c: &[u8]) -> Result<(), String> {
+        let mut v = self.params(p);
+        v["bytes"] = json!(c);
+        self.remote.call("_wasm_agent/fs/write_bytes", v).await?;
+        Ok(())
+    }
+    async fn list(&self, p: &str) -> Result<Vec<agent::Entry>, String> {
+        let v = self
+            .remote
+            .call("_wasm_agent/fs/list", self.params(p))
+            .await?;
+        let a = v.as_array().ok_or("invalid directory response")?;
+        a.iter()
+            .map(|e| {
+                Ok(agent::Entry {
+                    name: e["name"].as_str().ok_or("invalid entry")?.into(),
+                    is_dir: e["is_dir"].as_bool().ok_or("invalid entry")?,
+                })
+            })
+            .collect()
+    }
+    async fn delete(&self, p: &str) -> Result<(), String> {
+        self.remote
+            .call("_wasm_agent/fs/delete", self.params(p))
+            .await?;
+        Ok(())
+    }
+}
+struct Backend {
+    remote: Remote,
+    config: Rc<RefCell<llm::ProviderConfig>>,
+}
+struct StreamGuard {
+    remote: Remote,
+    id: String,
+}
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        self.remote
+            .peer
+            .notify("_wasm_agent/model/cancel", json!({"streamId":self.id}));
+    }
+}
+#[async_trait(?Send)]
+impl ModelBackend for Backend {
+    fn kind(&self) -> llm::ProviderKind {
+        self.config.borrow().kind
+    }
+    fn settings(&self) -> Option<llm::ProviderConfig> {
+        Some(self.config.borrow().clone())
+    }
+    fn model_override(&self) -> Option<String> {
+        Some(self.config.borrow().model.clone())
+    }
+    async fn open(&self, b: &Value) -> Result<LineStream, String> {
+        self.open_for_model(b, None).await
+    }
+    async fn open_for_model(&self, b: &Value, model: Option<&str>) -> Result<LineStream, String> {
+        let v = self
+            .remote
+            .call("_wasm_agent/model/open", json!({"body":b,"model":model}))
+            .await?;
+        let id = v["streamId"]
+            .as_str()
+            .ok_or("invalid stream id")?
+            .to_owned();
+        let guard = StreamGuard {
+            remote: self.remote.clone(),
+            id,
+        };
+        let state = (
+            guard,
+            llm::sse::LineSplitter::new(),
+            std::collections::VecDeque::<String>::new(),
+            false,
+        );
+        Ok(Box::pin(futures::stream::unfold(
+            state,
+            |(guard, mut split, mut pending, mut done)| async move {
+                loop {
+                    if let Some(line) = pending.pop_front() {
+                        return Some((Ok(line), (guard, split, pending, done)));
+                    }
+                    if done {
+                        return None;
+                    }
+                    match guard
+                        .remote
+                        .call("_wasm_agent/model/read", json!({"streamId":guard.id}))
+                        .await
+                    {
+                        Ok(v) => {
+                            if v["done"] == true {
+                                done = true;
+                                pending.extend(split.finish());
+                            } else {
+                                let bytes: Vec<u8> =
+                                    match serde_json::from_value(v["bytes"].clone()) {
+                                        Ok(b) => b,
+                                        Err(e) => {
+                                            return Some((
+                                                Err(err(e).into()),
+                                                (guard, split, pending, true),
+                                            ));
+                                        }
+                                    };
+                                match split.push(&bytes) {
+                                    Ok(lines) => pending.extend(lines),
+                                    Err(e) => {
+                                        return Some((
+                                            Err(err(e).into()),
+                                            (guard, split, pending, true),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => return Some((Err(err(e).into()), (guard, split, pending, true))),
+                    }
+                }
+            },
+        )))
+    }
+}
+struct Approval {
+    peer: Rc<Peer>,
+    session: String,
+    counter: Cell<u64>,
+}
+#[async_trait(?Send)]
+impl agent::Approver for Approval {
+    async fn approve(&self, r: agent::ApprovalRequest) -> agent::Decision {
+        let n = self.counter.get() + 1;
+        self.counter.set(n);
+        let mut params = json!({"sessionId":self.session,"toolCall":{"toolCallId":r.request_id,"title":r.summary,"status":"pending","rawInput":{"tool":r.tool}},"options":[{"optionId":"once","name":"ui.allow_once.14c936b6","kind":"allow_once"},{"optionId":"always","name":"本次一律允許","kind":"allow_always"},{"optionId":"deny","name":"ui.deny.0f7e826a","kind":"reject_once"}]});
+        if matches!(
+            r.tool.as_str(),
+            "browser_snapshot"
+                | "browser_action"
+                | "browser_open"
+                | "mcp_call_tool"
+                | "goose_settings_write"
+                | "goose_settings_mcp_write"
+                | "delegate_acp"
+                | "goose_remote_settings"
+                | "manage_schedule"
+                | "remember"
+                | "forget"
+        ) {
+            params["options"].as_array_mut().unwrap().remove(1);
+        }
+        match self
+            .peer
+            .request("session/request_permission", params)
+            .await
+            .ok()
+            .and_then(|v| v["outcome"]["optionId"].as_str().map(str::to_owned))
+            .as_deref()
+        {
+            Some("once") => agent::Decision::AllowOnce,
+            Some("always") => agent::Decision::AllowAlways,
+            _ => agent::Decision::Deny,
+        }
+    }
+}
+struct Runtime {
+    peer: Rc<Peer>,
+    remote: Remote,
+    config: Rc<RefCell<llm::ProviderConfig>>,
+    index: RefCell<agent::SessionIndex>,
+    index_error: RefCell<Option<String>>,
+    warning: RefCell<Option<String>>,
+    agent: RefCell<Option<Rc<Agent>>>,
+    generation: Cell<u64>,
+    initialized: Cell<bool>,
+    busy: Cell<bool>,
+    closing: Cell<bool>,
+    gate: futures::lock::Mutex<()>,
+}
+impl Runtime {
+    fn sessions(&self) -> agent::SessionStore {
+        agent::SessionStore::new(Arc::new(self.remote.clone()), Arc::new(self.remote.clone()))
+    }
+    fn fs(&self) -> Arc<dyn Fs> {
+        Arc::new(RemoteFs {
+            remote: self.remote.clone(),
+            generation: self.generation.get(),
+            session: self
+                .agent
+                .borrow()
+                .as_ref()
+                .map(|a| a.id().to_owned())
+                .unwrap_or_default(),
+        })
+    }
+    fn current(&self) -> Result<Rc<Agent>, RpcError> {
+        self.agent
+            .borrow()
+            .clone()
+            .ok_or_else(|| RpcError::invalid("No session; call session/new or session/load"))
+    }
+    fn snapshot(&self) -> Snapshot {
+        let agent = self.agent.borrow().clone();
+        let active = agent
+            .as_ref()
+            .map(|a| a.id().to_owned())
+            .unwrap_or_default();
+        let mut details: Vec<agent_wire::Detail> = Vec::new();
+        if let Some(agent) = &agent {
+            for (i, message) in agent.display_messages().iter().enumerate() {
+                for (j, block) in message.content.iter().enumerate() {
+                    if let Some(t) = block.as_thinking() {
+                        details.push(agent_wire::Detail {
+                            id: format!("thought-{i}-{j}"),
+                            title: "ui.reasoning_summary.c71d5942".into(),
+                            body: t.thinking.clone(),
+                            status: "completed".into(),
+                            kind: "thought".into(),
+                            input: None,
+                            output: None,
+                        });
+                    }
+                    if let Some(req) = block.as_tool_request() {
+                        if let Ok(call) = &req.tool_call {
+                            details.push(agent_wire::Detail {
+                                id: req.id.clone(),
+                                title: call.name.to_string(),
+                                body: format!(
+                                    "參數\n{}",
+                                    serde_json::to_string_pretty(&call.arguments)
+                                        .unwrap_or_default()
+                                ),
+                                status: "in_progress".into(),
+                                kind: "tool".into(),
+                                input: Some(
+                                    serde_json::to_string_pretty(&call.arguments)
+                                        .unwrap_or_default(),
+                                ),
+                                output: None,
+                            });
+                        }
+                    }
+                    if let Some(res) = block.as_tool_response() {
+                        if let Some(detail) = details.iter_mut().find(|d| d.id == res.id) {
+                            detail.output = block.as_tool_response_text();
+                            detail.status = if res
+                                .tool_result
+                                .as_ref()
+                                .map_or(true, |r| r.is_error == Some(true))
+                            {
+                                "failed"
+                            } else {
+                                "completed"
+                            }
+                            .into();
+                            detail.body.push_str(&format!(
+                                "\n\n結果\n{}",
+                                block.as_tool_response_text().unwrap_or_default()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Snapshot {
+            commands: Vec::new(),
+            remote_can_delete: false,
+            remote_connected: false,
+            sessions_has_more: false,
+            sessions_loading: false,
+            history_has_more: false,
+            history_limit: 0,
+            backend: "local".into(),
+            cwd: "/workspace".into(),
+            running: self.busy.get(),
+            modes: vec![],
+            models: Value::Null,
+            details,
+            sessions: self
+                .index
+                .borrow()
+                .sessions
+                .iter()
+                .map(|m| SessionRow {
+                    backend: "local".into(),
+                    cwd: "/workspace".into(),
+                    id: m.id.clone(),
+                    title: m.display_title().into(),
+                    active: m.id == active,
+                    untitled: m.title.is_empty(),
+                })
+                .collect(),
+            active,
+            transcript: agent.as_ref().map(|a| a.transcript()).unwrap_or_default(),
+            mode: agent
+                .as_ref()
+                .map(|a| mode(a.mode()).into())
+                .unwrap_or("smart".into()),
+            read_only: agent.as_ref().is_some_and(|a| a.read_only()),
+            local_read_only: agent.as_ref().is_some_and(|a| a.read_only()),
+            warning: self
+                .warning
+                .borrow()
+                .clone()
+                .or_else(|| self.index_error.borrow().clone()),
+        }
+    }
+    fn state(&self) {
+        let snapshot = self.snapshot();
+        self.peer.notify("_wasm_agent/state", json!(snapshot));
+        if !snapshot.active.is_empty() {
+            self.peer.notify("session/update",json!({"sessionId":snapshot.active,"update":{"sessionUpdate":"current_mode_update","currentModeId":snapshot.mode}}));
+        }
+    }
+    fn verify_session(&self, p: &Value) -> Result<Rc<Agent>, RpcError> {
+        let a = self.current()?;
+        if p["sessionId"].as_str() != Some(a.id()) {
+            return Err(RpcError::invalid("sessionId is not the loaded session"));
+        }
+        Ok(a)
+    }
+    async fn load_index(&self) {
+        match self.sessions().load().await {
+            Ok(i) => *self.index.borrow_mut() = i,
+            Err(e) => *self.index_error.borrow_mut() = Some(e),
+        }
+    }
+    fn index_ok(&self) -> Result<(), RpcError> {
+        if let Some(e) = self.index_error.borrow().clone() {
+            Err(err(e))
+        } else {
+            Ok(())
+        }
+    }
+    async fn open(&self, id: &str) -> Result<(), RpcError> {
+        let model = self.config.borrow().model.clone();
+        let backend = Arc::new(Backend {
+            remote: self.remote.clone(),
+            config: self.config.clone(),
+        });
+        let (a, warn) = Agent::open(
+            backend,
+            Arc::new(self.remote.clone()),
+            Arc::new(self.remote.clone()),
+            Arc::new(RemoteFs {
+                remote: self.remote.clone(),
+                generation: self.generation.get(),
+                session: id.into(),
+            }),
+            &model,
+            id,
+        )
+        .await;
+        a.set_browser(Arc::new(self.remote.clone()));
+        a.set_mcp(Arc::new(self.remote.clone()));
+        a.set_javascript(Arc::new(self.remote.clone()));
+        a.set_ui_tools(Arc::new(self.remote.clone()));
+        a.set_remote_delegate(Arc::new(self.remote.clone()));
+        a.set_approver(Arc::new(Approval {
+            peer: self.peer.clone(),
+            session: id.into(),
+            counter: Cell::new(0),
+        }));
+        *self.agent.borrow_mut() = Some(Rc::new(a));
+        *self.warning.borrow_mut() = warn;
+        Ok(())
+    }
+    async fn start(&self) -> Result<Value, RpcError> {
+        let host = self
+            .remote
+            .call("_wasm_agent/config", json!({}))
+            .await
+            .map_err(err)?;
+        *self.config.borrow_mut() = serde_json::from_value(host["config"].clone()).map_err(err)?;
+        self.generation
+            .set(host["generation"].as_u64().unwrap_or(0));
+        self.load_index().await;
+        let mut idx = self.index.borrow().clone();
+        let id = if self.index_error.borrow().is_some() {
+            agent::LEGACY_SESSION_ID.into()
+        } else if let Some(id) = idx
+            .active
+            .clone()
+            .filter(|id| idx.get(id).is_some())
+            .or_else(|| idx.sessions.first().map(|s| s.id.clone()))
+        {
+            id
+        } else {
+            let id = self.sessions().create(&mut idx).await.map_err(err)?;
+            *self.index.borrow_mut() = idx;
+            id
+        };
+        self.open(&id).await?;
+        self.state();
+        Ok(json!(self.snapshot()))
+    }
+    fn notification(&self, v: Value) {
+        match v["method"].as_str() {
+            Some("session/cancel") => {
+                if let Ok(a) = self.verify_session(&v["params"]) {
+                    a.cancel();
+                }
+            }
+            Some("_wasm_agent/mcp_names") => {
+                *self.remote.mcp_names.borrow_mut() =
+                    serde_json::from_value(v["params"]["names"].clone()).unwrap_or_default();
+            }
+            Some("_wasm_agent/provider_config") => {
+                if let Ok(c) = serde_json::from_value(v["params"]["config"].clone()) {
+                    *self.config.borrow_mut() = c;
+                }
+            }
+            Some("_wasm_agent/workspace_changed") => {
+                if let Some(g) = v["params"]["generation"].as_u64() {
+                    self.generation.set(g);
+                    if let Ok(a) = self.current() {
+                        a.set_workspace(self.fs());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    async fn handle(self: Rc<Self>, method: String, p: Value) -> Result<Value, RpcError> {
+        if method == "_wasm_agent/shutdown" {
+            self.closing.set(true);
+            if let Ok(agent) = self.current() {
+                agent.cancel();
+            }
+            let _gate = self.gate.lock().await;
+            return Ok(json!({}));
+        }
+        if self.closing.get() {
+            return Err(err("agent is shutting down"));
+        }
+        let settings_read = self.initialized.get()
+            && match method.as_str() {
+                "_wasm_agent/settings/workspace" => {
+                    matches!(p["action"].as_str(), Some("list" | "read"))
+                }
+                "_wasm_agent/settings/memory" => matches!(
+                    p["action"].as_str(),
+                    Some("retrieve" | "candidates" | "undo-list" | "overview")
+                ),
+                _ => false,
+            };
+        let _gate = if settings_read {
+            None
+        } else {
+            Some(
+                self.gate
+                    .try_lock()
+                    .ok_or_else(|| err("another session operation is in progress"))?,
+            )
+        };
+        if method == "initialize" {
+            if p["clientCapabilities"]["_meta"]["wasm-agent/browser-host"] != 1 {
+                return Err(RpcError::invalid(
+                    "browser-host capability version 1 is required",
+                ));
+            }
+            let req: acp::InitializeRequest =
+                serde_json::from_value(p).map_err(|e| RpcError::invalid(e.to_string()))?;
+            let _ = req;
+            let host = self
+                .remote
+                .call("_wasm_agent/config", json!({}))
+                .await
+                .map_err(err)?;
+            *self.config.borrow_mut() =
+                serde_json::from_value(host["config"].clone()).map_err(err)?;
+            *self.remote.mcp_names.borrow_mut() =
+                serde_json::from_value(host["mcpNames"].clone()).unwrap_or_default();
+            self.generation
+                .set(host["generation"].as_u64().unwrap_or(0));
+            self.load_index().await;
+            self.initialized.set(true);
+            return Ok(agent_wire::initialize_response());
+        }
+        if !self.initialized.get() {
+            return Err(RpcError::invalid("initialize required"));
+        }
+        if method == "session/prompt" {
+            return self.prompt(p).await;
+        }
+        if self.busy.get() && !settings_read {
+            return Err(err("session is busy"));
+        }
+        let result: Result<Value, RpcError> = match method.as_str() {
+            "_wasm_agent/start" => self.start().await,
+            "_wasm_agent/session/background-reply" => {
+                let agent = self.verify_session(&p)?;
+                let applied = agent
+                    .integrate_background_reply(&text(&p, "job")?, &text(&p, "text")?)
+                    .await
+                    .map_err(err)?;
+                if applied {
+                    self.state();
+                }
+                Ok(json!({"applied":applied}))
+            }
+            "_wasm_agent/session/checkpoint" => {
+                let agent = self.verify_session(&p)?;
+                let archive = agent.export_encrypted().await.map_err(err)?;
+                Ok(serde_json::from_str::<Value>(&archive).map_err(err)?)
+            }
+            "_wasm_agent/session/save_background_run" => {
+                let id = text(&p, "sessionId")?;
+                if !id.starts_with("background-")
+                    || id.len() > 60
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() || b == b'-' || b.is_ascii_lowercase())
+                {
+                    return Err(RpcError::invalid("Invalid background session ID"));
+                }
+                self.load_index().await;
+                self.index_ok()?;
+                let mut index = self.index.borrow().clone();
+                self.sessions()
+                    .save_background_run(
+                        &mut index,
+                        &id,
+                        &text(&p, "title")?,
+                        &text(&p, "task")?,
+                        &text(&p, "result")?,
+                    )
+                    .await
+                    .map_err(err)?;
+                *self.index.borrow_mut() = index;
+                self.state();
+                Ok(json!({"sessionId":id}))
+            }
+            "_wasm_agent/session/import_checkpoint" => {
+                agent_wire::checkpoint::session(
+                    &p,
+                    "/workspace",
+                    "checkpoint",
+                    "2026-01-01T00:00:00Z",
+                )
+                .map_err(err)?;
+                let messages = serde_json::from_value(p["conversation"].clone()).map_err(err)?;
+                self.index_ok()?;
+                self.load_index().await;
+                let mut idx = self.index.borrow().clone();
+                let id = self.sessions().create(&mut idx).await.map_err(err)?;
+                self.sessions()
+                    .rename(
+                        &mut idx,
+                        &id,
+                        p["title"].as_str().unwrap_or("Imported session"),
+                    )
+                    .await
+                    .map_err(err)?;
+                *self.index.borrow_mut() = idx;
+                self.open(&id).await?;
+                self.current()?
+                    .import_messages(messages)
+                    .await
+                    .map_err(err)?;
+                Ok(json!({"sessionId":id}))
+            }
+            "session/new" => {
+                if p["cwd"] != "/workspace"
+                    || p["mcpServers"].as_array().is_some_and(|a| !a.is_empty())
+                {
+                    return Err(RpcError::invalid(
+                        "only /workspace without MCP servers is supported",
+                    ));
+                }
+                self.index_ok()?;
+                self.load_index().await;
+                let mut idx = self.index.borrow().clone();
+                let id = self.sessions().create(&mut idx).await.map_err(err)?;
+                *self.index.borrow_mut() = idx;
+                self.open(&id).await?;
+                Ok(json!({"sessionId":id,"modes":mode_state(self.current()?.mode())}))
+            }
+            "session/load" => {
+                if p["cwd"] != "/workspace"
+                    || p["mcpServers"].as_array().is_some_and(|a| !a.is_empty())
+                {
+                    return Err(RpcError::invalid("unsupported cwd or MCP server transport"));
+                }
+                self.index_ok()?;
+                let id = text(&p, "sessionId")?;
+                if self.index.borrow().get(&id).is_none() {
+                    return Err(RpcError::invalid("unknown session"));
+                }
+                let mut idx = self.index.borrow().clone();
+                self.sessions()
+                    .set_active(&mut idx, &id)
+                    .await
+                    .map_err(err)?;
+                *self.index.borrow_mut() = idx;
+                self.open(&id).await?;
+                for (user, text) in self.current()?.transcript() {
+                    self.peer.notify("session/update",json!({"sessionId":id,"update":{"sessionUpdate":if user{"user_message_chunk"}else{"agent_message_chunk"},"content":{"type":"text","text":text}}}));
+                }
+                Ok(json!({"modes":mode_state(self.current()?.mode())}))
+            }
+            "session/set_mode" => {
+                let a = self.verify_session(&p)?;
+                let m = text(&p, "modeId")?;
+                agent_wire::mode(&m)?;
+                a.save_mode(goose_mode(&m)).await.map_err(err)?;
+                Ok(json!({}))
+            }
+            "_wasm_agent/settings/commands" => {
+                let mut commands = agent::command::BUILTINS
+                    .iter()
+                    .map(|(name, suffix)| {
+                        let description = agent::command::HELP
+                            .lines()
+                            .find(|line| {
+                                line.strip_prefix(name).is_some_and(|tail| {
+                                    tail.starts_with(' ') || tail.starts_with('[')
+                                })
+                            })
+                            .unwrap_or("");
+                        json!({"name":name,"suffix":suffix,"description":description})
+                    })
+                    .collect::<Vec<_>>();
+                for shortcut in agent::command::workspace_shortcuts(self.fs().as_ref())
+                    .await
+                    .map_err(err)?
+                {
+                    commands.push(json!({"name":format!("/{}", shortcut.command),"suffix":" ","description":shortcut.recipe_path}));
+                }
+                Ok(json!(commands))
+            }
+            "_wasm_agent/settings/workspace" => {
+                let fs = self.current()?.workspace_fs();
+                agent::workspace_config::manage(fs.as_ref(), &p)
+                    .await
+                    .map_err(err)
+            }
+            "_wasm_agent/settings/memory" => {
+                let agent = self.current()?;
+                let services = agent.services();
+                let action = text(&p, "action")?;
+                let key = p["key"].as_str().unwrap_or_default();
+                let result = if action == "recall" {
+                    services.recall(key).await
+                } else {
+                    services.memory(&action, key, p["content"].as_str()).await
+                }
+                .map_err(err)?;
+                if matches!(
+                    action.as_str(),
+                    "recall" | "retrieve" | "candidates" | "undo-list" | "overview"
+                ) {
+                    serde_json::from_str(&result).map_err(err)
+                } else {
+                    Ok(json!({}))
+                }
+            }
+            "_wasm_agent/read_only" => {
+                self.current()?
+                    .save_read_only(
+                        p["readOnly"]
+                            .as_bool()
+                            .ok_or_else(|| RpcError::invalid("readOnly required"))?,
+                    )
+                    .await
+                    .map_err(err)?;
+                Ok(json!({}))
+            }
+            "_wasm_agent/session/rename" => {
+                self.index_ok()?;
+                let mut idx = self.index.borrow().clone();
+                self.sessions()
+                    .rename(&mut idx, &text(&p, "sessionId")?, &text(&p, "title")?)
+                    .await
+                    .map_err(err)?;
+                *self.index.borrow_mut() = idx;
+                Ok(json!({}))
+            }
+            "_wasm_agent/session/delete" => {
+                self.index_ok()?;
+                let id = text(&p, "sessionId")?;
+                let mut idx = self.index.borrow().clone();
+                self.sessions().delete(&mut idx, &id).await.map_err(err)?;
+                let next = idx
+                    .active
+                    .clone()
+                    .or_else(|| idx.sessions.first().map(|s| s.id.clone()));
+                let next = match next {
+                    Some(id) => id,
+                    None => self.sessions().create(&mut idx).await.map_err(err)?,
+                };
+                *self.index.borrow_mut() = idx;
+                if self.current()?.id() == id {
+                    self.open(&next).await?;
+                }
+                Ok(json!({}))
+            }
+            _ => Err(RpcError::method()),
+        };
+        if !settings_read {
+            self.state();
+        }
+        result
+    }
+    async fn prompt(&self, p: Value) -> Result<Value, RpcError> {
+        let req: acp::PromptRequest =
+            serde_json::from_value(p.clone()).map_err(|e| RpcError::invalid(e.to_string()))?;
+        let _ = req;
+        let agent = self.verify_session(&p)?;
+        if self.busy.replace(true) {
+            return Err(err("session is busy"));
+        }
+        let _busy = Busy(&self.busy);
+        let blocks = p["prompt"]
+            .as_array()
+            .ok_or_else(|| RpcError::invalid("prompt required"))?;
+        let mut texts = Vec::new();
+        for b in blocks {
+            match b["type"].as_str() {
+                Some("text") => texts.push(text(b, "text")?),
+                Some("resource_link") => texts.push(format!("Resource: {}", text(b, "uri")?)),
+                _ => {
+                    return Err(RpcError::invalid(
+                        "unsupported prompt content; image/audio not advertised",
+                    ));
+                }
+            }
+        }
+        let input = texts.join("\n");
+        let global: web_sys::DedicatedWorkerGlobalScope = js_sys::global().unchecked_into();
+        let mut random = [0u8; 16];
+        global
+            .crypto()
+            .and_then(|crypto| crypto.get_random_values_with_u8_array(&mut random))
+            .map_err(|_| err("browser turn random generator unavailable"))?;
+        let browser_turn = BrowserTurn(self.remote.clone());
+        *self.remote.browser_turn.borrow_mut() = Some(BrowserTurnState {
+            id: random.iter().map(|value| format!("{value:02x}")).collect(),
+            session: agent.id().to_owned(),
+            extension_used: false,
+            userscript_used: false,
+            selected_transport: None,
+        });
+        let result = self
+            .run_input(&agent, &input, p["_meta"]["wasm_agent"]["handoff"].as_str())
+            .await;
+        drop(browser_turn);
+        self.load_index().await;
+        let mut idx = self.index.borrow().clone();
+        if result.is_ok() && self.index_error.borrow().is_none() {
+            let _ = self
+                .sessions()
+                .touch(&mut idx, agent.id(), Some(&input))
+                .await;
+            *self.index.borrow_mut() = idx;
+        }
+        self.state();
+        match result {
+            Ok(reply) => {
+                Ok(json!({"stopReason":"end_turn","_meta":{"wasm_agent":{"reply":reply}}}))
+            }
+            Err(e) if e.code == -32800 => Ok(json!({"stopReason":"cancelled"})),
+            Err(e) => Err(e),
+        }
+    }
+    async fn run_input(
+        &self,
+        agent: &Rc<Agent>,
+        input: &str,
+        handoff: Option<&str>,
+    ) -> Result<String, RpcError> {
+        use agent::command::{Command, HELP, parse};
+        let prepared;
+        let command = parse(input);
+        let (text, plan) = match command {
+            Err(parse_error) => {
+                let (name, value) = input
+                    .trim()
+                    .split_once(char::is_whitespace)
+                    .unwrap_or((input.trim(), ""));
+                let name = name.trim_start_matches('/');
+                let shortcut = agent::command::workspace_shortcuts(self.fs().as_ref())
+                    .await
+                    .map_err(err)?
+                    .into_iter()
+                    .find(|entry| entry.command.eq_ignore_ascii_case(name))
+                    .ok_or_else(|| err(parse_error))?;
+                prepared = agent::recipes::prepare_shortcut(
+                    self.fs().as_ref(),
+                    &shortcut.recipe_path,
+                    value.trim(),
+                )
+                .await
+                .map_err(err)?;
+                (prepared.as_str(), false)
+            }
+            Ok(command) => match command {
+                Command::Message(t) => (t, false),
+                Command::Plan(t) => (t, true),
+                Command::Help => return Ok(HELP.into()),
+                Command::Clear => {
+                    agent.clear().await.map_err(err)?;
+                    *self.warning.borrow_mut() = None;
+                    return Ok("已清除目前對話。".into());
+                }
+                Command::Compact => {
+                    return agent
+                        .compact()
+                        .await
+                        .map(|yes| {
+                            if yes {
+                                "已壓縮上下文；完整對話仍保留。".into()
+                            } else {
+                                "目前沒有需要壓縮的上下文。".into()
+                            }
+                        })
+                        .map_err(|e| {
+                            if e.downcast_ref::<agent::TurnCancelled>().is_some() {
+                                RpcError {
+                                    code: -32800,
+                                    message: "cancelled".into(),
+                                }
+                            } else {
+                                err(e)
+                            }
+                        });
+                }
+                Command::Mode(m) => {
+                    if let Some(m) = m {
+                        agent.save_mode(m).await.map_err(err)?;
+                    }
+                    return Ok(format!("權限模式：{}", mode(agent.mode())));
+                }
+                Command::Worker { name, effort } => {
+                    if let Some(name) = name {
+                        agent
+                            .save_worker_selection(agent::WorkerSelection {
+                                model: if name == "inherit" {
+                                    None
+                                } else {
+                                    Some(name.into())
+                                },
+                                reasoning_effort: effort.map(str::to_owned),
+                            })
+                            .await
+                            .map_err(err)?;
+                    }
+                    let s = agent.worker_selection();
+                    return Ok(format!(
+                        "Worker：{}；推理：{}",
+                        s.model.as_deref().unwrap_or("沿用 provider"),
+                        s.reasoning_effort.as_deref().unwrap_or("沿用 provider")
+                    ));
+                }
+                Command::Model { name, effort } => {
+                    if let Some(name) = name {
+                        let v = self
+                            .remote
+                            .call(
+                                "_wasm_agent/model/select",
+                                json!({"model":name,"effort":effort}),
+                            )
+                            .await
+                            .map_err(err)?;
+                        *self.config.borrow_mut() = serde_json::from_value(v).map_err(err)?;
+                    }
+                    let cfg = self.config.borrow();
+                    return Ok(format!(
+                        "模型：{}；推理：{}",
+                        cfg.model,
+                        cfg.reasoning_effort
+                            .as_deref()
+                            .unwrap_or("ui.default.09f72520")
+                    ));
+                }
+                Command::Skills("") => {
+                    return agent::skills::catalog(self.fs().as_ref())
+                        .await
+                        .map_err(err);
+                }
+                Command::Skills(names) => {
+                    let fs = self.fs();
+                    let mut contexts = Vec::new();
+                    for name in names.split_whitespace() {
+                        contexts.push(
+                            agent::skills::load(fs.as_ref(), name, None)
+                                .await
+                                .map_err(err)?,
+                        );
+                    }
+                    prepared = contexts.join("\n\n");
+                    (prepared.as_str(), false)
+                }
+                Command::Prompts(server) => {
+                    use agent::mcp::Mcp;
+                    if server.is_empty() {
+                        return Ok(format!(
+                            "MCP: {}. /prompts --extension <server>",
+                            self.remote.configured().join(", ")
+                        ));
+                    }
+                    let server = server.strip_prefix("--extension ").unwrap_or(server).trim();
+                    let result = self
+                        .remote
+                        .request(server, "prompts/list", json!({}))
+                        .await
+                        .map_err(err)?;
+                    return Ok(result.to_string());
+                }
+                Command::Prompt(rest) => {
+                    use agent::mcp::Mcp;
+                    let (target, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+                    let (server, name) = target
+                        .split_once('/')
+                        .ok_or_else(|| err("用法：/prompt server/name [--info | key=value ...]"))?;
+                    if args.trim() == "--info" {
+                        let mut cursor = None;
+                        for _ in 0..10 {
+                            let result = self
+                                .remote
+                                .request(
+                                    server,
+                                    "prompts/list",
+                                    cursor.map_or_else(
+                                        || json!({}),
+                                        |cursor| json!({"cursor":cursor}),
+                                    ),
+                                )
+                                .await
+                                .map_err(err)?;
+                            if let Some(prompt) = result["prompts"].as_array().and_then(|values| {
+                                values.iter().find(|prompt| prompt["name"] == name)
+                            }) {
+                                return Ok(prompt.to_string());
+                            }
+                            cursor = result["nextCursor"].as_str().map(str::to_owned);
+                            if cursor.is_none() {
+                                break;
+                            }
+                        }
+                        return Err(err("MCP prompt not found"));
+                    }
+                    let args = args.trim();
+                    let values: std::collections::BTreeMap<String, String> =
+                        if args.starts_with('{') {
+                            serde_json::from_str(args).map_err(err)?
+                        } else {
+                            args.split_whitespace()
+                                .map(|word| {
+                                    word.split_once('=')
+                                        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                                        .ok_or_else(|| {
+                                            err("Use key=value or a JSON object with string values")
+                                        })
+                                })
+                                .collect::<Result<_, _>>()?
+                        };
+                    let result = self
+                        .remote
+                        .request(
+                            server,
+                            "prompts/get",
+                            json!({"name":name,"arguments":values}),
+                        )
+                        .await
+                        .map_err(err)?;
+                    let messages = result["messages"]
+                        .as_array()
+                        .ok_or_else(|| err("Invalid MCP prompt response"))?;
+                    let mut rendered = Vec::new();
+                    for message in messages {
+                        if message["content"]["type"] != "text" {
+                            return Err(err("Only text MCP prompts are supported"));
+                        }
+                        rendered.push(format!(
+                            "{}: {}",
+                            text(message, "role")?,
+                            text(&message["content"], "text")?
+                        ));
+                    }
+                    if rendered.is_empty() {
+                        return Err(err("Empty MCP prompt"));
+                    }
+                    prepared = rendered.join("\n\n");
+                    (prepared.as_str(), false)
+                }
+                Command::Skill(rest) => {
+                    let (name, args) = rest
+                        .split_once(char::is_whitespace)
+                        .map_or((rest, None), |(n, a)| (n, Some(a.trim())));
+                    prepared = agent::skills::load(self.fs().as_ref(), name, args)
+                        .await
+                        .map_err(err)?;
+                    (prepared.as_str(), false)
+                }
+                Command::Recipe(rest) => {
+                    let (path, args) = agent::recipes::command_args(rest).map_err(err)?;
+                    prepared = agent::recipes::prepare(self.fs().as_ref(), &path, args)
+                        .await
+                        .map_err(err)?;
+                    (prepared.as_str(), false)
+                }
+                Command::Export => {
+                    let data = agent.export_encrypted().await.map_err(err)?;
+                    let path = agent::archive::file_name(agent.id());
+                    agent
+                        .workspace_fs()
+                        .write(&path, &data)
+                        .await
+                        .map_err(err)?;
+                    return Ok(format!("已匯出加密檔：{path}"));
+                }
+                Command::Import(path) => {
+                    self.index_ok()?;
+                    let text = self
+                        .fs()
+                        .read(&agent::clean_path(path).map_err(err)?)
+                        .await
+                        .map_err(err)?
+                        .ok_or_else(|| err("找不到匯入檔"))?;
+                    let messages = agent::archive::import(&self.remote, &text)
+                        .await
+                        .map_err(err)?;
+                    let mut idx = self.index.borrow().clone();
+                    let id = self.sessions().create(&mut idx).await.map_err(err)?;
+                    *self.index.borrow_mut() = idx;
+                    self.open(&id).await?;
+                    self.current()?
+                        .import_messages(messages)
+                        .await
+                        .map_err(err)?;
+                    return Ok("已匯入為新對話；不會恢復工具呼叫或權限。".into());
+                }
+            },
+        };
+        let peer = self.peer.clone();
+        let id = agent.id().to_owned();
+        let mut calls = std::collections::HashSet::new();
+        let mut event = move |ev| {
+            if let Some(delta) = agent::assistant_text(&ev) {
+                peer.notify("session/update",json!({"sessionId":id,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":delta}}}));
+            }
+            if let agent::AgentEvent::Message(message) = &ev {
+                for block in &message.content {
+                    if let Some(thought) = block.as_thinking() {
+                        peer.notify("session/update",json!({"sessionId":id,"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":thought.thinking}}}));
+                    }
+                    if let Some(request) = block.as_tool_request() {
+                        if let Ok(call) = &request.tool_call {
+                            let first = calls.insert(request.id.clone());
+                            peer.notify("session/update",json!({"sessionId":id,"update":{"sessionUpdate":if first{"tool_call"}else{"tool_call_update"},"toolCallId":request.id,"title":call.name,"status":"in_progress","rawInput":call.arguments}}));
+                        }
+                    }
+                    if let Some(response) = block.as_tool_response() {
+                        let failed = response
+                            .tool_result
+                            .as_ref()
+                            .map_or(true, |r| r.is_error == Some(true));
+                        peer.notify("session/update",json!({"sessionId":id,"update":{"sessionUpdate":"tool_call_update","toolCallId":response.id,"status":if failed{"failed"}else{"completed"},"rawOutput":block.as_tool_response_text()}}));
+                    }
+                }
+            }
+        };
+        let result = if plan {
+            agent.plan_with(text, &mut event).await
+        } else if let Some(job) = handoff {
+            agent.send_with_handoff(text, &mut event, job).await
+        } else {
+            agent.send_with(text, &mut event).await
+        };
+        result.map(|t| t.assistant).map_err(|e| {
+            if e.downcast_ref::<agent::TurnCancelled>().is_some() {
+                RpcError {
+                    code: -32800,
+                    message: "cancelled".into(),
+                }
+            } else {
+                err(e)
+            }
+        })
+    }
+}
+struct Busy<'a>(&'a Cell<bool>);
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+fn mode(m: GooseMode) -> &'static str {
+    match m {
+        GooseMode::Auto => "auto",
+        GooseMode::Approve => "approve",
+        GooseMode::SmartApprove => "smart",
+        GooseMode::Chat => "chat",
+    }
+}
+fn goose_mode(m: &str) -> GooseMode {
+    match m {
+        "auto" => GooseMode::Auto,
+        "approve" => GooseMode::Approve,
+        "chat" => GooseMode::Chat,
+        _ => GooseMode::SmartApprove,
+    }
+}
+fn mode_state(m: GooseMode) -> Value {
+    json!({"currentModeId":mode(m),"availableModes":[{"id":"auto","name":"ui.run_automatically.b1360bce"},{"id":"approve","name":"ui.ask_every_time.cf7aef73"},{"id":"smart","name":"智慧審核"},{"id":"chat","name":"ui.chat_only.585bf7c5"}]})
+}
+#[wasm_bindgen(start)]
+pub fn start() -> Result<(), JsValue> {
+    // Only the foreground dedicated worker hosts ACP. Service workers and
+    // Firefox extension background documents use the exported job entry point.
+    let Ok(global) = js_sys::global().dyn_into::<web_sys::DedicatedWorkerGlobalScope>() else {
+        return Ok(());
+    };
+    let sender = global.clone();
+    let peer = Peer::new("agent", move |text| {
+        sender
+            .post_message(&text.into())
+            .map_err(|_| "worker postMessage failed".into())
+    });
+    let cfg = Rc::new(RefCell::new(llm::ProviderConfig::new(
+        llm::ProviderKind::OpenAi,
+        "auto",
+    )));
+    let runtime = Rc::new(Runtime {
+        remote: Remote {
+            peer: peer.clone(),
+            browser_turn: Default::default(),
+            mcp_names: Default::default(),
+        },
+        peer: peer.clone(),
+        config: cfg,
+        index: RefCell::new(Default::default()),
+        index_error: RefCell::new(None),
+        warning: RefCell::new(None),
+        agent: RefCell::new(None),
+        generation: Cell::new(0),
+        initialized: Cell::new(false),
+        busy: Cell::new(false),
+        closing: Cell::new(false),
+        gate: futures::lock::Mutex::new(()),
+    });
+    let weak = Rc::downgrade(&runtime);
+    peer.handler(Rc::new(move |_: Id, m, p| {
+        let rt = weak.upgrade();
+        Box::pin(async move { rt.ok_or_else(|| err("runtime closed"))?.handle(m, p).await })
+    }));
+    let rt = runtime.clone();
+    peer.notifications(Rc::new(move |v| rt.notification(v)));
+    let recv = peer.clone();
+    let listener =
+        Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
+            if let Some(s) = event.data().as_string() {
+                recv.receive(&s);
+            }
+        });
+    global.add_event_listener_with_callback("message", listener.as_ref().unchecked_ref())?;
+    listener.forget();
+    std::mem::forget(runtime);
+    Ok(())
+}

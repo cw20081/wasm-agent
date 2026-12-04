@@ -1,0 +1,5 @@
+[toolchain]
+# Same as upstream gpui_web's hello_web example. Once it builds for you, pin a dated nightly.
+channel = "nightly"
+targets = ["wasm32-unknown-unknown"]
+components = ["rust-src", "rustfmt", "clippy"]

@@ -1,0 +1,43 @@
+[package]
+name = "broker"
+description = "Glue between vault + llm and the browser: WebAuthn PRF, fetch, localStorage. All in Rust (web-sys), no hand-written JS."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ui-i18n={path="../ui-i18n"}
+vault = { path = "../vault" }
+llm = { path = "../llm" }
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+getrandom = "0.3"
+base64 = "0.22"
+sha2 = "0.10"
+futures = "0.3"
+zeroize = { version = "1", features = ["serde"] }
+url = "2"
+goose-provider-types.workspace = true
+
+[dependencies.web-sys]
+version = "0.3"
+features = [
+  "Window", "Navigator", "Storage", "Location", "Document", "Element",
+  "Headers", "Request", "RequestInit", "RequestMode", "RequestCredentials",
+  "RequestCache", "Response", "AbortController", "AbortSignal", "Event", "EventTarget",
+]
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+getrandom = { version = "0.3.4", features = ["wasm_js"] }
+gloo-timers = { version = "0.3", features = ["futures"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+tokio = { version = "1", features = ["time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "time"] }

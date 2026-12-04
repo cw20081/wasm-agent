@@ -1,0 +1,38 @@
+# Own workspace on purpose: this crate needs nightly + wasm32 + build-std
+# (see rust-toolchain.toml and .cargo/config.toml), the parent workspace does not.
+[workspace]
+
+[package]
+name = "wasm-agent-app"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "wasm-agent-app"
+path = "../app/src/main.rs"
+
+[dependencies]
+ui-i18n={path="../crates/ui-i18n"}
+
+# Pinned to the exact Zed commit whose GPUI web examples this app was written against.
+gpui = { git = "https://github.com/zed-industries/zed", rev = "4a6121bb0f10c6e8037b741b7dc0a4cd639ae289" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "4a6121bb0f10c6e8037b741b7dc0a4cd639ae289" }
+
+unicode-segmentation = "1"
+log = "0.4"
+futures = { version = "0.3", default-features = false, features = ["std"] }
+wasm-bindgen = "0.2"
+
+# Only exists on wasm: needed to opt in to the browser's CJK font fallback (see main.rs).
+[target.'cfg(target_family = "wasm")'.dependencies]
+# ACP client only. The Goose agent engine is built separately in agent-worker.
+serde_json="1"
+js-sys="0.3"
+web-sys={version="0.3",features=["Window","Document","Element","HtmlElement","Node","Location","Url","Response"]}
+wasm-bindgen-futures="0.4"
+gpui_web = { git = "https://github.com/zed-industries/zed", rev = "4a6121bb0f10c6e8037b741b7dc0a4cd639ae289" }
+
+# CSP-compatible fork: globalThis and native module workers, no eval.
+[patch."https://github.com/zed-industries/wasm_thread"]
+wasm_thread = { path = "../vendor/wasm_thread" }

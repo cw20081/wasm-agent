@@ -1,0 +1,36 @@
+import React from 'react';
+import {Modal, TextInput, PasswordInput, NativeSelect, Checkbox, Button, Group, Stack, SimpleGrid, Text} from '@mantine/core';
+import {useCompanions} from './companions.jsx';
+
+export function ProviderDialog({opened, close, save, provider:p, set, setKind, chooseCatalog, catalog, tr, status}) {
+  const available = useCompanions();
+  const transports = [{value:'direct',label:tr('ui.direct.4701e328')},...['extension','userscript'].filter(kind=>available[kind]).map(value=>({value,label:value==='extension'?'Extension':'Userscript'}))];
+  const usable = transports.some(option=>option.value===(p.transport || 'direct'));
+  return <Modal opened={opened} onClose={close} title={tr('ui.provider_settings.05d604f4')} closeButtonProps={{'aria-label':tr('ui.off.c7fdddf7')}} centered size="lg" scrollAreaComponent={undefined} classNames={{content:'provider-modal',title:'provider-modal-title'}}>
+    <form id="provider-form" onSubmit={e=>{e.preventDefault();save();}}>
+      <Stack gap="md">
+        {status && status !== 'ui.locked.4bd7d013' && <Text id="provider-error" size="sm" role="status">{tr(status)}</Text>}
+        <TextInput id="provider-name" label={tr('ui.profile_name.8fc6a95a')} required value={p.name??''} onChange={e=>set('name',e.currentTarget.value)} />
+        <SimpleGrid cols={{base:1,sm:2}} spacing="md">
+          <NativeSelect id="provider-catalog" label={tr('ui.goose_provider_catalog.f8288e1d')} data={[{value:'',label:tr('ui.custom.1fe98839')},...catalog.map((x,i)=>({value:String(i),label:x.name}))]} value={p.catalog??''} onChange={e=>chooseCatalog(e.currentTarget.value)} />
+          <NativeSelect id="provider-kind" label="Provider" data={[{value:'openai',label:tr('ui.openai_compatible.f2a86ff0')},{value:'anthropic',label:'Anthropic'},{value:'chatgptplan',label:tr('ui.chatgpt_subscription.2f6c7d96')},{value:'google',label:'Google Gemini'},{value:'openrouter',label:'OpenRouter'},{value:'responses',label:'OpenAI Responses'}]} value={p.kind||'openai'} onChange={e=>setKind(e.currentTarget.value)} />
+        </SimpleGrid>
+        <TextInput id="provider-url" label="Base URL" type="url" required value={p.url??''} onChange={e=>set('url',e.currentTarget.value)} />
+        <TextInput id="provider-model" label={tr('ui.model.c98e118e')} required value={p.model??''} onChange={e=>set('model',e.currentTarget.value)} />
+        <PasswordInput id="provider-secret" label={tr('ui.api_key_extension_id_leave_blank.3feab37c')} autoComplete="off" value={p.secret??''} onChange={e=>set('secret',e.currentTarget.value)} />
+        <SimpleGrid cols={{base:1,sm:2}} spacing="md">
+          <NativeSelect id="provider-transport" label={tr('ui.connection.14970c1f')} data={[...(!usable?[{value:'',label:tr('ui.proxy.unavailable'),disabled:true}]:[]),...transports]} value={usable?(p.transport||'direct'):''} onChange={e=>set('transport',e.currentTarget.value)} />
+          <NativeSelect id="provider-login" label={tr('ui.chatgpt_login.38f3aa39')} data={[{value:'callback',label:'OAuth callback'},{value:'device',label:tr('ui.device_code.43578bdf')}]} value={p.login||'callback'} onChange={e=>set('login',e.currentTarget.value)} />
+          <TextInput id="provider-max" label={tr('ui.maximum_output_tokens.08fe86cc')} type="number" min="1" value={p.max??''} onChange={e=>set('max',e.currentTarget.value)} />
+          <TextInput id="provider-budget" label={tr('ui.thinking_budget.21dd8dc9')} type="number" min="0" value={p.budget??''} onChange={e=>set('budget',e.currentTarget.value)} />
+        </SimpleGrid>
+        <Stack gap="xs">
+          <Checkbox id="provider-auth" label={tr('ui.api_key_required.39baee3a')} checked={!!p.auth} onChange={e=>set('auth',e.currentTarget.checked)} />
+          <Checkbox id="provider-cache" label={tr('ui.disable_prompt_cache.e2628405')} checked={!!p.cache} onChange={e=>set('cache',e.currentTarget.checked)} />
+          <Checkbox id="provider-thinking" label={tr('ui.preserve_reasoning_context.951f362d')} checked={!!p.thinking} onChange={e=>set('thinking',e.currentTarget.checked)} />
+        </Stack>
+        <Group justify="flex-end"><Button id="provider-cancel" variant="default" onClick={close}>{tr('ui.cancel.2cd0f3be')}</Button><Button type="submit" disabled={!usable}>{tr('ui.save.dba44ed3')}</Button></Group>
+      </Stack>
+    </form>
+  </Modal>;
+}

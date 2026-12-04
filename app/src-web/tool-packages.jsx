@@ -1,0 +1,139 @@
+import React,{useEffect,useState} from 'react';
+import {Button,FileButton,Group,Stack,Switch,Text,Textarea,TextInput} from '@mantine/core';
+import {changePackage,installPackage,installPackageSource,isSupportedPlugin,packages,watchPackages,updateWorkspaceManifest,setPackageSandbox} from './tool-registry.js';
+import {networkGrants,revokeNetworkGrant} from './plugin-network.js';
+const runtimeLabels={core:'ui.tools.core',wasi:'ui.tools.wasi',component:'ui.tools.component'};
+
+export function usePackages() {
+  const [rows,setRows]=useState(packages);
+  useEffect(()=>watchPackages(setRows),[]);
+  return rows;
+}
+
+export function ToolPackages({tr,rows,client,onLaunchChange}) {
+  const [url,setUrl]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState('');
+  const importFiles=(files,update)=>{
+    if (!files.length) return;
+    const manifests=files.filter(file=>/\.json$/i.test(file.name));
+    const binaries=files.filter(file=>/\.wasm$/i.test(file.name));
+    perform(async()=>{
+      if (manifests.length!==1 || binaries.length>1 || manifests.length+binaries.length!==files.length)
+        throw Error('ui.tools.invalid');
+      const current=update && rows.find(row=>row.id===update);
+      if(current?.workspaceManifest && !binaries.length) {
+        const value=JSON.parse(await manifests[0].text());
+        try {return await updateWorkspaceManifest(update,value);}
+        catch(error) {
+          if(!(Array.isArray(value.workspaceAssets)||Array.isArray(value.workspaceArchives)) || !/^(Manifest assets differ from the installed package|Manifest update requires matching pinned workspace assets|Workspace asset SHA-256 mismatch:|Missing mapped package resource:)/.test(error?.message || ''))throw error;
+          return installPackage({file:manifests[0],update});
+        }
+      }
+      return installPackage({file:manifests[0],binary:binaries[0],update});
+    });
+  };
+  const perform=async action=>{
+    setBusy(true);
+    setNotice('');
+    try {await action();}
+    catch(error){
+      const message=error.message||'ui.tools.install_failed';
+      const missing=/ui\.secrets\.missing: ([A-Za-z0-9_-]+)/.exec(message);
+      setNotice(missing ? `${tr('ui.secrets.missing')} (${missing[1]})` : message);
+    }
+    finally{setBusy(false);}
+  };
+  return <Stack gap="sm">
+    <Text size="sm">{tr('ui.tools.description')}</Text>
+    <TextInput label={tr('ui.tools.manifest_url')} value={url} onChange={event=>setUrl(event.currentTarget.value)} />
+    <Group gap="xs">
+      <Button disabled={busy||!url.trim()} onClick={()=>perform(async()=>{await installPackageSource(url.trim());setUrl('');})}>{tr('ui.tools.install')}</Button>
+      <FileButton multiple accept=".json,.wasm" disabled={busy} onChange={files=>importFiles(files)}>
+        {props=><Button variant="default" disabled={busy} {...props}>{tr('ui.tools.import')}</Button>}
+      </FileButton>
+    </Group>
+    {rows.map(row=><Stack key={row.id} gap="xs">
+      <Group gap="xs">
+        <Text fw={600}>{row.builtin?tr(row.name):row.name}</Text>
+        <Text size="xs" c="dimmed">{row.version}</Text>
+        <Text size="xs" c="dimmed">{row.componentWorld || tr(runtimeLabels[row.runtime?.type] ?? 'ui.tools.upgrade_required')}</Text>
+      </Group>
+      {!row.builtin&&<>
+        {row.view&&<Text size="xs" c="dimmed">{row.workspaceManifest || new URL(row.view).origin}</Text>}
+        <Group gap="xs">
+          <Switch label={tr('ui.tools.enabled')} disabled={busy||!isSupportedPlugin(row)} checked={row.enabled&&isSupportedPlugin(row)} onChange={event=>{
+            const checked=event.currentTarget.checked;
+            perform(()=>changePackage(row.id,checked));
+          }}/>
+          {row.source||row.workspaceManifest&&!row.workspaceDownload?<Button variant="default" disabled={busy} onClick={()=>perform(()=>installPackageSource(row.source||row.workspaceManifest,{update:row.id}))}>{tr('ui.tools.update')}</Button>:
+            <FileButton multiple accept=".json,.wasm" disabled={busy} onChange={files=>importFiles(files,row.id)}>
+              {props=><Button variant="default" disabled={busy} {...props}>{tr('ui.tools.update')}</Button>}
+            </FileButton>}
+          {row.workspaceStorage==='vault'&&client&&<FileButton accept="application/json,.json" disabled={busy} onChange={file=>{if(!file)return;perform(async()=>{
+            if(file.size>256*1024)throw Error('ui.tools.invalid');
+            const value=JSON.parse(await file.text());
+            if(!value || Array.isArray(value) || typeof value!=='object')throw Error('ui.tools.invalid');
+            // A plugin manifest is not a plugin settings JSON document. Users
+            // may select it here when updating an existing package; apply the
+            // normal manifest update/install validation instead of treating its
+            // numeric and array fields as storage values.
+            if(value.manifestVersion !== undefined && Array.isArray(value.tools)) {
+              if(value.id !== row.id) throw Error('Plugin manifest ID does not match the selected plugin');
+              try {return await updateWorkspaceManifest(row.id,value);}
+              catch(error) {
+                if(!(Array.isArray(value.workspaceAssets)||Array.isArray(value.workspaceArchives)) || !/^(Manifest assets differ from the installed package|Manifest update requires matching pinned workspace assets|Workspace asset SHA-256 mismatch:|Missing mapped package resource:)/.test(error?.message || ''))throw error;
+                return installPackage({file,update:row.id});
+              }
+            }
+            const state=Object.fromEntries(Object.entries(value).map(([key,item])=>{
+              if(!key || key.length>1024 || (typeof item!=='string' && (!item || typeof item!=='object')))throw Error('ui.tools.invalid');
+              return [key,typeof item==='string'?item:JSON.stringify(item)];
+            }));
+            client.importPluginState(row.id,JSON.stringify(state));
+            setNotice('ui.tools.settings_imported_reopen');
+          });}}>{props=><Button variant="default" disabled={busy} {...props}>{tr('ui.tools.import_settings_json')}</Button>}</FileButton>}
+          <Button variant="subtle" disabled={busy} onClick={()=>perform(()=>changePackage(row.id,null))}>{tr('ui.tools.remove')}</Button>
+        </Group>
+        {row.workspaceManifest&&<Stack gap={2}>
+          <Switch label={tr('ui.tools.sandbox')} checked={row.sandbox!==false} disabled={busy}
+            onChange={event=>{const enabled=event.currentTarget.checked;perform(()=>setPackageSandbox(row.id,enabled));}}/>
+          <Text size="xs" c="dimmed">{tr(row.sandbox!==false?'ui.tools.sandbox_on_help':'ui.tools.sandbox_off_help')}</Text>
+        </Stack>}
+        {row.workspaceManifest&&<NetworkGrants id={row.id} tr={tr}/>}
+        {row.workspaceLaunchDefaults&&client&&<LaunchSettings key={row.revision} pkg={row} client={client}
+          tr={tr} busy={busy} perform={perform} onSaved={()=>onLaunchChange?.(row.id)}/>}
+      </>}
+    </Stack>)}
+    {notice&&<Text role="alert">{tr(notice)}</Text>}
+  </Stack>;
+}
+
+function LaunchSettings({pkg,client,tr,busy,perform,onSaved}) {
+  const [draft,setDraft]=useState(null);
+  const load=()=>perform(()=>setDraft(JSON.stringify({
+    ...pkg.workspaceLaunchDefaults,...JSON.parse(client.pluginLaunch(pkg.id,false)),
+  },null,2)));
+  if(draft===null)return <Button variant="default" disabled={busy} onClick={load}>{tr('ui.tools.launch_settings')}</Button>;
+  return <Stack gap="xs">
+    <Textarea label={tr('ui.tools.launch_settings')} description={tr('ui.tools.launch_settings_help')}
+      value={draft} onChange={event=>setDraft(event.currentTarget.value)} autosize minRows={4} maxRows={16}
+      spellCheck={false} styles={{input:{fontFamily:'monospace'}}}/>
+    <Group gap="xs">
+      <Button disabled={busy} onClick={()=>perform(()=>{
+        const value=JSON.parse(draft);
+        if(!value||Array.isArray(value)||typeof value!=='object')throw Error('ui.tools.invalid');
+        client.savePluginLaunch(pkg.id,JSON.stringify(value));
+        onSaved();
+        setDraft(null);
+      })}>{tr('ui.tools.launch_save')}</Button>
+      <Button variant="default" onClick={()=>setDraft(JSON.stringify(pkg.workspaceLaunchDefaults,null,2))}>{tr('ui.tools.launch_defaults')}</Button>
+    </Group>
+  </Stack>;
+}
+
+function NetworkGrants({id,tr}) {
+  const [grants,setGrants]=useState(()=>networkGrants(id));
+  useEffect(()=>{const update=()=>setGrants(networkGrants(id));addEventListener('wasm-agent-network-grants',update);return()=>removeEventListener('wasm-agent-network-grants',update);},[id]);
+  return <Stack gap={2}><Text size="xs" c="dimmed">{tr('ui.tools.network_help')}</Text>{grants.map(origin=><Group key={origin} gap="xs"><Text size="xs">{origin}</Text><Button size="compact-xs" variant="subtle" onClick={()=>revokeNetworkGrant(id,origin)}>{tr('ui.tools.network_revoke')}</Button></Group>)}</Stack>;
+}

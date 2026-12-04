@@ -1,0 +1,218 @@
+// Shared by the extension content script and the bundled userscript.
+(() => {
+  'use strict';
+  const actions = ['click', 'fill', 'select', 'scroll', 'navigate', 'submit'];
+  const controls = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio]';
+  const textBlocks = 'h1,h2,h3,h4,h5,h6,p,li,td,dt,dd,legend,label,[role=status],[role=alert]';
+  const clip = (value, limit = 120) => String(value ?? '').replace(/\s+/gu, ' ').trim().slice(0, limit);
+  const random = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+  const sensitive = el => el.matches('input[type=password],input[type=file],input[type=hidden],[autocomplete^="cc-" i],[autocomplete="one-time-code" i],[autocomplete$="password" i]');
+  const box = el => {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.bottom <= 0 ||
+        r.left >= innerWidth || r.top >= innerHeight || el.closest('[hidden],[inert],[aria-hidden=true]')) return null;
+    const css = getComputedStyle(el);
+    if (css.visibility !== 'visible' || Number(css.opacity) === 0) return null;
+    return {x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height)};
+  };
+  const label = el => clip(el.getAttribute('aria-label') ||
+    [...(el.labels ?? [])].map(label => label.textContent).join(' ') ||
+    el.getAttribute('placeholder') || (el instanceof HTMLInputElement ?
+      (['button','submit','reset'].includes(el.type) ? el.value : '') : el.textContent));
+  const disabled = el => el.matches(':disabled') || !!el.closest('[aria-disabled=true]');
+  const target = el => el instanceof HTMLAnchorElement
+    ? el.href : (el.form ? (el.getAttribute('formaction') ?? el.form.action) : '');
+  const isObscured = el => {
+    const rect = el.getBoundingClientRect();
+    const at = document.elementFromPoint((Math.max(rect.left, 0) + Math.min(rect.right, innerWidth)) / 2,
+      (Math.max(rect.top, 0) + Math.min(rect.bottom, innerHeight)) / 2);
+    return !at || !el.contains(at);
+  };
+  const personal = /\b(?:e[ -]?mail|phone|mobile|first[ _-]?name|last[ _-]?name|full[ _-]?name|given[ _-]?name|family[ _-]?name|street|bday|address|postal|zip|passport|birthday|birth|identity|username|contact)\b|姓名|名字|姓氏|電話|手機|郵件|信箱|地址|郵遞區號|護照|生日|身分證|身份證|聯絡|个人资料|氏名|住所|電話番号/i;
+  const transaction = /\b(?:pay(?:ment)?|purchase|checkout|place[ _-]+order|submit[ _-]+order|confirm[ _-]+(?:order|booking|reservation)|cancel[ _-]+(?:order|booking|reservation)|buy|book[ _-]+now|reserve[ _-]+now|credit[ _-]+card|billing)\b|付款|支付|下單|下单|結帳|结账|購買|购买|刷卡|信用卡|(?:確認|取消|完成)(?:訂位|訂房|預約|訂單|訂票)|立即(?:預訂|訂位|訂房|訂票)|注文確定|決済/i;
+  const search = /\b(?:search|filter|apply filters|find|availability|check availability)\b|搜尋|搜索|查詢|篩選|查看空位|空き状況|検索/i;
+  const fieldMetadata = el => [label(el), el.name, el.id, el.getAttribute('autocomplete')]
+    .join(' ').replace(/([a-z])([A-Z])/g, '$1 $2');
+  const isPersonalField = field => personal.test(fieldMetadata(field)) ||
+    /^(?:name|姓名|聯絡人|联系人)$/i.test(label(field)) ||
+    field.matches('input[type=email],input[type=tel]');
+  const containsEmail = value => /[^\s@]+@[^\s@]+\.[^\s@]+/.test(String(value));
+  function navigationRisk(url) {
+    if (transaction.test(url.pathname)) return 'transaction';
+    return Array.from(url.searchParams).some(([key, value]) =>
+      personal.test(key) || containsEmail(value)) ? 'personal_data' : null;
+  }
+  globalThis.wasmAgentBrowserNavigationRisk = navigationRisk;
+  function actionRisk(action, el) {
+    if (action.type === 'scroll') return null;
+    if (action.type === 'navigate') return navigationRisk(new URL(action.url));
+    if (action.type === 'click' && el instanceof HTMLAnchorElement) {
+      const risk = navigationRisk(new URL(el.href));
+      if (risk) return risk;
+    }
+    const own = fieldMetadata(el) + ' ' + target(el);
+    const name = label(el);
+    if (/^(?:book|reserve|order|confirm booking|預訂|預約|訂位|訂票|訂房|预约)$/i.test(name))
+      return 'transaction';
+    if (transaction.test(own)) return 'transaction';
+    if (['fill', 'select'].includes(action.type)) {
+      if (isPersonalField(el) || containsEmail(action.value)) return 'personal_data';
+      return null;
+    }
+    const submits = action.type === 'submit' ||
+      (el.form && el.matches('button:not([type]),button[type=submit],input[type=submit],input[type=image]'));
+    if (submits) {
+      if (el.form && Array.from(el.form.elements).some(isPersonalField)) return 'personal_data';
+      if (!(search.test(own) && (el.form?.method ?? 'get') === 'get' && (el.getAttribute('formmethod') ?? 'get').toLowerCase() === 'get'))
+        return 'submission';
+    }
+    return null;
+  }
+  globalThis.createWasmAgentBrowserFrame = () => {
+    let frame, timer, owner;
+
+    function clear() {
+      clearTimeout(timer);
+      frame?.remove();
+      frame = undefined;
+      owner = undefined;
+    }
+
+    function mark(turn) {
+      if (!frame?.isConnected) {
+        frame = document.createElement('div');
+        frame.dataset.wasmAgentBrowserUi = '';
+        frame.setAttribute('aria-hidden', 'true');
+        for (const [property, value] of Object.entries({
+          position:'fixed', inset:'0', 'box-sizing':'border-box', 'z-index':'2147483647',
+          'pointer-events':'none', border:'3px solid #8ed4ff',
+          'box-shadow':'inset 0 0 18px 5px rgba(100, 190, 255, .65)',
+        })) frame.style.setProperty(property, value, 'important');
+        document.documentElement.append(frame);
+      }
+      owner = turn;
+      clearTimeout(timer);
+      timer = setTimeout(clear, 120000);
+    }
+
+    window.addEventListener('pagehide', clear);
+    return {mark, clear, owns: turn => owner === turn};
+  };
+  const safeUrl = () => location.origin + location.pathname;
+  const clear = message => { throw new Error(message); };
+  globalThis.createWasmAgentBrowserPage = ({crossOrigin = false, validateNavigation, handoff, describeNavigation = false} = {}) => {
+    let lease;
+    const page = (tabId, op, request) => {
+      if (op === 'capabilities') return {version: 1, available: true, actions, reason: null};
+      if (op === 'end') { lease = undefined; return null; }
+      if (op === 'snapshot') {
+        const binding = {tab_id: tabId, frame_id: 0, origin: location.origin, nonce: random(), expires_ms: Date.now() + 120000};
+        const nodes = [], elements = new Map();
+        let count = 0, optionBudget = 96, truncated = false;
+        const walker = document.createTreeWalker(document.body ?? document.documentElement, 1, {
+          acceptNode(el) {
+            if (el.matches('script,style,template,iframe,svg,[data-wasm-agent-browser-ui]')) return 2;
+            return 1;
+          }
+        });
+        for (let el; (el = walker.nextNode());) {
+          if (++count > 6000 || nodes.length >= 65) { truncated = true; break; }
+          const interactive = el.matches(controls);
+          const inlineText = el.matches('div,span') && !el.firstElementChild;
+          if ((!interactive && !el.matches(textBlocks) && !inlineText) || sensitive(el) ||
+              (!interactive && el.closest(controls))) continue;
+          const rect = box(el);
+          if (!rect) continue;
+          const name = label(el);
+          if (!interactive && !name) continue;
+          const id = 'n' + (nodes.length + 1);
+          if (interactive) elements.set(id, {el, name, destination: target(el)});
+          const node = {id, role: clip(el.getAttribute('role') || (el.tagName === 'INPUT' ? 'input:' + el.type : el.localName), 32),
+            name, value: null, rect, interactive, disabled: interactive && disabled(el)};
+          if (el.matches('input[type=checkbox],input[type=radio]')) node.checked = el.checked;
+          else if (['true','false'].includes(el.getAttribute('aria-checked'))) node.checked = el.getAttribute('aria-checked') === 'true';
+          if (el instanceof HTMLSelectElement) {
+            node.options = Array.from(el.options).slice(0, Math.min(16, optionBudget))
+              .filter(option => option.value.length <= 150)
+              .map(option => ({value: option.value, name: clip(option.label, 64), disabled: option.disabled || !!option.closest('optgroup[disabled]'), selected: option.selected}));
+            optionBudget -= node.options.length;
+            if (node.options.length < el.options.length) truncated = true;
+          }
+          nodes.push(node);
+        }
+        lease = {binding, elements, href: location.href};
+        return {version: 1, binding, url: safeUrl(), title: clip(document.title), nodes,
+          viewport: {width: innerWidth, height: innerHeight, scroll_x: Math.round(scrollX), scroll_y: Math.round(scrollY)}, truncated};
+      }
+      if (!['inspect', 'action'].includes(op)) return clear('UNKNOWN_OPERATION');
+      const approvedRisk = request?.approved_risk ?? null;
+      request = request?.request;
+      const current = lease, b = request?.binding, action = request?.action;
+      if (request?.version !== 1 || typeof request.request_id !== 'string' ||
+          !current || !b || !action || b.tab_id !== tabId || Date.now() >= current.binding.expires_ms ||
+          current.href !== location.href || document.visibilityState === 'prerender' ||
+          !Object.keys(current.binding).every(key => b[key] === current.binding[key])) return clear('STALE_SNAPSHOT');
+      const node = () => {
+        const entry = current.elements.get(action.node);
+        if (!entry || !entry.el.isConnected || !box(entry.el) || disabled(entry.el) ||
+            label(entry.el) !== entry.name || target(entry.el) !== entry.destination || sensitive(entry.el)) return clear('NODE_CHANGED');
+        if (isObscured(entry.el)) return clear('NODE_OBSCURED');
+        return entry.el;
+      };
+      if (!actions.includes(action.type)) return clear('UNKNOWN_ACTION');
+      const el = ['navigate', 'scroll'].includes(action.type) ? null : node();
+      const destination = action.type === 'navigate' ? new URL(action.url) :
+        action.type === 'click' && el instanceof HTMLAnchorElement ? new URL(el.href) : null;
+      if (destination) validateNavigation?.(destination);
+      const risk = actionRisk(action, el);
+      if (op === 'inspect') return describeNavigation ? {risk, destination:destination?.href} : {risk};
+      if (risk !== null && approvedRisk !== risk) return clear('BROWSER_CONFIRMATION_REQUIRED');
+      lease = undefined;
+      if (action.type === 'navigate') {
+        const url = new URL(action.url);
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return clear('INVALID_NAVIGATION_URL');
+        if (!crossOrigin && url.origin !== location.origin) return clear('CROSS_ORIGIN_NAVIGATION');
+        location.assign(handoff?.(url) ?? url.href);
+      } else if (action.type === 'scroll') {
+        if (![action.x, action.y].every(n => Number.isInteger(n) && Math.abs(n) <= 4000)) return clear('INVALID_SCROLL');
+        window.scrollBy({left: action.x, top: action.y, behavior: 'instant'});
+      } else if (action.type === 'click' || action.type === 'submit') {
+        if (action.type === 'submit' && !el.matches('button[type=submit],button:not([type]),input[type=submit]')) return clear('SUBMIT_BUTTON_REQUIRED');
+        if (el instanceof HTMLAnchorElement && (el.hasAttribute('download') ||
+            !['http:', 'https:'].includes(new URL(el.href).protocol))) return clear('UNSUPPORTED_LINK');
+        // Links that normally open a new tab stay in the controlled tab.
+        if (crossOrigin && el instanceof HTMLAnchorElement) {
+          const original = el.getAttribute('target');
+          const href = el.getAttribute('href');
+          const routed = handoff?.(destination);
+          el.setAttribute('target', '_self');
+          if (routed) el.setAttribute('href', routed);
+          try { el.click(); }
+          finally {
+            if (routed && el.getAttribute('href') === routed) el.setAttribute('href', href);
+            if (el.getAttribute('target') === '_self') {
+              if (original === null) el.removeAttribute('target');
+              else el.setAttribute('target', original);
+            }
+          }
+        } else {
+          el.click();
+        }
+      } else if (action.type === 'fill' || action.type === 'select') {
+        if (typeof action.value !== 'string' || action.value.length > 2000) return clear('INVALID_VALUE');
+        const fillable = el.matches('input:not([type]),input[type=text],input[type=search],input[type=email],input[type=tel],input[type=url],input[type=number],input[type=date],input[type=time],textarea');
+        if (action.type === 'fill' && (!fillable || el.readOnly)) return clear('TEXT_FIELD_REQUIRED');
+        if (action.type === 'select' && (!(el instanceof HTMLSelectElement) ||
+            !Array.from(el.options).some(option => option.value === action.value && !option.disabled && !option.closest('optgroup[disabled]')))) return clear('SELECT_OPTION_REQUIRED');
+        const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype :
+          el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, action.value);
+        el.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
+        el.dispatchEvent(new Event('change', {bubbles: true}));
+      } else return clear('UNKNOWN_ACTION');
+      return {version: 1, request_id: request.request_id, binding: current.binding, success: true, error: null};
+    };
+    window.addEventListener('pagehide', () => { lease = undefined; });
+    return page;
+  };
+})();

@@ -1,0 +1,22 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const en = require('../../crates/ui-i18n/locales/en.json');
+const zh = require('../../crates/ui-i18n/locales/zh-Hant.json');
+const source = fs.readFileSync('app/js/chatgpt-plan.js','utf8');
+test('extension and userscript authorization progress and errors use the active catalog', () => {
+  let locale = en;
+  const context = {window:{}, globalThis:null}; context.globalThis=context;
+  context.wasmAgentTranslate = (key,args={}) => (locale[key] || key).replace(/\{(\w+)\}/g, (match,name) => args[name] ?? match);
+  vm.createContext(context);vm.runInContext(source,context);
+  const error = text => vm.runInContext('bridgeError('+JSON.stringify(text)+')',context);
+  const prompt = () => vm.runInContext("bridgeText('auth.device.prompt',{code:'ABC-123'})",context);
+  assert.equal(prompt(),'Open https://auth.openai.com/codex/device and enter device code: ABC-123');
+  assert.equal(error('auth.device.verification_failed:401'),'Device code verification failed: HTTP 401');
+  assert.equal(error('auth.device.incomplete_response'),'Incomplete device authorization response');
+  assert.equal(error('USERSCRIPT_TARGET_PAIRING_TIMEOUT'),'The target opened, but userscript pairing timed out. Check script permissions and shared GM storage.');
+  assert.equal(error('arbitrary server message'),'arbitrary server message');
+  locale=zh;
+  assert.equal(error('auth.device.incomplete_response'),'裝置碼回應不完整');
+});

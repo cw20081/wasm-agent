@@ -1,0 +1,614 @@
+import {componentWorld} from '../js/wasm-tool-view.js';
+import {inspectPlugin,workspaceFile,workspaceDirectory,fetchBytes} from './plugin-inspect.js';
+import {binaryManifest,downloadBinary,removeBinary,runBinary,saveBinary,forgetBinaryState} from './plugin-binary.js';
+import {connectToolFrame} from './tool-rpc.js';
+import {checkExchangeName,receivePluginFile,sendPluginFile} from './plugin-file-exchange.js';
+import {fetchPlugin,maxPluginBytes} from './plugin-fetch.js';
+import {downloadWorkspacePlugin,isWorkspaceDownload,isWorkspaceManifest,mountWorkspacePlugin,readWorkspacePlugin,removeWorkspaceDownload,workspaceFrameUrl} from './workspace-plugin.js';
+
+const key = 'wasm-agent-ui-tools-v1';
+const prefix = 'wasm_ui_';
+const builtinId = 'text_editor';
+const bounded = (text, max) => typeof text === 'string' && text.length > 0 && text.length <= max;
+const identifier = id => bounded(id, 24) && /^[a-z][a-z0-9_]*$/.test(id) && !id.includes('__');
+const object = value => value !== null && typeof value === 'object' &&
+  [Object.prototype,null].includes(Object.getPrototypeOf(value));
+const limit = 65536;
+// WASI can return up to 256 KiB of file bytes encoded as Base64 in addition
+// to bounded stdout and stderr. The manifest limit remains separate.
+const resultLimit = 400 * 1024;
+const invalid = () => Error('ui.tools.invalid');
+const event = 'wasm-agent-tool-registry';
+
+const filePath = {type:'string',maxLength:1024};
+export const editorPackage = {
+  id:builtinId, name:'ui.editor.title', version:'2.0.0', revision:'builtin:2.0.0', builtin:true,
+  manifestVersion:2, componentWorld,
+  view:new URL('editor.html',document.baseURI).href, enabled:true,
+  tools:[{
+    name:'open', description:'Open a plain-text workspace file in the right-hand editor.',
+    inputSchema:{type:'object',properties:{path:filePath},required:['path'],additionalProperties:false},
+    outputSchema:{type:'object',properties:{path:filePath},required:['path'],additionalProperties:false},
+  }],
+};
+
+const record = properties => ({
+  type:'object', properties, required:Object.keys(properties), additionalProperties:false,
+});
+const point = record({x:{type:'number'},y:{type:'number'}});
+const sent = record({sent:{type:'boolean'}});
+const canvasTools = [
+  {name:'canvas_snapshot', description:'Take a JPEG preview of the canvas. Use normalized coordinates from 0 to 1 for subsequent actions.',
+    inputSchema:record({}), outputSchema:record({
+      width:{type:'integer'},height:{type:'integer'},base64:{type:'string',maxLength:32000},
+    })},
+  {name:'canvas_click',description:'Click on the canvas at normalized x and y coordinates from 0 to 1.',
+    inputSchema:point,outputSchema:sent},
+  {name:'canvas_drag',description:'Drag between two normalized locations on the canvas.',
+    inputSchema:record({from:point,to:point}),outputSchema:sent},
+  {name:'canvas_scroll',description:'Send horizontal x and vertical y wheel deltas in pixels at the canvas center.',
+    inputSchema:point,outputSchema:sent},
+];
+
+function webUrl(value, base, separate = true) {
+  if (!bounded(value,2048)) throw invalid();
+  let url;
+  try { url = base ? new URL(value,base) : new URL(value); } catch { throw invalid(); }
+  if (url.username || url.password || url.hash || !['http:','https:'].includes(url.protocol)) throw invalid();
+  if (separate && url.origin === location.origin) throw Error('ui.tools.separate_origin');
+  return url;
+}
+
+function schema(value, depth = 0) {
+  if (!object(value) || depth >= 8) throw invalid();
+  const {type} = value;
+  switch (type) {
+    case 'object': {
+      const properties = value.properties ?? {};
+      const required = value.required ?? [];
+      if (!object(properties) || Object.keys(properties).length > 32 || !Array.isArray(required) ||
+          required.some(name => !Object.hasOwn(properties,name))) throw invalid();
+      return {type,properties:Object.fromEntries(Object.entries(properties).map(([name,child])=>{
+        if (!/^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$/.test(name) || ['constructor','prototype','__proto__'].includes(name)) throw invalid();
+        return [name,schema(child,depth+1)];
+      })),required:[...new Set(required)],additionalProperties:false};
+    }
+    case 'array':
+      return {type,items:schema(value.items,depth+1),maxItems:integerLimit(value.maxItems,512)};
+    case 'string':
+      return {type,maxLength:integerLimit(value.maxLength,32768)};
+    case 'integer':
+    case 'number':
+    case 'boolean':
+    case 'null':
+      return {type};
+    default: throw invalid();
+  }
+}
+
+function integerLimit(value, max) {
+  if (value === undefined) return max;
+  if (!Number.isSafeInteger(value) || value < 0 || value > max) throw invalid();
+  return value;
+}
+
+export function checkValue(rule,value) {
+  if (rule.oneOf) return rule.oneOf.some(alternative=>checkValue(alternative,value));
+  switch (rule.type) {
+    case 'object':
+      return object(value) && rule.required.every(key=>Object.hasOwn(value,key)) &&
+        Object.entries(value).every(([key,item])=>Object.hasOwn(rule.properties,key) && checkValue(rule.properties[key],item));
+    case 'array':
+      return Array.isArray(value) && value.length <= rule.maxItems &&
+        (!rule.uniqueItems || new Set(value).size === value.length) &&
+        (rule.prefixItems
+          ? value.length === rule.prefixItems.length && value.every((item,index)=>checkValue(rule.prefixItems[index],item))
+          : value.every(item=>checkValue(rule.items,item)));
+    case 'string': return typeof value === 'string' && value.length <= rule.maxLength &&
+      (!rule.enum || rule.enum.includes(value));
+    case 'integer': return Number.isSafeInteger(value);
+    case 'number': return Number.isFinite(value);
+    case 'boolean': return typeof value === 'boolean';
+    case 'null': return value === null;
+    default: return false;
+  }
+}
+
+function manifest(value, source, allowLegacy = false, workspaceManifest = null) {
+  if (value?.manifestVersion === 1 && value.runtime) {
+    if (!['core','wasi','component','extism'].includes(value.runtime.type)) throw Error('ui.tools.runtime_unsupported');
+    if (!identifier(value.id) || ['plugin',builtinId].includes(value.id) || !bounded(value.name,80) ||
+        !bounded(value.version,40) || !/^\d+\.\d+\.\d+(?:[-+][a-z0-9.-]+)?$/i.test(value.version)) throw invalid();
+    const resolveEntry = entry => {
+      if (source || /^https?:\/\//i.test(entry)) {
+        const url = webUrl(entry,source,false);
+        if (source && url.origin !== new URL(source).origin) throw invalid();
+        return url.href;
+      }
+      if (!bounded(entry,256) || !/^[\w.-]+\.wasm$/i.test(entry)) throw invalid();
+      return entry;
+    };
+    return {manifestVersion:1,id:value.id,name:value.name,version:value.version,
+      ...binaryManifest(value,resolveEntry,identifier,invalid)};
+  }
+  const legacy = allowLegacy && value?.manifestVersion === 1;
+  const canvas = !legacy && value?.canvas === true;
+  const bridge = value?.bridge;
+  if (bridge !== undefined && (legacy || bridge !== 'javascript' || canvas)) throw invalid();
+  const workspaceLaunchDefaults=value?.workspaceLaunchDefaults;
+  if(workspaceLaunchDefaults!==undefined && (!workspaceManifest || bridge!=='javascript' ||
+      !object(workspaceLaunchDefaults) || JSON.stringify(workspaceLaunchDefaults).length>8192)) throw invalid();
+  const workspaceFileExchange=value?.workspaceFileExchange;
+  if(workspaceFileExchange!==undefined && (workspaceFileExchange!==true || !workspaceManifest || bridge!=='javascript')) throw invalid();
+  if (value?.headless !== undefined &&
+      (value.headless !== true || bridge !== 'javascript' || !workspaceManifest)) throw invalid();
+  if ((!legacy && (value?.manifestVersion !== 2 || value.componentWorld !== componentWorld)) ||
+      !identifier(value.id) || value.id === builtinId ||
+      !bounded(value.name,80) || !bounded(value.version,40) || !/^\d+\.\d+\.\d+(?:[-+][a-z0-9.-]+)?$/i.test(value.version) ||
+      !Array.isArray(value.tools) || (!canvas && !value.tools.length) || value.tools.length > 8) throw invalid();
+  let view;
+  let workspaceResources;
+  let workspaceMethods;
+  let workspaceStartupError;
+  let workspaceStorage;
+  let workspaceStorageDefaults;
+  let viewFallback;
+  if (workspaceManifest) {
+    if (legacy || !isWorkspaceManifest(workspaceManifest) || !bounded(value.view,1024)) throw invalid();
+    const [path]=value.view.split('?');
+    if (!/^(?:[\w.-]+\/)*[\w.-]+\.html?$/i.test(path) ||
+        path.split('/').some(part=>part==='.' || part==='..') || value.view.includes('#')) throw invalid();
+    view=value.view;
+    if(value.workspaceStorage!==undefined) {
+      if(value.workspaceStorage!=='vault') throw invalid();
+      workspaceStorage=value.workspaceStorage;
+    }
+    if(value.workspaceStorageDefaults!==undefined) {
+      if(workspaceStorage!=='vault' || !object(value.workspaceStorageDefaults) || JSON.stringify(value.workspaceStorageDefaults).length>8192 || Object.entries(value.workspaceStorageDefaults).some(([key,val])=>!bounded(key,1024)||typeof val!=='string')) throw invalid();
+      workspaceStorageDefaults=value.workspaceStorageDefaults;
+    }
+    if(value.viewFallback!==undefined) {
+      if(!bounded(value.viewFallback,1024) || value.viewFallback.split('?')[0]!==path || value.viewFallback.includes('#')) throw invalid();
+      viewFallback=value.viewFallback;
+    }
+    if(value.workspaceMethods!==undefined) {
+      if(bridge!=='javascript' || !object(value.workspaceMethods) ||
+          JSON.stringify(value.workspaceMethods).length>8192 ||
+          Object.keys(value.workspaceMethods).length!==value.tools.length ||
+          value.tools.some(tool=>!Object.hasOwn(value.workspaceMethods,tool?.name))) throw invalid();
+      workspaceMethods=value.workspaceMethods;
+    }
+    if(value.workspaceStartupError!==undefined) {
+      if(bridge!=='javascript' || !bounded(value.workspaceStartupError,512)) throw invalid();
+      workspaceStartupError=value.workspaceStartupError;
+    }
+    if(value.workspaceResources!==undefined) {
+      if(!object(value.workspaceResources) || Object.keys(value.workspaceResources).length>128) throw invalid();
+      workspaceResources=Object.fromEntries(Object.entries(value.workspaceResources).map(([url,path])=>{
+        if(!bounded(path,1024) || !/^(?:[\w.-]+\/)*[\w.-]+$/.test(path) ||
+            path.split('/').some(part=>part==='.' || part==='..') ||
+            !/^https?:\/\//i.test(url) || webUrl(url,undefined,false).href!==url) throw invalid();
+        return [url,path];
+      }));
+    }
+  } else {
+    const url=webUrl(value.view,source);
+    if (source && url.origin !== new URL(source).origin) throw invalid();
+    view=url.href;
+  }
+  const names = new Set(legacy ? [] : canvasTools.map(tool=>tool.name));
+  const tools = value.tools.map(tool=>{
+    if (!identifier(tool?.name) || names.has(tool.name) || (bridge && !tool.name.startsWith('js_')) || !bounded(tool.description,300) ||
+        tool.inputSchema?.type !== 'object') throw invalid();
+    names.add(tool.name);
+    return {name:tool.name,description:tool.description,inputSchema:schema(tool.inputSchema),
+      outputSchema:schema(tool.outputSchema)};
+  });
+  if(workspaceFileExchange && !['js_file_put','js_file_get'].every(name=>names.has(name)))throw invalid();
+  return {manifestVersion:value.manifestVersion,id:value.id,name:value.name,version:value.version,
+    view,tools,canvas,bridge,headless:value.headless,componentWorld:legacy?undefined:componentWorld,
+    ...(workspaceManifest ? {workspaceManifest,workspaceResources,workspaceMethods,workspaceStartupError,workspaceStorage,workspaceStorageDefaults,workspaceLaunchDefaults,workspaceFileExchange,viewFallback} : {})};
+}
+
+export function packages() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) ?? '[]');
+    return [editorPackage,...saved.slice(0,8).flatMap(value=>{
+      try {
+        const source = value.source ? webUrl(value.source,undefined,false).href : null;
+        if (!bounded(value.revision,64)) return [];
+        const entry=manifest(value,source,true,value.workspaceManifest);
+        if(entry.workspaceManifest && !/^[a-f0-9]{64}$/.test(value.workspaceIntegrity ?? '')) return [];
+        const artifact = value.artifact;
+        if (entry.runtime && !/^[a-f0-9-]{36}$/.test(artifact ?? '')) return [];
+        return [{...entry,artifact,revision:value.revision,source,workspaceIntegrity:value.workspaceIntegrity,
+          workspaceDownload:value.workspaceDownload===true && isWorkspaceDownload(entry.workspaceManifest),
+          sandbox:entry.workspaceManifest ? value.sandbox!==false : true,
+          enabled:value.enabled===true}];
+      } catch { return []; }
+    })];
+  } catch { return [editorPackage]; }
+}
+
+export function watchPackages(listener) {
+  const refresh = () => listener(packages());
+  addEventListener(event,refresh);
+  addEventListener('storage',refresh);
+  return ()=>{removeEventListener(event,refresh);removeEventListener('storage',refresh);};
+}
+
+function write(rows) {
+  localStorage.setItem(key,JSON.stringify(rows.filter(row=>!row.builtin)));
+  dispatchEvent(new Event(event));
+}
+
+async function readManifest(response) {
+  const reader = response.body?.getReader();
+  if (!reader) throw invalid();
+  const decoder = new TextDecoder('utf-8',{fatal:true});
+  let body = '', count = 0;
+  try {
+    for (;;) {
+      const step = await reader.read();
+      if (step.done) break;
+      count += step.value.byteLength;
+      if (count > limit) throw invalid();
+      body += decoder.decode(step.value,{stream:true});
+    }
+    return JSON.parse(body+decoder.decode());
+  } finally { await reader.cancel().catch(()=>{}); }
+}
+
+async function validateView(entry,revision,signal,payload) {
+  const frame=document.createElement('iframe');
+  frame.hidden=true;
+  frame.sandbox='allow-scripts';
+  frame.referrerPolicy='no-referrer';
+  frame.allow="cross-origin-isolated; camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'";
+  const url=new URL(payload?workspaceFrameUrl(entry):entry.view);
+  if(!payload) url.searchParams.set('wasm-agent-revision',revision);
+  const candidate={...entry,revision};
+  let connection;
+  try {
+    await new Promise((resolve,reject)=>{
+      let settled=false;
+      const finish=error=>{
+        if(settled)return;
+        settled=true;
+        clearTimeout(timer);
+        signal.removeEventListener('abort',abort);
+        error?reject(error):resolve();
+      };
+      const abort=()=>finish(Error('ui.tools.cancelled'));
+      let ready=false, mounted=!payload, mounting=false;
+      const finishReady=()=>{if(ready && mounted)finish();};
+      const timer=setTimeout(()=>finish(Error(payload?'Plugin startup timed out before the bridge became ready':'ui.tools.protocol')),payload?120000:10000);
+      signal.addEventListener('abort',abort,{once:true});
+      connection=connectToolFrame({frame:{current:frame},pkg:candidate,locale:'en',onDirty:()=>{},
+        onReady:value=>{ready=value;finishReady();},onError:message=>finish(Error(message)),editorRequest:()=>{throw invalid();}});
+      frame.addEventListener('load',()=>{
+        connection.navigation();
+        if(payload && !mounting) {
+          mounting=true;
+          mountWorkspacePlugin(frame,payload,signal,entry.workspaceStorage==='vault' ? {
+            state:entry.workspaceStorageDefaults || {},save:()=>{},signal,
+          } : undefined,entry.workspaceLaunchDefaults).then(()=>{mounted=true;finishReady();},finish);
+        }
+      });
+      frame.src=url.href;
+      document.body.append(frame);
+      if(signal.aborted)abort();
+    });
+  } finally { connection?.close(); frame.remove(); }
+}
+
+export async function installPackage({url,file,binary,resolveBinary,workspaceManifest,update,signal}) {
+  signal = signal ? AbortSignal.any([signal,AbortSignal.timeout(180000)]) : AbortSignal.timeout(180000);
+  let value, source = null;
+  if (file) {
+    if (file.size > limit) throw invalid();
+    value = JSON.parse(await file.text());
+  } else {
+    source = webUrl(url,undefined,false).href;
+    const response = await fetchPlugin(source,{signal});
+    if (!response.ok) throw invalid();
+    const finalUrl = webUrl(response.url,undefined,false);
+    if (new URL(source).protocol === 'https:' && finalUrl.protocol !== 'https:') throw invalid();
+    source = finalUrl.href;
+    value = await readManifest(response);
+  }
+  const download=!workspaceManifest && !value?.runtime && (Object.hasOwn(value,'workspaceAssets') || Object.hasOwn(value,'workspaceArchives'));
+  const entry = manifest(value,source,false,value?.runtime || /^https?:\/\//i.test(value?.view)?null:workspaceManifest ||
+    (download ? '/workspace/download/manifest.json' : null));
+  if (binary && !entry.runtime) throw invalid();
+  const revision = crypto.randomUUID();
+  const artifact = entry.runtime ? revision : undefined;
+  function checkRegistry() {
+    const rows = packages();
+    const current = rows.find(row=>row.id===entry.id);
+    if (update && (!current || entry.id !== update || (source && source !== current.source))) throw invalid();
+    if (!update && current) throw Error('ui.tools.duplicate');
+    if (!current && rows.length >= 9) throw Error('ui.tools.limit');
+    return {rows,current};
+  }
+  const initial = checkRegistry();
+  let downloaded;
+  try {
+    if (artifact) {
+      if (!/^https?:\/\//i.test(entry.runtime.entry)) {
+        binary ??= await resolveBinary?.(entry.runtime.entry);
+        if (!binary || binary.name !== entry.runtime.entry) throw invalid();
+      } else if (binary) throw invalid();
+      const bytes = await downloadBinary(entry,binary,signal);
+      await runBinary(entry,bytes.slice(0),null,signal);
+      await saveBinary(artifact,bytes);
+    } else if(entry.workspaceManifest) {
+      if(download) {
+        downloaded=await downloadWorkspacePlugin(value,source,signal);
+        entry.workspaceManifest=downloaded;
+      }
+      const payload=await readWorkspacePlugin(entry,signal);
+      await validateView(entry,revision,signal,payload);
+      entry.workspaceIntegrity=payload.integrity;
+    } else await validateView(entry,revision,signal);
+    signal.throwIfAborted();
+    const {rows,current} = checkRegistry();
+    if (current?.revision !== initial.current?.revision) throw Error('ui.tools.busy');
+    const saved = {...entry,source,artifact,workspaceDownload:Boolean(downloaded ||
+      current?.workspaceDownload && current.workspaceManifest===entry.workspaceManifest),enabled:current?.enabled ?? true,sandbox:current?.sandbox!==false,revision};
+    write([...rows.filter(row=>row.id!==entry.id),saved]);
+    forgetBinaryState(current?.revision);
+    if (current?.artifact) await removeBinary(current.artifact).catch(()=>{});
+    if (current?.workspaceDownload && current.workspaceManifest!==entry.workspaceManifest)
+      await removeWorkspaceDownload(current.workspaceManifest).catch(()=>{});
+    return saved;
+  } catch(error) {
+    if (artifact) await removeBinary(artifact).catch(()=>{});
+    if (downloaded) await removeWorkspaceDownload(downloaded).catch(()=>{});
+    throw error;
+  }
+}
+
+export async function changePackage(id, enabled) {
+  const rows = packages();
+  const current = rows.find(row=>row.id===id && !row.builtin);
+  if (!current) throw invalid();
+  if (enabled === null) {
+    forgetBinaryState(current.revision);
+    write(rows.filter(row=>row.id!==id));
+    if (current.artifact) await removeBinary(current.artifact).catch(error=>{
+      if (error.name !== 'NotFoundError') throw error;
+    });
+    if (current.workspaceDownload) await removeWorkspaceDownload(current.workspaceManifest).catch(error=>{
+      if (error.name !== 'NotFoundError') throw error;
+    });
+  } else { forgetBinaryState(current.revision); write(rows.map(row=>row===current?{...row,enabled,revision:crypto.randomUUID()}:row)); }
+}
+
+export function setPackageSandbox(id, sandbox) {
+  const rows=packages();
+  const current=rows.find(row=>row.id===id && !row.builtin);
+  if(!current?.workspaceManifest || typeof sandbox!=='boolean')throw invalid();
+  if(current.sandbox===sandbox)return;
+  write(rows.map(row=>row===current?{...row,sandbox,revision:crypto.randomUUID()}:row));
+}
+
+// Replace only a workspace plugin's manifest, retaining its existing resources.
+// Validate both the current package snapshot and every asset pinned by the new
+// manifest before publishing a new registry revision.
+export async function updateWorkspaceManifest(id,value,signal) {
+  signal=signal ? AbortSignal.any([signal,AbortSignal.timeout(180000)]) : AbortSignal.timeout(180000);
+  const current=packages().find(row=>row.id===id && !row.builtin);
+  if(!current?.workspaceManifest || current.runtime || value?.id!==id) throw invalid();
+  if(Array.isArray(value.workspaceArchives) && value.workspaceArchives.length)
+    throw Error('Manifest assets differ from the installed package');
+  const entry=manifest(value,null,false,current.workspaceManifest);
+  const payload=await readWorkspacePlugin({...entry,workspaceIntegrity:current.workspaceIntegrity},signal);
+  if(Array.isArray(value.workspaceAssets)) {
+    const byPath=new Map(payload.files.filter(row=>!row.path.startsWith('__wasm_agent_bridge__/')).map(row=>[row.path,row.file]));
+    if(value.workspaceAssets.length!==byPath.size) throw Error('Manifest assets differ from the installed package');
+    const seen=new Set();
+    for(const asset of value.workspaceAssets) {
+      if(!object(asset) || typeof asset.path!=='string' || !/^[a-f0-9]{64}$/.test(asset.sha256 || '') || seen.has(asset.path) || !byPath.has(asset.path))
+        throw Error('Manifest update requires matching pinned workspace assets');
+      seen.add(asset.path);
+      const bytes=await byPath.get(asset.path).arrayBuffer();
+      const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+      if(hash!==asset.sha256) throw Error('Workspace asset SHA-256 mismatch: '+asset.path);
+    }
+  }
+  const revision=crypto.randomUUID();
+  await validateView(entry,revision,signal,payload);
+  signal.throwIfAborted();
+  const rows=packages();
+  if(rows.find(row=>row.id===id)?.revision!==current.revision) throw Error('ui.tools.busy');
+  const folder=current.workspaceManifest.slice(0,current.workspaceManifest.lastIndexOf('/'));
+  const filename=current.workspaceManifest.slice(current.workspaceManifest.lastIndexOf('/')+1);
+  const handle=await (await workspaceDirectory(folder)).getFileHandle(filename);
+  const writable=await handle.createWritable();
+  try {await writable.write(JSON.stringify(value));await writable.close();}
+  catch(error){await writable.abort().catch(()=>{});throw error;}
+  const saved={...entry,source:current.source,workspaceIntegrity:payload.integrity,workspaceDownload:current.workspaceDownload,enabled:current.enabled,sandbox:current.sandbox,revision};
+  write(rows.map(row=>row.id===id?saved:row));
+  forgetBinaryState(current.revision);
+  return saved;
+}
+
+export async function installPackageSource(source,options={}) {
+  if (!source.startsWith('/workspace/')) return installPackage({...options,url:source});
+  const file=await workspaceFile(source);
+  if(file.size>limit) throw invalid();
+  const value=JSON.parse(await file.text());
+  const folder=source.slice(0,source.lastIndexOf('/')+1);
+  if(!value?.runtime && isWorkspaceManifest(source) && (Array.isArray(value?.workspaceAssets) || Array.isArray(value?.workspaceArchives))) {
+    const manifestPath=manifest(value,null,false,source).view.split('?')[0];
+    const hasEntry=await workspaceFile(folder+manifestPath).then(()=>true,error=>{
+      if(error.name==='NotFoundError') return false;
+      throw error;
+    });
+    if(!hasEntry) return installPackage({...options,file});
+  }
+  return installPackage({...options,workspaceManifest:source,file,
+    resolveBinary:name=>workspaceFile(folder+name)});
+}
+
+function entries() {
+  return packages().filter(isEnabledPlugin).flatMap(pkg=>[...pkg.tools,...(pkg.canvas?canvasTools:[])].map(tool=>({
+    tool,pkg,name:prefix+pkg.id+'__'+tool.name,
+  })));
+}
+
+export const isSupportedPlugin = row => row.manifestVersion === 2 || ['core','wasi','component','extism'].includes(row.runtime?.type);
+export const isEnabledPlugin = row => row.enabled && isSupportedPlugin(row);
+
+const managementTools = [
+  {name:'wasm_ui_plugin__catalog',revision:'builtin:plugin-management:1',
+    description:'List installed plugins before installing or updating.',
+    input_schema:record({})},
+  {name:'wasm_ui_plugin__inspect',revision:'builtin:plugin-management:1',
+    description:'Inspect a workspace artifact, a /workspace/directory/ (trailing slash), or an HTTP(S) URL for WASM Plugin and browser UI evidence. Returns evidence and limitations without executing it.',
+    input_schema:record({source:{type:'string',maxLength:2048}})},
+  {name:'wasm_ui_plugin__install',revision:'builtin:plugin-management:1',
+    description:'Install a manifest URL or /workspace/path.json. For an inspected WASM pass its original URL or /workspace/path.wasm, id and profile="extism" (also exportName) or profile="wasi-command". Verify the documented operation after installation.',
+    input_schema:{type:'object',properties:{source:{type:'string',maxLength:2048},profile:{type:'string',maxLength:32},exportName:{type:'string',maxLength:24},id:{type:'string',maxLength:24},description:{type:'string',maxLength:300}},required:['source'],additionalProperties:false}},
+  {name:'wasm_ui_plugin__update',revision:'builtin:plugin-management:1',
+    description:'Update an installed workspace plugin from an absolute /workspace/ manifest path or HTTP(S) URL. Remounts the plugin; live state may reset.',
+    input_schema:record({id:{type:'string',maxLength:24},source:{type:'string',maxLength:2048}})},
+  ...[
+    ['send_file','Send a local workspace file to a plugin. Use /workspace/path or the relative path returned by file_info.'],
+    ['receive_file','Save a plugin file to a new local workspace path. Use /workspace/path or a workspace-relative path.'],
+  ].map(([operation,description])=>({
+    name:'wasm_ui_plugin__'+operation,description,revision:'builtin:plugin-management:1',
+    input_schema:record({id:{type:'string',maxLength:24},path:filePath,name:{type:'string',maxLength:255}}),
+  })),
+  ...[
+    ['describe','Describe an installed plugin, its runtime, granted capabilities and tool schemas.'],
+    ['stop','Disable an installed plugin and cancel its current call. It can be enabled again in Settings.'],
+    ['uninstall','Remove an installed plugin from the registry and delete its local binary.'],
+  ].map(([operation,description])=>({name:'wasm_ui_plugin__'+operation,description,
+    revision:'builtin:plugin-management:1',input_schema:record({id:{type:'string',maxLength:24}})})),
+];
+
+let handler;
+export function bindToolHost(dispatch) {
+  handler=dispatch;
+  return ()=>{if(handler===dispatch)handler=undefined;};
+}
+
+globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
+  const request = JSON.parse(source);
+  if (request.action === 'list') {
+    return JSON.stringify(handler?[...managementTools,...entries().map(({tool,pkg,name})=>({
+      name,description:tool.description,revision:pkg.revision,input_schema:tool.inputSchema,
+    }))]:[]);
+  }
+  const management = managementTools.find(tool=>tool.name===request.name && tool.revision===request.revision);
+  if (request.action === 'call' && management && handler) {
+    if (!checkValue(management.input_schema, request.arguments)) throw invalid();
+    if (signal.aborted) throw Error('ui.tools.cancelled');
+    if(management.name.endsWith('__catalog')) return JSON.stringify({
+      installed:packages().map(pkg=>({id:pkg.id,name:pkg.name,version:pkg.version,enabled:isEnabledPlugin(pkg)})),
+    });
+    if (['wasm_ui_plugin__send_file','wasm_ui_plugin__receive_file'].includes(management.name)) {
+      const {id,path:inputPath,name}=request.arguments;
+      const path=inputPath.startsWith('/') ? inputPath : '/workspace/'+inputPath;
+      const pkg=packages().find(row=>row.id===id && isEnabledPlugin(row) && row.workspaceFileExchange);
+      if(!pkg)throw Error('ui.tools.unavailable');
+      checkExchangeName(name);
+      const call=(method,args)=>{
+        signal.throwIfAborted();
+        const tool=pkg.tools.find(row=>row.name===method);
+        if(!checkValue(tool.inputSchema,args))throw invalid();
+        return handler({pkg,tool},args,signal);
+      };
+      if(management.name.endsWith('__send_file')) {
+        const file=await workspaceFile(path,activeFolder).catch(async error=>{
+          if(error.name!=='NotFoundError')throw error;
+          const legacyPath=path.slice(1);
+          const legacy=await workspaceFile('/workspace/'+legacyPath,activeFolder).catch(error=>{
+            if(error.name!=='NotFoundError' && error.name!=='TypeMismatchError')throw error;
+            return null;
+          });
+          if(legacy)throw Error(`Workspace file not found: ${path}. The legacy file exists. Retry with path "${legacyPath}".`);
+          throw Error(`Workspace file not found: ${path}. Use list_dir or file_info to confirm the workspace path.`);
+        });
+        return JSON.stringify(await sendPluginFile(call,name,file));
+      }
+      const filename=path.slice(path.lastIndexOf('/')+1);
+      checkExchangeName(filename);
+      const dir=await workspaceDirectory(path.slice(0,Math.max('/workspace/'.length,path.lastIndexOf('/'))),activeFolder);
+      if(await dir.getFileHandle(filename).then(()=>true,error=>{
+        if(error.name!=='NotFoundError')throw error;
+        return false;
+      }))throw Error('ui.tools.file_exists');
+      const bytes=await receivePluginFile(call,name);
+      signal.throwIfAborted();
+      const file=await dir.getFileHandle(filename,{create:true});
+      const writer=await file.createWritable();
+      try {await writer.write(bytes);signal.throwIfAborted();await writer.close();}
+      catch(error){await writer.abort().catch(()=>{});throw error;}
+      return JSON.stringify({path,bytes:bytes.size});
+    }
+    if (['wasm_ui_plugin__describe','wasm_ui_plugin__stop','wasm_ui_plugin__uninstall'].includes(management.name)) {
+      const pkg = packages().find(row=>row.id===request.arguments.id);
+      if (!pkg) throw Error('ui.tools.unavailable');
+      if (management.name.endsWith('__describe')) return JSON.stringify({
+        id:pkg.id,version:pkg.version,enabled:isEnabledPlugin(pkg),
+        runtime:pkg.runtime?.type ?? 'web-component',interface:pkg.interface ?? pkg.componentWorld,
+        permissions:pkg.permissions ?? (pkg.builtin ? {workspace:'editor'} : {}),
+        limits:pkg.limits,fileExchange:pkg.workspaceFileExchange,tools:[...pkg.tools,...(pkg.canvas?canvasTools:[])],
+      });
+      await changePackage(pkg.id,management.name.endsWith('__uninstall')?null:false);
+      return JSON.stringify({id:pkg.id,enabled:false});
+    }
+    const source = request.arguments.source;
+    if(management.name.endsWith('__update')) {
+      if (!source.startsWith('/workspace/')) {
+        if (!/^https?:\/\//i.test(source)) throw invalid();
+        const entry=await installPackageSource(source,{signal,update:request.arguments.id});
+        return JSON.stringify({updated:true,id:entry.id,version:entry.version});
+      }
+      const value=JSON.parse(await (await workspaceFile(source)).text());
+      let entry;
+      try {entry=await updateWorkspaceManifest(request.arguments.id,value,signal);}
+      catch(error) {
+        if(!(Array.isArray(value.workspaceAssets)||Array.isArray(value.workspaceArchives)) || !/^(Manifest assets differ from the installed package|Manifest update requires matching pinned workspace assets|Workspace asset SHA-256 mismatch:|Missing mapped package resource:)/.test(error?.message || '')) throw error;
+        entry=await installPackage({file:await workspaceFile(source),signal,update:request.arguments.id});
+      }
+      return JSON.stringify({updated:true,id:entry.id,version:entry.version});
+    }
+    if (management.name.endsWith('__inspect')) return JSON.stringify(await inspectPlugin(source,signal,manifest));
+    if (request.arguments.profile !== undefined) {
+      const {profile,exportName,id,description} = request.arguments;
+      if (!['extism','wasi-command'].includes(profile) || (profile==='extism' && !identifier(exportName)) || !identifier(id) || ['plugin',builtinId].includes(id))
+        throw Error('Direct WASM installation requires profile extism or wasi-command, a valid id, and for extism a documented exportName');
+      const bytes = /^https?:\/\//i.test(source) ? await fetchBytes(source,signal) : new Uint8Array(await (await workspaceFile(source)).arrayBuffer());
+      if (bytes.length > maxPluginBytes || !WebAssembly.validate(bytes)) throw Error('Invalid or unsupported WASM binary');
+      const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+      const binaryName = 'plugin.wasm';
+      const value = {manifestVersion:1,id,name:id,version:'1.0.0',runtime:{type:profile==='extism'?'extism':'wasi',entry:binaryName},
+        interface:profile==='extism'?{profile,export:exportName,description:description || `Extism ${exportName} operation.`}
+          :{profile,name:'run',description:description || 'Run this WASI Preview 1 command.'},integrity:{sha256:hash}};
+      const entry = await installPackage({file:new File([JSON.stringify(value)],'plugin.json',{type:'application/json'}),
+        binary:new File([bytes],binaryName,{type:'application/wasm'}),signal});
+      return JSON.stringify({installed:true,id:entry.id,version:entry.version,runtime:entry.runtime.type,sha256:hash});
+    }
+    if (!/^https?:\/\//i.test(source) && !source.startsWith('/workspace/'))
+      throw Error('Use an existing absolute /workspace/... manifest path or an HTTP(S) URL; a filename alone is not a manifest');
+    const entry = await installPackageSource(source,{signal});
+    return JSON.stringify({installed:true,id:entry.id,version:entry.version,runtime:entry.runtime?.type,view:entry.view,canvas:entry.canvas});
+  }
+  const entry = entries().find(({name,pkg})=>name===request.name && pkg.revision===request.revision);
+  if (request.action !== 'call' || !entry || !handler) throw Error('ui.tools.unavailable');
+  if (!checkValue(entry.tool.inputSchema,request.arguments)) throw invalid();
+  if (signal.aborted) throw Error('ui.tools.cancelled');
+  const result = await handler(entry,request.arguments,signal);
+  if (entry.tool.name === 'canvas_snapshot' && (
+    !/^\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(result?.base64) ||
+    ![result?.width,result?.height].every(size=>Number.isInteger(size)&&size>0&&size<=640)
+  )) throw Error('ui.tools.invalid_result');
+  if (!checkValue(entry.tool.outputSchema,result)) throw Error('ui.tools.invalid_result');
+  const json = JSON.stringify(result);
+  if (new TextEncoder().encode(json).length > resultLimit) throw Error('ui.tools.invalid_result');
+  return json;
+};

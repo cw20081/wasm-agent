@@ -1,0 +1,20 @@
+[package]
+name = "llm"
+description = "OpenAI-style and Anthropic-style chat request builders / response parsers. Pure functions, no I/O."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+url = "2"
+thiserror = "2"
+zeroize = "1"
+goose-provider-types.workspace = true
+rmcp = { version = "3.4", default-features = false, features = ["schemars", "server"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rmcp = { version = "3.4", default-features = false, features = ["schemars", "local"] }

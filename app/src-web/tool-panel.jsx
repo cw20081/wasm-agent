@@ -1,0 +1,116 @@
+import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
+import {ActionIcon,Button,FileButton,Group,NativeSelect,Text,TextInput} from '@mantine/core';
+import {awaitToolPort,connectToolFrame} from './tool-rpc.js';
+import {mountWorkspacePlugin,readWorkspacePlugin,workspaceFrameUrl} from './workspace-plugin.js';
+import {receivePluginFile,sendPluginFile} from './plugin-file-exchange.js';
+
+export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,selected,packages,visible=!selected.headless,generation=0}){
+  const frame=useRef(),dirty=useRef(false),navigation=useRef();
+  const [status,setStatus]=useState('ui.tools.connecting');
+  useLayoutEffect(()=>{
+    setStatus('ui.tools.connecting');
+    const timer=setTimeout(()=>setStatus('ui.tools.timeout'),selected.workspaceManifest?120000:10000);
+    const abort=new AbortController();
+    const connection=connectToolFrame({frame,pkg:selected,locale,
+      onDirty:value=>{dirty.current=value;onDirty?.(value);},
+      onReady:ready=>{clearTimeout(timer);setStatus(ready?'':'ui.tools.disconnected');},
+      onError:message=>{clearTimeout(timer);setStatus(message);},
+      editorRequest:source=>client.editorRequest(source),
+    });
+    let loaded=false;
+    navigation.current=()=>{
+      connection.navigation();
+      if (loaded) {abort.abort();return;}
+      loaded=true;
+      if(!selected.workspaceManifest)return;
+      const signal=AbortSignal.any([abort.signal,AbortSignal.timeout(30000)]);
+      const target=frame.current;
+      readWorkspacePlugin(selected,signal)
+        .then(payload=>mountWorkspacePlugin(target,payload,signal,selected.workspaceStorage==='vault' ? {
+          state:{...selected.workspaceStorageDefaults,...JSON.parse(client.pluginState(selected.id))},save:value=>client.savePluginState(selected.id,value),signal:abort.signal,
+        } : undefined, selected.workspaceLaunchDefaults && {
+          ...selected.workspaceLaunchDefaults,...JSON.parse(client.pluginLaunch(selected.id,true)),
+        }, {pkg:selected,signal:abort.signal}))
+        .catch(error=>{if(!abort.signal.aborted){clearTimeout(timer);setStatus(error.message);}});
+    };
+    return()=>{
+      clearTimeout(timer);
+      abort.abort();
+      navigation.current=null;
+      connection.close();
+      dirty.current=false;
+      onDirty?.(false);
+    };
+  },[client,generation,workspace,locale,selected.revision,selected.sandbox]);
+  useEffect(()=>{
+    const warn=event=>{if(dirty.current){event.preventDefault();event.returnValue='';}};
+    addEventListener('beforeunload',warn);
+    return()=>removeEventListener('beforeunload',warn);
+  },[]);
+  const discard=()=>!dirty.current||confirm(tr('ui.editor.discard'));
+  const title=selected.builtin?tr(selected.name):selected.name;
+  const url=new URL(selected.workspaceManifest?workspaceFrameUrl(selected):selected.view);
+  if(selected.builtin)url.searchParams.set('locale',locale);
+  else url.searchParams.set('wasm-agent-revision',selected.revision);
+  const pluginFrame=<iframe key={`${generation}:${workspace}:${locale}:${selected.revision}`} ref={frame} src={url.href} title={title}
+    referrerPolicy="no-referrer" sandbox={selected.builtin?undefined:selected.workspaceManifest&&selected.sandbox===false?'allow-scripts allow-same-origin':'allow-scripts'}
+    allow={selected.builtin?undefined:"cross-origin-isolated; camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'"}
+    onLoad={()=>navigation.current?.()}/>;
+  return <section className={visible?'workspace-editor-panel':undefined} hidden={!visible} aria-label={title}>
+    <div className="workspace-editor-toolbar">
+      {(!packages||packages.length===1)?<Text size="sm" fw={600}>{title}</Text>:
+        <NativeSelect aria-label={tr('ui.tools.select')} value={selected.id}
+          data={packages.map(row=>({value:row.id,label:row.builtin?tr(row.name):row.name}))}
+          onChange={event=>{if(discard())onSelect(event.currentTarget.value);}}/>}
+      <ActionIcon variant="subtle" aria-label={tr('ui.editor.close')} onClick={()=>{if(discard())onClose();}}><svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="m6 6 12 12M18 6 6 18"/></svg></ActionIcon>
+    </div>
+    {!selected.builtin&&status&&<Text role="status" size="xs">{tr(status)}</Text>}
+    {visible&&selected.workspaceFileExchange&&<FileExchange key={generation} pkg={selected} tr={tr} ready={!status}/>}
+    {pluginFrame}
+  </section>;
+}
+
+function FileExchange({pkg,tr,ready}) {
+  const [name,setName]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const active=useRef(null);
+  useEffect(()=>()=>active.current?.abort(),[]);
+  const transfer=async action=>{
+    if(active.current)return;
+    const controller=new AbortController();
+    active.current=controller;
+    setBusy(true);
+    setError('');
+    try {
+      const call=await awaitToolPort(pkg,controller.signal);
+      await action((method,args)=>call(method,args,controller.signal));
+    } catch(error) {
+      if(!controller.signal.aborted)setError(error.message);
+    } finally {
+      active.current=null;
+      if(!controller.signal.aborted)setBusy(false);
+    }
+  };
+  const upload=file=>transfer(async call=>{
+    await sendPluginFile(call,file.name,file);
+    setName(file.name);
+  });
+  const download=()=>transfer(async call=>{
+    const filename=name.trim();
+    const href=URL.createObjectURL(await receivePluginFile(call,filename));
+    const link=document.createElement('a');
+    link.href=href;
+    link.download=filename;
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(href),30000);
+  });
+  return <Group px="xs" pb="xs" gap="xs">
+    <FileButton onChange={file=>file&&upload(file)}>{props=>
+      <Button {...props} size="xs" disabled={!ready||busy}>{tr('ui.tools.file_upload')}</Button>}</FileButton>
+    <TextInput size="xs" aria-label={tr('ui.tools.file_name')} placeholder={tr('ui.tools.file_name')}
+      value={name} onChange={event=>setName(event.currentTarget.value)}/>
+    <Button size="xs" disabled={!ready||busy||!name.trim()} onClick={download}>{tr('ui.tools.file_download')}</Button>
+    {error&&<Text size="xs" role="alert">{tr(error)}</Text>}
+  </Group>;
+}

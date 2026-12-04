@@ -1,0 +1,23 @@
+# Verified-on-native crates live in this workspace (vault, llm, broker).
+# The GPUI front-end (`app/`) is a separate workspace: it needs nightly Rust,
+# the wasm32 target and build-std, which would break `cargo test` here.
+[workspace]
+resolver = "2"
+members = ["crates/vault", "crates/llm", "crates/broker", "crates/agent", "crates/agent-wire", "crates/agent-worker", "crates/browser-client", "crates/ui-i18n"]
+exclude = ["app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Upgrade the SDK crates together and run native and WASM checks.
+[workspace.dependencies]
+goose-agent = "=0.1.0-alpha.13"
+goose-context-management = "=0.1.0-alpha.13"
+goose-provider-types = "=0.1.0-alpha.13"
+goose-sdk-types = "=0.1.0-alpha.13"
+
+[patch.crates-io]
+goose-context-management = { path = "vendor/goose-context-management" }

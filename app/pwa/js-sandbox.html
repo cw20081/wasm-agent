@@ -1,0 +1,58 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-+uSA8fbkG3nj5NYzOMnJhebT2zeWKoZQFJzYNszIEQ0=' 'unsafe-eval'; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<!-- Recompute the CSP hash after changing the script. -->
+<script>
+// This document is loaded in an iframe with only allow-scripts (opaque origin).
+// The disposable Worker inherits this document's CSP, including connect-src 'none'.
+addEventListener('message', event => {
+  if (event.source !== parent || event.data?.type !== 'wasm-agent-js' || event.ports.length !== 1) return;
+  const port = event.ports[0];
+  const {code, input} = event.data;
+  const bootstrap = String.raw`
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+    const stringify = JSON.stringify.bind(JSON);
+    const encoder = new TextEncoder();
+    const encode = encoder.encode.bind(encoder);
+    for (const capability of ['Worker','SharedWorker','BroadcastChannel','WebSocket',
+      'WebTransport','fetch','XMLHttpRequest','EventSource','indexedDB','caches','importScripts','postMessage']) {
+      Object.defineProperty(self, capability, {value: undefined});
+    }
+    self.onmessage = async event => {
+      self.onmessage = null;
+      const send = event.ports[0].postMessage.bind(event.ports[0]);
+      const {code, input} = event.data;
+      try {
+        const run = new AsyncFunction('input', '"use strict";\n' + code);
+        const result = await run(input);
+        const output = stringify(result === undefined ? null : result);
+        if (encode(output).length > 65536) throw Error('JS_OUTPUT_LIMIT');
+        send({output});
+      } catch (error) {
+        send({error: String(error?.message ?? error).slice(0, 512)});
+      }
+    };
+  `;
+  const channel = new MessageChannel();
+  const url = URL.createObjectURL(new Blob([bootstrap], {type:'text/javascript'}));
+  let worker;
+  let timer;
+  const finish = result => {
+    clearTimeout(timer);
+    worker?.terminate();
+    URL.revokeObjectURL(url);
+    port.postMessage(result);
+    port.close();
+    channel.port1.close();
+  };
+  try {
+    worker = new Worker(url);
+    channel.port1.onmessage = ({data}) => finish(data);
+    worker.onerror = () => finish({error:'JS_SYNTAX_OR_RUNTIME_ERROR'});
+    timer = setTimeout(() => finish({error:'JS_TIMEOUT'}), 1800);
+    worker.postMessage({code,input}, [channel.port2]);
+  } catch {
+    finish({error:'JS_SANDBOX_UNAVAILABLE'});
+  }
+});
+</script>

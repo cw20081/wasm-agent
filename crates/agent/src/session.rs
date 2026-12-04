@@ -1,0 +1,1717 @@
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Result, anyhow};
+use async_trait::async_trait;
+use goose_agent::{
+    events::AgentEvent,
+    inference::{InferenceEffect, InferenceRunner},
+    machine::{EffectHandler, MachineSession, SessionLoader, StateMachine, Step},
+    operation::{ConversationEffect, Emitter, MachineEffect, Operation, trailing_error},
+    tool::ToolOperation,
+};
+use goose_provider_types::{
+    base::Provider,
+    conversation::{
+        CURRENT_TIME_TAG, Conversation, TURN_CONTEXT_TAG,
+        message::{Message, MessageMetadata},
+        token_usage::ProviderUsage,
+    },
+    model::ModelConfig,
+};
+use rmcp::model::Role as GooseRole;
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    BlobStore, BrokerProvider, Cipher, FileTools, Fs, ModelBackend, SessionLog,
+    event::{self, Event},
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+type EventCallback<'a> = dyn FnMut(AgentEvent) + Send + 'a;
+#[cfg(target_arch = "wasm32")]
+type EventCallback<'a> = dyn FnMut(AgentEvent) + 'a;
+
+/// What a finished turn looks like to the UI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Turn {
+    pub user: String,
+    pub assistant: String,
+}
+
+/// The state machine's effect type: goose's own `ConversationEffect` plus token usage.
+enum Effect {
+    Conversation(ConversationEffect),
+    Usage(ProviderUsage),
+}
+
+impl From<Message> for Effect {
+    fn from(m: Message) -> Self {
+        Effect::Conversation(ConversationEffect::AppendMessage(m))
+    }
+}
+impl InferenceEffect for Effect {
+    fn record_usage(usage: ProviderUsage) -> Self {
+        Effect::Usage(usage)
+    }
+}
+impl MachineEffect for Effect {
+    fn ensure_message_ids(&mut self) {
+        if let Effect::Conversation(c) = self {
+            c.ensure_message_ids();
+        }
+    }
+}
+impl Effect {
+    fn to_event(&self) -> Result<Event> {
+        match self {
+            Effect::Conversation(c) => Event::from_conversation_effect(c),
+            Effect::Usage(u) => Ok(Event::Usage { usage: u.clone() }),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Session {
+    id: String,
+    conversation: Conversation,
+}
+impl MachineSession for Session {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn conversation(&self) -> Option<&Conversation> {
+        Some(&self.conversation)
+    }
+}
+
+const INSTRUCTIONS: &str = "You are a helpful assistant running inside the user's web browser. \
+You can read and edit text files in a sandboxed workspace with the file tools (read_file, write_file, \
+str_replace, list_dir, delete_file, grep) and keep a todo list (todo_write, todo_read). \
+You cannot run shell commands. Paths are relative to the workspace root. \
+Look before you edit, make small precise edits, and tell the user what you changed. \
+Reply in the user's language.";
+
+pub(crate) fn current_turn_context() -> Message {
+    let time = chrono::Local::now().format("%Y-%m-%d %H:%M:%S %:z");
+    Message::user()
+        .with_text(format!(
+            "<{TURN_CONTEXT_TAG}>\n<{CURRENT_TIME_TAG}>{time}</{CURRENT_TIME_TAG}>\n</{TURN_CONTEXT_TAG}>"
+        ))
+        .with_metadata(MessageMetadata::agent_only().with_turn_context())
+}
+
+/// Contributes the system prompt.
+struct Instructions {
+    plan: bool,
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl Operation<Session, Effect> for Instructions {
+    fn name(&self) -> &'static str {
+        "instructions"
+    }
+    async fn prompt_parts(&self, _s: &Session, _c: &Conversation) -> Result<Vec<(String, String)>> {
+        let mut parts = vec![("instructions".into(), INSTRUCTIONS.into())];
+        if !self.plan {
+            parts.push((
+                "browser-tab-skill".into(),
+                "For a website task in a browser tab, first call load_skill with name browser-tab."
+                    .into(),
+            ));
+            parts.push((
+                "wasm-plugin-skill".into(),
+                "For a request to evaluate or install a WASM artifact, project, or URL as a plugin, first call load_skill with name wasm-plugin.".into(),
+            ));
+            parts.push((
+                "canvas-plugin-skill".into(),
+                "For a canvas task in an installed WASM Plugin, first call load_skill with name canvas-plugin.".into(),
+            ));
+        }
+        if self.plan {
+            parts.push(("planning".into(),"Create a concrete plan for the user. Do not execute the plan. Tools are disabled for this turn.".into()));
+        }
+        Ok(parts)
+    }
+}
+
+struct ContextOperation {
+    provider: Arc<BrokerProvider>,
+    model: ModelConfig,
+    tried: std::sync::atomic::AtomicBool,
+}
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl Operation<Session, Effect> for ContextOperation {
+    fn name(&self) -> &'static str {
+        "compaction"
+    }
+    async fn run(
+        &self,
+        _session: &Session,
+        conversation: &Conversation,
+        emit: &Emitter,
+    ) -> Result<goose_agent::operation::OperationResult<Effect>> {
+        use std::sync::atomic::Ordering;
+        if conversation
+            .last()
+            .is_none_or(|m| m.role == GooseRole::Assistant)
+            || self.tried.load(Ordering::SeqCst)
+        {
+            return goose_agent::operation::not_applicable();
+        }
+        let config = self.provider.effective_model_config(&self.model);
+        if crate::context::estimate(conversation.messages())
+            < (config.context_limit() as f64
+                * goose_context_management::DEFAULT_COMPACTION_THRESHOLD) as usize
+        {
+            return goose_agent::operation::not_applicable();
+        }
+        self.tried.store(true, Ordering::SeqCst);
+        let work = std::pin::pin!(crate::context::compact(
+            self.provider.clone(),
+            config,
+            conversation.messages(),
+            false
+        ));
+        let stop = std::pin::pin!(emit.cancel_token().cancelled());
+        let result = match futures::future::select(work, stop).await {
+            futures::future::Either::Left((r, _)) => r?,
+            _ => return goose_agent::operation::not_applicable(),
+        };
+        match result {
+            Some((messages, usage)) => goose_agent::operation::applied([
+                Effect::Conversation(ConversationEffect::ReplaceConversation(
+                    Conversation::new_unvalidated(messages),
+                )),
+                Effect::Usage(usage),
+            ]),
+            None => goose_agent::operation::not_applicable(),
+        }
+    }
+}
+
+/// Safety valve: one user turn may call the model at most this many times (tool loops).
+const MAX_MODEL_CALLS_PER_TURN: usize = 40;
+
+/// Host side of the state machine, the same job as goose's `SessionManager`: `load` hands the
+/// machine the current session, `apply_effects` persists what a step decided.
+///
+/// Order matters (as in the GDK docs): write the log FIRST, update memory only if that worked.
+struct Runtime {
+    id: String,
+    conversation: Arc<Mutex<Conversation>>,
+    log: Arc<SessionLog>,
+}
+
+impl Runtime {
+    async fn commit(&self, events: Vec<Event>) -> Result<()> {
+        self.log
+            .append(&events)
+            .await
+            .map_err(|e| anyhow!("對話存檔失敗：{e}"))?;
+        let mut conv = self.conversation.lock().unwrap();
+        for e in &events {
+            event::apply(&mut conv, e);
+        }
+        Ok(())
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl SessionLoader<Session> for Runtime {
+    async fn load(&self, _session_id: &str) -> Result<Session> {
+        Ok(Session {
+            id: self.id.clone(),
+            conversation: self.conversation.lock().unwrap().clone(),
+        })
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl EffectHandler<Session, Effect> for Runtime {
+    async fn apply_effects(
+        &self,
+        _session: &Session,
+        effects: &mut [Effect],
+        _emit: &Emitter,
+    ) -> Result<()> {
+        for e in effects.iter_mut() {
+            e.ensure_message_ids(); // persisted messages need stable ids
+        }
+        let events = effects
+            .iter()
+            .map(Effect::to_event)
+            .collect::<Result<Vec<_>>>()?;
+        self.commit(events).await
+    }
+}
+
+/// One chat session driven by the GDK state machine and persisted as an encrypted event log.
+pub struct Agent {
+    id: String,
+    provider: Arc<BrokerProvider>,
+    model: ModelConfig,
+    conversation: Arc<Mutex<Conversation>>,
+    log: Arc<SessionLog>,
+    tools: Arc<FileTools>,
+    services: Arc<crate::services::Services>,
+    delegations: Arc<crate::delegation::Delegations>,
+    /// Set when the saved log could not be read. While set, `send` refuses to run: writing on top of
+    /// an unreadable log could destroy what is left of it. `clear()` is the explicit way out.
+    blocked: Mutex<Option<String>>,
+    active_cancel: Mutex<Option<CancellationToken>>,
+    control: futures::lock::Mutex<()>,
+    workspace: Mutex<Arc<dyn Fs>>,
+    read_only: Mutex<bool>,
+}
+
+#[derive(Debug)]
+pub struct TurnCancelled;
+impl std::fmt::Display for TurnCancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "已停止；已完成的工具操作與紀錄仍保留")
+    }
+}
+impl std::error::Error for TurnCancelled {}
+struct ActiveTurn<'a>(&'a Mutex<Option<CancellationToken>>);
+impl Drop for ActiveTurn<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().take();
+    }
+}
+
+struct ScopedMode<'a> {
+    tools: &'a FileTools,
+    original: crate::GooseMode,
+    changed: bool,
+}
+impl Drop for ScopedMode<'_> {
+    fn drop(&mut self) {
+        if self.changed {
+            self.tools.set_mode(self.original);
+        }
+    }
+}
+
+impl Agent {
+    /// Open (or create) the session and replay its log. Never fails: an unreadable log yields an
+    /// agent that reports the problem and waits for `clear()`; the message is also returned.
+    pub async fn open(
+        backend: Arc<dyn ModelBackend>,
+        cipher: Arc<dyn Cipher>,
+        store: Arc<dyn BlobStore>,
+        workspace: Arc<dyn Fs>,
+        model: &str,
+        session_id: &str,
+    ) -> (Self, Option<String>) {
+        let execution = crate::delegation::Execution::new(backend, store, cipher);
+        Self::open_execution(
+            execution,
+            0,
+            Default::default(),
+            workspace,
+            model,
+            session_id,
+        )
+        .await
+    }
+
+    pub(crate) async fn open_execution(
+        execution: Arc<crate::delegation::Execution>,
+        depth: usize,
+        selection: crate::WorkerSelection,
+        workspace: Arc<dyn Fs>,
+        model: &str,
+        session_id: &str,
+    ) -> (Self, Option<String>) {
+        let backend = execution.backend(selection.clone());
+        let store = execution.store.clone();
+        let cipher = execution.cipher.clone();
+        let id = session_id.to_owned();
+        let services = execution.services.clone();
+        let log = Arc::new(SessionLog::new(store, cipher, id.clone()));
+        let (events, problem) = match log.load().await {
+            Ok(events) => (events, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        let conversation = event::replay(&events);
+        let tools = Arc::new(FileTools::new(workspace.clone()));
+        tools.set_audit(log.clone());
+        tools.set_services(services.clone());
+        if let Some(javascript) = execution.javascript.lock().unwrap().clone() {
+            tools.set_javascript(javascript);
+        }
+        let mut read_only = false;
+        let mut worker_selection = selection;
+        for event in &events {
+            match event {
+                Event::WorkerSelection { selection } => worker_selection = selection.clone(),
+                Event::SetMode { mode } => tools.set_mode(*mode),
+                Event::SetReadOnly { read_only: value } => read_only = *value,
+                Event::SetTodo { content } => tools.restore_todo(content.clone()),
+                _ => {}
+            }
+        }
+        if read_only {
+            tools.set_fs(Arc::new(crate::fs::ReadOnlyFs(workspace.clone())));
+        }
+        let delegations = crate::delegation::Delegations::new(
+            execution,
+            depth,
+            id.clone(),
+            log.clone(),
+            Arc::downgrade(&tools),
+            worker_selection,
+            model.into(),
+        );
+        tools.set_delegations(delegations.clone());
+        let agent = Self {
+            id,
+            provider: Arc::new(BrokerProvider::new(backend)),
+            model: ModelConfig::new(model),
+            conversation: Arc::new(Mutex::new(conversation)),
+            log,
+            tools,
+            services,
+            delegations,
+            workspace: Mutex::new(workspace),
+            read_only: Mutex::new(read_only),
+            control: futures::lock::Mutex::new(()),
+            blocked: Mutex::new(problem.clone()),
+            active_cancel: Mutex::new(None),
+        };
+        (agent, problem)
+    }
+
+    pub fn worker_selection(&self) -> crate::WorkerSelection {
+        self.delegations.selection()
+    }
+    pub async fn save_worker_selection(&self, selection: crate::WorkerSelection) -> Result<()> {
+        selection.validate().map_err(anyhow::Error::msg)?;
+        let _guard = self
+            .control
+            .try_lock()
+            .ok_or_else(|| anyhow!("執行中不能修改 worker 模型"))?;
+        if let Some(error) = self.blocked.lock().unwrap().clone() {
+            return Err(anyhow!(error));
+        }
+        self.log
+            .append(&[Event::WorkerSelection {
+                selection: selection.clone(),
+            }])
+            .await
+            .map_err(anyhow::Error::msg)?;
+        self.delegations.set_selection(selection);
+        Ok(())
+    }
+    pub(crate) async fn record_origin(&self, parent: &str) -> Result<(), String> {
+        self.log
+            .append(&[Event::DelegationOrigin {
+                parent_id: parent.into(),
+            }])
+            .await
+    }
+
+    pub fn set_mode(&self, mode: crate::GooseMode) {
+        self.tools.set_mode(mode);
+    }
+
+    pub async fn save_mode(&self, mode: crate::GooseMode) -> Result<()> {
+        let _control = self
+            .control
+            .try_lock()
+            .ok_or_else(|| anyhow!("執行中不能修改模式"))?;
+        if let Some(why) = self.blocked.lock().unwrap().clone() {
+            return Err(anyhow!(why));
+        }
+        self.log
+            .append(&[Event::SetMode { mode }])
+            .await
+            .map_err(anyhow::Error::msg)?;
+        self.tools.set_mode(mode);
+        Ok(())
+    }
+    pub fn workspace_fs(&self) -> Arc<dyn Fs> {
+        self.tools.fs()
+    }
+    pub fn read_only(&self) -> bool {
+        self.tools.fs().read_only()
+    }
+    pub async fn save_read_only(&self, read_only: bool) -> Result<()> {
+        let _control = self
+            .control
+            .try_lock()
+            .ok_or_else(|| anyhow!("執行中不能修改工作區權限"))?;
+        if let Some(why) = self.blocked.lock().unwrap().clone() {
+            return Err(anyhow!(why));
+        }
+        if !read_only && self.workspace.lock().unwrap().read_only() {
+            anyhow::bail!("此掛載點本身為唯讀");
+        }
+        self.log
+            .append(&[Event::SetReadOnly { read_only }])
+            .await
+            .map_err(anyhow::Error::msg)?;
+        *self.read_only.lock().unwrap() = read_only;
+        let fs = self.workspace.lock().unwrap().clone();
+        self.set_workspace(fs);
+        Ok(())
+    }
+
+    pub fn cancel(&self) -> bool {
+        if let Some(token) = self.active_cancel.lock().unwrap().as_ref() {
+            token.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn mode(&self) -> crate::GooseMode {
+        self.tools.mode()
+    }
+
+    pub fn services(&self) -> &crate::services::Services {
+        &self.services
+    }
+    pub fn set_ui_tools(&self, host: Arc<dyn crate::UiTools>) {
+        self.tools.set_ui_tools(host);
+    }
+
+    pub fn set_javascript(&self, javascript: Arc<dyn crate::JavaScript>) {
+        *self.delegations.execution.javascript.lock().unwrap() = Some(javascript.clone());
+        self.tools.set_javascript(javascript);
+    }
+    pub fn set_remote_delegate(&self, remote: Arc<dyn crate::RemoteDelegate>) {
+        self.tools.set_remote_delegate(remote);
+    }
+    pub fn set_mcp(&self, mcp: Arc<dyn crate::mcp::Mcp>) {
+        self.tools.set_mcp(mcp);
+    }
+    pub fn set_browser(&self, browser: Arc<dyn crate::browser::Browser>) {
+        self.tools.set_browser(browser);
+    }
+
+    pub fn set_approver(&self, approver: Arc<dyn crate::Approver>) {
+        self.tools.set_approver(approver);
+    }
+
+    /// Switch the workspace the file tools operate on (e.g. after the user mounts a folder).
+    pub fn set_workspace(&self, fs: Arc<dyn Fs>) {
+        *self.workspace.lock().unwrap() = fs.clone();
+        self.tools.set_fs(if *self.read_only.lock().unwrap() {
+            Arc::new(crate::fs::ReadOnlyFs(fs))
+        } else {
+            fs
+        });
+    }
+
+    /// Where uploaded files go, relative to the workspace root.
+    pub const UPLOAD_DIR: &'static str = "uploads";
+
+    /// A free name for a top-level upload (file or folder) inside [`UPLOAD_DIR`](Self::UPLOAD_DIR).
+    pub async fn unique_upload_name(&self, name: &str) -> Result<String, String> {
+        let existing: Vec<String> = self
+            .tools
+            .fs()
+            .list(Self::UPLOAD_DIR)
+            .await?
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        Ok(crate::fs::unique_name(&existing, name))
+    }
+
+    /// Save one uploaded file under `uploads/`. `rel` may contain sub-directories.
+    pub async fn save_upload(&self, rel: &str, bytes: &[u8]) -> Result<String, String> {
+        let rel = crate::clean_path(rel)?;
+        if rel.is_empty() {
+            return Err("empty upload path".into());
+        }
+        let path = format!("{}/{rel}", Self::UPLOAD_DIR);
+        self.tools.fs().write_bytes(&path, bytes).await?;
+        Ok(path)
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// User-visible blocks for presentation; hosts must omit opaque reasoning signatures.
+    pub fn display_messages(&self) -> Vec<Message> {
+        self.conversation
+            .lock()
+            .unwrap()
+            .messages()
+            .iter()
+            .filter(|m| m.is_user_visible())
+            .cloned()
+            .collect()
+    }
+
+    /// Plain-text transcript so far, oldest first. `true` = user message.
+    pub fn transcript(&self) -> Vec<(bool, String)> {
+        self.conversation
+            .lock()
+            .unwrap()
+            .messages()
+            .iter()
+            .filter(|m| m.is_user_visible())
+            .map(|m| (m.role == GooseRole::User, m.as_concat_text()))
+            .filter(|(_, t)| !t.is_empty())
+            .collect()
+    }
+
+    /// Delete this session's saved log and start empty (also unblocks an unreadable log).
+    pub async fn clear(&self) -> Result<()> {
+        let _control = self
+            .control
+            .try_lock()
+            .ok_or_else(|| anyhow!("執行中不能清除對話"))?;
+        let read_only = *self.read_only.lock().unwrap();
+        self.log
+            .reset(&[
+                Event::SetMode { mode: self.mode() },
+                Event::SetReadOnly { read_only },
+                Event::WorkerSelection {
+                    selection: self.worker_selection(),
+                },
+            ])
+            .await
+            .map_err(|e| anyhow!("清除失敗：{e}"))?;
+        self.tools.restore_todo(String::new());
+        self.delegations.begin();
+        self.tools.set_mode(self.mode());
+        *self.conversation.lock().unwrap() = Conversation::new_unvalidated([]);
+        *self.blocked.lock().unwrap() = None;
+        Ok(())
+    }
+
+    pub async fn export_encrypted(&self) -> Result<String, String> {
+        if self.blocked.lock().unwrap().is_some() {
+            return Err("舊紀錄無法讀取，不能匯出".into());
+        }
+        let messages = self.conversation.lock().unwrap().messages().clone();
+        crate::archive::export(self.services.cipher.as_ref(), &self.id, &messages).await
+    }
+    pub async fn import_messages(&self, messages: Vec<Message>) -> Result<()> {
+        let _guard = self
+            .control
+            .try_lock()
+            .ok_or_else(|| anyhow!("執行中不能匯入"))?;
+        if self.blocked.lock().unwrap().is_some()
+            || !self.conversation.lock().unwrap().messages().is_empty()
+        {
+            anyhow::bail!("只能匯入至可讀取的空白對話");
+        }
+        self.runtime()
+            .commit(vec![Event::Replace { messages }])
+            .await
+    }
+
+    pub async fn compact(&self) -> Result<bool> {
+        let _control = self
+            .control
+            .try_lock()
+            .ok_or_else(|| anyhow!("此對話已有執行中的操作"))?;
+        if let Some(why) = self.blocked.lock().unwrap().clone() {
+            return Err(anyhow!(why));
+        }
+        let cancel = CancellationToken::new();
+        *self.active_cancel.lock().unwrap() = Some(cancel.clone());
+        let _active = ActiveTurn(&self.active_cancel);
+        if self.delegations.depth == 0 {
+            self.delegations.execution.reset();
+        }
+        let messages = self.conversation.lock().unwrap().messages().clone();
+        let work = std::pin::pin!(crate::context::compact(
+            self.provider.clone(),
+            self.provider.effective_model_config(&self.model),
+            &messages,
+            true
+        ));
+        let stop = std::pin::pin!(cancel.cancelled());
+        let result = match futures::future::select(work, stop).await {
+            futures::future::Either::Left((r, _)) => r?,
+            _ => return Err(TurnCancelled.into()),
+        };
+        if let Some((messages, usage)) = result {
+            self.runtime()
+                .commit(vec![Event::Replace { messages }, Event::Usage { usage }])
+                .await?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    fn runtime(&self) -> Runtime {
+        Runtime {
+            id: self.id.clone(),
+            conversation: self.conversation.clone(),
+            log: self.log.clone(),
+        }
+    }
+
+    /// Run one user turn to completion and return the assistant's text.
+    ///
+    /// A failed turn restores the pre-turn snapshot with a `Replace` event, so a retry
+    /// does not duplicate the user's message.
+    pub async fn send(&self, text: &str) -> Result<Turn> {
+        self.send_with(text, &mut |_| {}).await
+    }
+
+    /// Like [`send`](Self::send), but hands every GDK event (streamed message chunks, usage…) to
+    /// `on_event` while the turn is running, so a UI can render the reply as it arrives.
+    pub async fn send_with(&self, text: &str, on_event: &mut EventCallback<'_>) -> Result<Turn> {
+        self.send_inner(text, on_event, false, None).await
+    }
+
+    pub async fn plan_with(&self, text: &str, on_event: &mut EventCallback<'_>) -> Result<Turn> {
+        self.send_inner(text, on_event, true, None).await
+    }
+
+    pub async fn send_with_handoff(
+        &self,
+        text: &str,
+        on_event: &mut EventCallback<'_>,
+        job: &str,
+    ) -> Result<Turn> {
+        self.send_inner(text, on_event, false, Some(job)).await
+    }
+
+    pub async fn integrate_background_reply(&self, job: &str, text: &str) -> Result<bool> {
+        let _guard = self
+            .control
+            .try_lock()
+            .ok_or_else(|| anyhow!("Session busy"))?;
+        let prompt = format!("background-{job}");
+        let reply = format!("{prompt}-reply");
+        let eligible = {
+            let conversation = self.conversation.lock().unwrap();
+            let messages = conversation.messages();
+            messages
+                .iter()
+                .rev()
+                .find(|message| message.role == GooseRole::User && message.is_user_visible())
+                .is_some_and(|message| {
+                    message.id.as_deref() == Some(&prompt)
+                        && message
+                            .metadata
+                            .operation_note("background", "finished")
+                            .is_none()
+                })
+                && !messages
+                    .iter()
+                    .any(|message| message.id.as_deref() == Some(&reply))
+        };
+        if eligible {
+            self.runtime()
+                .commit(vec![Event::Append {
+                    message: Message::assistant().with_id(reply).with_text(text),
+                }])
+                .await?;
+        }
+        Ok(eligible)
+    }
+
+    async fn send_inner(
+        &self,
+        text: &str,
+        on_event: &mut EventCallback<'_>,
+        plan: bool,
+        handoff: Option<&str>,
+    ) -> Result<Turn> {
+        let _control = self
+            .control
+            .try_lock()
+            .ok_or_else(|| anyhow!("此對話已有執行中的操作"))?;
+        let original_mode = self.tools.mode();
+        let _mode = ScopedMode {
+            tools: &self.tools,
+            original: original_mode,
+            changed: plan,
+        };
+        if plan {
+            self.tools.set_mode(crate::GooseMode::Chat);
+        }
+        if let Some(why) = self.blocked.lock().unwrap().clone() {
+            return Err(anyhow!("舊對話無法讀取（{why}）。按「新對話」可清除重來"));
+        }
+        let cancel = CancellationToken::new();
+        {
+            let mut active = self.active_cancel.lock().unwrap();
+            if active.is_some() {
+                return Err(anyhow!("此對話已有執行中的回合"));
+            }
+            *active = Some(cancel.clone());
+        }
+        let _active = ActiveTurn(&self.active_cancel);
+        let review = !plan
+            && self
+                .workspace_fs()
+                .read(crate::workspace_config::HOOK_FILE)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|text| crate::workspace_config::browser_hooks(&text).ok())
+                .is_some_and(|hook| hook.review_durable_updates);
+        self.tools.begin_memory_review(review);
+        self.delegations.begin();
+        let runtime = self.runtime();
+        let before = self.conversation.lock().unwrap().messages().clone();
+
+        let mut message = Message::user().with_text(text);
+        if let Some(job) = handoff {
+            message = message.with_id(format!("background-{job}"));
+        }
+        let mut user = Effect::from(message);
+        let mut context = Effect::from(current_turn_context());
+        user.ensure_message_ids();
+        context.ensure_message_ids();
+        let Effect::Conversation(ConversationEffect::AppendMessage(message)) = &user else {
+            unreachable!("user effect must append a message")
+        };
+        let turn_id = message
+            .id
+            .clone()
+            .unwrap_or_else(|| before.len().to_string());
+        runtime
+            .commit(vec![user.to_event()?, context.to_event()?])
+            .await?;
+
+        let inference = InferenceRunner::<Session, Effect>::new(
+            self.provider.clone() as Arc<dyn Provider>,
+            self.provider.effective_model_config(&self.model),
+        );
+        let tool_op = ToolOperation::<Session>::new().with_provider(self.tools.clone());
+        let machine = StateMachine::new(
+            vec![
+                Step::Operation(Arc::new(Instructions { plan })),
+                Step::Operation(Arc::new(crate::hints::WorkspaceHints::new(
+                    self.tools.clone(),
+                ))),
+                Step::Operation(Arc::new(tool_op)),
+                Step::Operation(Arc::new(
+                    goose_agent::subagent::SubagentOperation::<Session>::new(
+                        self.delegations.clone(),
+                    )
+                    .with_max_concurrency(std::num::NonZeroUsize::new(2).unwrap()),
+                )),
+                Step::Operation(Arc::new(ContextOperation {
+                    provider: self.provider.clone(),
+                    model: self.model.clone(),
+                    tried: std::sync::atomic::AtomicBool::new(false),
+                })),
+                Step::Inference(Arc::new(inference)),
+            ],
+            cancel.clone(),
+        );
+        let mut model_calls = 0usize;
+        let stop = cancel.clone();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let emit = Emitter::new(tx, cancel);
+
+        let outcome = {
+            let mut run = std::pin::pin!(machine.run(&runtime, &self.id, &emit));
+            loop {
+                let mut next = std::pin::pin!(rx.recv());
+                match futures::future::select(run.as_mut(), next.as_mut()).await {
+                    futures::future::Either::Left((out, _)) => break out,
+                    futures::future::Either::Right((Some(ev), _)) => {
+                        if matches!(ev, AgentEvent::Usage(_)) {
+                            model_calls += 1;
+                            if model_calls >= MAX_MODEL_CALLS_PER_TURN {
+                                stop.cancel();
+                            }
+                        }
+                        on_event(ev)
+                    }
+                    // `emit` keeps the sender alive for as long as `run` exists.
+                    futures::future::Either::Right((None, _)) => break run.as_mut().await,
+                }
+            }
+        };
+        let proposals = self.tools.finish_memory_review();
+        while let Ok(ev) = rx.try_recv() {
+            on_event(ev);
+        }
+        if stop.is_cancelled() && model_calls < MAX_MODEL_CALLS_PER_TURN {
+            // GDK has finalized cancellation. Preserve committed effects, including tool actions.
+            outcome?;
+            return Err(TurnCancelled.into());
+        }
+        let failure = match outcome {
+            Err(e) => Some(e),
+            // A failed provider call does not make `run` fail: the GDK appends an error message and
+            // stops. Treat that as a failed turn too.
+            Ok(s) if trailing_error(&s.conversation).is_some() => {
+                let why = self
+                    .provider
+                    .take_last_error()
+                    .unwrap_or_else(|| "model call failed".into());
+                Some(anyhow!(why))
+            }
+            Ok(_) => None,
+        };
+        if let Some(err) = failure {
+            if let Err(e) = runtime
+                .commit(vec![Event::Replace {
+                    messages: before.clone(),
+                }])
+                .await
+            {
+                // Could not record the retraction: keep memory and log consistent with each other.
+                *self.conversation.lock().unwrap() = Conversation::new_unvalidated(before);
+                *self.blocked.lock().unwrap() = Some(format!("失敗回合的撤回無法存檔：{e}"));
+                return Err(anyhow!("{err}（且無法記錄撤回：{e}）"));
+            }
+            return Err(err);
+        }
+
+        let reply = self
+            .conversation
+            .lock()
+            .unwrap()
+            .messages()
+            .iter()
+            .skip(before.len() + 1)
+            .rev()
+            .find(|m| m.role == GooseRole::Assistant)
+            .map(Message::as_concat_text)
+            .ok_or_else(|| anyhow!("the model returned no assistant message"))?;
+        if !stop.is_cancelled() {
+            let candidates = proposals
+                .into_iter()
+                .map(|(key, content, kind)| crate::services::MemoryCandidate {
+                    key,
+                    content,
+                    kind,
+                    session: self.id.clone(),
+                    turn: turn_id.clone(),
+                })
+                .collect();
+            self.services
+                .queue(candidates)
+                .await
+                .map_err(anyhow::Error::msg)?;
+        }
+        if handoff.is_some() {
+            runtime
+                .commit(vec![Event::SetOperationNote {
+                    message_id: turn_id,
+                    operation: "background".into(),
+                    key: "finished".into(),
+                    value: serde_json::Value::Bool(true),
+                }])
+                .await?;
+        }
+        Ok(Turn {
+            user: text.to_owned(),
+            assistant: reply,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancellation_drops_pending_provider_and_preserves_committed_history_on_reload() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct WaitingBackend(Arc<AtomicBool>);
+        struct Dropped(Arc<AtomicBool>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        #[async_trait]
+        impl ModelBackend for WaitingBackend {
+            fn kind(&self) -> llm::ProviderKind {
+                llm::ProviderKind::Anthropic
+            }
+            async fn open(&self, _: &serde_json::Value) -> Result<crate::LineStream, String> {
+                let _dropped = Dropped(self.0.clone());
+                futures::future::pending().await
+            }
+        }
+        let dropped = Arc::new(AtomicBool::new(false));
+        let backend = Arc::new(WaitingBackend(dropped.clone()));
+        let store = Arc::new(crate::MemoryStore::default());
+        let (agent, _) = Agent::open(
+            backend.clone(),
+            Arc::new(crate::log::test_support::FakeCipher),
+            store.clone(),
+            Arc::new(crate::MemFs::default()),
+            "test",
+            "cancel",
+        )
+        .await;
+        let (result, _) = futures::join!(agent.send("keep this request"), async {
+            assert!(agent.cancel());
+        });
+        assert!(
+            result
+                .unwrap_err()
+                .downcast_ref::<TurnCancelled>()
+                .is_some()
+        );
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "pending network future must be dropped"
+        );
+        assert!(
+            !agent.cancel(),
+            "active slot must be released after cancellation"
+        );
+        let history = agent.transcript();
+        assert!(
+            history
+                .iter()
+                .any(|(user, text)| *user && text == "keep this request")
+        );
+        let (reopened, warning) = Agent::open(
+            backend,
+            Arc::new(crate::log::test_support::FakeCipher),
+            store,
+            Arc::new(crate::MemFs::default()),
+            "test",
+            "cancel",
+        )
+        .await;
+        assert!(warning.is_none());
+        assert_eq!(reopened.transcript(), history);
+        let (next, _) = futures::join!(agent.send("second request"), async {
+            assert!(agent.cancel());
+        });
+        assert!(next.unwrap_err().downcast_ref::<TurnCancelled>().is_some());
+    }
+    use crate::LineStream;
+    use crate::MemoryStore;
+    use crate::log::test_support::FakeCipher;
+    use serde_json::{Value, json};
+
+    /// Speaks Anthropic SSE: echoes the last user message in two text deltas and records every
+    /// request body it was given.
+    struct Mock {
+        seen: Mutex<Vec<Value>>,
+        fail: Mutex<bool>,
+    }
+    impl Mock {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                seen: Mutex::new(vec![]),
+                fail: Mutex::new(false),
+            })
+        }
+        /// (role, text) of each message in every request, as the model would see them.
+        fn histories(&self) -> Vec<Vec<(String, String)>> {
+            self.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|b| {
+                    b["messages"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|m| {
+                            (
+                                m["role"].as_str().unwrap().to_owned(),
+                                without_turn_context(&text_of(&m["content"])).to_owned(),
+                            )
+                        })
+                        .filter(|(_, text)| !text.is_empty())
+                        .collect()
+                })
+                .collect()
+        }
+    }
+    fn without_turn_context(text: &str) -> &str {
+        text.split("<turn-context>").next().unwrap().trim_end()
+    }
+    fn text_of(content: &Value) -> String {
+        match content {
+            Value::String(s) => s.clone(),
+            Value::Array(blocks) => blocks.iter().filter_map(|b| b["text"].as_str()).collect(),
+            _ => String::new(),
+        }
+    }
+    fn sse(events: &[Value]) -> LineStream {
+        let lines: Vec<anyhow::Result<String>> = events
+            .iter()
+            .flat_map(|e| [Ok(format!("data: {e}")), Ok(String::new())])
+            .collect();
+        Box::pin(futures::stream::iter(lines))
+    }
+    #[async_trait]
+    impl ModelBackend for Mock {
+        fn kind(&self) -> llm::ProviderKind {
+            llm::ProviderKind::Anthropic
+        }
+        async fn open(&self, body: &Value) -> Result<LineStream, String> {
+            self.seen.lock().unwrap().push(body.clone());
+            if *self.fail.lock().unwrap() {
+                return Err("boom".into());
+            }
+            assert_eq!(
+                body["stream"],
+                json!(true),
+                "the agent must ask for a streamed response"
+            );
+            let messages = body["messages"].as_array().unwrap();
+            let last = messages
+                .iter()
+                .rev()
+                .find(|m| {
+                    let text = text_of(&m["content"]);
+                    !text.starts_with("<turn-context>")
+                })
+                .unwrap();
+            if let Some(result) = last["content"]
+                .as_array()
+                .and_then(|b| b.iter().find(|b| b["type"] == "tool_result"))
+            {
+                let text = text_of(&result["content"]);
+                return Ok(sse(&text_reply(&format!("tool said: {text}"))));
+            }
+            if text_of(&last["content"]).starts_with("TOOL:") {
+                return Ok(sse(&[
+                    json!({"type":"message_start","message":{"id":"m2","type":"message","role":"assistant","model":"m","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}),
+                    json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"write_file","input":{}}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"note.txt\","}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\"content\":\"hi\"}"}}),
+                    json!({"type":"content_block_stop","index":0}),
+                    json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}),
+                    json!({"type":"message_stop"}),
+                ]));
+            }
+            let reply = format!("echo: {}", without_turn_context(&text_of(&last["content"])));
+            Ok(sse(&text_reply(&reply)))
+        }
+    }
+    fn text_reply(reply: &str) -> Vec<Value> {
+        let (head, tail) =
+            reply.split_at(reply.char_indices().nth(3).map_or(reply.len(), |(i, _)| i));
+        vec![
+            json!({"type":"message_start","message":{"id":"m1","type":"message","role":"assistant","model":"m","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":head}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":tail}}),
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}),
+            json!({"type":"message_stop"}),
+        ]
+    }
+
+    async fn open(mock: &Arc<Mock>, store: &Arc<MemoryStore>) -> (Agent, Option<String>) {
+        Agent::open(
+            mock.clone(),
+            Arc::new(FakeCipher),
+            store.clone(),
+            Arc::new(crate::MemFs::default()),
+            "m",
+            "session-1",
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn preferences_and_todo_restore_and_clear_preserves_policy() {
+        let (mock, store) = (Mock::new(), Arc::new(MemoryStore::default()));
+        let (agent, _) = open(&mock, &store).await;
+        agent.save_mode(crate::GooseMode::Approve).await.unwrap();
+        agent.save_read_only(true).await.unwrap();
+        agent
+            .log
+            .append(&[Event::SetTodo {
+                content: "private todo".into(),
+            }])
+            .await
+            .unwrap();
+        let (reopened, warn) = open(&mock, &store).await;
+        assert!(warn.is_none());
+        assert_eq!(reopened.mode(), crate::GooseMode::Approve);
+        assert!(reopened.read_only());
+        reopened.clear().await.unwrap();
+        let (cleared, warn) = open(&mock, &store).await;
+        assert!(warn.is_none());
+        assert_eq!(cleared.mode(), crate::GooseMode::Approve);
+        assert!(cleared.read_only());
+        assert!(cleared.transcript().is_empty());
+        assert!(
+            !cleared
+                .log
+                .load()
+                .await
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, Event::SetTodo { .. }))
+        );
+    }
+    #[tokio::test]
+    async fn hints_reach_provider_and_plan_cannot_use_tools_or_change_saved_mode() {
+        let (mock, store) = (Mock::new(), Arc::new(MemoryStore::default()));
+        let (agent, _) = open(&mock, &store).await;
+        agent
+            .tools
+            .fs()
+            .write("AGENTS.md", "專案規則：繁體中文")
+            .await
+            .unwrap();
+        agent.save_mode(crate::GooseMode::Auto).await.unwrap();
+        agent.plan_with("explain", &mut |_| {}).await.unwrap();
+        assert_eq!(agent.mode(), crate::GooseMode::Auto);
+        {
+            let seen = mock.seen.lock().unwrap();
+            let req = &seen[0];
+            assert!(
+                serde_json::to_string(&req["system"])
+                    .unwrap()
+                    .contains("繁體中文")
+            );
+            assert!(
+                req.get("tools")
+                    .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+            );
+        }
+        let (reopened, _) = open(&mock, &store).await;
+        assert_eq!(reopened.mode(), crate::GooseMode::Auto);
+    }
+
+    struct SummaryBackend {
+        calls: Mutex<usize>,
+        fail: Mutex<bool>,
+        context: usize,
+    }
+    #[async_trait]
+    impl ModelBackend for SummaryBackend {
+        fn kind(&self) -> llm::ProviderKind {
+            llm::ProviderKind::Anthropic
+        }
+        fn settings(&self) -> Option<llm::ProviderConfig> {
+            let mut c = llm::ProviderConfig::new(self.kind(), "summary-test");
+            c.context_limit = Some(self.context);
+            Some(c)
+        }
+        async fn open(&self, _: &Value) -> Result<LineStream, String> {
+            *self.calls.lock().unwrap() += 1;
+            if *self.fail.lock().unwrap() {
+                Err("summary unavailable".into())
+            } else {
+                Ok(sse(&text_reply("brief summary")))
+            }
+        }
+    }
+    #[tokio::test]
+    async fn goose_compaction_preserves_visible_history_and_replays_summary() {
+        let backend = Arc::new(SummaryBackend {
+            calls: Mutex::new(0),
+            fail: Mutex::new(false),
+            context: 200_000,
+        });
+        let store = Arc::new(MemoryStore::default());
+        let (a, _) = Agent::open(
+            backend.clone(),
+            Arc::new(FakeCipher),
+            store.clone(),
+            Arc::new(crate::MemFs::default()),
+            "m",
+            "compact",
+        )
+        .await;
+        a.send(&"history".repeat(1000)).await.unwrap();
+        let before = a.transcript();
+        assert!(a.compact().await.unwrap());
+        assert_eq!(a.transcript(), before);
+        let messages = a.conversation.lock().unwrap().messages().clone();
+        assert_eq!(messages.iter().filter(|m| m.is_agent_visible()).count(), 1);
+        assert!(
+            messages
+                .iter()
+                .any(|m| !m.is_user_visible() && m.as_concat_text().contains("brief summary"))
+        );
+        let (reopened, warn) = Agent::open(
+            backend.clone(),
+            Arc::new(FakeCipher),
+            store,
+            Arc::new(crate::MemFs::default()),
+            "m",
+            "compact",
+        )
+        .await;
+        assert!(warn.is_none());
+        assert_eq!(reopened.transcript(), before);
+        *backend.fail.lock().unwrap() = true;
+        // Only one active summary: nothing to compact and no inference needed.
+        assert!(!reopened.compact().await.unwrap());
+    }
+    #[tokio::test]
+    async fn failed_compaction_changes_neither_disk_nor_live_history() {
+        let backend = Arc::new(SummaryBackend {
+            calls: Mutex::new(0),
+            fail: Mutex::new(false),
+            context: 200_000,
+        });
+        let (a, _) = Agent::open(
+            backend.clone(),
+            Arc::new(FakeCipher),
+            Arc::new(MemoryStore::default()),
+            Arc::new(crate::MemFs::default()),
+            "m",
+            "compact-fail",
+        )
+        .await;
+        a.send(&"history".repeat(1000)).await.unwrap();
+        let before = serde_json::to_string(a.conversation.lock().unwrap().messages()).unwrap();
+        let events = a.log.load().await.unwrap().len();
+        *backend.fail.lock().unwrap() = true;
+        assert!(a.compact().await.is_err());
+        assert_eq!(
+            serde_json::to_string(a.conversation.lock().unwrap().messages()).unwrap(),
+            before
+        );
+        assert_eq!(a.log.load().await.unwrap().len(), events);
+    }
+    #[tokio::test]
+    async fn automatic_compaction_is_bounded_and_keeps_latest_request() {
+        let backend = Arc::new(SummaryBackend {
+            calls: Mutex::new(0),
+            fail: Mutex::new(false),
+            context: 16000,
+        });
+        let (a, _) = Agent::open(
+            backend.clone(),
+            Arc::new(FakeCipher),
+            Arc::new(MemoryStore::default()),
+            Arc::new(crate::MemFs::default()),
+            "m",
+            "compact-auto",
+        )
+        .await;
+        a.send(&"history".repeat(1000)).await.unwrap();
+        a.send(&"next".repeat(2000)).await.unwrap();
+        assert_eq!(
+            *backend.calls.lock().unwrap(),
+            3,
+            "two turns plus one summary"
+        );
+        let messages = a.conversation.lock().unwrap().messages().clone();
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.is_agent_visible() && m.as_concat_text() == "next".repeat(2000))
+        );
+        assert_eq!(a.transcript().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn single_turn_round_trip() {
+        let (mock, store) = (Mock::new(), Arc::new(MemoryStore::default()));
+        let (agent, warn) = open(&mock, &store).await;
+        assert!(warn.is_none());
+        let turn = agent.send("hello").await.unwrap();
+        assert_eq!(turn.assistant, "echo: hello");
+        let seen = mock.seen.lock().unwrap();
+        let output = seen[0]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| text_of(&message["content"]))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let stamp = output
+            .split_once("<current-time>")
+            .unwrap()
+            .1
+            .split_once("</current-time>")
+            .unwrap()
+            .0;
+        let observed = chrono::DateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M:%S %:z").unwrap();
+        let local = chrono::Local::now();
+        assert_eq!(
+            observed.offset().local_minus_utc(),
+            local.offset().local_minus_utc()
+        );
+        assert!((local.timestamp() - observed.timestamp()).abs() <= 5);
+        assert_eq!(
+            agent.transcript(),
+            vec![(true, "hello".into()), (false, "echo: hello".into())]
+        );
+    }
+
+    #[tokio::test]
+    async fn second_turn_sends_the_whole_history_in_order() {
+        let (mock, store) = (Mock::new(), Arc::new(MemoryStore::default()));
+        let (agent, _) = open(&mock, &store).await;
+        agent.send("one").await.unwrap();
+        agent.send("two").await.unwrap();
+
+        let seen = mock.histories();
+        assert_eq!(seen.len(), 2, "exactly one provider call per turn");
+        let roles_and_text: Vec<_> = seen[1]
+            .iter()
+            .map(|(r, t)| (r.as_str(), t.as_str()))
+            .collect();
+        assert_eq!(
+            roles_and_text,
+            vec![("user", "one"), ("assistant", "echo: one"), ("user", "two")]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reopened_agent_continues_the_saved_conversation() {
+        // The real proof of persistence: a brand-new Agent that shares only the store.
+        let store = Arc::new(MemoryStore::default());
+        let (first, _) = open(&Mock::new(), &store).await;
+        first.send("我叫小明").await.unwrap();
+        drop(first);
+
+        let mock = Mock::new();
+        let (second, warn) = open(&mock, &store).await;
+        assert!(warn.is_none());
+        assert_eq!(second.transcript().len(), 2);
+        second.send("我叫什麼？").await.unwrap();
+        let sent: Vec<_> = mock.histories()[0].iter().map(|(_, t)| t.clone()).collect();
+        assert_eq!(sent, vec!["我叫小明", "echo: 我叫小明", "我叫什麼？"]);
+    }
+
+    #[tokio::test]
+    async fn the_store_only_ever_holds_ciphertext_labelled_by_position() {
+        let (mock, store) = (Mock::new(), Arc::new(MemoryStore::default()));
+        let (agent, _) = open(&mock, &store).await;
+        agent.send("hi").await.unwrap();
+        let map = store.map.lock().unwrap();
+        assert!(map.keys().all(|k| k.starts_with("sessions/session-1/")));
+        assert!(
+            map.iter().all(|(k, v)| v.starts_with(&format!("{k}|"))),
+            "sealed under its own label"
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_turn_is_retracted_but_survives_reload_as_retracted() {
+        let (mock, store) = (Mock::new(), Arc::new(MemoryStore::default()));
+        let (agent, _) = open(&mock, &store).await;
+        agent.send("ok").await.unwrap();
+        *mock.fail.lock().unwrap() = true;
+        let err = agent.send("will fail").await.unwrap_err();
+        assert_eq!(err.to_string(), "boom");
+        assert_eq!(
+            agent.transcript().len(),
+            2,
+            "failed turn left no trace in memory"
+        );
+
+        // ...and none after a reload either (the retraction is in the log).
+        let (reloaded, _) = open(&Mock::new(), &store).await;
+        assert_eq!(reloaded.transcript().len(), 2);
+
+        *mock.fail.lock().unwrap() = false;
+        assert_eq!(agent.send("retry").await.unwrap().assistant, "echo: retry");
+        assert_eq!(agent.transcript().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_log_blocks_sending_instead_of_overwriting_it() {
+        let store = Arc::new(MemoryStore::default());
+        let (a, _) = open(&Mock::new(), &store).await;
+        a.send("precious").await.unwrap();
+        let key = store
+            .map
+            .lock()
+            .unwrap()
+            .keys()
+            .find(|k| k.contains("/objects/"))
+            .unwrap()
+            .clone();
+        store
+            .map
+            .lock()
+            .unwrap()
+            .insert(key.clone(), "garbage".into());
+        let before = store.map.lock().unwrap().clone();
+
+        let mock = Mock::new();
+        let (broken, warn) = open(&mock, &store).await;
+        assert!(warn.is_some());
+        assert!(broken.send("hello").await.is_err());
+        assert_eq!(
+            *store.map.lock().unwrap(),
+            before,
+            "must not touch the unreadable log"
+        );
+        assert!(mock.seen.lock().unwrap().is_empty());
+
+        broken.clear().await.unwrap(); // the explicit way out
+        assert!(broken.send("fresh start").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn clear_starts_a_fresh_conversation() {
+        let (mock, store) = (Mock::new(), Arc::new(MemoryStore::default()));
+        let (agent, _) = open(&mock, &store).await;
+        agent.send("old").await.unwrap();
+        agent.clear().await.unwrap();
+        assert!(agent.transcript().is_empty());
+        agent.send("new").await.unwrap();
+        assert_eq!(
+            mock.histories()[1].len(),
+            1,
+            "old messages must not leak into the new chat"
+        );
+        let (reloaded, _) = open(&Mock::new(), &store).await;
+        assert_eq!(reloaded.transcript().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn tool_definitions_are_sent_to_the_model() {
+        use goose_provider_types::base::Provider;
+        let mock = Mock::new();
+        let provider = BrokerProvider::new(mock.clone());
+        let tool = rmcp::model::Tool::new(
+            "read_file",
+            "Read a file",
+            std::sync::Arc::new(
+                serde_json::from_value(json!({"type":"object","properties":{}})).unwrap(),
+            ),
+        );
+        let msgs = [Message::user().with_text("hi")];
+        let mut stream = provider
+            .stream(&ModelConfig::new("m"), "sys", &msgs, &[tool])
+            .await
+            .unwrap();
+        while futures::StreamExt::next(&mut stream).await.is_some() {}
+        let body = mock.seen.lock().unwrap()[0].clone();
+        assert_eq!(body["tools"][0]["name"], "read_file");
+    }
+
+    /// Backend whose stream breaks after the first text delta.
+    struct Broken;
+    #[async_trait]
+    impl ModelBackend for Broken {
+        fn kind(&self) -> llm::ProviderKind {
+            llm::ProviderKind::Anthropic
+        }
+        async fn open(&self, _body: &Value) -> Result<LineStream, String> {
+            let items: Vec<anyhow::Result<String>> = vec![
+                Ok(format!(
+                    "data: {}",
+                    json!({"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"m","content":[],"usage":{"input_tokens":1,"output_tokens":0}}})
+                )),
+                Err(anyhow!("connection reset")),
+            ];
+            Ok(Box::pin(futures::stream::iter(items)))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_breaks_midway_fails_the_turn_and_leaves_no_trace() {
+        let store = Arc::new(MemoryStore::default());
+        let (agent, _) = Agent::open(
+            Arc::new(Broken),
+            Arc::new(FakeCipher),
+            store.clone(),
+            Arc::new(crate::MemFs::default()),
+            "m",
+            "session-1",
+        )
+        .await;
+        let err = agent.send("hello").await.unwrap_err();
+        assert!(err.to_string().contains("connection reset"), "{err}");
+        assert!(agent.transcript().is_empty());
+    }
+
+    #[tokio::test]
+    async fn streamed_chunks_reach_the_caller_before_the_turn_ends() {
+        let (mock, store) = (Mock::new(), Arc::new(MemoryStore::default()));
+        let (agent, _) = open(&mock, &store).await;
+        let mut chunks: Vec<String> = Vec::new();
+        let turn = agent
+            .send_with("hello", &mut |ev| {
+                if let AgentEvent::Message(m) = ev {
+                    if m.role == GooseRole::Assistant {
+                        chunks.push(m.as_concat_text());
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        assert!(chunks.len() >= 2, "text arrives in pieces: {chunks:?}");
+        assert_eq!(chunks.concat(), turn.assistant);
+    }
+
+    #[tokio::test]
+    async fn the_model_can_call_a_tool_and_see_its_result() {
+        let (mock, store) = (Mock::new(), Arc::new(MemoryStore::default()));
+        let fs = Arc::new(crate::MemFs::default());
+        let (agent, _) = Agent::open(
+            mock.clone(),
+            Arc::new(FakeCipher),
+            store.clone(),
+            fs.clone(),
+            "m",
+            "session-1",
+        )
+        .await;
+        agent.set_mode(crate::GooseMode::Auto);
+        let turn = agent.send("TOOL: please write a note").await.unwrap();
+        assert_eq!(
+            fs.files.lock().unwrap().get("note.txt").map(String::as_str),
+            Some("hi")
+        );
+        assert!(
+            turn.assistant.starts_with("tool said: wrote 2 bytes"),
+            "{}",
+            turn.assistant
+        );
+        assert_eq!(
+            mock.seen.lock().unwrap().len(),
+            2,
+            "tool call, then the follow-up answer"
+        );
+        // The tool definitions and the system prompt reached the model.
+        let first = mock.seen.lock().unwrap()[0].clone();
+        assert!(
+            first["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == "write_file")
+        );
+        assert!(first["system"].to_string().contains("browser"));
+
+        // The whole exchange (tool request + response included) survives a reload.
+        let (again, warn) = Agent::open(
+            Mock::new(),
+            Arc::new(FakeCipher),
+            store,
+            fs,
+            "m",
+            "session-1",
+        )
+        .await;
+        assert!(warn.is_none());
+        assert_eq!(again.send("next").await.unwrap().assistant, "echo: next");
+    }
+
+    #[test]
+    fn openai_requests_never_echo_reasoning_back() {
+        // Groq answers `property 'reasoning_content' is unsupported` with a 400.
+        struct OpenAi;
+        #[async_trait]
+        impl ModelBackend for OpenAi {
+            fn kind(&self) -> llm::ProviderKind {
+                llm::ProviderKind::OpenAi
+            }
+            async fn open(&self, _: &Value) -> Result<LineStream, String> {
+                unreachable!()
+            }
+        }
+        let provider = BrokerProvider::new(Arc::new(OpenAi));
+        let call = rmcp::model::CallToolRequestParams::new("read_file".to_owned())
+            .with_arguments(json!({"path": "a"}).as_object().unwrap().clone());
+        let msgs = [
+            Message::user().with_text("go"),
+            Message::assistant()
+                .with_thinking("secret chain of thought", "")
+                .with_tool_request("t1", Ok(call)),
+        ];
+        let payload = provider
+            .payload(&ModelConfig::new("m"), "sys", &msgs, &[])
+            .unwrap();
+        let text = payload.to_string();
+        assert!(text.contains("tool_calls"), "{text}");
+        assert!(
+            !text.contains("reasoning_content") && !text.contains("secret chain"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn uploads_land_under_uploads_and_never_overwrite() {
+        let (mock, store) = (Mock::new(), Arc::new(MemoryStore::default()));
+        let fs = Arc::new(crate::MemFs::default());
+        let (agent, _) = Agent::open(
+            mock,
+            Arc::new(FakeCipher),
+            store,
+            fs.clone(),
+            "m",
+            "session-1",
+        )
+        .await;
+        let first = agent.unique_upload_name("pic.png").await.unwrap();
+        assert_eq!(
+            agent.save_upload(&first, &[1, 2, 3]).await.unwrap(),
+            "uploads/pic.png"
+        );
+        let second = agent.unique_upload_name("pic.png").await.unwrap();
+        assert_eq!(second, "pic (1).png");
+        assert!(agent.save_upload("../escape", b"x").await.is_err());
+        assert!(agent.save_upload("", b"x").await.is_err());
+        assert_eq!(fs.files.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn by_default_a_write_needs_approval_and_a_denial_reaches_the_model() {
+        struct Never;
+        #[async_trait]
+        impl crate::Approver for Never {
+            async fn approve(&self, _: crate::ApprovalRequest) -> crate::Decision {
+                crate::Decision::Deny
+            }
+        }
+        let (mock, store) = (Mock::new(), Arc::new(MemoryStore::default()));
+        let fs = Arc::new(crate::MemFs::default());
+        let (agent, _) = Agent::open(
+            mock,
+            Arc::new(FakeCipher),
+            store,
+            fs.clone(),
+            "m",
+            "session-1",
+        )
+        .await;
+        assert_eq!(agent.mode(), crate::GooseMode::SmartApprove);
+        agent.set_approver(Arc::new(Never));
+        let turn = agent.send("TOOL: write something").await.unwrap();
+        assert!(
+            fs.files.lock().unwrap().is_empty(),
+            "denied write must not happen"
+        );
+        assert!(turn.assistant.contains("denied"), "{}", turn.assistant);
+    }
+
+    #[tokio::test]
+    async fn two_sessions_in_one_store_do_not_see_each_other() {
+        let store = Arc::new(MemoryStore::default());
+        let fs = Arc::new(crate::MemFs::default());
+        let open_as = |id: &'static str| {
+            let (store, fs) = (store.clone(), fs.clone());
+            async move {
+                Agent::open(Mock::new(), Arc::new(FakeCipher), store, fs, "m", id)
+                    .await
+                    .0
+            }
+        };
+        let (a, b) = (open_as("s-a").await, open_as("s-b").await);
+        a.send("only in a").await.unwrap();
+        b.send("only in b").await.unwrap();
+        assert_eq!(a.id(), "s-a");
+        assert_eq!(a.transcript()[0].1, "only in a");
+        assert_eq!(open_as("s-a").await.transcript().len(), 2);
+        assert_eq!(open_as("s-b").await.transcript()[0].1, "only in b");
+        a.clear().await.unwrap();
+        assert_eq!(
+            open_as("s-b").await.transcript().len(),
+            2,
+            "clearing one session leaves the other"
+        );
+    }
+}

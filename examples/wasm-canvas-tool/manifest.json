@@ -1,0 +1,43 @@
+{
+  "manifestVersion": 2,
+  "id": "canvas_math",
+  "name": "Canvas Math",
+  "version": "1.0.0",
+  "view": "./index.html",
+  "tools": [
+    {
+      "name": "sum",
+      "description": "Add two numbers in the Canvas Math WASM tool and display the result.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "number"
+          },
+          "b": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "a",
+          "b"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "sum": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "sum"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "componentWorld": "wasm-agent:ui-plugin/plugin@1.0.0",
+  "canvas": true
+}

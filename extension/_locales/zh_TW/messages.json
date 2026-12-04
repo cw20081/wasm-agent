@@ -1,0 +1,26 @@
+{
+  "ext_title": {
+    "message": "網站授權"
+  },
+  "ext_allowed_title": {
+    "message": "允許使用代理的網站"
+  },
+  "ext_allowed_description": {
+    "message": "每行輸入一個 HTTPS 網站來源，例如 https://agent.example.com。localhost 自動允許任何埠。"
+  },
+  "ext_save": {
+    "message": "儲存"
+  },
+  "ext_saved": {
+    "message": "已儲存，請重新整理 app。"
+  },
+  "ext_invalid_origin": {
+    "message": "請只輸入 HTTPS 網站來源，不含路徑。"
+  },
+  "ext_browser_title": {
+    "message": "分頁控制"
+  },
+  "ext_browser_description": {
+    "message": "在 Agent 描述要瀏覽的網站。Agent 可以直接在背景開啟並控制新分頁。"
+  }
+}

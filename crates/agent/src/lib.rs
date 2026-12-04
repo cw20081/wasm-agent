@@ -1,0 +1,48 @@
+//! # agent
+//!
+//! goose's GDK state machine (`goose-agent`) driving a conversation, with the model reached
+//! through a [`ModelBackend`] (in the browser: our [`broker`], so the API key never reaches the
+//! agent loop). Everything here is single-threaded-friendly: on wasm32 no `Send` is required.
+//!
+//! Streaming, file tools, encrypted audit/preferences, hints, skills and Goose compaction run
+//! through the same state machine. Goose SubagentOperation runs independent child sessions
+//! with broker-backed model routing. Remote MCP and dedicated Worker transport remain pending.
+
+pub mod archive;
+mod backend;
+pub mod browser;
+pub mod command;
+mod context;
+mod delegation;
+pub use delegation::WorkerSelection;
+mod event;
+mod fs;
+pub mod hints;
+mod index;
+mod log;
+pub mod mcp;
+mod provider;
+pub mod recipes;
+pub mod services;
+mod session;
+pub mod skills;
+mod tools;
+pub mod workspace_config;
+
+pub use backend::{LineStream, ModelBackend};
+pub use event::{Event, assistant_text, tool_calls};
+pub use fs::{Entry, Fs, MemFs, ReadOnlyFs, clean_path, unique_name};
+#[cfg(target_arch = "wasm32")]
+pub use fs::{FsaFs, OpfsFs};
+pub use goose_agent::events::AgentEvent;
+pub use goose_provider_types::goose_mode::GooseMode;
+pub use index::{LEGACY_SESSION_ID, SessionIndex, SessionMeta, SessionStore, title_from};
+#[cfg(target_arch = "wasm32")]
+pub use log::OpfsStore;
+pub use log::{BlobStore, Cipher, MemoryStore, SessionLog};
+pub use provider::BrokerProvider;
+pub use session::{Agent, Turn, TurnCancelled};
+pub use tools::{
+    ApprovalRequest, Approver, AuditSink, Decision, FileTools, JavaScript, RemoteDelegate, UiTool,
+    UiTools, annotation_needs_approval, needs_approval,
+};

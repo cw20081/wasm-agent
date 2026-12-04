@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>SQLite query panel</title>
+<body>
+<h1>SQLite query panel</h1>
+<label>SQL <textarea id="sql">SELECT sqlite_version() AS version</textarea></label>
+<button type="button" disabled>Run query</button>
+<pre id="result" aria-live="polite"></pre>
+<script src="./sql-wasm.js"></script>
+<script src="./panel.js"></script>
+</body>
+</html>

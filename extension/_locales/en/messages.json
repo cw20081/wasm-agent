@@ -1,0 +1,26 @@
+{
+  "ext_title": {
+    "message": "Site authorization"
+  },
+  "ext_allowed_title": {
+    "message": "Sites allowed to use the proxy"
+  },
+  "ext_allowed_description": {
+    "message": "Enter one HTTPS origin per line, for example https://agent.example.com. Localhost is allowed on any port."
+  },
+  "ext_save": {
+    "message": "Save"
+  },
+  "ext_saved": {
+    "message": "Saved. Reload the app."
+  },
+  "ext_invalid_origin": {
+    "message": "Enter an HTTPS origin without a path."
+  },
+  "ext_browser_title": {
+    "message": "Browser control"
+  },
+  "ext_browser_description": {
+    "message": "Describe the sites to browse in the agent. It can open and control a new tab in the background."
+  }
+}

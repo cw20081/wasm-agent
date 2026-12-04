@@ -1,0 +1,23 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+function file(size){return {kind:'file',getFile:async()=>({size})};}
+function dir(entries){return {kind:'directory',async getDirectoryHandle(name){if(entries[name]?.kind!=='directory')throw Error('missing');return entries[name];},async getFileHandle(name){if(entries[name]?.kind!=='file')throw Error('missing');return entries[name];},async *entries(){yield* Object.entries(entries);}};}
+function setup(root){
+  const source=fs.readFileSync('app/src-web/plugin-inspect.js','utf8').replace(/^import .*;\n/gm,'').replace(/export /g,'');
+  const sandbox={maxBytes:128*1024*1024,inspectWebGraph:async()=>({entries:[]}),navigator:{storage:{getDirectory:async()=>dir({'wasm-agent':dir({workspace:root})})}},indexedDB:{open(){const req={};queueMicrotask(()=>{req.result={transaction(){return {objectStore(){return {get(){const get={};queueMicrotask(()=>get.onsuccess());return get;}}}}},close(){}};req.onsuccess();});return req;}},queueMicrotask,URL,TextDecoder,Uint8Array,WebAssembly,crypto:globalThis.crypto};
+  vm.createContext(sandbox);vm.runInContext(source+'\nglobalThis.list=workspacePackageFiles;globalThis.get=workspaceFile;globalThis.inspect=inspectPlugin;',sandbox);return sandbox;
+}
+test('enumerates only the selected package, sorted with unchanged relative paths',async()=>{
+ const s=setup(dir({outside:file(1),pkg:dir({'index.html':file(3),assets:dir({'x.wasm':file(4)})})}));
+ const rows=await s.list('/workspace/pkg');assert.deepEqual(Array.from(rows,r=>[r.path,r.file.size]),[['assets/x.wasm',4],['index.html',3]]);
+ assert.equal((await s.get('/workspace/pkg/index.html')).size,3);
+ const inspection=await s.inspect('/workspace/pkg/',null,()=>{});
+ assert.equal(inspection.kind,'workspace-directory');
+ assert.equal(inspection.fileCount,2);
+ assert.deepEqual(Array.from(inspection.evidence),['assets/x.wasm','index.html']);
+ await assert.rejects(()=>s.list('/workspace/pkg/..'),/Invalid workspace path/);
+ await assert.rejects(()=>s.get('pkg/index.html'),/Invalid workspace path/);
+});
+test('rejects excessive package size',async()=>{const s=setup(dir({pkg:dir({'large.wasm':file(128*1024*1024+1)})}));await assert.rejects(()=>s.list('/workspace/pkg'),/128 MiB/);});

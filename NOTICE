@@ -1,0 +1,13 @@
+wasm-agent
+
+This project uses Goose GDK 0.1.0-alpha.13, from the Goose project
+(https://github.com/aaif-goose/goose), under Apache License 2.0.
+
+The browser build includes a local adaptation of goose-context-management.
+See vendor/goose-context-management/VENDOR.md for provenance and changes.
+The workspace also contains a Goose providers source snapshot with local
+changes. Its package metadata and license are in vendor/goose-providers.
+
+Third-party components, fonts, and example assets retain their own terms
+and notices, including the Zed notice in app/LICENSE-APACHE and the licenses
+under app/assets/fonts, vendor, and examples/unkernel-workspace/upstream.

@@ -1,0 +1,796 @@
+//! Host adapter for Goose's foreground SubagentOperation. Credentials remain in ModelBackend.
+use crate::{
+    Agent, ApprovalRequest, Approver, BlobStore, Cipher, Decision, FileTools, Fs, GooseMode,
+    ModelBackend, SessionLog,
+};
+use async_trait::async_trait;
+use goose_agent::{
+    machine::MachineSession,
+    operation::OperationStream,
+    subagent::{SubagentOutcome, SubagentRunner, SubagentUpdate},
+};
+use goose_provider_types::{
+    conversation::message::Message,
+    maybe_send::{MaybeSend, MaybeSync},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+use tokio_util::sync::CancellationToken;
+
+pub const TURN_REQUEST_BUDGET: usize = 80;
+const MAX_DEPTH: usize = 2;
+const MAX_JOBS: usize = 4;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerSelection {
+    pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
+}
+impl WorkerSelection {
+    pub fn validate(&self) -> Result<(), String> {
+        if self
+            .model
+            .as_ref()
+            .is_some_and(|m| m.trim().is_empty() || m.len() > 256)
+        {
+            return Err("worker model 必須為 1–256 bytes".into());
+        }
+        if self.reasoning_effort.as_ref().is_some_and(|s| {
+            !["none", "minimal", "low", "medium", "high", "xhigh"].contains(&s.as_str())
+        }) {
+            return Err("worker reasoning effort 無效".into());
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct Execution {
+    pub backend: Arc<dyn ModelBackend>,
+    pub store: Arc<dyn BlobStore>,
+    pub cipher: Arc<dyn Cipher>,
+    pub remaining: Arc<AtomicUsize>,
+    pub services: Arc<crate::services::Services>,
+    pub javascript: Mutex<Option<Arc<dyn crate::JavaScript>>>,
+    index_lock: futures::lock::Mutex<()>,
+}
+impl Execution {
+    pub fn new(
+        backend: Arc<dyn ModelBackend>,
+        store: Arc<dyn BlobStore>,
+        cipher: Arc<dyn Cipher>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            services: Arc::new(crate::services::Services::new(
+                store.clone(),
+                cipher.clone(),
+            )),
+            javascript: Mutex::new(None),
+            backend,
+            store,
+            cipher,
+            remaining: Arc::new(AtomicUsize::new(TURN_REQUEST_BUDGET)),
+            index_lock: futures::lock::Mutex::new(()),
+        })
+    }
+    pub fn reset(&self) {
+        self.remaining.store(TURN_REQUEST_BUDGET, Ordering::SeqCst);
+    }
+    pub fn backend(self: &Arc<Self>, selection: WorkerSelection) -> Arc<dyn ModelBackend> {
+        Arc::new(RoutedBackend {
+            execution: self.clone(),
+            selection,
+        })
+    }
+}
+struct RoutedBackend {
+    execution: Arc<Execution>,
+    selection: WorkerSelection,
+}
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch="wasm32",async_trait(?Send))]
+impl ModelBackend for RoutedBackend {
+    fn kind(&self) -> llm::ProviderKind {
+        self.execution.backend.kind()
+    }
+    fn model_override(&self) -> Option<String> {
+        self.selection
+            .model
+            .clone()
+            .or_else(|| self.execution.backend.model_override())
+    }
+    fn settings(&self) -> Option<llm::ProviderConfig> {
+        let mut cfg = self.execution.backend.settings().or_else(|| {
+            self.selection
+                .model
+                .as_ref()
+                .map(|m| llm::ProviderConfig::new(self.kind(), m))
+        })?;
+        if let Some(model) = &self.selection.model {
+            if model != &cfg.model {
+                cfg.context_limit = None;
+            }
+            cfg.model = model.clone();
+        }
+        if let Some(effort) = &self.selection.reasoning_effort {
+            cfg.reasoning_effort = Some(effort.clone());
+        }
+        Some(cfg)
+    }
+    async fn open(&self, body: &serde_json::Value) -> Result<crate::LineStream, String> {
+        self.execution
+            .remaining
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .map_err(|_| "本回合主代理與子代理合計已達 80 次模型請求上限".to_string())?;
+        let model = self.model_override();
+        self.execution
+            .backend
+            .open_for_model(body, model.as_deref())
+            .await
+    }
+}
+
+#[derive(Clone)]
+struct Job {
+    id: String,
+    prompt: String,
+    selection: WorkerSelection,
+    fs: Arc<dyn Fs>,
+    mode: GooseMode,
+    approver: Option<Arc<dyn Approver>>,
+}
+pub(crate) struct Delegations {
+    pub execution: Arc<Execution>,
+    pub depth: usize,
+    parent: String,
+    log: Arc<SessionLog>,
+    tools: Weak<FileTools>,
+    default_model: String,
+    selection: Mutex<WorkerSelection>,
+    jobs: Mutex<HashMap<String, Job>>,
+}
+impl Delegations {
+    pub fn new(
+        execution: Arc<Execution>,
+        depth: usize,
+        parent: String,
+        log: Arc<SessionLog>,
+        tools: Weak<FileTools>,
+        selection: WorkerSelection,
+        default_model: String,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            execution,
+            depth,
+            parent,
+            log,
+            tools,
+            default_model,
+            selection: Mutex::new(selection),
+            jobs: Mutex::new(HashMap::new()),
+        })
+    }
+    pub fn selection(&self) -> WorkerSelection {
+        self.selection.lock().unwrap().clone()
+    }
+    pub fn set_selection(&self, selection: WorkerSelection) {
+        *self.selection.lock().unwrap() = selection;
+    }
+    pub fn begin(&self) {
+        self.jobs.lock().unwrap().clear();
+        if self.depth == 0 {
+            self.execution.reset();
+        }
+    }
+    pub fn available(&self) -> bool {
+        self.depth < MAX_DEPTH
+    }
+    pub async fn enqueue(
+        &self,
+        prompt: &str,
+        model: Option<&str>,
+        fs: Arc<dyn Fs>,
+        epoch: u64,
+    ) -> Result<String, String> {
+        if !self.available() {
+            return Err("已達子代理深度上限 2".into());
+        }
+        if prompt.trim().is_empty() || prompt.len() > 32 * 1024 {
+            return Err("子任務需為 1–32 KiB".into());
+        }
+        let tools = self.tools.upgrade().ok_or("parent agent closed")?;
+        let mut selection = self.selection();
+        if let Some(model) = model {
+            selection.model = Some(model.into());
+        }
+        if selection.model.is_none() {
+            selection.model = Some(
+                self.execution
+                    .backend
+                    .model_override()
+                    .or_else(|| self.execution.backend.settings().map(|c| c.model))
+                    .unwrap_or_else(|| self.default_model.clone()),
+            );
+        }
+        selection.validate()?;
+        let id = format!("s-{}", uuid::Uuid::new_v4().simple());
+        let job = Job {
+            id: id.clone(),
+            prompt: prompt.into(),
+            selection: selection.clone(),
+            fs: Arc::new(LeaseFs {
+                parent: self.tools.clone(),
+                epoch,
+                inner: fs,
+            }),
+            mode: tools.mode(),
+            approver: tools.approver(),
+        };
+        // Reserve synchronously before I/O: parallel delegate calls share the same cap.
+        {
+            let mut jobs = self.jobs.lock().unwrap();
+            if jobs.len() >= MAX_JOBS {
+                return Err("每個代理每回合最多建立 4 個子任務".into());
+            }
+            jobs.insert(id.clone(), job);
+        }
+        if let Err(e) = self
+            .log
+            .append(&[crate::Event::Delegation {
+                child_id: id.clone(),
+                parent_id: self.parent.clone(),
+                state: "queued".into(),
+                prompt: Some(prompt.into()),
+                worker: selection,
+            }])
+            .await
+        {
+            self.jobs.lock().unwrap().remove(&id);
+            return Err(e);
+        }
+        Ok(serde_json::json!({"wasm_agent_delegate_v1":id,"status":"queued","delivery":"Goose delivers the child result before the next parent inference"}).to_string())
+    }
+}
+
+/// Revocation is checked at every I/O boundary, including while a child approval is pending.
+struct LeaseFs {
+    parent: Weak<FileTools>,
+    epoch: u64,
+    inner: Arc<dyn Fs>,
+}
+impl LeaseFs {
+    fn check(&self) -> Result<(), String> {
+        if self
+            .parent
+            .upgrade()
+            .is_some_and(|p| p.policy_epoch() == self.epoch)
+        {
+            Ok(())
+        } else {
+            Err("主代理的工作區或權限已變更，子任務的工作區授權失效".into())
+        }
+    }
+}
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch="wasm32",async_trait(?Send))]
+impl Fs for LeaseFs {
+    fn read_only(&self) -> bool {
+        self.check().is_err() || self.inner.read_only()
+    }
+    async fn read(&self, p: &str) -> Result<Option<String>, String> {
+        self.check()?;
+        self.inner.read(p).await
+    }
+    async fn write(&self, p: &str, c: &str) -> Result<(), String> {
+        self.check()?;
+        self.inner.write(p, c).await
+    }
+    async fn write_bytes(&self, p: &str, c: &[u8]) -> Result<(), String> {
+        self.check()?;
+        self.inner.write_bytes(p, c).await
+    }
+    async fn list(&self, p: &str) -> Result<Vec<crate::Entry>, String> {
+        self.check()?;
+        self.inner.list(p).await
+    }
+    async fn delete(&self, p: &str) -> Result<(), String> {
+        self.check()?;
+        self.inner.delete(p).await
+    }
+}
+struct ChildApprover {
+    inner: Arc<dyn Approver>,
+    id: String,
+}
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch="wasm32",async_trait(?Send))]
+impl Approver for ChildApprover {
+    async fn approve(&self, mut request: ApprovalRequest) -> Decision {
+        request.summary = format!("子代理 {}：{}", self.id, request.summary);
+        self.inner.approve(request).await
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch="wasm32",async_trait(?Send))]
+impl<S: MachineSession + MaybeSend + MaybeSync + 'static> SubagentRunner<S> for Delegations {
+    fn requested_subagent_session_ids(&self, _: &S, message: &Message) -> Vec<String> {
+        message
+            .content
+            .iter()
+            .filter_map(|c| c.as_tool_response_text())
+            .filter_map(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .filter_map(|v| {
+                v.get("wasm_agent_delegate_v1")
+                    .and_then(|s| s.as_str())
+                    .map(str::to_owned)
+            })
+            .filter(|id| self.jobs.lock().unwrap().contains_key(id))
+            .collect()
+    }
+    async fn start(
+        &self,
+        _: &S,
+        id: &str,
+        cancel: CancellationToken,
+    ) -> OperationStream<'static, SubagentUpdate> {
+        let job = self.jobs.lock().unwrap().get(id).cloned();
+        let execution = self.execution.clone();
+        let depth = self.depth + 1;
+        let parent = self.parent.clone();
+        let parent_log = self.log.clone();
+        Box::pin(futures::stream::once(async move {
+            let Some(job) = job else {
+                return SubagentUpdate::Finished(SubagentOutcome::Failed(
+                    "missing delegation".into(),
+                ));
+            };
+            let result = run_child(execution, depth, &parent, &job, &cancel).await;
+            let outcome = match result {
+                Ok(text) => SubagentOutcome::Completed(text),
+                Err(_) if cancel.is_cancelled() => SubagentOutcome::Cancelled,
+                Err(e) => SubagentOutcome::Failed(e),
+            };
+            let state = match &outcome {
+                SubagentOutcome::Completed(_) => "completed",
+                SubagentOutcome::Cancelled => "cancelled",
+                _ => "failed",
+            };
+            if let Err(e) = parent_log
+                .append(&[crate::Event::Delegation {
+                    child_id: job.id,
+                    parent_id: parent,
+                    state: state.into(),
+                    prompt: None,
+                    worker: job.selection,
+                }])
+                .await
+            {
+                return SubagentUpdate::Finished(SubagentOutcome::Failed(format!(
+                    "子任務結束狀態存檔失敗：{e}"
+                )));
+            }
+            SubagentUpdate::Finished(outcome)
+        }))
+    }
+}
+async fn run_child(
+    execution: Arc<Execution>,
+    depth: usize,
+    parent: &str,
+    job: &Job,
+    cancel: &CancellationToken,
+) -> Result<String, String> {
+    if cancel.is_cancelled() {
+        return Err("cancelled".into());
+    }
+    {
+        let _guard = execution.index_lock.lock().await;
+        let sessions = crate::SessionStore::new(execution.store.clone(), execution.cipher.clone());
+        let mut index = sessions.load().await?;
+        let now = crate::index::now_ms();
+        index.sessions.push(crate::SessionMeta {
+            id: job.id.clone(),
+            title: format!("子代理 · {}", crate::title_from(&job.prompt)),
+            created_ms: now,
+            updated_ms: now,
+        });
+        sessions.save(&index).await?;
+    }
+    let model = job.selection.model.as_deref().unwrap_or("auto");
+    let (child, warning) = Agent::open_execution(
+        execution,
+        depth,
+        job.selection.clone(),
+        job.fs.clone(),
+        model,
+        &job.id,
+    )
+    .await;
+    if let Some(warning) = warning {
+        return Err(warning);
+    }
+    child.save_mode(job.mode).await.map_err(|e| e.to_string())?;
+    if let Some(approver) = &job.approver {
+        child.set_approver(Arc::new(ChildApprover {
+            inner: approver.clone(),
+            id: job.id.clone(),
+        }));
+    }
+    child.record_origin(parent).await?;
+    let work = std::pin::pin!(child.send(&job.prompt));
+    let stop = std::pin::pin!(cancel.cancelled());
+    let result = match futures::future::select(work, stop).await {
+        futures::future::Either::Left((result, _)) => result,
+        futures::future::Either::Right((_, work)) => {
+            child.cancel();
+            work.await
+        }
+    };
+    result.map(|turn| turn.assistant).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Event, MemFs, MemoryStore, SessionStore, log::test_support::FakeCipher};
+    use serde_json::{Value, json};
+    use std::sync::atomic::AtomicBool;
+    struct Mock {
+        seen: Mutex<Vec<Value>>,
+        child_started: Arc<AtomicBool>,
+        child_dropped: Arc<AtomicBool>,
+        wait: bool,
+    }
+    struct Dropped(Arc<AtomicBool>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    fn stream(tool: Option<(&str, Value)>, text: &str) -> crate::LineStream {
+        let mut events = vec![
+            json!({"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"m","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}),
+        ];
+        if let Some((name, args)) = tool {
+            events.push(json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tool_1","name":name,"input":{}}}));
+            events.push(json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":args.to_string()}}));
+        } else {
+            events.push(json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}));
+            events.push(json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}}));
+        }
+        events.extend([json!({"type":"content_block_stop","index":0}),json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}),json!({"type":"message_stop"})]);
+        Box::pin(futures::stream::iter(
+            events
+                .into_iter()
+                .flat_map(|e| [Ok(format!("data: {e}")), Ok(String::new())]),
+        ))
+    }
+    #[async_trait]
+    impl ModelBackend for Mock {
+        fn kind(&self) -> llm::ProviderKind {
+            llm::ProviderKind::Anthropic
+        }
+        async fn open(&self, b: &Value) -> Result<crate::LineStream, String> {
+            self.seen.lock().unwrap().push(b.clone());
+            if b["model"] == "worker-test" {
+                self.child_started.store(true, Ordering::SeqCst);
+                if self.wait {
+                    let _drop = Dropped(self.child_dropped.clone());
+                    futures::future::pending::<()>().await;
+                }
+                let messages = b["messages"].as_array().unwrap();
+                if messages.last().unwrap()["content"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|c| c["type"] == "tool_result"))
+                {
+                    return Ok(stream(None, "worker completed after tool"));
+                }
+                return Ok(stream(
+                    Some((
+                        "write_file",
+                        json!({"path":"child.txt","content":"child content"}),
+                    )),
+                    "",
+                ));
+            }
+            if b["messages"]
+                .as_array()
+                .and_then(|a| a.last())
+                .and_then(|m| m["content"].as_array())
+                .is_some_and(|a| a.iter().any(|c| c["type"] == "tool_result"))
+            {
+                return Ok(stream(None, "lead saw tool refused"));
+            }
+            let body = b["messages"].to_string();
+            if body.contains("Subagent ") {
+                Ok(stream(None, "lead merged worker result"))
+            } else {
+                Ok(stream(
+                    Some(("delegate", json!({"task":"write a child file"}))),
+                    "",
+                ))
+            }
+        }
+    }
+    async fn setup(wait: bool) -> (Agent, Arc<Mock>, Arc<MemoryStore>, Arc<MemFs>) {
+        let backend = Arc::new(Mock {
+            seen: Mutex::new(vec![]),
+            child_started: Arc::new(AtomicBool::new(false)),
+            child_dropped: Arc::new(AtomicBool::new(false)),
+            wait,
+        });
+        let store = Arc::new(MemoryStore::default());
+        let fs = Arc::new(MemFs::default());
+        let sessions = SessionStore::new(store.clone(), Arc::new(FakeCipher));
+        let mut idx = sessions.load().await.unwrap();
+        let id = sessions.create(&mut idx).await.unwrap();
+        let (agent, warn) = Agent::open(
+            backend.clone(),
+            Arc::new(FakeCipher),
+            store.clone(),
+            fs.clone(),
+            "lead-test",
+            &id,
+        )
+        .await;
+        assert!(warn.is_none());
+        agent.save_mode(GooseMode::Auto).await.unwrap();
+        agent
+            .save_worker_selection(WorkerSelection {
+                model: Some("worker-test".into()),
+                reasoning_effort: None,
+            })
+            .await
+            .unwrap();
+        (agent, backend, store, fs)
+    }
+    #[tokio::test]
+    async fn native_goose_subagent_returns_result_with_separate_history_and_model() {
+        let (agent, backend, store, fs) = setup(false).await;
+        let turn = agent.send("parent private request").await.unwrap();
+        assert_eq!(turn.assistant, "lead merged worker result");
+        assert_eq!(
+            fs.read("child.txt").await.unwrap().unwrap(),
+            "child content"
+        );
+        let seen = backend.seen.lock().unwrap().clone();
+        assert_eq!(
+            seen.iter()
+                .map(|v| v["model"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["lead-test", "worker-test", "worker-test", "lead-test"]
+        );
+        assert!(
+            !seen[1]["messages"]
+                .to_string()
+                .contains("parent private request")
+        );
+        let index = SessionStore::new(store.clone(), Arc::new(FakeCipher))
+            .load()
+            .await
+            .unwrap();
+        assert_eq!(index.active.as_deref(), Some(agent.id()));
+        assert_eq!(index.sessions.len(), 2);
+        let child = index.sessions.iter().find(|m| m.id != agent.id()).unwrap();
+        let child_log = SessionLog::new(store.clone(), Arc::new(FakeCipher), &child.id)
+            .load()
+            .await
+            .unwrap();
+        assert!(
+            child_log
+                .iter()
+                .any(|e| matches!(e,Event::DelegationOrigin {parent_id} if parent_id==agent.id()))
+        );
+        assert!(!crate::event::replay(&child_log).messages().is_empty());
+        let parent_log = SessionLog::new(store.clone(), Arc::new(FakeCipher), agent.id())
+            .load()
+            .await
+            .unwrap();
+        assert!(
+            parent_log
+                .iter()
+                .any(|e| matches!(e,Event::Delegation {state,..} if state=="completed"))
+        );
+        assert_eq!(
+            agent.transcript().len(),
+            2,
+            "Goose hidden outcome is not shown as a fake user message"
+        );
+        let (reopened, warn) = Agent::open(
+            backend,
+            Arc::new(FakeCipher),
+            store,
+            fs,
+            "lead-test",
+            agent.id(),
+        )
+        .await;
+        assert!(warn.is_none());
+        assert_eq!(
+            reopened.worker_selection().model.as_deref(),
+            Some("worker-test")
+        );
+        reopened.clear().await.unwrap();
+        assert_eq!(
+            reopened.worker_selection().model.as_deref(),
+            Some("worker-test")
+        );
+    }
+    #[tokio::test]
+    async fn readonly_parent_cannot_be_bypassed_by_child_auto_mode() {
+        let (agent, _, _, fs) = setup(false).await;
+        agent.save_read_only(true).await.unwrap();
+        agent.send("delegate readonly").await.unwrap();
+        assert!(fs.files.lock().unwrap().is_empty());
+    }
+    #[tokio::test]
+    async fn cancelling_parent_drops_child_network_and_keeps_committed_child_log() {
+        let (agent, backend, store, _) = setup(true).await;
+        let (result, ()) = futures::join!(agent.send("cancel child"), async {
+            while !backend.child_started.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+            assert!(agent.cancel());
+        });
+        assert!(
+            result
+                .unwrap_err()
+                .downcast_ref::<crate::TurnCancelled>()
+                .is_some()
+        );
+        assert!(backend.child_dropped.load(Ordering::SeqCst));
+        let index = SessionStore::new(store.clone(), Arc::new(FakeCipher))
+            .load()
+            .await
+            .unwrap();
+        let child = index.sessions.iter().find(|m| m.id != agent.id()).unwrap();
+        let child_log = SessionLog::new(store, Arc::new(FakeCipher), &child.id)
+            .load()
+            .await
+            .unwrap();
+        assert!(!crate::event::replay(&child_log).messages().is_empty());
+    }
+    struct AskRecorder {
+        asked: Mutex<Vec<ApprovalRequest>>,
+    }
+    #[async_trait]
+    impl Approver for AskRecorder {
+        async fn approve(&self, request: ApprovalRequest) -> Decision {
+            let decision = if request.tool == "delegate" {
+                Decision::AllowOnce
+            } else {
+                Decision::Deny
+            };
+            self.asked.lock().unwrap().push(request);
+            decision
+        }
+    }
+    #[tokio::test]
+    async fn approval_to_delegate_does_not_grant_child_write_permission() {
+        let (agent, _, _, fs) = setup(false).await;
+        agent.save_mode(GooseMode::SmartApprove).await.unwrap();
+        let approver = Arc::new(AskRecorder {
+            asked: Mutex::new(vec![]),
+        });
+        agent.set_approver(approver.clone());
+        agent
+            .send("delegate, but ask separately for writes")
+            .await
+            .unwrap();
+        let asked = approver.asked.lock().unwrap();
+        assert_eq!(asked.len(), 2);
+        assert_eq!(asked[0].tool, "delegate");
+        assert_eq!(asked[1].tool, "write_file");
+        assert!(asked[1].summary.contains("子代理"));
+        assert!(fs.files.lock().unwrap().is_empty());
+    }
+    struct SwitchOnChild {
+        agent: Weak<Agent>,
+        replacement: Arc<MemFs>,
+    }
+    #[async_trait]
+    impl Approver for SwitchOnChild {
+        async fn approve(&self, request: ApprovalRequest) -> Decision {
+            if request.tool != "delegate" {
+                self.agent
+                    .upgrade()
+                    .unwrap()
+                    .set_workspace(self.replacement.clone());
+            }
+            Decision::AllowOnce
+        }
+    }
+    #[tokio::test]
+    async fn changing_parent_workspace_revokes_pending_child_io() {
+        let (agent, _, _, fs) = setup(false).await;
+        let agent = Arc::new(agent);
+        let other = Arc::new(MemFs::default());
+        agent.save_mode(GooseMode::SmartApprove).await.unwrap();
+        agent.set_approver(Arc::new(SwitchOnChild {
+            agent: Arc::downgrade(&agent),
+            replacement: other.clone(),
+        }));
+        agent
+            .send("switch while child waits for approval")
+            .await
+            .unwrap();
+        assert!(fs.files.lock().unwrap().is_empty());
+        assert!(other.files.lock().unwrap().is_empty());
+    }
+    struct RecursiveMock;
+    #[async_trait]
+    impl ModelBackend for RecursiveMock {
+        fn kind(&self) -> llm::ProviderKind {
+            llm::ProviderKind::Anthropic
+        }
+        async fn open(&self, b: &Value) -> Result<crate::LineStream, String> {
+            if b["messages"].to_string().contains("Subagent ") {
+                return Ok(stream(None, "merged"));
+            }
+            if b["tools"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|t| t["name"] == "delegate"))
+            {
+                Ok(stream(
+                    Some(("delegate", json!({"task":"nested task"}))),
+                    "",
+                ))
+            } else {
+                Ok(stream(None, "leaf"))
+            }
+        }
+    }
+    #[tokio::test]
+    async fn nested_delegation_stops_at_depth_two() {
+        let store = Arc::new(MemoryStore::default());
+        let sessions = SessionStore::new(store.clone(), Arc::new(FakeCipher));
+        let mut idx = sessions.load().await.unwrap();
+        let id = sessions.create(&mut idx).await.unwrap();
+        let (agent, _) = Agent::open(
+            Arc::new(RecursiveMock),
+            Arc::new(FakeCipher),
+            store,
+            Arc::new(MemFs::default()),
+            "lead",
+            &id,
+        )
+        .await;
+        agent.save_mode(GooseMode::Auto).await.unwrap();
+        assert_eq!(
+            agent.send("recursive task").await.unwrap().assistant,
+            "merged"
+        );
+        assert_eq!(sessions.load().await.unwrap().sessions.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn shared_budget_applies_across_distinct_worker_backends() {
+        let (_, backend, store, _) = setup(false).await;
+        let execution = Execution::new(backend.clone(), store, Arc::new(FakeCipher));
+        execution.remaining.store(1, Ordering::SeqCst);
+        let a = execution.backend(Default::default());
+        let b = execution.backend(WorkerSelection {
+            model: Some("other".into()),
+            reasoning_effort: None,
+        });
+        drop(
+            a.open(&json!({"model":"lead-test","messages":[]}))
+                .await
+                .unwrap(),
+        );
+        assert!(
+            b.open(&json!({"model":"lead-test","messages":[]}))
+                .await
+                .err()
+                .unwrap()
+                .contains("80")
+        );
+        assert_eq!(backend.seen.lock().unwrap().len(), 1);
+    }
+}
