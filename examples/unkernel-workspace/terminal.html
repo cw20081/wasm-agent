@@ -59,12 +59,49 @@ try {
   };
   const source = kernelSource || (options.cpus > 1 ? './dist/unkernel-smp.wasm' : './dist/unkernel.wasm');
   const kernel = await WebAssembly.compileStreaming(fetch(source));
+  // Tailscale (net.tailscale) events from the WebRTC drop-in client.
+  // - "authurl": interactive login URL; shown in the terminal so it can be
+  //   opened (with an authKey in the launch config this never fires).
+  // - "state": a ts_state_save JSON string (the node's keys -- keep it
+  //   secret). Best-effort save to the host-backed localStorage shim, if
+  //   the frame provides one; opaque sandbox storage may be unavailable,
+  //   in which case the launch defaults (ephemeral:true + authKey) simply
+  //   boot a fresh node every time, which is the supported path here.
+  //   The state is NEVER printed: it contains private keys.
+  // - "status": state transitions are logged; the latest status is kept
+  //   in memory for debugging.
+  let lastTsState = "";
+  let lastTsStatus = null;
+  let tsAuthUrl = "";
+  const tsLog = (line) => show(new TextEncoder().encode(line + "\r\n"));
+  const onTailscale = (event) => {
+    try {
+      if (event.type === "authurl") {
+        tsAuthUrl = event.url;
+        tsLog(`[tailscale] log in at ${event.url}`);
+      } else if (event.type === "state") {
+        try {
+          localStorage.setItem("tailscale-state-v1", event.state);
+          tsLog(`[tailscale] state saved (${event.state.length} bytes)`);
+        } catch {
+          tsLog("[tailscale] state not persisted (no sandbox storage); ephemeral boot will use the authKey");
+        }
+      } else if (event.type === "status") {
+        lastTsStatus = event.status;
+        if (event.status.state !== lastTsState) {
+          lastTsState = event.status.state;
+          tsLog(`[tailscale] ${event.status.state}${event.status.state === "running" ? `: ${event.status.addresses.join(", ")}` : ""}${event.status.error ? ` (${event.status.error})` : ""}`);
+        }
+      }
+    } catch {}
+  };
   const vm = await createKernel({
     ...options,
     worker: options.worker ?? options.cpus > 1,
     kernel,
     mounts: {...options.mounts,'/mnt/exchange':exchange},
     onOutput: show,
+    onTailscale,
   });
   activeVm=vm;
   resize();
