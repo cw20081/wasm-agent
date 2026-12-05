@@ -77,7 +77,7 @@
     {
       "path": "dist/_chunks/main-webrtc.wasm",
       "url": "http://127.0.0.1:9911/main.wasm",
-      "sha256": "7a3e668b8739c908688698af753623597f6569fe3a112d0a9e8b640b741707e5"
+      "sha256": "b20d52eb667c8f03629d7523a95c2238aade80443a19be23e46d26f2a0564e62"
     },
     {
       "path": "distros/alpine.erofs",
