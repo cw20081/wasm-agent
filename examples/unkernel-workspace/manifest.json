@@ -67,7 +67,7 @@
     {
       "path": "dist/_chunks/client.mjs",
       "url": "http://127.0.0.1:9911/client-dropin.mjs",
-      "sha256": "f6a1b1e922cd3e86d39dfe364b868097e483a28aed3cd248ac6ea29aeb18b13b"
+      "sha256": "db103342a89c7ca8485fba966e542aad3e3d635ebc72ff07b995646af4a1ba2b"
     },
     {
       "path": "dist/_chunks/wasm_exec.js",
