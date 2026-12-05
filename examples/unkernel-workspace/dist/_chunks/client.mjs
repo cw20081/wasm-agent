@@ -24,10 +24,16 @@
 //   for disco signaling. status().derp is [] and homeDERP is 0; the
 //   authoritative P2P evidence is the DERP byte/packet delta at the DERP
 //   server (steady state ~0 when packets flow over WebRTC).
-// - The guest owns the tun, so ts_packet_steal(1) is turned on once Running:
-//   inbound IPv4 goes only to the guest, never to the Go side's local
-//   netstack (otherwise it would RST the guest's TCP). While steal is on,
-//   the local ts_fetch path starves by design; this client never uses it.
+// - The guest owns the tun, and the WASM tap demultiplexes inbound IPv4
+//   by flow (see guestFlowOwnsInbound in wasm_export.go): packets for
+//   flows the guest initiated go only to the guest, everything else only
+//   to the Go side's local netstack. Either stack would RST a SYN-ACK
+//   for a 4-tuple it doesn't own, so sharing would kill connections
+//   both ways (guest TCP, and the node's own DoH dials — the old
+//   ts_packet_steal(1) sledgehammer starved DoH the same way it saved
+//   guest TCP). Do NOT re-enable steal here: while steal is on, the
+//   local ts_fetch path and the dns.Manager's DoH dials starve.
+//   This client never uses ts_fetch anyway, but guest DNS needs DoH.
 // - state persistence: the "state" event carries the ts_state_save JSON
 //   (a string), NOT the original ControlState object. Pass that string back
 //   as spec.state (or {wasmState: <string>}) and it is restored with
@@ -307,13 +313,15 @@ class TailscaleClient {
       return false;
     }
     const dst = u32(ip, 16);
-    // Quad100 (100.100.100.100) is in the reserved list, so
-    // routesIPv4 refuses it — but DNS forwarded to Quad100:53 is
-    // answered by the node's own resolver (ts_packet_send intercepts
-    // it); that is the only traffic the SDK sends to Quad100 (see
-    // dnsForward), so let it through here without touching routesIPv4,
-    // which the SDK also uses to decide what to tunnel.
-    if (dst !== parseIp4("100.100.100.100") && !this.routesIPv4(dst)) {
+    // The DNS intercept addresses (100.100.100.100 Quad100 and
+    // 100.100.100.101, the one exitDNS actually uses) are in / not in
+    // the reserved list respectively, so routesIPv4 refuses Quad100 —
+    // but DNS forwarded to :53 is answered by the node's own resolver
+    // (ts_packet_send intercepts it); that is the only traffic the SDK
+    // sends to these addresses (see dnsForward), so let it through
+    // here without touching routesIPv4, which the SDK also uses to
+    // decide what to tunnel.
+    if (dst !== parseIp4("100.100.100.100") && dst !== parseIp4("100.100.100.101") && !this.routesIPv4(dst)) {
       this.stats.noRoute++;
       return false;
     }
@@ -347,21 +355,29 @@ class TailscaleClient {
 
   get exitDNS() {
     if (!this.#exitChoice || this.#closed) return null;
-    // Guest DNS is answered by the node's own resolver at Quad100
-    // (100.100.100.100:53), NOT by forwarding raw UDP to public
+    // Guest DNS is answered by the node's own resolver at
+    // 100.100.100.101:53, NOT by forwarding raw UDP to public
     // resolvers through the exit node: the exit node's UDP egress is
     // blocked in sandboxed environments (its netstack logs "sendto:
     // operation not permitted"), so dnsForward to 1.1.1.1/8.8.8.8
     // always times out and the SDK answers SERVFAIL. The node's
     // resolver instead forwards external names via the exit node's
     // peerapi DoH service (TCP over the tailnet), and answers MagicDNS
-    // locally; the WASM side intercepts Quad100:53 in ts_packet_send
-    // and replies through the packet queue (see wasm_export.go).
+    // locally; the WASM side intercepts the :53 traffic in
+    // ts_packet_send and replies through the packet queue (see
+    // wasm_export.go).
+    // The address is .101, NOT Quad100 (100.100.100.100): the SDK's
+    // tunnelInput drops every inbound packet whose source is in its
+    // ownRange, and ownRange explicitly includes QUAD100, so replies
+    // from Quad100 never reach the SDK's dnsReply matcher (run 58:
+    // 60 replies reached onPacket, 0 FILTERED, guest still SERVFAIL).
+    // .101 is not in ownRange, so its replies pass tunnelInput and
+    // match dnsReply by (dst port, txid, server ip:port).
     // Before Running there is no resolver yet: [] makes the SDK fail
     // fast (SERVFAIL) instead of falling back to the WISP backend's
     // fake-IP lookup.
     if (!this.#ipv4) return [];
-    return [{ ip: parseIp4("100.100.100.100"), port: 53 }];
+    return [{ ip: parseIp4("100.100.100.101"), port: 53 }];
   }
 
   route(dst) {
@@ -629,9 +645,11 @@ class TailscaleClient {
       await sleep(500);
     }
 
-    // The guest owns the tun: steal inbound IPv4 so the Go side's local
-    // netstack cannot RST the guest's TCP.
-    exp.ts_packet_steal(1);
+    // The guest owns the tun; the WASM tap demultiplexes inbound IPv4
+    // by flow (guest flows -> guest queue only, node flows -> local
+    // netstack only). Do NOT enable ts_packet_steal(1): steal withholds
+    // everything from the netstack, which starves the node's own DoH
+    // dials and breaks guest DNS (every DoH query timed out at 8s).
     this.#refreshNetmap();
     this.#checkStateSave();
     this.#pumpTimer = setInterval(() => this.#pump(), PUMP_MS);
@@ -763,7 +781,22 @@ class TailscaleClient {
       const bytes = this.#mem().slice(ptr, ptr + copied);
       exp.ts_free(ptr);
       if (bytes.length < 20 || (bytes[0] >> 4) !== 4) { this.stats.ipv6Dropped++; continue; }
-      if (this.#reserved.some((r) => { const s = u32(bytes, 12); return s >= r.lo && s <= r.hi; })) { this.stats.filtered++; continue; }
+      // Quad100 DNS replies must NOT be dropped by the reserved-source
+      // filter below: the node's own resolver answers the SDK's
+      // dnsForward queries to :53 (see sendPacket's carve-out), and the
+      // reply — UDP, src <intercept-ip>:53 — is the only way the
+      // guest's resolver learns the answer. 100.100.100.100/32 is in
+      // DEFAULT_RESERVED only to keep the guest from routing *to*
+      // Quad100 as if it were a real peer; dropping the replies
+      // starved guest DNS (run 56: manager answered all 60 queries
+      // rcode=0 in 5-25ms, yet the guest saw only SERVFAIL at its 2s
+      // dnsForward timeout because the pump filtered them here).
+      // (The guest now queries 100.100.100.101, which is not reserved
+      // and is not dropped either; this carve-out covers the legacy
+      // Quad100 path. The SDK itself drops replies from Quad100 in
+      // its ownRange gate — see exitDNS — which is why .101 is used.)
+      const isQuad100DnsReply = u32(bytes, 12) === parseIp4("100.100.100.100") && bytes[9] === 17 && ((bytes[20] << 8) | bytes[21]) === 53;
+      if (!isQuad100DnsReply && this.#reserved.some((r) => { const s = u32(bytes, 12); return s >= r.lo && s <= r.hi; })) { this.stats.filtered++; continue; }
       this.stats.rxPackets++;
       this.stats.rxBytes += bytes.length;
       try { this.onPacket?.(bytes); } catch {}
