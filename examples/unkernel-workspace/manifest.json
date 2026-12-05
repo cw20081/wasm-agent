@@ -67,7 +67,7 @@
     {
       "path": "dist/_chunks/client.mjs",
       "url": "http://127.0.0.1:9911/client-dropin.mjs",
-      "sha256": "a7d73480a88eb61533236e607973314228e10dfbb582c9019bc1d079a166fea4"
+      "sha256": "04ae611f338f8a1d9553c3a04a919a4d83c7700b1aa25dbef66effb0fa999ecd"
     },
     {
       "path": "dist/_chunks/wasm_exec.js",
@@ -77,7 +77,7 @@
     {
       "path": "dist/_chunks/main-webrtc.wasm",
       "url": "http://127.0.0.1:9911/main.wasm",
-      "sha256": "b20d52eb667c8f03629d7523a95c2238aade80443a19be23e46d26f2a0564e62"
+      "sha256": "d726c98bf00cc18830767efb3ba1fd4383c25ccf9e5fdd7201e7e3777cf4468a"
     },
     {
       "path": "distros/alpine.erofs",
