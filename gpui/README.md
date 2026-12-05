@@ -7,4 +7,4 @@ cd gpui
 CARGO_TARGET_DIR=../app/target cargo check --locked --target wasm32-unknown-unknown
 ```
 
-需安裝本目錄 `rust-toolchain.toml` 所列的 nightly 與 rust-src。`vendor/wasm_thread` 已依上游固定 commit 及既有構建產物重建 CSP 調整；目前僅重新驗證 WASM 編譯，獨立 GPUI 執行時及 CSP 行為需要另行驗證。這個目錄不會自動註冊到面板或主站。
+從專案根目錄執行 `sh tools/setup-vendor.sh --gpui`，下載固定版的 `wasm_thread` 並套用 CSP 修補。建置需安裝本目錄 `rust-toolchain.toml` 所列的 nightly 與 rust-src。

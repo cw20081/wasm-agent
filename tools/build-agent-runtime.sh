@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+sh tools/setup-vendor.sh
 # The worker and browser client do not use UI-specific Rust flags.
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 mkdir -p app/runtime/locales

@@ -10,6 +10,7 @@ std::time::Instant): those only show up in a real `--target wasm32-unknown-unkno
 import re, shutil, subprocess, sys, glob, os, pathlib
 
 root = pathlib.Path(__file__).resolve().parent.parent
+subprocess.run(["sh", str(root / "tools" / "setup-vendor.sh")], check=True)
 sim = pathlib.Path(sys.argv[1]).resolve()
 reg = glob.glob(os.path.expanduser("~/.cargo/registry/src/*/"))[0]
 VER = "0.1.0-alpha.13"

@@ -1,13 +1,9 @@
-/dist
-/target
+/dist/
+/generated/
 /runtime/agent_runtime*
 /runtime/browser_client*
 /runtime/snippets/
 /runtime/plugin-component/
-
+/runtime/ui-plugin/
 /runtime/worker.js
-
 /runtime/locales/
-
-/node_modules
-/generated

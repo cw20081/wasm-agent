@@ -1,15 +1,37 @@
-/target
-/app/target
-/app/dist
-/app/runtime/ui-plugin/
-*:Zone.Identifier
+# Build output and downloaded dependencies
+target/
+node_modules/
+.npm/
+.pnpm-store/
+.yarn/cache/
+.yarn/unplugged/
+.yarn/install-state.gz
+.pnp.*
+.venv/
+/vendor/
 
 /extension/runtime/
 /extension/web-ext-artifacts/
-/extension/.amo-upload-uuid
 /examples/unkernel-workspace/upstream/
+
+# Local experiments and historical fixtures
+/tools/*-spike/
+/tools/photocraft-real-wasm-smoke.cjs
+/examples/unkernel-workspace/terminal-manifest.json
+
+# Local configuration and caches
+/extension/.amo-upload-uuid
 /.agents/
 /.aws/
 /.codex/
+.env
+.env.*
+!.env.example
+!.env.sample
 .cargo-ok
 __pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+Thumbs.db
+*:Zone.Identifier

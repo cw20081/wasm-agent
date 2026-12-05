@@ -1,0 +1,578 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -307,3 +307,10 @@
+ [lints.clippy]
+ string_slice = "warn"
+ uninlined_format_args = "allow"
++
++[dependencies.web-time]
++version = "1"
++
++[target.'cfg(target_arch = "wasm32")'.dependencies.gloo-timers]
++version = "0.3"
++features = ["futures"]
+--- a/src/anthropic.rs
++++ b/src/anthropic.rs
+@@ -365,7 +365,9 @@
+     }
+ }
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ impl Provider for AnthropicProvider {
+     fn get_name(&self) -> &str {
+         &self.name
+--- a/src/api_client.rs
++++ b/src/api_client.rs
+@@ -2,7 +2,6 @@
+ use async_trait::async_trait;
+ use reqwest::{
+     header::{HeaderMap, HeaderName, HeaderValue},
+-    redirect::Policy,
+     Client, Response, StatusCode,
+ };
+ #[cfg(any(feature = "rustls-tls", feature = "native-tls"))]
+@@ -14,6 +13,9 @@
+ use std::path::PathBuf;
+ use std::sync::Arc;
+ use std::time::Duration;
++#[cfg(not(target_arch = "wasm32"))]
++use reqwest::redirect::Policy;
++#[cfg(not(target_arch = "wasm32"))]
+ use url::Host;
+ 
+ pub const DEFAULT_PROVIDER_TIMEOUT_SECS: u64 = 600;
+@@ -212,7 +214,9 @@
+     }
+ }
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ pub trait AuthProvider: Send + Sync {
+     async fn get_auth_header(&self) -> Result<(String, String)>;
+ 
+@@ -311,6 +315,13 @@
+             .and_then(|value| value.to_str().ok())
+     }
+ 
++    #[cfg(target_arch = "wasm32")]
++    fn client_builder(_timeout: Duration) -> reqwest::ClientBuilder {
++        // Browser fetch: timeouts are applied per request, not on the builder.
++        Client::builder()
++    }
++
++    #[cfg(not(target_arch = "wasm32"))]
+     fn client_builder(timeout: Duration) -> reqwest::ClientBuilder {
+         Client::builder()
+             .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
+@@ -342,6 +353,16 @@
+         Ok(())
+     }
+ 
++    #[cfg(target_arch = "wasm32")]
++    fn configure_transport(
++        client_builder: reqwest::ClientBuilder,
++        _transport_policy: &TransportPolicy,
++    ) -> reqwest::ClientBuilder {
++        // The browser owns redirects, proxies and scheme enforcement (mixed-content rules).
++        client_builder
++    }
++
++    #[cfg(not(target_arch = "wasm32"))]
+     fn configure_transport(
+         client_builder: reqwest::ClientBuilder,
+         transport_policy: &TransportPolicy,
+--- a/src/azure_foundry.rs
++++ b/src/azure_foundry.rs
+@@ -458,7 +458,9 @@
+     }))
+ }
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ impl Provider for AzureFoundryProvider {
+     fn get_name(&self) -> &str {
+         AZURE_FOUNDRY_PROVIDER_NAME
+--- a/src/browser_live_transport.rs
++++ b/src/browser_live_transport.rs
+@@ -75,7 +75,9 @@
+     }
+ }
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ impl LiveTransport for BrowserLiveTransport {
+     async fn send(&self, message: Value) -> Result<()> {
+         let mut closed = self.closed_tx.subscribe();
+--- a/src/databricks.rs
++++ b/src/databricks.rs
+@@ -564,7 +564,9 @@
+     }
+ }
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ impl Provider for DatabricksProvider {
+     fn get_name(&self) -> &str {
+         &self.name
+--- a/src/databricks_auth.rs
++++ b/src/databricks_auth.rs
+@@ -51,7 +51,9 @@
+     pub token_resolver: Option<DatabricksTokenResolver>,
+ }
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ impl AuthProvider for DatabricksAuthProvider {
+     async fn get_auth_header(&self) -> Result<(String, String)> {
+         let token = match &self.auth {
+--- a/src/databricks_v2.rs
++++ b/src/databricks_v2.rs
+@@ -502,7 +502,9 @@
+     }
+ }
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ impl Provider for DatabricksV2Provider {
+     fn get_name(&self) -> &str {
+         &self.name
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -78,7 +78,9 @@
+     pub cost: Option<f64>,
+ }
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ pub trait DecisionProvider: Send + Sync {
+     async fn create_decision(
+         &self,
+--- a/src/google.rs
++++ b/src/google.rs
+@@ -106,7 +106,9 @@
+     }
+ }
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ impl Provider for GoogleProvider {
+     fn get_name(&self) -> &str {
+         &self.name
+--- a/src/http_status.rs
++++ b/src/http_status.rs
+@@ -323,18 +323,28 @@
+ }
+ 
+ #[derive(Clone, Copy)]
+-pub struct ResponseDeadline(tokio::time::Instant);
++pub struct ResponseDeadline(crate::time::Instant);
+ 
+-pub fn set_response_deadline(response: &mut Response, deadline: tokio::time::Instant) {
++// reqwest's wasm `Response` has no `extensions`, so the shared deadline is native-only;
++// in the browser the body read is bounded only by the fetch itself.
++#[cfg(not(target_arch = "wasm32"))]
++pub fn set_response_deadline(response: &mut Response, deadline: crate::time::Instant) {
+     response.extensions_mut().insert(ResponseDeadline(deadline));
+ }
+ 
++#[cfg(target_arch = "wasm32")]
++pub fn set_response_deadline(_response: &mut Response, _deadline: crate::time::Instant) {}
++
++fn remaining(deadline: crate::time::Instant) -> Duration {
++    deadline.saturating_duration_since(crate::time::Instant::now())
++}
++
+ pub async fn send_bounded(
+     request: reqwest::RequestBuilder,
+     timeout: Duration,
+ ) -> Result<Response, ProviderError> {
+-    let deadline = tokio::time::Instant::now() + timeout;
+-    let mut response = tokio::time::timeout_at(deadline, request.send())
++    let deadline = crate::time::Instant::now() + timeout;
++    let mut response = crate::time::timeout(timeout, request.send())
+         .await
+         .map_err(|_| {
+             ProviderError::NetworkError(
+@@ -349,7 +359,10 @@
+     response: Response,
+     limit: usize,
+ ) -> Result<Vec<u8>, ProviderError> {
++    #[cfg(not(target_arch = "wasm32"))]
+     let deadline = response.extensions().get::<ResponseDeadline>().copied();
++    #[cfg(target_arch = "wasm32")]
++    let deadline: Option<ResponseDeadline> = None;
+     let read = async move {
+         let mut stream = response.bytes_stream();
+         let mut body = Vec::new();
+@@ -372,7 +385,7 @@
+ 
+     match deadline {
+         Some(ResponseDeadline(deadline)) => {
+-            tokio::time::timeout_at(deadline, read).await.map_err(|_| {
++            crate::time::timeout(remaining(deadline), read).await.map_err(|_| {
+                 ProviderError::NetworkError(
+                     "Response body timed out — check your network connection and try again."
+                         .to_string(),
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -6,9 +6,17 @@
+ 
+ pub mod anthropic;
+ pub mod api_client;
++// Not built for the browser: needs native OAuth listeners / custom redirect and TLS control.
++#[cfg(not(target_arch = "wasm32"))]
+ pub mod azure_foundry;
++// Not built for the browser: needs native OAuth listeners / custom redirect and TLS control.
++#[cfg(not(target_arch = "wasm32"))]
+ pub mod databricks;
++// Not built for the browser: needs native OAuth listeners / custom redirect and TLS control.
++#[cfg(not(target_arch = "wasm32"))]
+ pub mod databricks_auth;
++// Not built for the browser: needs native OAuth listeners / custom redirect and TLS control.
++#[cfg(not(target_arch = "wasm32"))]
+ pub mod databricks_v2;
+ pub mod decision;
+ pub mod google;
+@@ -16,18 +24,27 @@
+     base, cache_semantics, canonical, context_limit, conversation, documents, errors, formats,
+     goose_mode, images, json, model, permission, request_log, retry, thinking, utils,
+ };
++// Realtime voice: needs native websockets / Send-only actors, not available in the browser build.
++#[cfg(not(target_arch = "wasm32"))]
+ pub mod browser_live_transport;
+ pub mod declarative;
+ pub mod http_status;
++pub mod time;
++// Realtime voice: needs native websockets / Send-only actors, not available in the browser build.
++#[cfg(not(target_arch = "wasm32"))]
+ pub mod live;
+ #[cfg(feature = "live-websocket")]
+ pub mod live_transport_websocket;
++// Realtime voice: needs native websockets / Send-only actors, not available in the browser build.
++#[cfg(not(target_arch = "wasm32"))]
+ pub mod live_voice_provider;
+ #[cfg(feature = "local-inference")]
+ pub mod local_inference;
+ pub mod ollama;
+ pub mod openai;
+ pub mod openai_compatible;
++// Realtime voice: needs native websockets / Send-only actors, not available in the browser build.
++#[cfg(not(target_arch = "wasm32"))]
+ pub mod openai_live;
+ #[cfg(feature = "live-websocket")]
+ pub mod openai_live_voice_provider;
+@@ -37,4 +54,6 @@
+ 
+ pub use declarative::declarative_providers::*;
+ 
++// Not built for the browser: needs native OAuth listeners / custom redirect and TLS control.
++#[cfg(not(target_arch = "wasm32"))]
+ pub mod snowflake;
+--- a/src/live.rs
++++ b/src/live.rs
+@@ -17,7 +17,9 @@
+ const TRANSPORT_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+ const CLOSE_ACKNOWLEDGEMENT_TIMEOUT: Duration = Duration::from_secs(12);
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ pub trait LiveTransport: Send + Sync {
+     async fn send(&self, message: Value) -> Result<()>;
+     async fn receive(&self) -> Result<Option<Value>>;
+--- a/src/live_transport_websocket.rs
++++ b/src/live_transport_websocket.rs
+@@ -55,7 +55,9 @@
+     }
+ }
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ impl LiveTransport for WebSocketLiveTransport {
+     async fn send(&self, message: Value) -> Result<()> {
+         self.sink
+--- a/src/live_voice_provider.rs
++++ b/src/live_voice_provider.rs
+@@ -35,7 +35,9 @@
+     !sdp.is_empty() && sdp.len() <= MAX_SDP_BYTES
+ }
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ pub trait ProviderConnection: Send {
+     async fn next_event(&mut self) -> ProviderConnectionEvent;
+     async fn send_delegation_update(
+@@ -81,7 +83,9 @@
+     pub text: String,
+ }
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ pub trait LiveVoiceProvider: Send + Sync {
+     async fn start(
+         &self,
+--- a/src/ollama.rs
++++ b/src/ollama.rs
+@@ -226,7 +226,7 @@
+             return Some(cached);
+         }
+ 
+-        let capabilities = tokio::time::timeout(SHOW_INFO_TIMEOUT, self.fetch_capabilities(model))
++        let capabilities = crate::time::timeout(SHOW_INFO_TIMEOUT, self.fetch_capabilities(model))
+             .await
+             .ok()
+             .flatten()?;
+@@ -460,7 +460,9 @@
+     }
+ }
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ impl Provider for OllamaProvider {
+     fn get_name(&self) -> &str {
+         &self.name
+@@ -599,7 +601,7 @@
+             None => return,
+         }
+         loop {
+-            match tokio::time::timeout(timeout, stream.next()).await {
++            match crate::time::timeout(timeout, stream.next()).await {
+                 Ok(Some(item)) => yield item?,
+                 Ok(None) => break,
+                 Err(_) => {
+--- a/src/openai.rs
++++ b/src/openai.rs
+@@ -32,7 +32,8 @@
+ use serde_json::json;
+ use std::collections::HashMap;
+ use std::sync::{Arc, Mutex};
+-use std::time::{Duration, Instant};
++use std::time::Duration;
++use crate::time::Instant;
+ 
+ use crate::base::{MessageStream, ProviderDescriptor};
+ use crate::model::ModelConfig;
+@@ -738,7 +739,9 @@
+     }
+ }
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ impl Provider for OpenAiProvider {
+     fn get_name(&self) -> &str {
+         &self.name
+@@ -776,7 +779,7 @@
+                     return Ok(cached);
+                 }
+ 
+-                let probed = match tokio::time::timeout(
++                let probed = match crate::time::timeout(
+                     N_CTX_PROBE_TIMEOUT,
+                     self.fetch_n_ctx_from_api(model),
+                 )
+--- a/src/openai_compatible.rs
++++ b/src/openai_compatible.rs
+@@ -173,7 +173,8 @@
+     }
+ }
+ 
+-#[async_trait::async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
++#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+ impl Provider for OpenAiCompatibleProvider {
+     fn get_name(&self) -> &str {
+         &self.name
+--- a/src/openai_live_voice_provider.rs
++++ b/src/openai_live_voice_provider.rs
+@@ -55,7 +55,9 @@
+     }
+ }
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ impl LiveVoiceProvider for OpenAiLiveVoiceProvider {
+     async fn start(
+         &self,
+@@ -112,7 +114,9 @@
+     TimedOut,
+ }
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ impl ProviderConnection for OpenAiProviderConnection {
+     async fn next_event(&mut self) -> ProviderConnectionEvent {
+         if let Some(event) = self.pending_events.pop_front() {
+--- a/src/openrouter.rs
++++ b/src/openrouter.rs
+@@ -5,7 +5,8 @@
+ use std::collections::{HashMap, HashSet};
+ use std::ops::Range;
+ use std::sync::Arc;
+-use std::time::{Duration, Instant};
++use std::time::Duration;
++use crate::time::Instant;
+ 
+ use crate::api_client::ApiClient;
+ 
+@@ -98,7 +99,7 @@
+             return cached.models.clone();
+         }
+ 
+-        let fetched = tokio::time::timeout(MODELS_DISCOVERY_TIMEOUT, self.fetch_models_from_api())
++        let fetched = crate::time::timeout(MODELS_DISCOVERY_TIMEOUT, self.fetch_models_from_api())
+             .await
+             .unwrap_or_else(|_| {
+                 Err(ProviderError::RequestFailed(
+@@ -541,7 +542,9 @@
+     }
+ }
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ impl DecisionProvider for OpenRouterProvider {
+     async fn create_decision(
+         &self,
+@@ -552,7 +555,9 @@
+     }
+ }
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ impl Provider for OpenRouterProvider {
+     fn get_name(&self) -> &str {
+         &self.name
+--- a/src/openrouter_format.rs
++++ b/src/openrouter_format.rs
+@@ -1,9 +1,10 @@
++// Modified by wasm-agent for its browser provider integration.
+ use crate::conversation::message::{Message, MessageContent, ProviderMetadata};
+ use crate::formats::openai;
+ use crate::model::ModelConfig;
+ use crate::thinking::ThinkingEffort;
+ use rmcp::model::Role;
+-use serde_json::{json, Value};
++use serde_json::{Value, json};
+ 
+ pub const REASONING_DETAILS_KEY: &str = "reasoning_details";
+ 
+--- a/src/snowflake.rs
++++ b/src/snowflake.rs
+@@ -315,7 +315,9 @@
+     }
+ }
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ impl Provider for SnowflakeProvider {
+     fn get_name(&self) -> &str {
+         &self.name
+--- /dev/null
++++ b/src/time.rs
+@@ -0,0 +1,54 @@
++//! Clock and timeout helpers that also work in the browser.
++//!
++//! On `wasm32-unknown-unknown` there is no tokio runtime and `std::time::Instant::now()` panics,
++//! so use `web_time::Instant` (a drop-in that is `std` natively and `performance.now()` in the
++//! browser) and implement `timeout` on the JS timer (`gloo-timers`).
++
++use std::future::Future;
++use std::time::Duration;
++
++pub use web_time::Instant;
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct Elapsed;
++
++impl std::fmt::Display for Elapsed {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        write!(f, "deadline has elapsed")
++    }
++}
++impl std::error::Error for Elapsed {}
++
++#[cfg(not(target_arch = "wasm32"))]
++pub async fn timeout<F: Future>(duration: Duration, future: F) -> Result<F::Output, Elapsed> {
++    tokio::time::timeout(duration, future).await.map_err(|_| Elapsed)
++}
++
++/// Marks a JS-backed future `Send`. Sound only because `wasm32-unknown-unknown` (without
++/// atomics/threads) runs everything on one thread, so the value never actually crosses threads.
++#[cfg(target_arch = "wasm32")]
++struct AssertSend<T>(T);
++#[cfg(target_arch = "wasm32")]
++unsafe impl<T> Send for AssertSend<T> {}
++#[cfg(target_arch = "wasm32")]
++impl<T: Future> Future for AssertSend<T> {
++    type Output = T::Output;
++    fn poll(
++        self: std::pin::Pin<&mut Self>,
++        cx: &mut std::task::Context<'_>,
++    ) -> std::task::Poll<Self::Output> {
++        // SAFETY: structural pinning of the only field.
++        unsafe { self.map_unchecked_mut(|s| &mut s.0) }.poll(cx)
++    }
++}
++
++#[cfg(target_arch = "wasm32")]
++pub async fn timeout<F: Future>(duration: Duration, future: F) -> Result<F::Output, Elapsed> {
++    use futures::future::{Either, select};
++    let mut sleep = AssertSend(Box::pin(gloo_timers::future::sleep(duration)));
++    futures::pin_mut!(future);
++    match select(future, &mut sleep).await {
++        Either::Left((out, _)) => Ok(out),
++        Either::Right(_) => Err(Elapsed),
++    }
++}
+--- a/src/typesafe.rs
++++ b/src/typesafe.rs
+@@ -18,7 +18,9 @@
+     }
+ }
+ 
+-#[async_trait]
++#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
++
++#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+ impl DecisionProvider for TypeSafeProvider {
+     async fn create_decision(
+         &self,
