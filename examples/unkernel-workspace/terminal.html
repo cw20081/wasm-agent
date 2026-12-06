@@ -106,6 +106,49 @@ try {
   activeVm=vm;
   resize();
   document.querySelector('#screen').dataset.ready='true';
+  // CA auto-provision P1 (MITM; CA-PROVISIONING-DESIGN.md §3/§6): if the host
+  // provided a guest-net channel, fetch the MITM CA PEM and install it into
+  // the guest trust store right after boot. No-op on the Tailscale path (no
+  // guestNet) and never blocks the terminal. The script is the embedded
+  // ca-provision.sh (idempotent, SHA-256 fingerprint match short-circuits).
+  const CA_PROVISION_SH = "#!/bin/sh\n# ca-provision.sh — install the MITM CA into the Debian guest trust store.\n#\n# Invoked by the plugin frame (not by the user) right after createKernel\n# resolves, via:  vm.exec('/bin/sh', ['-c', <this script>], {input: <CA PEM>})\n# The CA PEM arrives on stdin. No network is used: stdin bytes -> trust store.\n#\n# Idempotent: if the installed cert already has the same SHA-256 fingerprint\n# as the stdin PEM, exit 0 immediately without touching anything.\n# Exit codes: 0 = installed (or already installed), 1 = usage/input error,\n# 2 = install failed, 3 = verify failed.\n# Every step prints a `CA-PROV:` line so the frame transcript shows what\n# happened; the frame also records the exec result in window.__caProvision.\nset -u\nCA_NAME=\"${CA_NAME:-mitm-ca}\"\nCA_FILE=\"/usr/local/share/ca-certificates/${CA_NAME}.crt\"\nTMP_PEM=\"/tmp/${CA_NAME}.pem.new\"\nMARKER_OLD=\"/etc/ssl/certs/${CA_NAME}.pem\"\n\nlog() { printf 'CA-PROV: %s\\n' \"$*\"; }\n\n# Root or passwordless sudo? The interactive shell is a non-root user; the\n# frame exec runs as the same console user. Use sudo only when needed.\nif [ \"$(id -u)\" -eq 0 ]; then SUDO=\"\"; else SUDO=\"sudo -n\"; fi\n\n# 1. Read the CA PEM from stdin.\nif ! cat > \"$TMP_PEM\"; then log \"ERROR cannot read CA PEM from stdin\"; exit 1; fi\nif ! grep -q \"BEGIN CERTIFICATE\" \"$TMP_PEM\"; then\n  log \"ERROR stdin is not a PEM certificate\"; rm -f \"$TMP_PEM\"; exit 1\nfi\nif ! openssl x509 -in \"$TMP_PEM\" -noout -subject >/dev/null 2>&1; then\n  log \"ERROR stdin PEM does not parse as X.509\"; rm -f \"$TMP_PEM\"; exit 1\nfi\nNEW_FP=\"$(openssl x509 -in \"$TMP_PEM\" -noout -fingerprint -sha256 | sed 's/.*=//')\"\nlog \"new CA fingerprint sha256=$NEW_FP\"\n\n# 2. Idempotence: same fingerprint already installed -> done.\nif [ -f \"$CA_FILE\" ]; then\n  OLD_FP=\"$(openssl x509 -in \"$CA_FILE\" -noout -fingerprint -sha256 2>/dev/null | sed 's/.*=//')\"\n  if [ \"$OLD_FP\" = \"$NEW_FP\" ]; then\n    log \"already installed (fingerprint match), nothing to do\"\n    rm -f \"$TMP_PEM\"\n    exit 0\n  fi\n  log \"different CA present (old=$OLD_FP), replacing\"\nfi\n\n# 3. Install + refresh the system bundle.\nif ! $SUDO cp \"$TMP_PEM\" \"$CA_FILE\"; then log \"ERROR cannot write $CA_FILE\"; rm -f \"$TMP_PEM\"; exit 2; fi\nif ! $SUDO update-ca-certificates >/tmp/ca-update.log 2>&1; then\n  log \"ERROR update-ca-certificates failed\"; cat /tmp/ca-update.log; rm -f \"$TMP_PEM\"; exit 2\nfi\nlog \"update-ca-certificates: $(tail -1 /tmp/ca-update.log)\"\nrm -f \"$TMP_PEM\"\n\n# 4. Verify: the CA must now be reachable through the system bundle.\nif [ -L \"$MARKER_OLD\" ] || [ -f \"$MARKER_OLD\" ]; then\n  log \"bundle link present: $MARKER_OLD\"\nelse\n  log \"ERROR no bundle link $MARKER_OLD after update\"; exit 3\nfi\nif ! openssl verify -CAfile /etc/ssl/certs/ca-certificates.crt \"$CA_FILE\" >/tmp/ca-verify.log 2>&1; then\n  log \"ERROR self-verify against system bundle failed\"; cat /tmp/ca-verify.log; exit 3\nfi\nlog \"self-verify OK: $(cat /tmp/ca-verify.log)\"\nlog \"DONE installed fingerprint=$NEW_FP\"\nexit 0\n";
+  globalThis.__caProvision = {started: false, done: false, exitCode: null, stdout: '', stderr: '', error: null, attempts: 0, caSource: null};
+  (async () => {
+    const caProv = globalThis.__caProvision;
+    const guestNet = globalThis.wasmAgentGuestNet;
+    if (!guestNet?.ca) { caProv.error = 'guest-net ca unavailable (Tailscale path)'; return; }
+    caProv.started = true;
+    const showCa = (line) => show(new TextEncoder().encode('[ca-provision] ' + line + '\r\n'));
+    let pem = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      caProv.attempts = attempt;
+      try {
+        const r = await guestNet.ca();
+        pem = r.pem; caProv.caSource = r.source || 'broker';
+        break;
+      } catch (e) {
+        caProv.error = String(e?.message || e);
+        showCa('ca() attempt ' + attempt + ' ERROR ' + caProv.error);
+      }
+      await new Promise(r => setTimeout(r, 5000));
+    }
+    if (!pem) { showCa('FAILED (no CA from broker)'); return; }
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      caProv.attempts = attempt;
+      try {
+        const r = await vm.exec('/bin/sh', ['-c', CA_PROVISION_SH], {input: pem, maxBuffer: 65536, signal: AbortSignal.timeout(60000)});
+        caProv.exitCode = r.exitCode; caProv.stdout = r.stdout; caProv.stderr = r.stderr;
+        showCa('attempt ' + attempt + ' exit=' + r.exitCode);
+        if (r.stdout) show(new TextEncoder().encode(r.stdout));
+        if (r.exitCode === 0) { caProv.done = true; break; }
+      } catch (e) {
+        caProv.error = String(e?.message || e);
+        showCa('attempt ' + attempt + ' ERROR ' + caProv.error);
+      }
+      await new Promise(r => setTimeout(r, 5000));
+    }
+    showCa(caProv.done ? 'DONE' : 'FAILED');
+  })();
   const chunkSize = 12*1024;
   const maxFile = 16*1024*1024;
   let incoming, outgoing;

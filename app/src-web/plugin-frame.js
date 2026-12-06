@@ -13,8 +13,52 @@ const mime = {
   woff:'font/woff', woff2:'font/woff2', ttf:'font/ttf',
 };
 
-async function mount({entry,files,resources={},bridge,storageState,launchConfig},storagePort,networkPort) {
+async function mount({entry,files,resources={},bridge,storageState,launchConfig},storagePort,networkPort,guestNetPort) {
   await init;
+  // PROBE: guest-net — host-provided RPC port for the guest's HTTP/DNS egress.
+  // doh(name) -> {answers:[ip...], via}; fetchStream(url, cb) streams the body
+  // in chunks (no size cap) with cb.onHead({status, via, finalUrl, headers?}).
+  let guestNetSeq=0;
+  const guestNetWaiting=new Map();
+  if(guestNetPort){
+    guestNetPort.onmessage=({data})=>{
+      // PROBE: guest-net — temporary diagnostics.
+      try { console.log('[PROBE guest-net] frame got reply', JSON.stringify({id: data?.id, hasChunk: data?.chunk !== undefined, hasHead: data?.head !== undefined, done: data?.done, error: data?.error})); } catch {}
+      const waiting=guestNetWaiting.get(data?.id);if(!waiting)return;
+      if(data.chunk!==undefined){waiting.onChunk?.(new Uint8Array(data.chunk));return;}
+      if(data.head!==undefined){waiting.onHead?.(data.head);return;}
+      guestNetWaiting.delete(data.id);
+      if(data.error)waiting.reject(new Error(data.error));
+      else waiting.resolve(data);
+    };
+    globalThis.wasmAgentGuestNet={
+      doh:name=>new Promise((resolve,reject)=>{
+        const id=++guestNetSeq;guestNetWaiting.set(id,{resolve,reject});
+        // PROBE: guest-net — temporary diagnostics.
+        try { console.log('[PROBE guest-net] frame send doh', id, name); } catch {}
+        guestNetPort.postMessage({id,op:'doh',name});
+      }),
+      fetchStream:(url,cb,opts)=>{
+        const id=++guestNetSeq;
+        const promise=new Promise((resolve,reject)=>{guestNetWaiting.set(id,{resolve,reject,onHead:cb?.onHead,onChunk:cb?.onChunk});guestNetPort.postMessage({id,op:'fetch',url,method:opts?.method||'GET',bodyB64:opts?.bodyB64,contentType:opts?.contentType});});
+        return {id,promise,cancel:()=>guestNetPort.postMessage({id,op:'cancel'})};
+      },
+      // PROBE: guest-net CA op (CA-PROVISIONING-DESIGN.md §4.1) — returns the
+      // MITM CA PEM {pem, source} for guest auto-provisioning.
+      ca:()=>new Promise((resolve,reject)=>{
+        const id=++guestNetSeq;guestNetWaiting.set(id,{resolve,reject});
+        guestNetPort.postMessage({id,op:'ca'});
+      }),
+      // PROBE: guest-net CA publish (API-CONTRACT.md §5 Plan A) — the frame
+      // owns the rustls CA; it publishes only the certificate PEM to the
+      // host broker (which stores it as globalThis.__mitmCaPem). The private
+      // key NEVER travels this channel.
+      caSet:(pem)=>new Promise((resolve,reject)=>{
+        const id=++guestNetSeq;guestNetWaiting.set(id,{resolve,reject});
+        guestNetPort.postMessage({id,op:'ca-set',pem});
+      }),
+    };
+  }
   if(launchConfig!==undefined)
     Object.defineProperty(globalThis,'wasmAgentLaunchConfig',{value:launchConfig});
   if(storageState && storagePort) {
@@ -254,10 +298,17 @@ async function mount({entry,files,resources={},bridge,storageState,launchConfig}
 
 if (parent!==window && (self.origin==='null' || self.origin===location.origin)) {
   const accept=event=>{
-    if(event.source!==parent || event.data?.type!=='wasm-agent-workspace-mount' || event.ports.length<1 || event.ports.length>3) return;
+    if(event.source!==parent || event.data?.type!=='wasm-agent-workspace-mount' || event.ports.length<1 || event.ports.length>4) return;
     removeEventListener('message',accept);
+    // PROBE: guest-net — temporary diagnostics: record what the frame received.
+    globalThis.wasmAgentMountDebug = {ports: event.ports.length, hasStorage: !!event.data.hasStorage, hasNetwork: !!event.data.hasNetwork, hasGuestNet: !!event.data.hasGuestNet};
+    try { console.log('[PROBE guest-net] frame mount', JSON.stringify(globalThis.wasmAgentMountDebug)); } catch {}
     const port=event.ports[0];
-    mount(event.data,event.data.hasStorage?event.ports[1]:undefined,event.data.hasNetwork?event.ports[event.data.hasStorage?2:1]:undefined).then(()=>port.postMessage({ok:true}),error=>port.postMessage({error:String(error.message || error)}))
+    let idx=1;
+    const storagePort=event.data.hasStorage?event.ports[idx++]:undefined;
+    const networkPort=event.data.hasNetwork?event.ports[idx++]:undefined;
+    const guestNetPort=event.data.hasGuestNet?event.ports[idx++]:undefined; // PROBE: guest-net
+    mount(event.data,storagePort,networkPort,guestNetPort).then(()=>port.postMessage({ok:true}),error=>port.postMessage({error:String(error.message || error)}))
       .finally(()=>port.close());
   };
   addEventListener('message',accept);

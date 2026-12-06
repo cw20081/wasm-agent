@@ -2,6 +2,7 @@ import {fetchBytes,workspacePackageFiles,workspaceRoot} from './plugin-inspect.j
 import {maxPluginBytes} from './plugin-fetch.js';
 import {extractArchive} from './plugin-archive.js';
 import {pluginNetworkFetch} from './plugin-network.js';
+import {guestNetHandler} from './plugin-guest-net.js'; // PROBE: guest-net
 
 const downloadFolder='wasm-plugin-downloads';
 const bridgeDir='__wasm_agent_bridge__';
@@ -162,6 +163,18 @@ export function mountWorkspacePlugin(frame,payload,signal,storage,launchConfig,n
     const channel=new MessageChannel();
     const stateChannel=storage ? new MessageChannel() : null;
     const networkChannel=network ? new MessageChannel() : null;
+    // PROBE: guest-net — dedicated channel for the unkernel guest's HTTP/DNS
+    // egress. Always provided; the frame exposes it as wasmAgentGuestNet.
+    const guestNetChannel=new MessageChannel();
+    const guestNet=guestNetHandler((msg,transfer)=>{try{guestNetChannel.port1.postMessage(msg,transfer||[]);}catch{}});
+    guestNetChannel.port1.onmessage=({data})=>guestNet.message(data);
+    // PROBE: guest-net — bind cleanup to the effect-lifetime signal
+    // (network.signal), NOT the mount signal: the mount signal carries
+    // AbortSignal.timeout(30000) and would close this port 30s after mount,
+    // long before the guest finishes booting. Mirrors the storage channel's
+    // (storage.signal || signal) pattern. Headless mounts without a network
+    // arg fall back to signal (same 30s limit as before — probe uses the UI).
+    (network?.signal || signal).addEventListener('abort',()=>{guestNet.close();guestNetChannel.port1.close();},{once:true});
     if(networkChannel){
       networkChannel.port1.onmessage=async ({data})=>{
         if(!Number.isSafeInteger(data?.id))return;
@@ -185,7 +198,7 @@ export function mountWorkspacePlugin(frame,payload,signal,storage,launchConfig,n
     };
     signal.addEventListener('abort',abort,{once:true});
     channel.port1.onmessage=({data})=>finish(data?.ok ? null : Error(data?.error || 'Workspace plugin could not start'));
-    try {frame.contentWindow.postMessage({type:'wasm-agent-workspace-mount',...payload,launchConfig,...(storage?{storageState:storage.state}:{}),hasStorage:!!stateChannel,hasNetwork:!!networkChannel},'*',[channel.port2,...(stateChannel?[stateChannel.port2]:[]),...(networkChannel?[networkChannel.port2]:[])]);}
-    catch(error){channel.port2.close();stateChannel?.port1.close();stateChannel?.port2.close();networkChannel?.port1.close();networkChannel?.port2.close();finish(error);}
+    try {frame.contentWindow.postMessage({type:'wasm-agent-workspace-mount',...payload,launchConfig,...(storage?{storageState:storage.state}:{}),hasStorage:!!stateChannel,hasNetwork:!!networkChannel,hasGuestNet:true},'*',[channel.port2,...(stateChannel?[stateChannel.port2]:[]),...(networkChannel?[networkChannel.port2]:[]),guestNetChannel.port2]);}
+    catch(error){channel.port2.close();stateChannel?.port1.close();stateChannel?.port2.close();networkChannel?.port1.close();networkChannel?.port2.close();guestNetChannel.port1.close();guestNetChannel.port2.close();finish(error);}
   });
 }
