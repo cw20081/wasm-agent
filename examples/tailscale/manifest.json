@@ -7,7 +7,7 @@
   "name": "Tailscale WebRTC",
   "tools": [
     {
-      "description": "Get the current Tailscale node status: IPN state (loading/Running/NeedsLogin/...), this node's name and Tailscale addresses, the peer list with online flags, the last error, and the login URL when one was issued. Returns the status object; never throws when the node is not ready yet (state is then \"loading\" or the current state).",
+      "description": "Get the current Tailscale node status: IPN state, this node's name and Tailscale addresses, peers with online flags, last error, and login URL when issued. Never throws when the node is not ready.",
       "inputSchema": {
         "properties": {},
         "required": [],
@@ -86,7 +86,7 @@
       }
     },
     {
-      "description": "Fetch a URL over the Tailscale network (through the WebRTC node, not DERP-only) once the node is Running. Returns {status, statusText, body (first 2000 characters), ok}. When the node is not Running, returns {ok:false, error:\"not running: <state>\"} instead of throwing.",
+      "description": "Fetch a URL over the Tailscale network (through the WebRTC node, not DERP-only) once the node is Running. Returns {status, statusText, body (first 2000 chars), ok}. Returns {ok:false, error} when not Running.",
       "inputSchema": {
         "properties": {
           "url": {
@@ -124,7 +124,7 @@
       }
     },
     {
-      "description": "Start the Tailscale login flow. With no arguments, calls login() on the current node. If authKey and/or controlURL are supplied, the node is first rebuilt with those settings and then login() is called. Returns {state} with the current IPN state, or {loginUrl} when a browser login URL was issued.",
+      "description": "Start the Tailscale login flow. With no arguments, calls login() on the current node. If authKey and/or controlURL are supplied, the node is rebuilt with those settings first. Returns {state} or {loginUrl}.",
       "inputSchema": {
         "properties": {
           "authKey": {
