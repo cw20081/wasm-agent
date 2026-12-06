@@ -2,7 +2,30 @@
 
 [English](README.md)
 
-基於 [Goose](https://github.com/aaif-goose/goose) 的瀏覽器 AI 工作區。React 主介面搭配獨立的 Rust WebAssembly Worker，執行 **Goose GDK 0.1.0-alpha.13** 對話迴圈。此版號是 SDK 預發行版。專案對同版 `goose-context-management` 套用 WASM 相容性 patch。應用程式可部署在靜態主機。
+在瀏覽器執行 [Goose](https://github.com/aaif-goose/goose) 的本機優先 AI 工作區。網站可部署為靜態檔案，由瀏覽器連接模型供應商及選用的遠端服務。
+
+## 架構
+
+```text
+React 介面 → browser-client WASM ＋ Broker ↔ agent-worker WASM（Goose）
+                          │
+                          ├─ Vault（WebAuthn PRF 或復原金鑰）
+                          ├─ 工作區檔案（OPFS 或已授權目錄）
+                          ├─ 模型（直連、擴充功能或 userscript）
+                          └─ 遠端代理（ACP）及工具（MCP／WASM 插件）
+```
+
+- **介面與 Agent。** React 提供對話、設定與 CodeMirror 編輯器。瀏覽器端 Client 透過 ACP v1 與獨立的 Rust WASM Worker 通訊。Worker 執行 Goose 對話迴圈，再呼叫瀏覽器宿主處理儲存、憑證、網路及工具。GPUI 編輯器可另外建置。
+- **Goose 整合。** Rust workspace 固定使用 crates.io 的 Goose GDK **0.1.0-alpha.13**，沿用 Goose SDK 的 Agent 迴圈，並為同版的 `goose-context-management` 套用本機 WASM 相容性修補。原生 Goose 等遠端 ACP 伺服器各自執行，使用各自的版本及對話儲存。
+- **瀏覽器執行。** Broker 處理模型請求。擴充功能及 userscript 可依能力提供網路代理與網頁控制。符合條件的本機工作可依 Provider 連線方式由網站 Service Worker 或擴充功能背景環境執行。瀏覽器限制詳見部署指南。
+
+## Passkey 與加密 Vault
+
+1. 建立 Vault 時，瀏覽器產生隨機的 256 位元資料金鑰和獨立的復原金鑰。相容的 Passkey 透過 WebAuthn PRF 在本機運算。兩種解鎖方式各自以 HKDF-SHA-256 派生包裝金鑰，都可解開同一把資料金鑰。瀏覽器或驗證器無法使用 PRF 時，可以建立僅用復原金鑰的 Vault。
+2. Broker 在瀏覽器本機解鎖 Vault，將解開的資料金鑰保存在記憶體，按用途派生金鑰並使用 XChaCha20-Poly1305 驗證加密。localStorage 的 Vault 紀錄存放已包裝的金鑰、加密設定和解鎖中繼資料。本機對話日誌及索引加密存放在 OPFS。
+3. Vault 保護本機對話、已儲存的記憶、Provider 與 ChatGPT OAuth 憑證、ACP 和 MCP 連線設定及密碼庫。一般工作區檔案、靜態快取與遠端服務資料各有儲存邊界。背景佇列使用獨立的瀏覽器加密金鑰。模型或遠端工具需要的資料會在使用時解密並送往該服務。
+
+Passkey 需要 HTTPS 或 localhost。請在瀏覽器外妥善保存復原金鑰，並在清除瀏覽器資料或變更網站來源前匯出加密備份。
 
 ## 功能
 
@@ -28,11 +51,11 @@ npm ci
 trunk serve
 ```
 
+Trunk 建置時會把固定版本的第三方原始碼準備到 `vendor/`，並套用版控中的修補檔。若直接用 Cargo 建置或測試，請先執行 `sh tools/setup-vendor.sh`。準備依賴需要 `curl`、`tar`、`patch` 及 GNU coreutils。
+
 1. 開啟 [localhost:8080](http://localhost:8080)，建立 Vault 並妥善保存復原金鑰。Passkey 需要 HTTPS 或 localhost。
 2. 到 **設定 → 模型** 新增 API Provider 並選擇連線方式。若使用 ChatGPT 訂閱登入或跨來源代理，先設定相容的[擴充功能](extension/)或 [userscript](userscript/)。
 3. 新增 **Local** 對話，輸入 `/` 查看支援指令。從右上角開啟面板，可編輯工作區檔案或開啟已安裝的 Web UI 插件。安裝入口在 **設定 → 擴充功能 → WASM Plugin**。要連遠端，到 **設定 → 代理 → ACP 伺服器** 新增端點。
-
-本機資料綁定瀏覽器的來源。請用相同的網址開啟既有 Vault，變更部署來源前先備份。
 
 ## 規格與部署
 
@@ -43,6 +66,4 @@ trunk serve
 
 ## 授權
 
-專案自有程式碼與文件採用 [Apache-2.0](LICENSE)，允許商業使用，與 [Goose 上游授權](https://github.com/aaif-goose/goose/blob/main/LICENSE)一致。第三方材料沿用原有授權。詳見 [NOTICE](NOTICE)。
-
-可以公開原始碼並限制商用，這屬於 source-available 授權。[開源定義](https://opensource.org/osd)要求允許商業用途。若要限制自有程式碼的商用，需要另選授權並具備相應的權利。Goose 等上游元件原有的授權仍然有效。
+本專案採用 [Apache License 2.0](LICENSE)（SPDX：`Apache-2.0`）。第三方授權聲明見 [NOTICE](NOTICE)。
