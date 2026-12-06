@@ -17,16 +17,10 @@
       "outputSchema": {
         "properties": {
           "lastError": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string"
           },
           "loginUrl": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string"
           },
           "peers": {
             "items": {
@@ -160,7 +154,7 @@
   "workspaceAssets": [
     {
       "path": "tailscale-webrtc.html",
-      "sha256": "beab523748564d1bf143aab9d242e6eee835d7f390c82e199af75715de23d21d",
+      "sha256": "fe528358c69dd6d2a9252d1e9c96a4292df09f1abc271aaf83162a3e634bce47",
       "url": "https://raw.githubusercontent.com/cw20081/wasm-agent/feature/guest-net-mitm/examples/tailscale/tailscale-webrtc.html"
     },
     {

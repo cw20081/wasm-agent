@@ -47,8 +47,8 @@
     state: 'loading',
     self: { name: '', addresses: [] },
     peers: [],
-    lastError: null,
-    loginUrl: null
+    lastError: '',
+    loginUrl: ''
   };
 
   function log() {
@@ -96,8 +96,8 @@
       peers: (st.peers || []).map(function (p) {
         return { name: p.name || '', addresses: (p.addresses || []).slice(), online: !!p.online };
       }),
-      lastError: st.lastError,
-      loginUrl: st.loginUrl
+      lastError: st.lastError || '',
+      loginUrl: st.loginUrl || ''
     };
   }
 
