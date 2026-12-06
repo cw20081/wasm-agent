@@ -104,12 +104,28 @@
   var ipn = null;      // active newIPN() instance, null until created
   var wasmReady = false;
 
+  // Auto-login: run() alone leaves the node at NeedsLogin even with an
+  // authKey in the config; the backend only consumes the key on login()
+  // (StartLoginInteractive). When we reach NeedsLogin with an authKey
+  // configured, call login() (throttled to once per 15s while stuck).
+  var activeCfg = null;
+  var lastAutoLoginAt = 0;
+
   function ipnCallbacks() {
     return {
       notifyState: function (s) {
         st.state = String(s);
         log('[state]', s);
         renderState();
+        if (s === 'NeedsLogin' && activeCfg && activeCfg.authKey) {
+          var now = Date.now();
+          if (now - lastAutoLoginAt > 15000) {
+            lastAutoLoginAt = now;
+            try {
+              if (ipn) { ipn.login(); log('[init] auto login() called (authKey configured)'); }
+            } catch (e) { log('[init] auto login() failed:', e); }
+          }
+        }
       },
       notifyNetMap: function (nm) {
         try {
@@ -176,7 +192,9 @@
     try {
       var r = await ipn.fetch(url);
       var body = await r.text();
-      return { status: r.status, statusText: r.statusText || '', body: body.slice(0, 2000), ok: !!r.ok };
+      // The Go fetch response has no .ok (upstream TODO: "populate a more
+      // complete JS Response object"); derive ok from the status code.
+      return { status: r.status, statusText: r.statusText || '', body: body.slice(0, 2000), ok: r.status >= 200 && r.status < 300 };
     } catch (e) {
       return { ok: false, error: String(e && e.stack || e) };
     }
@@ -240,6 +258,7 @@
       throw new Error('newIPN is not defined after WASM start');
     }
     var cfg = launchConfig();
+    activeCfg = cfg;
     log('[init] newIPN config keys:', Object.keys(cfg), 'controlURL=', cfg.controlURL, 'hostname=', cfg.hostname);
     ipn = newIPN(cfg);
     ipn.run(ipnCallbacks());

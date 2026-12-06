@@ -154,7 +154,7 @@
   "workspaceAssets": [
     {
       "path": "tailscale-webrtc.html",
-      "sha256": "fe528358c69dd6d2a9252d1e9c96a4292df09f1abc271aaf83162a3e634bce47",
+      "sha256": "5fbe1a5ca292a37da17bb1e68f0a5d2c170934a39380efe52cbc595753e04d2d",
       "url": "https://raw.githubusercontent.com/cw20081/wasm-agent/feature/guest-net-mitm/examples/tailscale/tailscale-webrtc.html"
     },
     {
