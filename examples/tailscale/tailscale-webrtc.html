@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>Tailscale WebRTC</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body{font-family:system-ui,sans-serif;max-width:820px;margin:16px auto;padding:0 16px}
+  pre{background:#111;color:#0f0;padding:12px;white-space:pre-wrap;word-break:break-all;min-height:120px}
+  input,button{padding:8px;margin:4px 0}
+  input{width:100%;box-sizing:border-box}
+  #startup-error{background:#fee;border:1px solid #c00;color:#900;padding:10px;white-space:pre-wrap;word-break:break-all}
+</style>
+</head>
+<body>
+<h1>Tailscale WebRTC 節點</h1>
+<p id="startup-error" hidden></p>
+<p>狀態：<b id="state">loading</b></p>
+<p>自己的節點：<span id="self">—</span></p>
+<p>Peers：</p>
+<ul id="peers"></ul>
+<h2>登入</h2>
+<p><button id="btn-login">登入 login()</button> <span id="login-url"></span></p>
+<h2>連線測試</h2>
+<label>Fetch URL <input id="fetch-url" placeholder="例如 http://100.x.x.x:8080/"></label><br>
+<button id="btn-fetch">Fetch 測試</button>
+<h2>Log</h2>
+<pre id="log"></pre>
+<script src="./wasm_exec.js"></script>
+<script>
+// Tailscale WebRTC plugin view for wasm-agent.
+// Bridge contract: globalThis.tailscale is defined synchronously at script
+// evaluation time (before the WASM finishes loading) so the host handshake
+// can find the methods. All methods return JSON-serializable values.
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var logEl = $('log');
+  var stateEl = $('state');
+  var selfEl = $('self');
+  var peersEl = $('peers');
+  var errorEl = $('startup-error');
+  var loginUrlEl = $('login-url');
+
+  // Mutable node state, always JSON-serializable.
+  var st = {
+    state: 'loading',
+    self: { name: '', addresses: [] },
+    peers: [],
+    lastError: null,
+    loginUrl: null
+  };
+
+  function log() {
+    var s = Array.prototype.map.call(arguments, function (x) {
+      return typeof x === 'string' ? x : JSON.stringify(x);
+    }).join(' ');
+    var line = '[' + new Date().toISOString() + '] ' + s;
+    if (logEl) logEl.textContent += line + '\n';
+    if (typeof console !== 'undefined' && console.log) console.log(line);
+  }
+
+  function showStartupError(msg) {
+    st.lastError = String(msg);
+    if (errorEl) {
+      errorEl.textContent = String(msg);
+      errorEl.removeAttribute('hidden');
+    }
+    log('[startup-error]', msg);
+  }
+
+  function renderState() {
+    if (stateEl) stateEl.textContent = st.state;
+    if (selfEl) {
+      selfEl.textContent = st.self && st.self.name
+        ? (st.self.name + ' ' + (st.self.addresses || []).join(','))
+        : '—';
+    }
+    if (peersEl) {
+      peersEl.innerHTML = '';
+      (st.peers || []).forEach(function (p) {
+        var li = document.createElement('li');
+        li.textContent = p.name + ' ' + (p.addresses || []).join(',') + ' online=' + p.online;
+        peersEl.appendChild(li);
+      });
+    }
+    if (loginUrlEl) {
+      loginUrlEl.textContent = st.loginUrl ? ('登入連結：' + st.loginUrl) : '';
+    }
+  }
+
+  function snapshot() {
+    return {
+      state: st.state,
+      self: { name: st.self.name || '', addresses: (st.self.addresses || []).slice() },
+      peers: (st.peers || []).map(function (p) {
+        return { name: p.name || '', addresses: (p.addresses || []).slice(), online: !!p.online };
+      }),
+      lastError: st.lastError,
+      loginUrl: st.loginUrl
+    };
+  }
+
+  var ipn = null;      // active newIPN() instance, null until created
+  var wasmReady = false;
+
+  function ipnCallbacks() {
+    return {
+      notifyState: function (s) {
+        st.state = String(s);
+        log('[state]', s);
+        renderState();
+      },
+      notifyNetMap: function (nm) {
+        try {
+          var m = typeof nm === 'string' ? JSON.parse(nm) : nm;
+          if (m.self) {
+            st.self = {
+              name: m.self.name || '',
+              addresses: Array.isArray(m.self.addresses) ? m.self.addresses.slice() : []
+            };
+          }
+          st.peers = (m.peers || []).map(function (p) {
+            return {
+              name: p.name || '',
+              addresses: Array.isArray(p.addresses) ? p.addresses.slice() : [],
+              online: !!p.online
+            };
+          });
+          log('[netmap] peers=', st.peers.length, 'self=', st.self.name || '—');
+        } catch (e) {
+          log('[netmap raw]', nm);
+        }
+        renderState();
+      },
+      notifyBrowseToURL: function (u) {
+        st.loginUrl = String(u);
+        log('[login URL]', u);
+        renderState();
+      },
+      notifyPanicRecover: function (e) {
+        st.lastError = String(e && e.stack || e);
+        log('[panic]', e);
+        renderState();
+      }
+    };
+  }
+
+  function launchConfig() {
+    var cfg = (typeof globalThis !== 'undefined' && globalThis.wasmAgentLaunchConfig) || {};
+    var out = {};
+    out.controlURL = (typeof cfg.controlURL === 'string' && cfg.controlURL)
+      ? cfg.controlURL
+      : 'http://127.0.0.1:9911';
+    // Host resolves "!secret.*" at mount time. If it is still empty or still
+    // starts with "!secret", treat as "no authKey" and do not pass it to newIPN.
+    if (typeof cfg.authKey === 'string') {
+      var k = cfg.authKey.trim();
+      if (k !== '' && k.indexOf('!secret') !== 0) out.authKey = k;
+    }
+    out.hostname = (typeof cfg.hostname === 'string' && cfg.hostname)
+      ? cfg.hostname
+      : 'wasm-agent-ts';
+    return out;
+  }
+
+  // ---- bridge API: defined synchronously, before WASM loads ----
+  function status() {
+    return snapshot();
+  }
+
+  async function fetchViaTailnet(url) {
+    if (!ipn || st.state !== 'Running') {
+      return { ok: false, error: 'not running: ' + st.state };
+    }
+    try {
+      var r = await ipn.fetch(url);
+      var body = await r.text();
+      return { status: r.status, statusText: r.statusText || '', body: body.slice(0, 2000), ok: !!r.ok };
+    } catch (e) {
+      return { ok: false, error: String(e && e.stack || e) };
+    }
+  }
+
+  function login(authKey, controlURL) {
+    try {
+      if ((typeof authKey === 'string' && authKey) ||
+          (typeof controlURL === 'string' && controlURL)) {
+        // Rebuild IPN with the supplied settings, then log in.
+        var cfg = launchConfig();
+        if (typeof authKey === 'string' && authKey) cfg.authKey = authKey;
+        if (typeof controlURL === 'string' && controlURL) cfg.controlURL = controlURL;
+        if (typeof newIPN !== 'function') {
+          return { state: st.state, error: 'newIPN not available yet' };
+        }
+        ipn = newIPN(cfg);
+        ipn.run(ipnCallbacks());
+        log('[login] IPN rebuilt with supplied config, calling login()');
+      }
+      if (!ipn) return { state: st.state, error: 'ipn not initialized yet' };
+      ipn.login();
+      log('[login] login() called');
+    } catch (e) {
+      st.lastError = String(e && e.stack || e);
+      log('[login] failed:', e);
+      return { state: st.state, error: st.lastError };
+    }
+    if (st.loginUrl) return { loginUrl: st.loginUrl };
+    return { state: st.state };
+  }
+
+  globalThis.tailscale = {
+    status: status,
+    fetch: fetchViaTailnet,
+    login: login
+  };
+
+  // ---- background auto-init ----
+  var MAX_ATTEMPTS = 24;   // ~2 minutes at 5s intervals
+  var RETRY_MS = 5000;
+
+  async function loadWasm() {
+    var go = new Go();
+    var inst;
+    try {
+      inst = await WebAssembly.instantiateStreaming(fetch('./main-webrtc.wasm'), go.importObject);
+    } catch (e) {
+      // Fallback for hosts that do not serve application/wasm MIME.
+      log('[wasm] instantiateStreaming failed, falling back to ArrayBuffer:', e);
+      var buf = await (await fetch('./main-webrtc.wasm')).arrayBuffer();
+      inst = await WebAssembly.instantiate(buf, go.importObject);
+    }
+    go.run(inst.instance);
+    wasmReady = true;
+    log('[wasm] Go runtime started, newIPN =', typeof newIPN);
+  }
+
+  function tryCreateIPN() {
+    if (typeof newIPN !== 'function') {
+      throw new Error('newIPN is not defined after WASM start');
+    }
+    var cfg = launchConfig();
+    log('[init] newIPN config keys:', Object.keys(cfg), 'controlURL=', cfg.controlURL, 'hostname=', cfg.hostname);
+    ipn = newIPN(cfg);
+    ipn.run(ipnCallbacks());
+    log('[init] ipn.run() called, waiting for state Running / NeedsLogin');
+  }
+
+  async function init() {
+    // WASM load failure is a startup error (do not retry: the asset is local).
+    try {
+      await loadWasm();
+    } catch (e) {
+      showStartupError('WASM 載入失敗：' + (e && e.stack || e));
+      return;
+    }
+    // Control plane / IPN creation: retry every 5s for ~2 min before giving up.
+    // The Tailscale backend itself also retries control connections internally
+    // once ipn.run() has started, so this loop only covers failures to even
+    // construct/start the IPN instance.
+    for (var attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      try {
+        tryCreateIPN();
+        // Watchdog: if we never reach Running/NeedsLogin (or get a login URL)
+        // within ~2 min, note it in state (visible via status()) but do NOT
+        // surface it as a startup error — the backend keeps retrying.
+        setTimeout(function () {
+          if (st.state !== 'Running' && st.state !== 'NeedsLogin' && !st.loginUrl) {
+            st.lastError = 'control plane unreachable after ~2 min (backend still retrying)';
+            log('[watchdog]', st.lastError, 'state=', st.state);
+            renderState();
+          }
+        }, MAX_ATTEMPTS * RETRY_MS);
+        return;
+      } catch (e) {
+        st.lastError = String(e && e.stack || e);
+        log('[init] attempt ' + attempt + '/' + MAX_ATTEMPTS + ' failed:', e);
+        renderState();
+        if (attempt >= MAX_ATTEMPTS) {
+          showStartupError('建立 Tailscale IPN 失敗（已重試約 2 分鐘）：' + st.lastError);
+          return;
+        }
+        await new Promise(function (res) { setTimeout(res, RETRY_MS); });
+      }
+    }
+  }
+
+  // Manual controls in the panel (same code paths as the bridge methods).
+  var btnLogin = $('btn-login');
+  if (btnLogin) btnLogin.addEventListener('click', function () { login(); });
+  var btnFetch = $('btn-fetch');
+  if (btnFetch) btnFetch.addEventListener('click', async function () {
+    var url = $('fetch-url') ? $('fetch-url').value : '';
+    if (!url) { log('[fetch] 先填 Fetch URL'); return; }
+    log('[fetch]', url);
+    var r = await fetchViaTailnet(url);
+    log('[fetch] result:', r);
+  });
+
+  renderState();
+  log('Tailscale WebRTC view 就緒，背景開始初始化…');
+  init();
+})();
+</script>
+</body>
+</html>

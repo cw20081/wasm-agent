@@ -1,0 +1,211 @@
+{
+  "bridge": "javascript",
+  "componentWorld": "wasm-agent:ui-plugin/plugin@1.0.0",
+  "headless": true,
+  "id": "tailscale_webrtc",
+  "manifestVersion": 2,
+  "name": "Tailscale WebRTC",
+  "tools": [
+    {
+      "description": "Get the current Tailscale node status: IPN state (loading/Running/NeedsLogin/...), this node's name and Tailscale addresses, the peer list with online flags, the last error, and the login URL when one was issued. Returns the status object; never throws when the node is not ready yet (state is then \"loading\" or the current state).",
+      "inputSchema": {
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "name": "js_ts_status",
+      "outputSchema": {
+        "properties": {
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "loginUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "peers": {
+            "items": {
+              "properties": {
+                "addresses": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "online": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "name",
+                "addresses",
+                "online"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "self": {
+            "properties": {
+              "addresses": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "addresses"
+            ],
+            "type": "object"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "self",
+          "peers",
+          "lastError",
+          "loginUrl"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Fetch a URL over the Tailscale network (through the WebRTC node, not DERP-only) once the node is Running. Returns {status, statusText, body (first 2000 characters), ok}. When the node is not Running, returns {ok:false, error:\"not running: <state>\"} instead of throwing.",
+      "inputSchema": {
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "name": "js_ts_fetch",
+      "outputSchema": {
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "statusText": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Start the Tailscale login flow. With no arguments, calls login() on the current node. If authKey and/or controlURL are supplied, the node is first rebuilt with those settings and then login() is called. Returns {state} with the current IPN state, or {loginUrl} when a browser login URL was issued.",
+      "inputSchema": {
+        "properties": {
+          "authKey": {
+            "type": "string"
+          },
+          "controlURL": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "js_ts_login",
+      "outputSchema": {
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "loginUrl": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    }
+  ],
+  "version": "1.107.0-webrtc.1",
+  "view": "tailscale-webrtc.html",
+  "workspaceAssets": [
+    {
+      "path": "tailscale-webrtc.html",
+      "sha256": "beab523748564d1bf143aab9d242e6eee835d7f390c82e199af75715de23d21d",
+      "url": "https://raw.githubusercontent.com/cw20081/wasm-agent/feature/guest-net-mitm/examples/tailscale/tailscale-webrtc.html"
+    },
+    {
+      "path": "wasm_exec.js",
+      "sha256": "0c949f4996f9a89698e4b5c586de32249c3b69b7baadb64d220073cc04acba14",
+      "url": "https://raw.githubusercontent.com/cw20081/wasm-agent/feature/guest-net-mitm/examples/tailscale/wasm_exec.js"
+    },
+    {
+      "path": "main-webrtc.wasm",
+      "sha256": "f7292c86e15a8e0ee378b919d6be548923d30f71f34de7cec8bd4200bd25ce1f",
+      "url": "https://raw.githubusercontent.com/cw20081/wasm-agent/feature/guest-net-mitm/examples/tailscale/main-webrtc.wasm"
+    }
+  ],
+  "workspaceLaunchDefaults": {
+    "authKey": "!secret.tailscale-authkey",
+    "controlURL": "http://127.0.0.1:9911",
+    "hostname": "wasm-agent-ts"
+  },
+  "workspaceMethods": {
+    "js_ts_fetch": {
+      "arguments": [
+        "url"
+      ],
+      "path": [
+        "tailscale",
+        "fetch"
+      ]
+    },
+    "js_ts_login": {
+      "arguments": [
+        "authKey",
+        "controlURL"
+      ],
+      "path": [
+        "tailscale",
+        "login"
+      ]
+    },
+    "js_ts_status": {
+      "arguments": [],
+      "path": [
+        "tailscale",
+        "status"
+      ]
+    }
+  },
+  "workspaceStartupError": "#startup-error:not([hidden])"
+}
