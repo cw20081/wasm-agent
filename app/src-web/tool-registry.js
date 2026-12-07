@@ -302,8 +302,9 @@ async function validateView(entry,revision,signal,payload) {
   } finally { connection?.close(); frame.remove(); }
 }
 
-export async function installPackage({url,file,binary,resolveBinary,workspaceManifest,update,signal}) {
-  signal = signal ? AbortSignal.any([signal,AbortSignal.timeout(180000)]) : AbortSignal.timeout(180000);
+export async function installPackage({url,file,binary,resolveBinary,workspaceManifest,update,signal,onProgress}) {
+  signal = signal ? AbortSignal.any([signal,AbortSignal.timeout(1200000)]) : AbortSignal.timeout(1200000);
+  onProgress?.({phase:'manifest'});
   let value, source = null;
   if (file) {
     if (file.size > limit) throw invalid();
@@ -344,13 +345,16 @@ export async function installPackage({url,file,binary,resolveBinary,workspaceMan
       await saveBinary(artifact,bytes);
     } else if(entry.workspaceManifest) {
       if(download) {
-        downloaded=await downloadWorkspacePlugin(value,source,signal);
+        downloaded=await downloadWorkspacePlugin(value,source,signal,onProgress);
         entry.workspaceManifest=downloaded;
       }
+      onProgress?.({phase:'verify'});
       const payload=await readWorkspacePlugin(entry,signal);
+      onProgress?.({phase:'startup'});
       await validateView(entry,revision,signal,payload);
       entry.workspaceIntegrity=payload.integrity;
     } else await validateView(entry,revision,signal);
+    onProgress?.({phase:'save'});
     signal.throwIfAborted();
     const {rows,current} = checkRegistry();
     if (current?.revision !== initial.current?.revision) throw Error('ui.tools.busy');
@@ -397,7 +401,7 @@ export function setPackageSandbox(id, sandbox) {
 // Validate both the current package snapshot and every asset pinned by the new
 // manifest before publishing a new registry revision.
 export async function updateWorkspaceManifest(id,value,signal) {
-  signal=signal ? AbortSignal.any([signal,AbortSignal.timeout(180000)]) : AbortSignal.timeout(180000);
+  signal=signal ? AbortSignal.any([signal,AbortSignal.timeout(1200000)]) : AbortSignal.timeout(1200000);
   const current=packages().find(row=>row.id===id && !row.builtin);
   if(!current?.workspaceManifest || current.runtime || value?.id!==id) throw invalid();
   if(Array.isArray(value.workspaceArchives) && value.workspaceArchives.length)

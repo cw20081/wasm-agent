@@ -11,7 +11,7 @@ window.wasmAgentPlanLock = () => new Promise((resolve, reject) => {
   if (!navigator.locks) { reject(new Error(bridgeText('auth.bridge.web_locks_unavailable'))); return; }
   navigator.locks.request('wasm-agent/chatgpt-plan', () => new Promise(release => resolve(release))).catch(reject);
 });
-window.wasmAgentPlan = (extensionId, operation, json) => {
+window.wasmAgentPlan = (extensionId, operation, json, onDownloadProgress) => {
 let cancelPending;
 const promise = new Promise((resolve, reject) => {
   if (!['login', 'http', 'browser', 'probe', 'background-job'].includes(operation)) { reject(new Error(bridgeText('auth.bridge.invalid_operation'))); return; }
@@ -36,12 +36,14 @@ const promise = new Promise((resolve, reject) => {
   }
   cancelPending = () => fail('auth.bridge.canceled');
   port.onmessage = ({data: message}) => {
+    if (message.type === 'download-progress') { onDownloadProgress?.(message.loaded, message.total); return; }
     if (message.type === 'progress') { show(message.messageId ? bridgeText(message.messageId, message.args || {}) : message.text); return; }
     if (message.error) { fail(message.error, message.status, message.retry_after_ms); return; }
     if (message.type === 'connected') {
       if (connected) return;
       connected = true; clearTimeout(timer);
-      timer = setTimeout(() => fail('auth.bridge.timeout'), operation === 'login' ? 960000 : 180000);
+      const artifact = operation === 'http' && JSON.parse(json).route === 'artifact';
+      timer = setTimeout(() => fail('auth.bridge.timeout'), operation === 'login' ? 960000 : artifact ? 900000 : 180000);
       port.postMessage({type: operation, payload: JSON.parse(json)}); return;
     }
     if (message.type === 'result') { settled = true; resolve(JSON.stringify(message.value)); cancel(); }

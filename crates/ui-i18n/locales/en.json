@@ -448,7 +448,7 @@
   "auth.bridge.invalid_operation": "Unknown extension operation",
   "auth.bridge.not_found": "Extension not found; load the latest extension, check its ID, and reload the app",
   "auth.bridge.canceled": "Extension request canceled",
-  "auth.bridge.timeout": "Extension request timed out",
+  "auth.bridge.timeout": "Companion request timed out",
   "auth.identity.invalid_format": "Invalid ID token format",
   "auth.identity.invalid_algorithm": "Invalid ID token algorithm",
   "auth.identity.missing_key": "OAuth signing key not found",
@@ -817,5 +817,12 @@
   "ui.network.add": "Add",
   "ui.network.invalid": "Enter a valid HTTP or HTTPS origin.",
   "ui.network.agent_request": "Allow the agent to connect to {origin}? This permission remains until revoked.",
-  "ui.network.sync_error": "Could not synchronize background network permissions. Reconnect the extension and try again."
+  "ui.network.sync_error": "Could not synchronize background network permissions. Reconnect the extension and try again.",
+  "ui.tools.progress.manifest": "Reading manifest",
+  "ui.tools.progress.download": "Downloading",
+  "ui.tools.progress.prepare": "Preparing",
+  "ui.tools.progress.extract": "Extracting",
+  "ui.tools.progress.verify": "Verifying package",
+  "ui.tools.progress.startup": "Starting plugin",
+  "ui.tools.progress.save": "Saving plugin"
 }

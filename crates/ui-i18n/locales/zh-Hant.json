@@ -448,7 +448,7 @@
   "auth.bridge.invalid_operation": "未知 extension operation",
   "auth.bridge.not_found": "找不到 extension；請載入新版 extension、確認 ID 並重新整理 app",
   "auth.bridge.canceled": "已取消 extension 請求",
-  "auth.bridge.timeout": "Extension 請求逾時",
+  "auth.bridge.timeout": "代理連線逾時",
   "auth.identity.invalid_format": "ID token 格式錯誤",
   "auth.identity.invalid_algorithm": "ID token 演算法錯誤",
   "auth.identity.missing_key": "OAuth 簽章金鑰不存在",
@@ -817,5 +817,12 @@
   "ui.network.add": "新增",
   "ui.network.invalid": "請輸入有效的 HTTP 或 HTTPS 來源。",
   "ui.network.agent_request": "允許 agent 連線至 {origin}？授權會持續有效，直到你撤銷。",
-  "ui.network.sync_error": "無法同步背景工作的網路權限。請重新連接 extension 後再試。"
+  "ui.network.sync_error": "無法同步背景工作的網路權限。請重新連接 extension 後再試。",
+  "ui.tools.progress.manifest": "讀取清單",
+  "ui.tools.progress.download": "下載中",
+  "ui.tools.progress.prepare": "準備檔案",
+  "ui.tools.progress.extract": "解壓縮",
+  "ui.tools.progress.verify": "驗證套件",
+  "ui.tools.progress.startup": "啟動外掛",
+  "ui.tools.progress.save": "儲存外掛"
 }
