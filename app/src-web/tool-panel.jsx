@@ -23,7 +23,7 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
       if (loaded) {abort.abort();return;}
       loaded=true;
       if(!selected.workspaceManifest)return;
-      const signal=AbortSignal.any([abort.signal,AbortSignal.timeout(30000)]);
+      const signal=AbortSignal.any([abort.signal,AbortSignal.timeout(120000)]);
       const target=frame.current;
       readWorkspacePlugin(selected,signal)
         .then(payload=>mountWorkspacePlugin(target,payload,signal,selected.workspaceStorage==='vault' ? {

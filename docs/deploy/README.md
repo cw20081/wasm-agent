@@ -42,7 +42,17 @@ Pages 的 `_headers` 套用於靜態資產；如果由 Pages Functions 或 Worke
 
 ## GitHub Pages
 
-GitHub Pages 不能由 repository 設定自訂回應標頭；若 plugin 需要跨來源隔離，需以自有網域前面的反向代理或 CDN 加上以上標頭，並確保所有資源同樣可被載入。直接使用 Pages 時請先檢查 `crossOriginIsolated`，不要假設隔離已生效。
+1. 在 GitHub repository 的 **Settings → Pages → Build and deployment**，將 Source 設為 **GitHub Actions**。
+2. 將 `.github/workflows/pages.yml` 合併並推送到 `main`。每次推送 `main` 時，Actions 會安裝依賴、以 Trunk release 建置，再發布 `app/dist`。也可從 Actions 頁面手動執行 workflow。
+3. 在 Actions 的部署紀錄開啟 Pages 網址。工作流程會依 Pages 設定自動帶入路徑，例如 `/wasm-agent/`。建置失敗時可在 Actions 的 build job 查看日誌。
+
+推送至 `main` 且建置成功後，工作流程也會建立 Git tag 與 GitHub 預發行版本。版本基準取自根目錄 `Cargo.toml` 的 `[workspace.package] version`，再加上 workflow 執行編號，例如 `v0.1.0-build.12`。每次推送都會產生新版本；重跑同一次 workflow 會更新相同 Release 的附件。手動執行 workflow 只建置及部署 Pages，不會發版。Release 使用 GitHub 自動產生的變更紀錄，附件 `wasm-agent-pages.zip` 是依目前 GitHub Pages 路徑建置的靜態網站；部署到其他路徑需要重新以對應的 `--public-url` 建置。
+
+Release job 使用內建 `GITHUB_TOKEN` 的 `contents: write` 權限，不需要另建個人存取權杖；若 repository 的 Actions 政策或 tag 保護規則禁止寫入，必須調整相關設定。此功能須先將 workflow 合併至 `main` 才會在 GitHub 生效；沒有設定 GitHub Pages 的 repository 須先完成上方的 Pages 設定。
+
+GitHub Pages 不能由 repository 設定自訂回應標頭。需要跨來源隔離時，請在自有網域前的反向代理或 CDN 設定上述兩個標頭，並對入口文件、Worker 與 plugin frame 的回應檢查標頭。直接使用 Pages 時請在 Console 檢查 `crossOriginIsolated`。若為 `false`，需要 SharedArrayBuffer 的多執行緒 plugin 無法使用。
+
+GitHub 公開 repository 使用標準 GitHub-hosted runner 的 Actions 執行時間免費，並受 GitHub Pages 與 Actions 的使用限制約束。其他 repository 可依帳號方案產生費用，請確認 [GitHub Actions 計費](https://docs.github.com/en/billing/concepts/product-billing/github-actions)。
 
 ## CSP 與外部連線
 

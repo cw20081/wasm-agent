@@ -2,7 +2,7 @@
 export const maxPluginBytes = 128 * 1024 * 1024;
 // Cross-origin artifacts should use an available companion first. Trying the
 // page first generates a CORS failure even when the companion would succeed.
-export async function fetchPlugin(url, {signal} = {}) {
+export async function fetchPlugin(url, {signal,onProgress} = {}) {
   const target=new URL(url,location.href);
   if(target.origin!==location.origin) await globalThis.wasmAgentAuthorizeNetwork(target.href);
   if(target.origin!==location.origin && globalThis.wasmAgentPlan) {
@@ -15,7 +15,7 @@ export async function fetchPlugin(url, {signal} = {}) {
       let failure;
       const outdated=[];
       for(const transport of transports) {
-        try {return await fetchThroughCompanion(transport,target.href,signal);}
+        try {return await fetchThroughCompanion(transport,target.href,signal,onProgress);}
         catch(error) {
           if(signal?.aborted) throw error;
           if(error?.code==='auth.provider.unknown_route' || error?.code==='auth.bridge.unknown_provider_operation')
@@ -35,8 +35,8 @@ export async function fetchPlugin(url, {signal} = {}) {
   return fetch(target.href,{credentials:'omit',redirect:'follow',cache:'no-store',signal});
 }
 
-async function fetchThroughCompanion(transport, url, signal) {
-    const request = globalThis.wasmAgentPlan(transport, 'http', JSON.stringify({route:'artifact',url}));
+async function fetchThroughCompanion(transport, url, signal, onProgress) {
+    const request = globalThis.wasmAgentPlan(transport, 'http', JSON.stringify({route:'artifact',url}),onProgress);
     const cancel = () => request.cancel?.();
     signal?.addEventListener('abort', cancel, {once:true});
     try {

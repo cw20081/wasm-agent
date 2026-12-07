@@ -1,5 +1,5 @@
 import React,{useEffect,useState} from 'react';
-import {Button,FileButton,Group,Stack,Switch,Text,Textarea,TextInput} from '@mantine/core';
+import {Button,FileButton,Group,Progress,Stack,Switch,Text,Textarea,TextInput} from '@mantine/core';
 import {changePackage,installPackage,installPackageSource,isSupportedPlugin,packages,watchPackages,updateWorkspaceManifest,setPackageSandbox} from './tool-registry.js';
 import {networkGrants,revokeNetworkGrant} from './plugin-network.js';
 const runtimeLabels={core:'ui.tools.core',wasi:'ui.tools.wasi',component:'ui.tools.component'};
@@ -14,11 +14,12 @@ export function ToolPackages({tr,rows,client,onLaunchChange}) {
   const [url,setUrl]=useState('');
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
+  const [progress,setProgress]=useState(null);
   const importFiles=(files,update)=>{
     if (!files.length) return;
     const manifests=files.filter(file=>/\.json$/i.test(file.name));
     const binaries=files.filter(file=>/\.wasm$/i.test(file.name));
-    perform(async()=>{
+    perform(async onProgress=>{
       if (manifests.length!==1 || binaries.length>1 || manifests.length+binaries.length!==files.length)
         throw Error('ui.tools.invalid');
       const current=update && rows.find(row=>row.id===update);
@@ -27,32 +28,37 @@ export function ToolPackages({tr,rows,client,onLaunchChange}) {
         try {return await updateWorkspaceManifest(update,value);}
         catch(error) {
           if(!(Array.isArray(value.workspaceAssets)||Array.isArray(value.workspaceArchives)) || !/^(Manifest assets differ from the installed package|Manifest update requires matching pinned workspace assets|Workspace asset SHA-256 mismatch:|Missing mapped package resource:)/.test(error?.message || ''))throw error;
-          return installPackage({file:manifests[0],update});
+          return installPackage({file:manifests[0],update,onProgress});
         }
       }
-      return installPackage({file:manifests[0],binary:binaries[0],update});
+      return installPackage({file:manifests[0],binary:binaries[0],update,onProgress});
     });
   };
   const perform=async action=>{
     setBusy(true);
     setNotice('');
-    try {await action();}
+    try {await action(setProgress);}
     catch(error){
       const message=error.message||'ui.tools.install_failed';
       const missing=/ui\.secrets\.missing: ([A-Za-z0-9_-]+)/.exec(message);
       setNotice(missing ? `${tr('ui.secrets.missing')} (${missing[1]})` : message);
     }
-    finally{setBusy(false);}
+    finally{setBusy(false);setProgress(null);}
   };
   return <Stack gap="sm">
     <Text size="sm">{tr('ui.tools.description')}</Text>
     <TextInput label={tr('ui.tools.manifest_url')} value={url} onChange={event=>setUrl(event.currentTarget.value)} />
     <Group gap="xs">
-      <Button disabled={busy||!url.trim()} onClick={()=>perform(async()=>{await installPackageSource(url.trim());setUrl('');})}>{tr('ui.tools.install')}</Button>
+      <Button disabled={busy||!url.trim()} onClick={()=>perform(async onProgress=>{await installPackageSource(url.trim(),{onProgress});setUrl('');})}>{tr('ui.tools.install')}</Button>
       <FileButton multiple accept=".json,.wasm" disabled={busy} onChange={files=>importFiles(files)}>
         {props=><Button variant="default" disabled={busy} {...props}>{tr('ui.tools.import')}</Button>}
       </FileButton>
     </Group>
+    {progress&&<Stack gap={4} role="status" aria-live="polite">
+      <Text size="sm">{tr(`ui.tools.progress.${progress.phase}`)}{progress.name ? ` · ${progress.name}` : ''}{progress.count ? ` (${progress.completed}/${progress.count})` : ''}</Text>
+      {progress.loaded>0&&<Text size="xs">{(progress.loaded/1048576).toFixed(1)} MiB{progress.total>0 ? ` / ${(progress.total/1048576).toFixed(1)} MiB` : ''}</Text>}
+      <Progress value={progress.total>0 ? Math.min(100,100*progress.loaded/progress.total) : 100} animated={!(progress.total>0)} />
+    </Stack>}
     {rows.map(row=><Stack key={row.id} gap="xs">
       <Group gap="xs">
         <Text fw={600}>{row.builtin?tr(row.name):row.name}</Text>
@@ -66,7 +72,7 @@ export function ToolPackages({tr,rows,client,onLaunchChange}) {
             const checked=event.currentTarget.checked;
             perform(()=>changePackage(row.id,checked));
           }}/>
-          {row.source||row.workspaceManifest&&!row.workspaceDownload?<Button variant="default" disabled={busy} onClick={()=>perform(()=>installPackageSource(row.source||row.workspaceManifest,{update:row.id}))}>{tr('ui.tools.update')}</Button>:
+          {row.source||row.workspaceManifest&&!row.workspaceDownload?<Button variant="default" disabled={busy} onClick={()=>perform(onProgress=>installPackageSource(row.source||row.workspaceManifest,{update:row.id,onProgress}))}>{tr('ui.tools.update')}</Button>:
             <FileButton multiple accept=".json,.wasm" disabled={busy} onChange={files=>importFiles(files,row.id)}>
               {props=><Button variant="default" disabled={busy} {...props}>{tr('ui.tools.update')}</Button>}
             </FileButton>}
