@@ -107,9 +107,9 @@
   ],
   "workspaceArchives": [
     {
-      "url": "https://github.com/pithings/unkernel/releases/download/v0.3.0-261130-3ef745b/unkernel.tgz",
+      "url": "https://raw.githubusercontent.com/cw20081/wasm-agent/feature/guest-net-mitm/examples/unkernel-workspace/unkernel.tgz",
       "format": "tar.gz",
-      "sha256": "5c1c7de2663a6ef5a66ac527c8e5eb6cbc2b815f0f5d8d08a0f6275dab77ee90",
+      "sha256": "0bed07a52f4dfed38b05e1df039bd90ed8daacc4a2070ce33c0e3fde1eb5e502",
       "stripPrefix": "package/",
       "files": [
         "dist/web.mjs",
