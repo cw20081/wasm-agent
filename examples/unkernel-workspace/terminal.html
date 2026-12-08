@@ -36,7 +36,7 @@ function show(bytes) {
   display.write(text);
 }
 try {
-  const {createKernel,MemoryFs} = await import('./dist/web.mjs');
+  const {createKernel,MemoryFs,NetStack} = await import('./dist/web.mjs');
   const {kernel:kernelSource, ...options} = globalThis.wasmAgentLaunchConfig ?? {};
   // The SDK treats a string as an image URL. "none" is a UI sentinel,
   // not an image; leave the SDK option unset to boot the base shell.
@@ -59,6 +59,502 @@ try {
   };
   const source = kernelSource || (options.cpus > 1 ? './dist/unkernel-smp.wasm' : './dist/unkernel.wasm');
   const kernel = await WebAssembly.compileStreaming(fetch(source));
+  // Guest-net backend — plain-HTTP egress through the host app's companion
+  // channel (wasmAgentGuestNet, provided by plugin-frame.js), plus DNS via
+  // DoH, plus TLS termination for port 443 (rustls WASM,
+  // guest-tls/API-CONTRACT.md v1.1). Ported from the verified probe
+  // (wasm-agent-integration/probe/terminal-probe.html); probe-only parts
+  // were dropped (see below).
+  //
+  // Activation: ONLY when the launch config carries no `net` option.
+  // When a deployment configures networking (e.g. net.tailscale in the
+  // shipped manifest defaults) the launch-config net is used untouched
+  // and this whole block is skipped, so the Tailscale path never depends
+  // on the guest-tls assets. The host always provides the guest-net
+  // channel, so presence of wasmAgentGuestNet alone is NOT the signal.
+  // Dropped as probe-only: the 127.0.0.1 hostLoopback gateway (CA P3
+  // /ca/mitm-ca.crt + the :18443 WebSocket relay to the host TLS test
+  // server) — CA provisioning here uses guestNet.ca() directly, as the
+  // shipped CA auto-provision block below already does.
+  const guestNet = globalThis.wasmAgentGuestNet;
+  const useGuestNet = !options.net && !!guestNet;
+  const gnLog = (line) => show(new TextEncoder().encode('[guest-net] ' + line + '\r\n'));
+  let guestNetBackend = null;
+  if (useGuestNet) {
+    const ipv4Re = /^\d+\.\d+\.\d+\.\d+$/;
+    const deadConn = () => ({get buffered() { return 0; }, write() {}, end() {}, destroy() {}, pause() {}, resume() {}});
+    // TLS terminator (rustls real module, API-CONTRACT.md v1.1). The CA is
+    // owned by this frame (Plan A — in-WASM leaf signing): restore cert+key
+    // from OPFS when present, else createCa() in-WASM and persist the key
+    // in OPFS; publish only the certificate PEM to the host broker (ca-set
+    // op) so guestNet.ca() serves it for guest provisioning. The private
+    // key NEVER leaves the WASM except into OPFS (same-origin browser
+    // profile storage); it is never sent to the broker and never enters
+    // the guest. (The probe's preload called setCa(cert-only), which the
+    // real module rejects — keyPem is required; this landing uses
+    // createCa()/setCa(cert+key) instead.)
+    // The WASM bytes are fetched as a package resource and passed to
+    // initGuestTls: inside this frame import.meta.url is a blob: URL, so
+    // the glue cannot fetch guest_tls_bg.wasm by relative path itself.
+    // This runs before createKernel, so no guest connection can arrive
+    // before the TLS side is ready. The adapter is imported dynamically
+    // (not a static import) so a missing guest-tls asset cannot break
+    // the Tailscale path. If setup fails, the backend keeps working for
+    // plain HTTP and port 443 refuses with a clear error instead of
+    // failing the whole terminal boot.
+    const TLS_ALLOWLIST = ['deb.debian.org', 'security.debian.org', 'dns.google', 'cloudflare-dns.com', 'registry.npmjs.org', 'pypi.org', 'files.pythonhosted.org', 'github.com', 'raw.githubusercontent.com', 'release-assets.githubusercontent.com', 'codeload.github.com', 'objects.githubusercontent.com', 'example.com']; // mirror of the broker GUEST_NET_ALLOW — keep in sync
+    async function opfsCaRead() {
+      const root = await navigator.storage.getDirectory();
+      const dir = await root.getDirectoryHandle('mitm-ca', {create: false});
+      const read = async (name) => {
+        const h = await dir.getFileHandle(name, {create: false});
+        return await (await h.getFile()).text();
+      };
+      return {cert: await read('cert.pem'), key: await read('key.pem')};
+    }
+    async function opfsCaWrite(cert, key) {
+      const root = await navigator.storage.getDirectory();
+      const dir = await root.getDirectoryHandle('mitm-ca', {create: true});
+      for (const [name, text] of [['cert.pem', cert], ['key.pem', key]]) {
+        const h = await dir.getFileHandle(name, {create: true});
+        const w = await h.createWritable();
+        try { await w.write(text); } finally { await w.close(); }
+      }
+    }
+    async function tlsCaFingerprint(pem) {
+      const b64 = pem.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+      const bin = atob(b64);
+      const der = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) der[i] = bin.charCodeAt(i);
+      const digest = await crypto.subtle.digest('SHA-256', der);
+      return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(':');
+    }
+    let tlsTerminator = null;
+    try {
+      const { initGuestTls, createTlsTerminator } = await import('./guest-tls/guest-tls.mjs');
+      const wasmResp = await fetch(new URL('./guest-tls/pkg-web/guest_tls_bg.wasm', globalThis.wasmAgentWorkspaceBase).href);
+      if (!wasmResp.ok) throw new Error('guest-tls wasm fetch HTTP ' + wasmResp.status);
+      const t0tls = Date.now();
+      await initGuestTls(new Uint8Array(await wasmResp.arrayBuffer()));
+      gnLog(`tls engine init ${Date.now() - t0tls}ms`);
+      const tls = createTlsTerminator();
+      let caPem = null, caRestored = false;
+      try {
+        const stored = await opfsCaRead();
+        if (stored?.cert && stored?.key) { tls.setCa(stored.cert, stored.key); caPem = stored.cert; caRestored = true; }
+      } catch (e) { gnLog('tls OPFS CA restore failed (will create a fresh CA): ' + (e?.message || e)); }
+      if (!caPem) {
+        caPem = tls.createCa();
+        try { await opfsCaWrite(caPem, tls.caKeyPem()); } catch (e) { gnLog('tls OPFS CA store failed (continuing with in-memory CA): ' + (e?.message || e)); }
+      }
+      // SNI allow-list AFTER the CA is installed (belt-and-braces: the Rust
+      // side also keeps a pending list for pre-CA calls since v1.1, but the
+      // post-install order is the one the Node tests cover).
+      tls.setAllowlist(TLS_ALLOWLIST);
+      gnLog(`tls CA ${caRestored ? 'restored from OPFS' : 'created in-WASM'} engine=${tls.engine}`);
+      try {
+        const r = await guestNet.caSet(caPem);
+        gnLog('tls CA published to broker (source=' + (r.source || 'rustls') + ')');
+      } catch (e) { gnLog('tls CA publish FAILED: ' + (e?.message || e)); }
+      try {
+        globalThis.__tlsCaInfo = {engine: tls.engine, caSource: 'rustls', fingerprint: await tlsCaFingerprint(caPem), pemLen: caPem.length};
+      } catch {}
+      tlsTerminator = tls;
+    } catch (e) {
+      gnLog('tls terminator unavailable (HTTPS will fail, HTTP unaffected): ' + (e?.message || e));
+    }
+    // 443: MITM TLS termination (TLS-TERMINATION-RESEARCH.md §5.2, wired against
+    // mitm/guest-tls/API-CONTRACT.md v1.1). Plaintext HTTP parse mirrors the port-80
+    // startFetch logic (duplicated deliberately so the proven port-80 path is
+    // untouched). Response bytes are encrypted per chunk via sendPlaintext
+    // (streaming equivalent of §5.2's whole-response encryption — rustls
+    // fragments internally; sendPlaintext is sync ~200ms for 20MB, so the
+    // existing outQueue + pause()/resume() backpressure is kept, never a direct
+    // ev.onData flood). ev.onConnect() is reported at once when the guest TCP
+    // connection opens (contract v1.1): the guest sends no bytes until it sees
+    // the SYN-ACK that onConnect triggers — waiting for TLS 'open' deadlocks
+    // (run 7: no ClientHello ever arrived, curl https walked the full 20s
+    // timeout, exit 28). 'open' only gates the log + plaintext handling.
+    function tlsConnect(addr, ev) {
+      if (!tlsTerminator) {
+        gnLog(`tls ${addr.host}:443 refused: terminator unavailable`);
+        queueMicrotask(() => { try { ev.onClose(new Error('guest-net TLS: terminator unavailable (guest-tls failed to load)')); } catch {} });
+        return deadConn();
+      }
+      let connId;
+      try { connId = tlsTerminator.newConnection(); }
+      catch (e) {
+        gnLog(`tls ${addr.host}:443 refused: ${e?.message || e}`);
+        queueMicrotask(() => { try { ev.onClose(e instanceof Error ? e : new Error(String(e))); } catch {} });
+        return deadConn();
+      }
+      let closed = false, paused = false, handshakeDone = false;
+      // TCP established at once — see the comment above (contract v1.1).
+      queueMicrotask(() => { if (!closed) { try { ev.onConnect(); } catch {} } });
+      let fetchStarted = false, headParsed = false, fetchCtl = null;
+      let plainParts = [], plainLen = 0, reqHeadEnd = -1, reqMethod = '', reqTarget = '', reqHeaders = {}, reqContentLength = 0, reqChunked = false;
+      let outQueue = [], headSent = false, finished = false, pendingFinish = false;
+      const flushOut = () => {
+        if (paused) return;
+        while (outQueue.length) {
+          const piece = outQueue.shift();
+          try { ev.onData(piece); } catch { /* guest gone */ }
+        }
+        if (pendingFinish && !outQueue.length) {
+          pendingFinish = false;
+          try { ev.onEnd(); } catch {}
+          try { ev.onClose(null); } catch {}
+        }
+      };
+      const fail = (err) => {
+        if (closed || finished) return;
+        finished = true; closed = true;
+        try { fetchCtl?.cancel(); } catch {}
+        try { tlsTerminator.destroy(connId); } catch {}
+        queueMicrotask(() => { try { ev.onClose(err instanceof Error ? err : new Error(String(err))); } catch {} });
+      };
+      const cleanClose = () => {
+        // Guest sent close_notify: clean half-close, not an error
+        // (API-CONTRACT.md §4.1b). The writer is closed, so a response in
+        // flight can no longer be encrypted — cancel it, release the TLS
+        // connection and close cleanly. No error log line.
+        if (closed || finished) return;
+        finished = true; closed = true;
+        try { fetchCtl?.cancel(); } catch {}
+        try { tlsTerminator.destroy(connId); } catch {}
+        queueMicrotask(() => { try { ev.onClose(null); } catch {} });
+      };
+      const finishTls = () => {
+        // Response fully encrypted + flushed: close_notify, then FIN (never
+        // destroy the socket while response bytes may still be buffered).
+        if (closed || finished) return;
+        finished = true;
+        let bye;
+        try { bye = tlsTerminator.close(connId); } catch { bye = new Uint8Array(0); }
+        if (bye?.byteLength) outQueue.push(bye);
+        flushOut();
+        if (outQueue.length || paused) { pendingFinish = true; return; }
+        try { ev.onEnd(); } catch {}
+        try { ev.onClose(null); } catch {}
+      };
+      const tlsFindHeaderEnd = (buf) => {
+        for (let i = 0; i + 3 < buf.length; i++)
+          if (buf[i] === 13 && buf[i+1] === 10 && buf[i+2] === 13 && buf[i+3] === 10) return i + 4;
+        return -1;
+      };
+      const tlsTryParseChunked = (buf) => {
+        // Returns {body} when a full chunked body is present, else null.
+        let pos = 0; const chunks = []; const dec = new TextDecoder();
+        for (;;) {
+          let eol = -1;
+          for (let i = pos; i + 1 < buf.length; i++) if (buf[i] === 13 && buf[i+1] === 10) { eol = i; break; }
+          if (eol < 0) return null;
+          const size = parseInt(dec.decode(buf.subarray(pos, eol)).trim().split(';')[0], 16);
+          if (!Number.isSafeInteger(size) || size < 0) return null;
+          if (buf.length < eol + 2 + size + 2) return null;
+          if (size === 0) {
+            let total = 0; for (const c of chunks) total += c.length;
+            const body = new Uint8Array(total); let off = 0;
+            for (const c of chunks) { body.set(c, off); off += c.length; }
+            return {body};
+          }
+          chunks.push(buf.slice(eol + 2, eol + 2 + size));
+          pos = eol + 2 + size + 2;
+        }
+      };
+      const conn = {
+        get buffered() { return 0; },
+        write(data) {
+          if (closed || finished) return;
+          let r;
+          try { r = tlsTerminator.feed(connId, data); }
+          catch (e) { return fail(e); }
+          if (r.tlsOut?.byteLength) { outQueue.push(r.tlsOut); flushOut(); }
+          if (r.state === 'error') {
+            gnLog(`tls ${addr.host}:443 ${tlsTerminator.engine}-refused sni=${r.sni || '-'}: ${r.error || 'handshake failed'}`);
+            return fail(new Error('guest-net TLS: ' + (r.error || 'handshake failed') + (r.sni ? ' sni=' + r.sni : '')));
+          }
+          if (r.state === 'open' && !handshakeDone) {
+            handshakeDone = true;
+            gnLog(`tls ${addr.host}:443 handshake open sni=${r.sni || '-'}`);
+          }
+          if (r.state === 'closed') {
+            gnLog(`tls ${addr.host}:443 guest close_notify, clean close`);
+            return cleanClose();
+          }
+          if (!r.plaintext?.byteLength) return;
+          plainParts.push(r.plaintext); plainLen += r.plaintext.byteLength;
+          if (fetchStarted) return;
+          const all = new Uint8Array(plainLen);
+          let off = 0; for (const p of plainParts) { all.set(p, off); off += p.length; }
+          if (!headParsed) {
+            const he = tlsFindHeaderEnd(all);
+            if (he < 0) return; // headers not complete yet
+            headParsed = true; reqHeadEnd = he;
+            let headText;
+            try { headText = new TextDecoder().decode(all.subarray(0, he)); } catch { return fail(new Error('guest-net TLS: bad request bytes')); }
+            const lines = headText.split('\r\n');
+            const m = /^(GET|POST|PUT|DELETE|PATCH|OPTIONS)\s+(\S+)\s+HTTP\/\d\.\d$/.exec(lines[0] || '');
+            if (!m) return fail(new Error('guest-net TLS: not HTTP after TLS termination: ' + (lines[0] || '').slice(0, 80)));
+            reqMethod = m[1]; reqTarget = m[2];
+            for (const h of lines.slice(1)) {
+              const c = h.indexOf(':');
+              if (c > 0) reqHeaders[h.slice(0, c).trim().toLowerCase()] = h.slice(c + 1).trim();
+            }
+            reqContentLength = parseInt(reqHeaders['content-length'] || '0', 10) || 0;
+            reqChunked = (reqHeaders['transfer-encoding'] || '').toLowerCase().includes('chunked');
+          }
+          const bodyBytes = all.subarray(reqHeadEnd);
+          let body = null;
+          if (reqChunked) { const parsed = tlsTryParseChunked(bodyBytes); if (!parsed) return; body = parsed.body; }
+          else if (bodyBytes.length < reqContentLength) return; // wait for more plaintext
+          else body = bodyBytes.subarray(0, reqContentLength);
+          fetchStarted = true;
+          tlsStartFetch(body);
+        },
+        end() {
+          // Guest half-close: if no request ever arrived, close_notify then FIN;
+          // otherwise the fetch completion drives finishTls().
+          if (!fetchStarted) finishTls();
+        },
+        destroy() { closed = true; try { tlsTerminator.destroy(connId); } catch {} fetchCtl?.cancel(); },
+        pause() { paused = true; },
+        resume() { paused = false; flushOut(); },
+      };
+      function tlsStartFetch(body) {
+        const host = (reqHeaders.host || addr.host).split(':')[0];
+        const url = /^https?:\/\//i.test(reqTarget) ? reqTarget : 'https://' + host + reqTarget;
+        gnLog(`tls fetch ${url}`);
+        const t0 = Date.now();
+        let bodyB64;
+        if (body?.byteLength) {
+          let bin = '';
+          const CH = 8192;
+          for (let i = 0; i < body.byteLength; i += CH) bin += String.fromCharCode(...body.subarray(i, i + CH));
+          bodyB64 = btoa(bin);
+        }
+        const ctl = guestNet.fetchStream(url, {
+          onHead: (head) => {
+            if (closed || finished) return;
+            // Rebuild the upstream response faithfully: real status/headers when
+            // the broker has them (page-fetch), inferred 200 + no headers when
+            // it does not (extension artifact route — see broker header comment).
+            const reason = head.status === 200 ? 'OK' : 'Status ' + head.status;
+            let headStr = `HTTP/1.1 ${head.status} ${reason}\r\n`;
+            for (const [k, v] of (head.headers || [])) headStr += `${k}: ${v}\r\n`;
+            // Content-Type when the broker has none (extension artifact route
+            // returns headers:[] — the known real-headers gap): git smart HTTP
+            // REQUIRES the exact content type for info/refs and upload-pack,
+            // else it fails with 'not valid: is this a git repository?'
+            // (run 10: refs returned 200 but git rejected them). Derive it
+            // from the request URL — a workaround until the broker returns
+            // real headers; everything else keeps the octet-stream default.
+            // The body itself is passed through byte-identical.
+            if (!(head.headers || []).some(([k]) => k.toLowerCase() === 'content-type')) {
+              let ct = 'application/octet-stream';
+              try {
+                const u = new URL(url);
+                if (u.pathname.endsWith('/info/refs') && u.searchParams.get('service') === 'git-upload-pack') ct = 'application/x-git-upload-pack-advertisement';
+                else if (u.pathname.endsWith('/git-upload-pack')) ct = 'application/x-git-upload-pack-result';
+              } catch {}
+              headStr += 'Content-Type: ' + ct + '\r\n';
+            }
+            headStr += 'Connection: close\r\n\r\n';
+            let enc;
+            try { enc = tlsTerminator.sendPlaintext(connId, new TextEncoder().encode(headStr)); }
+            catch (e) { return fail(e); }
+            if (enc?.byteLength) outQueue.push(enc);
+            headSent = true;
+            gnLog(`tls head ${head.status} via ${head.via} final=${(head.finalUrl || url).slice(0, 100)} ${Date.now() - t0}ms`);
+            flushOut();
+          },
+          onChunk: (bytes) => {
+            if (closed || finished) return;
+            if (!headSent) return; // should not happen: host sends head first
+            let enc;
+            try { enc = tlsTerminator.sendPlaintext(connId, bytes); }
+            catch (e) { return fail(e); }
+            if (enc?.byteLength) outQueue.push(enc);
+            flushOut();
+          },
+        }, {method: reqMethod, bodyB64, contentType: reqHeaders['content-type']});
+        fetchCtl = ctl;
+        ctl.promise.then((done) => {
+          gnLog(`tls done ${done.status} via ${done.via} ${Date.now() - t0}ms`);
+          if (!headSent) fail(new Error('guest-net TLS: no response head'));
+          else finishTls();
+        }).catch((err) => {
+          gnLog(`tls fetch error: ${err?.message || err}`);
+          fail(err);
+        });
+      }
+      return conn;
+    }
+    guestNetBackend = {
+      async lookup(name) {
+        const r = await guestNet.doh(name);
+        const ips = (r.answers || []).filter(ip => ipv4Re.test(ip));
+        gnLog(`lookup ${name} -> ${ips.join(', ') || '(none)'} via ${r.via || 'doh'}`);
+        if (!ips.length) { const e = new Error('ENOTFOUND ' + name); e.code = 'ENOTFOUND'; throw e; }
+        return ips;
+      },
+      connect(addr, ev) {
+        if (addr.port === 443) return tlsConnect(addr, ev); // MITM TLS termination (rustls)
+        if (addr.port !== 80) {
+          gnLog(`connect ${addr.host}:${addr.port} refused (only 80/443 are proxied)`);
+          queueMicrotask(() => { try { ev.onClose(new Error('guest-net: port ' + addr.port + ' refused (only 80/443 are proxied)')); } catch {} });
+          return deadConn();
+        }
+        let closed = false, paused = false, headParsed = false, started = false, fetchCtl = null;
+        let reqParts = [], reqLen = 0, reqHeadEnd = -1, reqMethod = 'GET', reqTarget = '', reqHeaders = {}, reqContentLength = 0, reqChunked = false;
+        let outQueue = []; // Uint8Array pieces waiting for ev.onData
+        let headSent = false, finished = false, pendingFinish = false;
+        const flushOut = () => {
+          if (paused) return;
+          while (outQueue.length) {
+            const piece = outQueue.shift();
+            try { ev.onData(piece); } catch { /* guest gone */ }
+          }
+          if (pendingFinish && !outQueue.length) {
+            pendingFinish = false;
+            try { ev.onEnd(); } catch {}
+            try { ev.onClose(null); } catch {}
+          }
+        };
+        const fail = (err) => {
+          if (closed || finished) return;
+          finished = true; closed = true;
+          queueMicrotask(() => { try { ev.onClose(err instanceof Error ? err : new Error(String(err))); } catch {} });
+        };
+        const finish = () => {
+          if (closed || finished) return;
+          finished = true;
+          outQueue.push(new TextEncoder().encode('0\r\n\r\n'));
+          flushOut();
+          if (outQueue.length || paused) { pendingFinish = true; return; }
+          try { ev.onEnd(); } catch {}
+          try { ev.onClose(null); } catch {}
+        };
+        // Report "connected" at once: there is no remote TCP handshake, the
+        // fetch starts once the guest's request bytes are parsed.
+        queueMicrotask(() => { if (!closed) { try { ev.onConnect(); } catch {} } });
+        const conn = {
+          get buffered() { return 0; },
+          write(data) {
+            if (closed || finished) return;
+            reqParts.push(data); reqLen += data.length;
+            if (started) return;
+            const all = new Uint8Array(reqLen);
+            let off = 0; for (const p of reqParts) { all.set(p, off); off += p.length; }
+            if (!headParsed) {
+              const headEnd = findHeaderEnd(all);
+              if (headEnd < 0) return; // headers not complete yet
+              headParsed = true; reqHeadEnd = headEnd;
+              let headText;
+              try { headText = new TextDecoder().decode(all.subarray(0, headEnd)); } catch { return fail(new Error('guest-net: bad request bytes')); }
+              const lines = headText.split('\r\n');
+              const m = /^(GET|POST|PUT|DELETE|PATCH|OPTIONS)\s+(\S+)\s+HTTP\/\d\.\d$/.exec(lines[0] || '');
+              if (!m) return fail(new Error('guest-net: unsupported request line: ' + (lines[0] || '').slice(0, 80)));
+              reqMethod = m[1]; reqTarget = m[2];
+              for (const h of lines.slice(1)) {
+                const c = h.indexOf(':');
+                if (c > 0) reqHeaders[h.slice(0, c).trim().toLowerCase()] = h.slice(c + 1).trim();
+              }
+              reqContentLength = parseInt(reqHeaders['content-length'] || '0', 10) || 0;
+              reqChunked = (reqHeaders['transfer-encoding'] || '').toLowerCase().includes('chunked');
+            }
+            // POST etc: wait until the full request body has arrived before
+            // starting the fetch (curl sends Content-Length; chunked bodies are
+            // de-chunked). GET has no body and starts at once.
+            const bodyBytes = all.subarray(reqHeadEnd);
+            let body = null;
+            if (reqChunked) { const parsed = tryParseChunked(bodyBytes); if (!parsed) return; body = parsed.body; }
+            else if (bodyBytes.length < reqContentLength) return;
+            else body = bodyBytes.subarray(0, reqContentLength);
+            started = true;
+            startFetch(all.subarray(0, reqHeadEnd), body);
+          },
+          end() { /* guest half-close: fetch already started (or will start on write) */ },
+          destroy() { closed = true; fetchCtl?.cancel(); },
+          pause() { paused = true; },
+          resume() { paused = false; flushOut(); },
+        };
+        function tryParseChunked(buf) {
+          let pos = 0; const chunks = []; const dec = new TextDecoder();
+          for (;;) {
+            let eol = -1;
+            for (let i = pos; i + 1 < buf.length; i++) if (buf[i] === 13 && buf[i+1] === 10) { eol = i; break; }
+            if (eol < 0) return null;
+            const size = parseInt(dec.decode(buf.subarray(pos, eol)).trim().split(';')[0], 16);
+            if (!Number.isSafeInteger(size) || size < 0) return null;
+            if (buf.length < eol + 2 + size + 2) return null;
+            if (size === 0) {
+              let total = 0; for (const c of chunks) total += c.length;
+              const body = new Uint8Array(total); let off = 0;
+              for (const c of chunks) { body.set(c, off); off += c.length; }
+              return {body};
+            }
+            chunks.push(buf.slice(eol + 2, eol + 2 + size));
+            pos = eol + 2 + size + 2;
+          }
+        }
+        function findHeaderEnd(buf) {
+          for (let i = 0; i + 3 < buf.length; i++)
+            if (buf[i] === 13 && buf[i+1] === 10 && buf[i+2] === 13 && buf[i+3] === 10) return i + 4;
+          return -1;
+        }
+        function startFetch(headBytes, body) {
+          let headText;
+          try { headText = new TextDecoder().decode(headBytes); } catch { return fail(new Error('guest-net: bad request bytes')); }
+          const lines = headText.split('\r\n');
+          const host = (reqHeaders.host || addr.host).split(':')[0];
+          const url = /^https?:\/\//i.test(reqTarget) ? reqTarget : 'http://' + host + reqTarget;
+          gnLog(`fetch ${reqMethod} ${url}`);
+          const t0 = Date.now();
+          let bodyB64;
+          if (body?.byteLength) {
+            let bin = '';
+            const CH = 8192;
+            for (let i = 0; i < body.byteLength; i += CH) bin += String.fromCharCode(...body.subarray(i, i + CH));
+            bodyB64 = btoa(bin);
+          }
+          const ctl = guestNet.fetchStream(url, {
+            onHead: (head) => {
+              if (closed || finished) return;
+              const ct = (head.headers || []).find(([k]) => k.toLowerCase() === 'content-type');
+              const reason = head.status === 200 ? 'OK' : 'Status ' + head.status;
+              const headStr = `HTTP/1.1 ${head.status} ${reason}\r\nContent-Type: ${ct ? ct[1] : 'application/octet-stream'}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n`;
+              outQueue.push(new TextEncoder().encode(headStr));
+              headSent = true;
+              gnLog(`head ${head.status} via ${head.via} final=${(head.finalUrl || url).slice(0, 100)} ${Date.now() - t0}ms`);
+              flushOut();
+            },
+            onChunk: (bytes) => {
+              if (closed || finished) return;
+              if (!headSent) return; // should not happen: host sends head first
+              const hex = bytes.byteLength.toString(16);
+              const frame = new Uint8Array(hex.length + 2 + bytes.byteLength + 2);
+              frame.set(new TextEncoder().encode(hex + '\r\n'), 0);
+              frame.set(bytes, hex.length + 2);
+              frame.set(new TextEncoder().encode('\r\n'), hex.length + 2 + bytes.byteLength);
+              outQueue.push(frame);
+              flushOut();
+            },
+          }, {method: reqMethod, bodyB64, contentType: reqHeaders['content-type']});
+          fetchCtl = ctl;
+          ctl.promise.then((done) => {
+            gnLog(`done ${done.status} via ${done.via} ${Date.now() - t0}ms`);
+            if (!headSent) fail(new Error('guest-net: no response head'));
+            else finish();
+          }).catch((err) => {
+            gnLog(`fetch error: ${err?.message || err}`);
+            fail(err);
+          });
+        }
+        return conn;
+      },
+    };
+  }
   // Tailscale (net.tailscale) events from the WebRTC drop-in client.
   // - "authurl": interactive login URL; shown in the terminal so it can be
   //   opened (with an authKey in the launch config this never fires).
@@ -97,6 +593,10 @@ try {
   };
   const vm = await createKernel({
     ...options,
+    // Guest-net backend (below): only when the launch config carries no
+    // `net` — otherwise the launch-config net (e.g. net.tailscale) wins
+    // and this spread adds nothing.
+    ...(useGuestNet ? {net: new NetStack({backend: guestNetBackend, log: (m) => gnLog(m)})} : {}),
     worker: options.worker ?? options.cpus > 1,
     kernel,
     mounts: {...options.mounts,'/mnt/exchange':exchange},
