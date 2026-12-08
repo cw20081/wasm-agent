@@ -45,16 +45,20 @@ jobs:
         uses: actions/upload-pages-artifact@v4
         with:
           path: app/dist
+      - name: Build portable release
+        if: github.event_name == 'push'
+        working-directory: app
+        run: trunk build --release --dist ./dist-release
       - name: Package release files
         if: github.event_name == 'push'
-        working-directory: app/dist
-        run: zip -qr "$RUNNER_TEMP/wasm-agent-pages.zip" .
+        working-directory: app/dist-release
+        run: zip -qr "$RUNNER_TEMP/wasm-agent.zip" .
       - name: Upload release build
         if: github.event_name == 'push'
         uses: actions/upload-artifact@v4
         with:
           name: release-build
-          path: ${{ runner.temp }}/wasm-agent-pages.zip
+          path: ${{ runner.temp }}/wasm-agent.zip
           retention-days: 1
   release:
     if: github.event_name == 'push'
@@ -81,9 +85,9 @@ jobs:
             test "$(git rev-list -n 1 "$tag")" = "$COMMIT_SHA" || { echo "Tag $tag points to another commit" >&2; exit 1; }
           fi
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" wasm-agent-pages.zip --clobber
+            gh release upload "$tag" wasm-agent.zip --clobber
           else
-            gh release create "$tag" wasm-agent-pages.zip --target "$COMMIT_SHA" --prerelease --title "$tag" --generate-notes
+            gh release create "$tag" wasm-agent.zip --target "$COMMIT_SHA" --prerelease --title "$tag" --generate-notes
           fi
   deploy:
     needs: build
