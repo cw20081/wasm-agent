@@ -66,17 +66,17 @@
     },
     {
       "path": "dist/_chunks/client.mjs",
-      "url": "http://127.0.0.1:9911/client-dropin.mjs",
+      "url": "https://raw.githubusercontent.com/cw20081/wasm-agent/feature/guest-net-mitm/examples/unkernel-workspace/dist/_chunks/client.mjs",
       "sha256": "cebe5cf7263f2094782c38f7b3d68d02f0144ac3f6a41ac6d402cc31bf9001ac"
     },
     {
       "path": "dist/_chunks/wasm_exec.js",
-      "url": "http://127.0.0.1:9911/wasm_exec.js",
+      "url": "https://raw.githubusercontent.com/cw20081/wasm-agent/feature/guest-net-mitm/examples/unkernel-workspace/dist/_chunks/wasm_exec.js",
       "sha256": "0c949f4996f9a89698e4b5c586de32249c3b69b7baadb64d220073cc04acba14"
     },
     {
       "path": "dist/_chunks/main-webrtc.wasm",
-      "url": "http://127.0.0.1:9911/main.wasm",
+      "url": "https://raw.githubusercontent.com/cw20081/wasm-agent/feature/guest-net-mitm/examples/unkernel-workspace/dist/_chunks/main-webrtc.wasm",
       "sha256": "08c35f9e5f09db14762d6a22ef6c5418f838a77ef85f34c8f5132c277e4d8b6a"
     },
     {
