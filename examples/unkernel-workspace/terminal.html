@@ -38,7 +38,7 @@ function show(bytes) {
 try {
   const {createKernel,fetchRoutes,MemoryFs,NetStack} = await import('./dist/web.mjs');
   const {
-    kernel:kernelSource, packageHttpRoutes, provisionGuestCA, nativeNetworkOrigins:_nativeNetworkOrigins, ...options
+    kernel:kernelSource, packageHttpRoutes, provisionGuestCA, baseCurl, nativeNetworkOrigins:_nativeNetworkOrigins, ...options
   } = globalThis.wasmAgentLaunchConfig ?? {};
   const guestNet = globalThis.wasmAgentGuestNet;
   // Installation verifies tools in an isolated frame without network grants.
@@ -81,6 +81,11 @@ try {
       'Check CPU count, memory, and the worker and cross-origin isolation required for SMP.');
   }
   const exchange = new MemoryFs();
+  if (baseCurl && !validating) {
+    const response = await fetch(new URL('./tools/curl-aarch64', globalThis.wasmAgentWorkspaceBase));
+    if (!response.ok) throw Error('Cannot load base shell curl: HTTP ' + response.status);
+    exchange.writeFile('/wasm-agent-curl', new Uint8Array(await response.arrayBuffer()));
+  }
   const pathFor = name => {
     if (typeof name !== 'string' || !name.trim() || name.length > 255 ||
         name === '.' || name === '..' || /[\/\\\x00-\x1f]/.test(name)) throw Error('ui.tools.invalid');
@@ -642,7 +647,10 @@ try {
     for (let attempt = 1; attempt <= 3; attempt++) {
       caProv.attempts = attempt;
       try {
-        const r = await vm.exec('/bin/sh', ['-c', CA_PROVISION_SH], {input: pem, maxBuffer: 65536, signal: AbortSignal.timeout(60000)});
+        const script = baseCurl
+          ? 'set -e; mkdir -p /etc/ssl/certs /usr/local/bin; cat > /etc/ssl/certs/ca-certificates.crt; cp /mnt/exchange/wasm-agent-curl /usr/local/bin/curl; chmod 755 /usr/local/bin/curl; test -s /etc/ssl/certs/ca-certificates.crt; /usr/local/bin/curl --version'
+          : CA_PROVISION_SH;
+        const r = await vm.exec('/bin/sh', ['-c', script], {input: pem, maxBuffer: 65536, signal: AbortSignal.timeout(60000)});
         caProv.exitCode = r.exitCode; caProv.stdout = r.stdout; caProv.stderr = r.stderr;
         showCa('attempt ' + attempt + ' exit=' + r.exitCode);
         if (r.stdout) show(new TextEncoder().encode(r.stdout));

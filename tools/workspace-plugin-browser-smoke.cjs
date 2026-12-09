@@ -168,7 +168,7 @@ const server=http.createServer((req,res)=>{
       if(guestHttp && !artifacts)throw Error('Use REAL_EXTENSION=1 for the cross-origin guest HTTP test');
       const companion=artifacts && await page.evaluate(async()=>JSON.parse(await wasmAgentPlan('auto','probe','{}')));
       if(artifacts) await page.evaluate(value=>{globalThis.wasmAgentCompanions={extension:value.http,extensionGuestHttp:value.guestHttp};},companion);
-      const example=guestHttp?'manifest.guest-http.json':tailscale?'manifest.tailscale-dev.json':'manifest.json';
+      const example=process.env.GUEST_BASE ? 'manifest.base.json' : guestHttp?'manifest.guest-http.json':tailscale?'manifest.tailscale-dev.json':'manifest.json';
       const source=JSON.parse(fs.readFileSync('examples/unkernel-workspace/'+example,'utf8'));
       if(process.env.UNKERNEL_SDK_ARCHIVE) {
         const origin=artifacts?'http://127.0.0.1:'+artifacts.address().port:page.url();
@@ -197,7 +197,14 @@ const server=http.createServer((req,res)=>{
           await new Promise(resolve => setTimeout(resolve, 250));
         }
         assert.match(boot,/\[ca-provision\] DONE/,boot);
-        const call = 'curl --max-time 16 -fsS';
+        const call = (process.env.GUEST_BASE ? '/usr/local/bin/curl' : 'curl') + ' --max-time 16 -fsS';
+        if (process.env.GUEST_BASE) {
+          const pathCheck = await run('command -v curl');
+          assert.equal(pathCheck.stdout.trim(), '/usr/local/bin/curl');
+          const rejected = await run(`${call} --cacert /dev/null https://httpbingo.org/anything`);
+          assert.notEqual(rejected.exitCode, 0, 'curl must reject an untrusted CA');
+          console.log('PASS: base shell curl rejects an untrusted CA');
+        }
         for (const method of ['GET','HEAD','POST','PUT','PATCH','DELETE','OPTIONS','PROPFIND']) {
           const upload = ['POST','PUT','PATCH','DELETE'].includes(method) ? ' --data-binary wasm-agent-https' : '';
           const option = method === 'HEAD' ? '-I' : '-X ' + method;
@@ -209,12 +216,12 @@ const server=http.createServer((req,res)=>{
           assert.equal(response.exitCode, 0, JSON.stringify({method,response}));
           if (upload) assert.match(response.stdout,/wasm-agent-https/);
           if (method === 'PROPFIND') assert.equal(JSON.parse(response.stdout).method, method);
-          console.log('PASS: Debian guest HTTPS ' + method);
+          console.log('PASS: ' + (process.env.GUEST_BASE ? 'base shell' : 'Debian') + ' guest HTTPS ' + method);
         }
         const chunked = await run(`${call} -H 'Transfer-Encoding: chunked' -H 'Expect: 100-continue' --expect100-timeout 10 --data-binary wasm-agent-chunked https://httpbingo.org/anything`);
         assert.equal(chunked.exitCode,0,JSON.stringify(chunked));
         assert.match(chunked.stdout,/wasm-agent-chunked/);
-        console.log('PASS: Debian guest HTTPS chunked upload with Expect: 100-continue');
+        console.log('PASS: guest HTTPS chunked upload with Expect: 100-continue');
         return;
       }
       if(tailscale) {
