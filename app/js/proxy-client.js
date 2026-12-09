@@ -12,10 +12,10 @@ globalThis.wasmAgentProbeCompanions = async () => {
         })));
         value = {http:value?.available === true,browser:value?.available === true};
       }
-      return [kind, {http:value.http===true,browser:value.browser===true,artifact:value.artifact===true}];
+      return [kind, {http:value.http===true,browser:value.browser===true,artifact:value.artifact===true,guestHttp:value.guestHttp===true}];
     } catch { return [kind,{}]; }
   }));
-  const state = Object.fromEntries(entries.flatMap(([kind,value])=>[[kind,!!value.http],[kind+'Browser',!!value.browser],[kind+'Artifact',!!value.artifact]]));
+  const state = Object.fromEntries(entries.flatMap(([kind,value])=>[[kind,!!value.http],[kind+'Browser',!!value.browser],[kind+'Artifact',!!value.artifact],[kind+'GuestHttp',!!value.guestHttp]]));
   globalThis.wasmAgentCompanions = state;
   dispatchEvent(new CustomEvent('wasm-agent-companions', {detail:state}));
   return state;

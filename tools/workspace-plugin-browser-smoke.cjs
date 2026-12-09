@@ -3,16 +3,21 @@ const fs=require('node:fs');
 const paths=require('node:path');
 const http=require('node:http');
 const {createHash}=require('node:crypto');
+const {execFileSync}=require('node:child_process');
+const {tmpdir}=require('node:os');
 const {zipSync}=require('../app/node_modules/fflate');
 const esbuild=require('../app/node_modules/esbuild');
 const {chromium}=require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
 const sql=process.env.SQLJS_DIST;
-if(!sql)throw Error('Set SQLJS_DIST to the official sql.js distribution directory');
+const guestHttp=process.env.GUEST_HTTP === '1';
+const guestHttps=process.env.GUEST_HTTPS === '1';
+const tailscale=process.env.TAILSCALE_ASSETS_DIR;
+if(!sql && !guestHttp && !guestHttps && !tailscale)throw Error('Set SQLJS_DIST to the official sql.js distribution directory');
 const compiled=paths.resolve('app/generated');
 const files=new Map();
 const add=(dest,src)=>files.set(dest,fs.readFileSync(src));
 for(const name of ['index.html','panel.js'])add(name,'tools/tests/sqljs-ui/'+name);
-for(const name of ['sql-wasm.js','sql-wasm.wasm'])add(name,paths.join(sql,name));
+if(sql)for(const name of ['sql-wasm.js','sql-wasm.wasm'])add(name,paths.join(sql,name));
 for(const name of ['javascript-plugin.js','javascript-plugin-start.js','wasm-tool-view.js'])
   add('bridge/'+name,'app/js/'+name);
 for(const name of ['browser-ui.js','browser-ui.core.wasm'])
@@ -50,7 +55,7 @@ const fixture=esbuild.buildSync({stdin:{resolveDir:paths.resolve('app/src-web'),
   bindToolHost(async ({pkg,tool},args,signal)=>(await awaitToolPort(pkg,signal))(tool.name,args,signal));
   const root=createRoot(document.getElementById('root')), states={}, launch={};
   const client={pluginState:id=>states[id] || '{}',savePluginState:(id,value)=>{states[id]=value;},
-    pluginLaunch:id=>JSON.stringify(launch[id] || {})};
+    pluginLaunch:id=>JSON.stringify(launch[id] || {}),resolvePluginLaunch:(_id,value)=>value};
   globalThis.harness={packages,changePackage,installPackageSource,updateWorkspaceManifest,setPackageSandbox,async installFile(source){
     const pkg=await installPackage({file:new File([source],'manifest.json',{type:'application/json'})});
     this.open(pkg.id);return pkg;
@@ -66,6 +71,24 @@ const fixture=esbuild.buildSync({stdin:{resolveDir:paths.resolve('app/src-web'),
 `},bundle:true,format:'iife',write:false}).outputFiles[0].contents;
 const mime={html:'text/html',js:'text/javascript',json:'application/json',wasm:'application/wasm',css:'text/css'};
 const network=[];
+function guestRepository() {
+  const directory=fs.mkdtempSync(paths.join(tmpdir(),'wasm-agent-guest-apt-'));
+  try {
+    fs.mkdirSync(paths.join(directory,'package','DEBIAN'),{recursive:true});
+    fs.mkdirSync(paths.join(directory,'package','usr','share','wasm-agent-smoke'),{recursive:true});
+    fs.writeFileSync(paths.join(directory,'package','DEBIAN','control'),
+      'Package: wasm-agent-smoke\nVersion: 1.0\nArchitecture: all\nMaintainer: Test <test@example.invalid>\nDescription: Guest HTTP fixture\n');
+    fs.writeFileSync(paths.join(directory,'package','usr','share','wasm-agent-smoke','result'),'GUEST_HTTP_OK\n');
+    const name='wasm-agent-smoke_1.0_all.deb';
+    execFileSync('dpkg-deb',['--build','package',name],{cwd:directory});
+    const pkg=fs.readFileSync(paths.join(directory,name));
+    return new Map([
+      ['/'+name,pkg],
+      ['/Packages',Buffer.from('Package: wasm-agent-smoke\nVersion: 1.0\nArchitecture: all\nDescription: Guest HTTP fixture\n'+
+        'Filename: ./'+name+'\nSize: '+pkg.length+'\nSHA256: '+createHash('sha256').update(pkg).digest('hex')+'\n\n')],
+    ]);
+  } finally {fs.rmSync(directory,{recursive:true,force:true});}
+}
 const server=http.createServer((req,res)=>{
   const path=new URL(req.url,'http://localhost').pathname.slice(1);
   network.push(path);
@@ -78,7 +101,9 @@ const server=http.createServer((req,res)=>{
     return res.end(fs.readFileSync(paths.join(upstream,path.slice(9))));
   if(path==='plugin-frame.html')return res.end(fs.readFileSync(paths.join(compiled,path)));
   if(path==='fixture.js')return res.end(fixture);
-  if(path==='chatgpt-plan.js')return res.end(fs.readFileSync('app/js/chatgpt-plan.js'));
+  if(path==='chatgpt-plan.js' || path==='network-policy.js')
+    return res.end(fs.readFileSync('app/js/'+path));
+  if(path==='pwa/network-policy.js')return res.end(fs.readFileSync('app/'+path));
   if (['javascript-plugin.js','javascript-plugin-start.js','wasm-tool-view.js'].includes(path))
     return res.end(fs.readFileSync('app/js/'+path));
   if (['runtime/ui-plugin/browser-ui.js','runtime/ui-plugin/browser-ui.core.wasm'].includes(path))
@@ -92,6 +117,8 @@ const server=http.createServer((req,res)=>{
     return res.end(fs.readFileSync(paths.join(process.env.UNKERNEL_WEB_DIR,'unkernel-smp.wasm.gz')));
   if(path==='xterm.tgz' && process.env.XTERM_ARCHIVE)return res.end(fs.readFileSync(process.env.XTERM_ARCHIVE));
   if(path==='xterm-fit.tgz' && process.env.XTERM_FIT_ARCHIVE)return res.end(fs.readFileSync(process.env.XTERM_FIT_ARCHIVE));
+  if(tailscale && /^tailscale\/(client\.mjs|wasm_exec\.js|main-webrtc\.wasm)$/.test(path))
+    return res.end(fs.readFileSync(paths.join(tailscale,path.slice('tailscale/'.length))));
   if(/^official-(alpine|debian)\.erofs$/.test(path) && process.env.UNKERNEL_WEB_DIR)
     return res.end(fs.readFileSync(paths.join(process.env.UNKERNEL_WEB_DIR,path.replace('official-',''))));
   if(path==='download/bad.json')return res.end(JSON.stringify({...manifest,id:'bad_sql',
@@ -101,7 +128,7 @@ const server=http.createServer((req,res)=>{
   if(path.startsWith('download/') && files.has(path.slice(9)))return res.end(files.get(path.slice(9)));
   if(path){res.statusCode=404;return res.end();}
   res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; frame-src 'self'; connect-src 'self'");
-  res.end('<!doctype html><div id="root"></div><script src="/chatgpt-plan.js"></script><script src="/fixture.js"></script>');
+  res.end('<!doctype html><div id="root"></div><script src="/chatgpt-plan.js"></script><script src="/network-policy.js"></script><script src="/fixture.js"></script>');
 });
 (async()=>{
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -111,10 +138,12 @@ const server=http.createServer((req,res)=>{
   try {
     if(artifacts) {
       const extension=paths.resolve('extension');
-      context=await chromium.launchPersistentContext('',{executablePath:process.env.CHROMIUM_EXECUTABLE,headless:true,args:['--no-sandbox',`--disable-extensions-except=${extension}`,`--load-extension=${extension}`]});
+      context=await chromium.launchPersistentContext('',{executablePath:process.env.CHROMIUM_EXECUTABLE,headless:true,args:['--no-sandbox',...(process.env.TEST_SELF_SIGNED_DERP ? ['--ignore-certificate-errors'] : []),`--disable-extensions-except=${extension}`,`--load-extension=${extension}`]});
     } else browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE,headless:true,args:['--no-sandbox']});
     const page=await (context || browser).newPage();
-    page.on('console',event=>{if(event.type()==='error')console.error(event.text());});
+    page.on('console',event=>{
+      if(event.type()==='error')console.error(event.text().replace(/https:\/\/login\.tailscale\.com\/\S+/g,'[Tailscale login URL]'));
+    });
     page.on('pageerror',error=>console.error(error));
     await page.goto('http://127.0.0.1:'+server.address().port);
     const catalog=await page.evaluate(()=>harness.call('wasm_ui_plugin__catalog',{},'builtin:plugin-management:1'));
@@ -135,9 +164,12 @@ const server=http.createServer((req,res)=>{
       harness.open(pkg.id);
       return harness.packages().find(row=>row.id===pkg.id);
     },{folder,files:[...files,['manifest.json',Buffer.from(JSON.stringify(manifest))]].map(([path,bytes])=>[path,bytes.toString('base64')])});
-    if(process.env.TERMINAL_MANIFEST) {
-      if(artifacts) await page.evaluate(()=>{globalThis.wasmAgentCompanions={extension:true};});
-      const source=JSON.parse(fs.readFileSync('examples/unkernel-workspace/manifest.json','utf8'));
+    if(process.env.TERMINAL_MANIFEST || guestHttp || guestHttps || tailscale) {
+      if(guestHttp && !artifacts)throw Error('Use REAL_EXTENSION=1 for the cross-origin guest HTTP test');
+      const companion=artifacts && await page.evaluate(async()=>JSON.parse(await wasmAgentPlan('auto','probe','{}')));
+      if(artifacts) await page.evaluate(value=>{globalThis.wasmAgentCompanions={extension:value.http,extensionGuestHttp:value.guestHttp};},companion);
+      const example=process.env.GUEST_BASE ? 'manifest.base.json' : guestHttp?'manifest.guest-http.json':tailscale?'manifest.tailscale-dev.json':'manifest.json';
+      const source=JSON.parse(fs.readFileSync('examples/unkernel-workspace/'+example,'utf8'));
       if(process.env.UNKERNEL_SDK_ARCHIVE) {
         const origin=artifacts?'http://127.0.0.1:'+artifacts.address().port:page.url();
         source.workspaceArchives[0].url=new URL('/official-sdk.tgz',origin).href;
@@ -145,6 +177,237 @@ const server=http.createServer((req,res)=>{
         if(process.env.UNKERNEL_WEB_DIR)for(const asset of source.workspaceAssets)if(asset.path.startsWith('distros/'))asset.url=new URL('/official-'+asset.path.slice(8),origin).href;
         if(process.env.XTERM_ARCHIVE)source.workspaceArchives[2].url=new URL('/xterm.tgz',origin).href;
         if(process.env.XTERM_FIT_ARCHIVE)source.workspaceArchives[3].url=new URL('/xterm-fit.tgz',origin).href;
+      }
+      if (guestHttps) {
+        assert(companion?.guestHttp, 'Run the HTTPS smoke test with REAL_EXTENSION=1');
+        const assetOrigin = 'http://127.0.0.1:' + artifacts.address().port;
+        const allowed = [assetOrigin,'https://raw.githubusercontent.com','https://github.com',
+          'https://release-assets.githubusercontent.com','https://registry.npmjs.org','https://dns.google','https://httpbingo.org'];
+        page.on('dialog', dialog => allowed.some(origin => dialog.message().endsWith(origin + '?')) ? dialog.accept() : dialog.dismiss());
+        const pkg = await page.evaluate(source => harness.installManifestFile(JSON.stringify(source)), source);
+        await page.evaluate(id => harness.open(id), pkg.id);
+        const run = (command) => page.evaluate(({command,pkg}) =>
+          harness.call('wasm_ui_unkernel_terminal__js_exec',{command,stdin:''},pkg.revision),{command,pkg});
+        async function readTerminal() {
+          return page.evaluate(pkg => harness.call('wasm_ui_unkernel_terminal__js_read',{},pkg.revision),pkg);
+        }
+        let boot = '';
+        for (const until = Date.now() + 45000; Date.now() < until && !/\[ca-provision\] (?:DONE|FAILED)/.test(boot);) {
+          boot = (boot + await readTerminal()).slice(-7000);
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        assert.match(boot,/\[ca-provision\] DONE/,boot);
+        const call = (process.env.GUEST_BASE ? '/usr/local/bin/curl' : 'curl') + ' --max-time 16 -fsS';
+        if (process.env.GUEST_BASE) {
+          const pathCheck = await run('command -v curl');
+          assert.equal(pathCheck.stdout.trim(), '/usr/local/bin/curl');
+          const rejected = await run(`${call} --cacert /dev/null https://httpbingo.org/anything`);
+          assert.notEqual(rejected.exitCode, 0, 'curl must reject an untrusted CA');
+          console.log('PASS: base shell curl rejects an untrusted CA');
+        }
+        for (const method of ['GET','HEAD','POST','PUT','PATCH','DELETE','OPTIONS','PROPFIND']) {
+          const upload = ['POST','PUT','PATCH','DELETE'].includes(method) ? ' --data-binary wasm-agent-https' : '';
+          const option = method === 'HEAD' ? '-I' : '-X ' + method;
+          const response = await run(`${call} ${option}${upload} https://httpbingo.org/anything`);
+          if (response.exitCode !== 0) {
+            const transcript = await readTerminal();
+            console.error(String(transcript).slice(-3500));
+          }
+          assert.equal(response.exitCode, 0, JSON.stringify({method,response}));
+          if (upload) assert.match(response.stdout,/wasm-agent-https/);
+          if (method === 'PROPFIND') assert.equal(JSON.parse(response.stdout).method, method);
+          console.log('PASS: ' + (process.env.GUEST_BASE ? 'base shell' : 'Debian') + ' guest HTTPS ' + method);
+        }
+        const chunked = await run(`${call} -H 'Transfer-Encoding: chunked' -H 'Expect: 100-continue' --expect100-timeout 10 --data-binary wasm-agent-chunked https://httpbingo.org/anything`);
+        assert.equal(chunked.exitCode,0,JSON.stringify(chunked));
+        assert.match(chunked.stdout,/wasm-agent-chunked/);
+        console.log('PASS: guest HTTPS chunked upload with Expect: 100-continue');
+        return;
+      }
+      if(tailscale) {
+        if(process.env.TAILSCALE_PEER_URL || process.env.TAILSCALE_EXIT_NODE) source.workspaceLaunchDefaults.distro='debian';
+        if(process.env.TAILSCALE_EXIT_NODE) source.workspaceLaunchDefaults.net.tailscale.exitNode=process.env.TAILSCALE_EXIT_NODE;
+        const allowed=new Set(['https://controlplane.tailscale.com','wss://controlplane.tailscale.com']);
+        const testControl=process.env.TAILSCALE_TEST_CONTROL;
+        if(testControl) {
+          source.workspaceLaunchDefaults.net.tailscale.controlURL=testControl;
+          if (process.env.TAILSCALE_TEST_AUTH_KEY)
+            source.workspaceLaunchDefaults.net.tailscale.authKey=process.env.TAILSCALE_TEST_AUTH_KEY;
+          source.workspaceLaunchDefaults.nativeNetworkOrigins=[testControl.replace(/^http/, 'ws')];
+          allowed.add(testControl);
+          allowed.add(testControl.replace(/^http/, 'ws'));
+          if(process.env.TAILSCALE_DERP_ORIGIN) {
+            source.workspaceLaunchDefaults.nativeNetworkOrigins.push(process.env.TAILSCALE_DERP_ORIGIN);
+            allowed.add(process.env.TAILSCALE_DERP_ORIGIN);
+          }
+        }
+        if(artifacts)allowed.add('http://127.0.0.1:'+artifacts.address().port);
+        page.on('dialog',dialog=>[...allowed].some(origin=>dialog.message().endsWith(origin+'?'))?dialog.accept():dialog.dismiss());
+        for(const asset of source.workspaceAssets)if(asset.path.startsWith('dist/_chunks/') && !asset.base64)
+          asset.url=new URL('/tailscale/'+paths.basename(asset.path),page.url()).href;
+        const pkg=await page.evaluate(source=>harness.installManifestFile(JSON.stringify(source)),source);
+        await page.evaluate(id=>harness.open(id),pkg.id);
+        const tool=async (name,args)=>{
+          try {return await page.evaluate(({name,args,pkg})=>
+            harness.call('wasm_ui_unkernel_tailscale_dev__js_'+name,args,pkg.revision),{name,args,pkg});}
+          catch(error) {
+            for(const frame of page.frames()) {
+              try {console.error('Tailscale frame:',frame.url().slice(0,100),await frame.locator('body').innerText({timeout:2000}));} catch {}
+            }
+            throw error;
+          }
+        };
+        let output='';
+        if(testControl) {
+          for(const until=Date.now()+60000;Date.now()<until && !/\[tailscale\] running/.test(output);) {
+            output=(output+await tool('read',{})).slice(-12000);
+            await new Promise(resolve=>setTimeout(resolve,500));
+          }
+          assert.match(output,/\[tailscale\] running/,output);
+          const linux=await tool('exec',{command:'uname -s',stdin:''});
+          assert.equal(linux.stdout,'Linux\n');
+          const result=await tool('exec',{command:'ip addr; ip route; cat /etc/resolv.conf',stdin:''});
+          console.log('Tailscale guest network:',JSON.stringify(result));
+          if(process.env.TAILSCALE_PEER_URL) {
+            const peer=await tool('exec',{command:'curl -fsS --connect-timeout 15 --max-time 30 '+
+              JSON.stringify(process.env.TAILSCALE_PEER_URL),stdin:''});
+            assert.equal(peer.exitCode,0,JSON.stringify(peer));
+            assert.equal(peer.stdout,'TAILNET_PEER_OK');
+            console.log('PASS: unkernel reaches a real Tailscale peer');
+          }
+          if(process.env.TAILSCALE_EXIT_NODE) {
+            if(process.env.TAILSCALE_TEST_IP) {
+              const direct=await tool('exec',{command:'curl -fsS --connect-timeout 10 --max-time 20 --resolve www.google.com:443:'+
+                process.env.TAILSCALE_TEST_IP+' https://www.google.com/ >/dev/null && echo EXIT_TLS_OK',stdin:''});
+              console.log('Exit node TCP/TLS probe:',JSON.stringify(direct));
+              assert.equal(direct.exitCode,0,JSON.stringify(direct));
+              assert.match(direct.stdout,/EXIT_TLS_OK/);
+            }
+            const internet=await tool('exec',{command:'getent hosts google.com && curl -fsS --connect-timeout 10 --max-time 20 https://www.google.com/ >/dev/null && echo EXIT_HTTPS_OK',stdin:''});
+            assert.equal(internet.exitCode,0,JSON.stringify(internet));
+            assert.match(internet.stdout,/EXIT_HTTPS_OK/);
+            console.log('PASS: unkernel resolves DNS and accesses HTTPS through the exit node');
+          }
+          return;
+        }
+        for(const until=Date.now()+25000;Date.now()<until && !/\[tailscale\] log in at /.test(output);) {
+          output=(output+await tool('read',{})).slice(-12000);
+          await new Promise(resolve=>setTimeout(resolve,500));
+        }
+        assert.match(output,/\[tailscale\] log in at https:\/\//,output.replace(/https?:\/\/\S+/g,'[URL]'));
+        console.log('PASS: Tailscale WASM mounts in unkernel and reaches interactive login');
+        return;
+      }
+      if(guestHttp) {
+        const fixture=guestRepository(), hits=[];
+        const repo=http.createServer((request,response)=>{
+          hits.push(request.url);
+          if(request.url==='/client-probe') return response.end('GUEST_CLIENT_PROBE_OK');
+          if(request.url==='/post-probe') {
+            const chunks=[];
+            request.on('data',chunk=>chunks.push(chunk));
+            return request.on('end',()=>response.end(Buffer.concat(chunks)));
+          }
+          if(request.url==='/redirect') {
+            response.writeHead(302,{Location:'/redirected'});
+            return response.end();
+          }
+          const asset=fixture.get(request.url);
+          if(!asset){response.writeHead(404);return response.end();}
+          response.end(asset);
+        });
+        await new Promise(resolve=>repo.listen(0,'127.0.0.1',resolve));
+        try {
+          const repoOrigin='http://127.0.0.1:'+repo.address().port;
+          source.workspaceLaunchDefaults.packageHttpRoutes={'packages.test.invalid':repoOrigin};
+          const assetOrigin='http://127.0.0.1:'+artifacts.address().port;
+          const dialogOrigins=new Set([repoOrigin,assetOrigin]);
+          page.on('dialog',dialog=>[...dialogOrigins].some(origin=>dialog.message().endsWith(origin+'?'))?dialog.accept():dialog.dismiss());
+          const pkg=await page.evaluate(source=>harness.installManifestFile(JSON.stringify(source)),source);
+          await page.evaluate(id=>harness.open(id),pkg.id);
+          let direct=0;
+          page.on('request',request=>{if(request.url().startsWith(repoOrigin))direct++;});
+          const result=await page.evaluate(pkg=>harness.call('wasm_ui_unkernel_guest_http__js_exec',{
+            command:'set -e; echo "deb [trusted=yes] http://packages.test.invalid ./" > /tmp/guest.list; '+
+              'set -- -o Dir::Etc::sourcelist=/tmp/guest.list -o Dir::Etc::sourceparts=-; '+
+              'sudo -n apt-get "$@" update && sudo -n apt-get "$@" install -y wasm-agent-smoke; '+
+              'uname -s; cat /usr/share/wasm-agent-smoke/result',
+            stdin:'',
+          },pkg.revision),pkg);
+          assert.equal(result.exitCode,0,JSON.stringify(result));
+          assert.match(result.stdout,/Linux\nGUEST_HTTP_OK/);
+          const capabilities=await page.evaluate(pkg=>harness.call('wasm_ui_unkernel_guest_http__js_exec',{
+            command:"for cmd in curl python3 node go; do command -v \"$cmd\" || true; done; "+
+              "getent hosts packages.test.invalid; getent hosts google.com || true",
+            stdin:'',
+          },pkg.revision),pkg);
+          console.log('Guest tools and DNS:',JSON.stringify(capabilities));
+          const clients=await page.evaluate(pkg=>harness.call('wasm_ui_unkernel_guest_http__js_exec',{
+            command:'curl -fsS http://packages.test.invalid/client-probe',stdin:'',
+          },pkg.revision),pkg);
+          assert.equal(clients.exitCode,0,JSON.stringify(clients));
+          assert.equal(clients.stdout,'GUEST_CLIENT_PROBE_OK',JSON.stringify(clients));
+          console.log('PASS: guest curl accesses the configured HTTP origin through the extension');
+          const node=await page.evaluate(pkg=>harness.call('wasm_ui_unkernel_guest_http__js_exec',{
+            command:`node -e 'require("http").get("http://packages.test.invalid/client-probe", r => { let body=""; r.on("data", c => body+=c); r.on("end", () => { if(body !== "GUEST_CLIENT_PROBE_OK") process.exitCode=1; else console.log(body); }); }).on("error", () => process.exitCode=1)'`,stdin:'',
+          },pkg.revision),pkg);
+          console.log('Guest Node HTTP probe:',JSON.stringify(node));
+          if(process.env.GUEST_HTTP_REQUIRE_NODE) {
+            assert.equal(node.exitCode,0,JSON.stringify(node));
+            assert.match(node.stdout,/GUEST_CLIENT_PROBE_OK/);
+          }
+          if(process.env.GUEST_NET_REQUIRE_HTTPS) {
+            const https=await page.evaluate(pkg=>harness.call('wasm_ui_unkernel_guest_http__js_exec',{
+              command:'set -e; getent hosts google.com; curl -fsS --connect-timeout 10 --max-time 20 https://www.google.com/ >/dev/null',stdin:'',
+            },pkg.revision),pkg);
+            assert.equal(https.exitCode,0,'Arbitrary DNS and HTTPS acceptance failed: '+JSON.stringify(https));
+          }
+          assert(hits.some(path=>path.endsWith('/Packages')) && hits.some(path=>path.endsWith('.deb')),JSON.stringify(hits));
+          assert.equal(direct,0);
+          const frame=page.frames().find(frame=>frame.url().includes('plugin-frame'));
+          assert.ok(frame);
+          const post=await frame.evaluate(async origin=>{
+            const response=await wasmAgentGuestNet.fetch(origin+'/post-probe',{method:'POST',body:'GUEST_POST_OK'});
+            return response.text();
+          },repoOrigin);
+          assert.equal(post,'GUEST_POST_OK');
+          console.log('PASS: guest broker POST body traverses the extension');
+          assert.equal(await frame.evaluate(async origin=>{
+            const response=await wasmAgentGuestNet.fetch(origin+'/missing',{method:'HEAD'});
+            return response.status;
+          },repoOrigin),404);
+          await assert.rejects(frame.evaluate(origin=>wasmAgentGuestNet.fetch(origin+'/redirect'),repoOrigin));
+          assert(hits.includes('/redirect') && !hits.includes('/redirected'));
+          const denied=http.createServer((_request,response)=>{hits.push('DENIED');response.end();});
+          await new Promise(resolve=>denied.listen(0,'127.0.0.1',resolve));
+          try {
+            await assert.rejects(frame.evaluate(url=>wasmAgentGuestNet.fetch(url),
+              'http://127.0.0.1:'+denied.address().port),/permission denied/);
+            assert(!hits.includes('DENIED'));
+          } finally {denied.close();}
+          console.log('PASS: browser Linux WASM runs apt update and installs a package through the real extension');
+          if(process.env.GUEST_HTTP_PUBLIC) {
+            const origin='https://deb.debian.org';
+            dialogOrigins.add(origin);
+            await page.evaluate(({id,origin})=>harness.open(id,true,Date.now(),{
+              packageHttpRoutes:{'deb.debian.org':origin},
+            }),{id:pkg.id,origin});
+            const tool=(name,args)=>page.evaluate(({name,args,pkg})=>
+              harness.call('wasm_ui_unkernel_guest_http__js_'+name,args,pkg.revision),{name,args,pkg});
+            await tool('write',{text:'(set -e; echo "deb http://deb.debian.org/debian trixie main" > /tmp/debian.list; '+
+                'set -- -o Dir::Etc::sourcelist=/tmp/debian.list -o Dir::Etc::sourceparts=- -o Acquire::Languages=none; '+
+                'sudo -n apt-get "$@" update && sudo -n apt-get "$@" install -y hello && hello); printf "PUBLIC_APT_RC=%s\\n" "$?"\r'});
+            let output='';
+            for(const until=Date.now()+120000;Date.now()<until && !/PUBLIC_APT_RC=\d/.test(output);) {
+              output=(output+await tool('read',{})).slice(-12000);
+              await new Promise(resolve=>setTimeout(resolve,500));
+            }
+            assert.match(output,/PUBLIC_APT_RC=0/,output);
+            assert.match(output,/Hello, world!/,output);
+            console.log('PASS: Debian apt verifies the public repository and installs hello through the extension');
+          }
+        } finally {repo.closeAllConnections();repo.close();}
+        return;
       }
       const pkg=await page.evaluate(source=>harness.installManifestFile(JSON.stringify(source)),source);
       await page.evaluate(id=>harness.open(id),pkg.id);

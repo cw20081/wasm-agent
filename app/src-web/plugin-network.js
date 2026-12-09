@@ -5,7 +5,8 @@ const read=()=>{try {const value=JSON.parse(localStorage.getItem(key)||'{}');ret
 export const networkGrants=id=>Array.isArray(read()[id])?read()[id].filter(value=>typeof value==='string'):[];
 export function revokeNetworkGrant(id,origin){const grants=read();grants[id]=networkGrants(id).filter(value=>value!==origin);localStorage.setItem(key,JSON.stringify(grants));dispatchEvent(new Event('wasm-agent-network-grants'));}
 const pending=new Map();
-async function authorize(id,name,origin){
+export async function authorizePluginOrigin(id,name,origin,signal){
+  signal?.throwIfAborted();
   if(networkGrants(id).includes(origin))return;
   const token=JSON.stringify([id,origin]);
   if(!pending.has(token)) pending.set(token,Promise.resolve().then(()=>{
@@ -16,12 +17,13 @@ async function authorize(id,name,origin){
     dispatchEvent(new Event('wasm-agent-network-grants'));
   }).finally(()=>pending.delete(token)));
   await pending.get(token);
+  signal?.throwIfAborted();
 }
 export async function pluginNetworkFetch(pkg,request,signal){
   const url=new URL(request.url);
   if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Error('Invalid plugin network URL');
   if(request.method!=='GET')throw Error('Plugin network broker supports GET only');
-  await authorize(pkg.id,pkg.name,url.origin);
+  await authorizePluginOrigin(pkg.id,pkg.name,url.origin,signal);
   signal?.throwIfAborted();
   // The extension provider route enforces redirect:error before making a
   // redirected request. Do not use the artifact route, which follows redirects.

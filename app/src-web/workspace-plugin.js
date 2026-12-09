@@ -1,7 +1,8 @@
 import {fetchBytes,workspacePackageFiles,workspaceRoot} from './plugin-inspect.js';
 import {maxPluginBytes} from './plugin-fetch.js';
 import {extractArchive} from './plugin-archive.js';
-import {pluginNetworkFetch} from './plugin-network.js';
+import {authorizePluginOrigin,pluginNetworkFetch} from './plugin-network.js';
+import {guestNetHandler} from './plugin-guest-net.js';
 
 const downloadFolder='wasm-plugin-downloads';
 const bridgeDir='__wasm_agent_bridge__';
@@ -105,7 +106,7 @@ export async function downloadWorkspacePlugin(value,source,signal,onProgress) {
         throw Error(`Plugin resource download failed: ${path} (origin ${url?.origin ?? 'inline'}; ${status})`);
       }
       total+=bytes.length;
-      if(total>maxPluginBytes) throw Error('Package exceeds 128 MiB');
+      if(total>maxPluginBytes) throw Error('Package exceeds 512 MiB');
       if(sha256) { const actual=await digest(bytes); if(actual!==sha256) throw Error(`Workspace asset SHA-256 mismatch: ${path} (expected ${sha256}, received ${actual}, source ${url?.href ?? 'inline'})`); }
       await write(path,bytes);
       completed++;
@@ -163,12 +164,40 @@ export async function readWorkspacePlugin(pkg,signal) {
   return {files,entry,integrity,resources,bridge};
 }
 
-export function mountWorkspacePlugin(frame,payload,signal,storage,launchConfig,network) {
+export async function mountWorkspacePlugin(frame,payload,signal,storage,launchConfig,network) {
+  const socketOrigins = [];
+  if (network?.pkg.workspaceNativeNetwork) {
+    const origins = launchConfig?.nativeNetworkOrigins ?? [];
+    if (!Array.isArray(origins) || origins.length > 16) throw Error('Invalid plugin WebSocket origins');
+    const urls = origins.map(origin => {
+      const url = new URL(origin);
+      if (!['ws:', 'wss:'].includes(url.protocol) || origin !== url.origin)
+        throw Error('Invalid plugin WebSocket origin');
+      return url.origin;
+    });
+    for (const origin of new Set(urls)) {
+      await authorizePluginOrigin(network.pkg.id,network.pkg.name,origin,signal);
+      socketOrigins.push(origin);
+    }
+  }
   return new Promise((resolve,reject)=>{
     signal.throwIfAborted();
     const channel=new MessageChannel();
     const stateChannel=storage ? new MessageChannel() : null;
     const networkChannel=network ? new MessageChannel() : null;
+    const guestNetChannel=network?.pkg.workspaceGuestNetwork ? new MessageChannel() : null;
+    const guestNet=guestNetChannel && guestNetHandler(network.pkg,(message,transfer)=>{
+      guestNetChannel.port1.postMessage(message,transfer || []);
+    });
+    const closeGuestNet=()=>{
+      guestNet?.close();
+      guestNetChannel?.port1.close();
+      network?.signal.removeEventListener('abort',closeGuestNet);
+    };
+    if(guestNetChannel){
+      guestNetChannel.port1.onmessage=({data})=>guestNet.message(data);
+      network.signal.addEventListener('abort',closeGuestNet,{once:true});
+    }
     if(networkChannel){
       networkChannel.port1.onmessage=async ({data})=>{
         if(!Number.isSafeInteger(data?.id))return;
@@ -188,11 +217,12 @@ export function mountWorkspacePlugin(frame,payload,signal,storage,launchConfig,n
     const finish=error=>{
       channel.port1.close();
       signal.removeEventListener('abort',abort);
-      error?reject(error):resolve();
+      if(error){closeGuestNet();reject(error);}
+      else resolve();
     };
     signal.addEventListener('abort',abort,{once:true});
     channel.port1.onmessage=({data})=>finish(data?.ok ? null : Error(data?.error || 'Workspace plugin could not start'));
-    try {frame.contentWindow.postMessage({type:'wasm-agent-workspace-mount',...payload,launchConfig,...(storage?{storageState:storage.state}:{}),hasStorage:!!stateChannel,hasNetwork:!!networkChannel},'*',[channel.port2,...(stateChannel?[stateChannel.port2]:[]),...(networkChannel?[networkChannel.port2]:[])]);}
-    catch(error){channel.port2.close();stateChannel?.port1.close();stateChannel?.port2.close();networkChannel?.port1.close();networkChannel?.port2.close();finish(error);}
+    try {frame.contentWindow.postMessage({type:'wasm-agent-workspace-mount',...payload,launchConfig,...(storage?{storageState:storage.state}:{}),hasStorage:!!stateChannel,hasNetwork:!!networkChannel,hasGuestNet:!!guestNetChannel,socketOrigins},'*',[channel.port2,...(stateChannel?[stateChannel.port2]:[]),...(networkChannel?[networkChannel.port2]:[]),...(guestNetChannel?[guestNetChannel.port2]:[])]);}
+    catch(error){channel.port2.close();stateChannel?.port1.close();stateChannel?.port2.close();networkChannel?.port1.close();networkChannel?.port2.close();guestNetChannel?.port2.close();finish(error);}
   });
 }

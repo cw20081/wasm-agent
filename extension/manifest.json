@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "wasm-agent Companion",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "permissions": [
     "webRequest",
     "storage",

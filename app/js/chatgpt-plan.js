@@ -49,7 +49,7 @@ const promise = new Promise((resolve, reject) => {
     if (message.type === 'result') { settled = true; resolve(JSON.stringify(message.value)); cancel(); }
     else if (message.type === 'ready') {
       settled = true; clearTimeout(timer);
-      resolve({url:message.url,reader: {read() {
+      resolve({url:message.url,status:message.status,headers:message.headers,reader: {read() {
         if (failure) return Promise.reject(failure);
         if (closed) return Promise.resolve({done: true});
         return new Promise((resolve, reject) => { waiting = {resolve, reject}; port.postMessage({type: 'pull'}); });

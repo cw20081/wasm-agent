@@ -1,5 +1,9 @@
 // Keep artifact limits consistent across inspection, installation and companion downloads.
-export const maxPluginBytes = 128 * 1024 * 1024;
+// 512 MiB: the unkernel workspace package is ~133 MiB (two distro images plus the
+// kernel archives), so the old 128 MiB cap rejected it. The cap stays bounded:
+// every reader enforces it incrementally while streaming, and the unpacked
+// package is still confined to one workspace directory.
+export const maxPluginBytes = 512 * 1024 * 1024;
 // Cross-origin artifacts should use an available companion first. Trying the
 // page first generates a CORS failure even when the companion would succeed.
 export async function fetchPlugin(url, {signal,onProgress} = {}) {
@@ -50,7 +54,7 @@ async function fetchThroughCompanion(transport, url, signal, onProgress) {
         const {done,value} = await stream.reader.read();
         if (done) break;
         size += value.byteLength;
-        if (size > maxPluginBytes) throw Error('Artifact exceeds 128 MiB');
+        if (size > maxPluginBytes) throw Error('Artifact exceeds 512 MiB');
         chunks.push(value);
       }
       const response = new Response(new Blob(chunks), {status:200});

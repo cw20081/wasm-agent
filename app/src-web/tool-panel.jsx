@@ -26,11 +26,20 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
       const signal=AbortSignal.any([abort.signal,AbortSignal.timeout(120000)]);
       const target=frame.current;
       readWorkspacePlugin(selected,signal)
-        .then(payload=>mountWorkspacePlugin(target,payload,signal,selected.workspaceStorage==='vault' ? {
+        .then(payload=>{
+          // Manifest workspaceLaunchDefaults are not covered by pluginLaunch:
+          // it only resolves `!secret.` references inside the saved launch
+          // blob. Resolve the merged config here so defaults reach the frame
+          // with real credential values; a missing credential throws and the
+          // mount fails with a visible `ui.secrets.missing: <name>` status
+          // instead of passing the literal "!secret.…" string to the plugin.
+          const launchConfig=selected.workspaceLaunchDefaults && JSON.parse(client.resolvePluginLaunch(selected.id,JSON.stringify({
+            ...selected.workspaceLaunchDefaults,...JSON.parse(client.pluginLaunch(selected.id,false)),
+          })));
+          return mountWorkspacePlugin(target,payload,signal,selected.workspaceStorage==='vault' ? {
           state:{...selected.workspaceStorageDefaults,...JSON.parse(client.pluginState(selected.id))},save:value=>client.savePluginState(selected.id,value),signal:abort.signal,
-        } : undefined, selected.workspaceLaunchDefaults && {
-          ...selected.workspaceLaunchDefaults,...JSON.parse(client.pluginLaunch(selected.id,true)),
-        }, {pkg:selected,signal:abort.signal}))
+        } : undefined, launchConfig, {pkg:selected,signal:abort.signal});
+        })
         .catch(error=>{if(!abort.signal.aborted){clearTimeout(timer);setStatus(error.message);}});
     };
     return()=>{

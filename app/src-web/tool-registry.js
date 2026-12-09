@@ -13,7 +13,8 @@ const bounded = (text, max) => typeof text === 'string' && text.length > 0 && te
 const identifier = id => bounded(id, 24) && /^[a-z][a-z0-9_]*$/.test(id) && !id.includes('__');
 const object = value => value !== null && typeof value === 'object' &&
   [Object.prototype,null].includes(Object.getPrototypeOf(value));
-const limit = 65536;
+// A workspace manifest can embed small startup modules together with their hashes.
+const limit = 128 * 1024;
 // WASI can return up to 256 KiB of file bytes encoded as Base64 in addition
 // to bounded stdout and stderr. The manifest limit remains separate.
 const resultLimit = 400 * 1024;
@@ -138,6 +139,10 @@ function manifest(value, source, allowLegacy = false, workspaceManifest = null) 
   const workspaceLaunchDefaults=value?.workspaceLaunchDefaults;
   if(workspaceLaunchDefaults!==undefined && (!workspaceManifest || bridge!=='javascript' ||
       !object(workspaceLaunchDefaults) || JSON.stringify(workspaceLaunchDefaults).length>8192)) throw invalid();
+  const workspaceGuestNetwork=value?.workspaceGuestNetwork;
+  const workspaceNativeNetwork=value?.workspaceNativeNetwork;
+  for(const flag of [workspaceGuestNetwork,workspaceNativeNetwork])
+    if(flag!==undefined && (flag!==true || !workspaceManifest || bridge!=='javascript')) throw invalid();
   const workspaceFileExchange=value?.workspaceFileExchange;
   if(workspaceFileExchange!==undefined && (workspaceFileExchange!==true || !workspaceManifest || bridge!=='javascript')) throw invalid();
   if (value?.headless !== undefined &&
@@ -207,7 +212,7 @@ function manifest(value, source, allowLegacy = false, workspaceManifest = null) 
   if(workspaceFileExchange && !['js_file_put','js_file_get'].every(name=>names.has(name)))throw invalid();
   return {manifestVersion:value.manifestVersion,id:value.id,name:value.name,version:value.version,
     view,tools,canvas,bridge,headless:value.headless,componentWorld:legacy?undefined:componentWorld,
-    ...(workspaceManifest ? {workspaceManifest,workspaceResources,workspaceMethods,workspaceStartupError,workspaceStorage,workspaceStorageDefaults,workspaceLaunchDefaults,workspaceFileExchange,viewFallback} : {})};
+    ...(workspaceManifest ? {workspaceManifest,workspaceResources,workspaceMethods,workspaceStartupError,workspaceStorage,workspaceStorageDefaults,workspaceLaunchDefaults,workspaceFileExchange,workspaceGuestNetwork,workspaceNativeNetwork,viewFallback} : {})};
 }
 
 export function packages() {
@@ -290,7 +295,7 @@ async function validateView(entry,revision,signal,payload) {
         connection.navigation();
         if(payload && !mounting) {
           mounting=true;
-          mountWorkspacePlugin(frame,payload,signal,entry.workspaceStorage==='vault' ? {
+          mountWorkspacePlugin(frame,{...payload,validation:true},signal,entry.workspaceStorage==='vault' ? {
             state:entry.workspaceStorageDefaults || {},save:()=>{},signal,
           } : undefined,entry.workspaceLaunchDefaults).then(()=>{mounted=true;finishReady();},finish);
         }
