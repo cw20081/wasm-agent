@@ -347,7 +347,7 @@ class TailscaleClient {
     if (c === this.#exitChoice) return;
     this.#exitChoice = c;
     this.#log(`[tailscale] exit node: ${c ?? "none"}`);
-    if (this.#exp && !this.#closed) this.#applyPrefs();
+    if (this.#exp && !this.#closed) this.#applyPrefs(true);
     this.#updateGuest();
     this.#changed();
   }
@@ -663,13 +663,14 @@ class TailscaleClient {
     this.#changed();
   }
 
-  #applyPrefs() {
+  #applyPrefs(clearExit = false) {
     // Called before ts_init (prefs are applied when Running) and live from
     // setExitNode afterwards. Empty exitNode / tags and -1 values mean
     // "no change"; "-" as exitNode clears it.
     const exp = this.#exp;
     const o = this.#opts;
-    const [ePtr, eLen] = o.exitNode !== undefined ? this.#writeStr(o.exitNode) : [0, 0];
+    const exit = this.#exitChoice ?? (clearExit ? "-" : undefined);
+    const [ePtr, eLen] = exit === undefined ? [0, 0] : this.#writeStr(exit);
     const [tPtr, tLen] = this.#writeStr(Array.isArray(o.tags) ? o.tags.join(",") : "");
     const r = exp.ts_prefs(ePtr, eLen, o.acceptRoutes === undefined ? -1 : o.acceptRoutes ? 1 : 0, tPtr, tLen, o.ephemeral === undefined ? -1 : o.ephemeral ? 1 : 0);
     exp.ts_free(ePtr); exp.ts_free(tPtr);

@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {openRequest} from '../transport.js';
+import {guestResponseHeaders} from '../guest-http.js';
 import {allowedAppOrigin} from '../origins.js';
 
 test('only authorized app origins and loopback can call the proxy', () => {
@@ -36,6 +37,39 @@ test('generic provider requests enforce URL and header boundaries', async () => 
     await openRequest({...request, url:'http://localhost:11434/v1/models', method:'GET'}, undefined);
     assert.equal(requests.length, 2);
   } finally { globalThis.fetch = saved; }
+});
+
+test('guest HTTP preserves upstream status, ranges, and binary request bodies', async () => {
+  const saved = globalThis.fetch, calls = [];
+  globalThis.fetch = async (url,options) => {
+    calls.push({url,options});
+    if (options.method === 'HEAD')
+      return new Response(null,{status:404,headers:{'set-cookie':'private=1','etag':'"test"'}});
+    return new Response(new TextEncoder().encode('part'),{status:206,headers:{'content-range':'bytes 0-3/8'}});
+  };
+  try {
+    const url='http://packages.example.invalid/file';
+    const payload={route:'guest-http',url,method:'HEAD',headers:[]};
+    const missing=await openRequest(payload);
+    assert.equal(missing.status,404);
+    assert.deepEqual(guestResponseHeaders(missing),[['etag','"test"']]);
+    const partial=await openRequest({...payload,method:'GET',headers:[['range','bytes=0-3']]});
+    assert.equal(partial.status,206);
+    assert.deepEqual(guestResponseHeaders(partial),[['content-range','bytes 0-3/8']]);
+    await openRequest({...payload,method:'POST',bodyB64:'AP8='});
+    assert.deepEqual(calls[2].options.body,Uint8Array.of(0,255));
+    assert.equal(calls[1].options.headers.get('range'),'bytes=0-3');
+    for(const call of calls) {
+      assert.equal(call.url,url);
+      assert.equal(call.options.redirect,'error');
+      assert.equal(call.options.credentials,'omit');
+    }
+    await assert.rejects(openRequest({...payload,headers:[['authorization','secret']]}));
+    await assert.rejects(openRequest({...payload,headers:[['cookie','private=1']]}));
+    await assert.rejects(openRequest({...payload,bodyB64:'AP8='}));
+    await assert.rejects(openRequest({...payload,url:'http://user:password@packages.example.invalid/'}));
+    assert.equal(calls.length,3);
+  } finally {globalThis.fetch=saved;}
 });
 
 test('proxy uses only fixed routes with omitted cookies and cache, and abort signal', async () => {

@@ -36,8 +36,37 @@ function show(bytes) {
   display.write(text);
 }
 try {
-  const {createKernel,MemoryFs,NetStack} = await import('./dist/web.mjs');
-  const {kernel:kernelSource, ...options} = globalThis.wasmAgentLaunchConfig ?? {};
+  const {createKernel,fetchRoutes,MemoryFs,NetStack} = await import('./dist/web.mjs');
+  const {
+    kernel:kernelSource, packageHttpRoutes, provisionGuestCA, nativeNetworkOrigins:_nativeNetworkOrigins, ...options
+  } = globalThis.wasmAgentLaunchConfig ?? {};
+  const guestNet = globalThis.wasmAgentGuestNet;
+  // Installation verifies tools in an isolated frame without network grants.
+  const validating = globalThis.wasmAgentWorkspaceValidation;
+  if (validating) delete options.net;
+  if (!validating && packageHttpRoutes != null) {
+    const routes = Object.entries(packageHttpRoutes);
+    if (routes.length) {
+      if (!guestNet?.fetch || options.net || options.worker === true || options.cpus !== 1)
+        throw Error('Package HTTP routes require the guest broker, one CPU, and no other network backend.');
+      options.net = fetchRoutes(undefined,Object.fromEntries(routes.map(([host,upstream]) => {
+        const target = new URL(upstream);
+        if (!/^[a-z0-9][a-z0-9.-]*$/i.test(host) || !['https:','http:'].includes(target.protocol) ||
+            target.username || target.password || target.href !== target.origin + '/')
+          throw Error('Package HTTP routes must map a guest hostname to a single upstream HTTP origin.');
+        return [host,request => {
+          const {pathname,search} = new URL(request.url);
+          const headers = new Headers();
+          for (const name of ['content-type','range','if-range','if-modified-since','if-none-match']) {
+            const value = request.headers.get(name);
+            if (value !== null) headers.set(name,value);
+          }
+          return guestNet.fetch(target.origin + pathname + search,{method:request.method,headers,
+            body:request.method === 'POST' ? request.body : undefined,signal:request.signal});
+        }];
+      })));
+    }
+  }
   // The SDK treats a string as an image URL. "none" is a UI sentinel,
   // not an image; leave the SDK option unset to boot the base shell.
   if (options.distro === 'none' || options.distro === '') delete options.distro;
@@ -76,51 +105,13 @@ try {
   // /ca/mitm-ca.crt + the :18443 WebSocket relay to the host TLS test
   // server) — CA provisioning here uses guestNet.ca() directly, as the
   // shipped CA auto-provision block below already does.
-  const guestNet = globalThis.wasmAgentGuestNet;
-  const useGuestNet = !options.net && !!guestNet;
+  const useGuestNet = !validating && !options.net && !!guestNet;
   const gnLog = (line) => show(new TextEncoder().encode('[guest-net] ' + line + '\r\n'));
   let guestNetBackend = null;
   if (useGuestNet) {
     const ipv4Re = /^\d+\.\d+\.\d+\.\d+$/;
     const deadConn = () => ({get buffered() { return 0; }, write() {}, end() {}, destroy() {}, pause() {}, resume() {}});
-    // TLS terminator (rustls real module, API-CONTRACT.md v1.1). The CA is
-    // owned by this frame (Plan A — in-WASM leaf signing): restore cert+key
-    // from OPFS when present, else createCa() in-WASM and persist the key
-    // in OPFS; publish only the certificate PEM to the host broker (ca-set
-    // op) so guestNet.ca() serves it for guest provisioning. The private
-    // key NEVER leaves the WASM except into OPFS (same-origin browser
-    // profile storage); it is never sent to the broker and never enters
-    // the guest. (The probe's preload called setCa(cert-only), which the
-    // real module rejects — keyPem is required; this landing uses
-    // createCa()/setCa(cert+key) instead.)
-    // The WASM bytes are fetched as a package resource and passed to
-    // initGuestTls: inside this frame import.meta.url is a blob: URL, so
-    // the glue cannot fetch guest_tls_bg.wasm by relative path itself.
-    // This runs before createKernel, so no guest connection can arrive
-    // before the TLS side is ready. The adapter is imported dynamically
-    // (not a static import) so a missing guest-tls asset cannot break
-    // the Tailscale path. If setup fails, the backend keeps working for
-    // plain HTTP and port 443 refuses with a clear error instead of
-    // failing the whole terminal boot.
-    const TLS_ALLOWLIST = ['deb.debian.org', 'security.debian.org', 'dns.google', 'cloudflare-dns.com', 'registry.npmjs.org', 'pypi.org', 'files.pythonhosted.org', 'github.com', 'raw.githubusercontent.com', 'release-assets.githubusercontent.com', 'codeload.github.com', 'objects.githubusercontent.com', 'example.com']; // mirror of the broker GUEST_NET_ALLOW — keep in sync
-    async function opfsCaRead() {
-      const root = await navigator.storage.getDirectory();
-      const dir = await root.getDirectoryHandle('mitm-ca', {create: false});
-      const read = async (name) => {
-        const h = await dir.getFileHandle(name, {create: false});
-        return await (await h.getFile()).text();
-      };
-      return {cert: await read('cert.pem'), key: await read('key.pem')};
-    }
-    async function opfsCaWrite(cert, key) {
-      const root = await navigator.storage.getDirectory();
-      const dir = await root.getDirectoryHandle('mitm-ca', {create: true});
-      for (const [name, text] of [['cert.pem', cert], ['key.pem', key]]) {
-        const h = await dir.getFileHandle(name, {create: true});
-        const w = await h.createWritable();
-        try { await w.write(text); } finally { await w.close(); }
-      }
-    }
+    // Keep the ephemeral CA key in WASM and publish only its certificate.
     async function tlsCaFingerprint(pem) {
       const b64 = pem.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
       const bin = atob(b64);
@@ -138,20 +129,9 @@ try {
       await initGuestTls(new Uint8Array(await wasmResp.arrayBuffer()));
       gnLog(`tls engine init ${Date.now() - t0tls}ms`);
       const tls = createTlsTerminator();
-      let caPem = null, caRestored = false;
-      try {
-        const stored = await opfsCaRead();
-        if (stored?.cert && stored?.key) { tls.setCa(stored.cert, stored.key); caPem = stored.cert; caRestored = true; }
-      } catch (e) { gnLog('tls OPFS CA restore failed (will create a fresh CA): ' + (e?.message || e)); }
-      if (!caPem) {
-        caPem = tls.createCa();
-        try { await opfsCaWrite(caPem, tls.caKeyPem()); } catch (e) { gnLog('tls OPFS CA store failed (continuing with in-memory CA): ' + (e?.message || e)); }
-      }
-      // SNI allow-list AFTER the CA is installed (belt-and-braces: the Rust
-      // side also keeps a pending list for pre-CA calls since v1.1, but the
-      // post-install order is the one the Node tests cover).
-      tls.setAllowlist(TLS_ALLOWLIST);
-      gnLog(`tls CA ${caRestored ? 'restored from OPFS' : 'created in-WASM'} engine=${tls.engine}`);
+      const caPem = tls.createCa();
+      // The parent broker enforces the user's origin grants on every fetch.
+      gnLog(`tls CA created in WASM, engine=${tls.engine}`);
       try {
         const r = await guestNet.caSet(caPem);
         gnLog('tls CA published to broker (source=' + (r.source || 'rustls') + ')');
@@ -189,10 +169,11 @@ try {
         return deadConn();
       }
       let closed = false, paused = false, handshakeDone = false;
+      let serverName;
       // TCP established at once — see the comment above (contract v1.1).
       queueMicrotask(() => { if (!closed) { try { ev.onConnect(); } catch {} } });
       let fetchStarted = false, headParsed = false, fetchCtl = null;
-      let plainParts = [], plainLen = 0, reqHeadEnd = -1, reqMethod = '', reqTarget = '', reqHeaders = {}, reqContentLength = 0, reqChunked = false;
+      let plainParts = [], plainLen = 0, reqHeadEnd = -1, reqMethod = '', reqTarget = '', reqHeaders = Object.create(null), reqContentLength = 0, reqChunked = false;
       let outQueue = [], headSent = false, finished = false, pendingFinish = false;
       const flushOut = () => {
         if (paused) return;
@@ -244,20 +225,29 @@ try {
       };
       const tlsTryParseChunked = (buf) => {
         // Returns {body} when a full chunked body is present, else null.
-        let pos = 0; const chunks = []; const dec = new TextDecoder();
+        let pos = 0, total = 0;
+        const chunks = [], dec = new TextDecoder();
         for (;;) {
           let eol = -1;
           for (let i = pos; i + 1 < buf.length; i++) if (buf[i] === 13 && buf[i+1] === 10) { eol = i; break; }
           if (eol < 0) return null;
-          const size = parseInt(dec.decode(buf.subarray(pos, eol)).trim().split(';')[0], 16);
-          if (!Number.isSafeInteger(size) || size < 0) return null;
+          const sizeText = dec.decode(buf.subarray(pos, eol)).split(';')[0];
+          const size = /^[\da-f]+$/i.test(sizeText) ? Number.parseInt(sizeText, 16) : NaN;
+          if (!Number.isSafeInteger(size) || total + size > 1024 * 1024)
+            throw new Error('Invalid guest HTTPS chunk size');
           if (buf.length < eol + 2 + size + 2) return null;
           if (size === 0) {
-            let total = 0; for (const c of chunks) total += c.length;
+            // The empty line terminates trailers, which Fetch cannot forward.
+            if (buf[eol + 2] !== 13 || buf[eol + 3] !== 10) {
+              if (tlsFindHeaderEnd(buf.subarray(eol + 2)) < 0) return null;
+            }
             const body = new Uint8Array(total); let off = 0;
             for (const c of chunks) { body.set(c, off); off += c.length; }
             return {body};
           }
+          if (buf[eol + 2 + size] !== 13 || buf[eol + 3 + size] !== 10)
+            throw new Error('Invalid guest HTTPS chunk framing');
+          total += size;
           chunks.push(buf.slice(eol + 2, eol + 2 + size));
           pos = eol + 2 + size + 2;
         }
@@ -276,15 +266,16 @@ try {
           }
           if (r.state === 'open' && !handshakeDone) {
             handshakeDone = true;
+            serverName = r.sni;
             gnLog(`tls ${addr.host}:443 handshake open sni=${r.sni || '-'}`);
           }
           if (r.state === 'closed') {
             gnLog(`tls ${addr.host}:443 guest close_notify, clean close`);
             return cleanClose();
           }
-          if (!r.plaintext?.byteLength) return;
+          if (fetchStarted || !r.plaintext?.byteLength) return;
           plainParts.push(r.plaintext); plainLen += r.plaintext.byteLength;
-          if (fetchStarted) return;
+          if (plainLen > 1024 * 1024 + 65536) return fail(new Error('Guest HTTPS request exceeds the buffer limit'));
           const all = new Uint8Array(plainLen);
           let off = 0; for (const p of plainParts) { all.set(p, off); off += p.length; }
           if (!headParsed) {
@@ -294,23 +285,46 @@ try {
             let headText;
             try { headText = new TextDecoder().decode(all.subarray(0, he)); } catch { return fail(new Error('guest-net TLS: bad request bytes')); }
             const lines = headText.split('\r\n');
-            const m = /^(GET|POST|PUT|DELETE|PATCH|OPTIONS)\s+(\S+)\s+HTTP\/\d\.\d$/.exec(lines[0] || '');
-            if (!m) return fail(new Error('guest-net TLS: not HTTP after TLS termination: ' + (lines[0] || '').slice(0, 80)));
+            const m = /^([!#$%&'*+.^_`|~0-9A-Za-z-]+) (\S+) HTTP\/1\.[01]$/.exec(lines[0]);
+            if (!m || /^(CONNECT|TRACE|TRACK)$/i.test(m[1])) return fail(new Error('Unsupported guest HTTPS request line'));
             reqMethod = m[1]; reqTarget = m[2];
             for (const h of lines.slice(1)) {
               const c = h.indexOf(':');
-              if (c > 0) reqHeaders[h.slice(0, c).trim().toLowerCase()] = h.slice(c + 1).trim();
+              if (c <= 0) continue;
+              const name = h.slice(0, c).toLowerCase();
+              if (name in reqHeaders && ['host','content-length','transfer-encoding'].includes(name))
+                return fail(new Error('Duplicate guest HTTPS framing header'));
+              reqHeaders[name] = h.slice(c + 1).trim();
             }
-            reqContentLength = parseInt(reqHeaders['content-length'] || '0', 10) || 0;
-            reqChunked = (reqHeaders['transfer-encoding'] || '').toLowerCase().includes('chunked');
+            const length = reqHeaders['content-length'];
+            const encoding = reqHeaders['transfer-encoding']?.toLowerCase();
+            reqContentLength = Number(length ?? 0);
+            reqChunked = encoding === 'chunked';
+            if ((length !== undefined && (!/^\d+$/.test(length) || reqContentLength > 1024 * 1024)) ||
+                (encoding !== undefined && (!reqChunked || length !== undefined)) ||
+                (/^(GET|HEAD)$/i.test(reqMethod) && (reqContentLength || reqChunked)))
+              return fail(new Error('Invalid guest HTTPS body framing'));
+            if (reqHeaders.expect?.toLowerCase() === '100-continue' && (reqContentLength || reqChunked)) {
+              try {
+                outQueue.push(tlsTerminator.sendPlaintext(connId, new TextEncoder().encode('HTTP/1.1 100 Continue\r\n\r\n')));
+                flushOut();
+              } catch (error) { return fail(error); }
+            }
           }
           const bodyBytes = all.subarray(reqHeadEnd);
           let body = null;
-          if (reqChunked) { const parsed = tlsTryParseChunked(bodyBytes); if (!parsed) return; body = parsed.body; }
+          if (reqChunked) {
+            try {
+              const parsed = tlsTryParseChunked(bodyBytes);
+              if (!parsed) return;
+              body = parsed.body;
+            } catch (error) { return fail(error); }
+          }
           else if (bodyBytes.length < reqContentLength) return; // wait for more plaintext
           else body = bodyBytes.subarray(0, reqContentLength);
           fetchStarted = true;
-          tlsStartFetch(body);
+          plainParts = [];
+          try { tlsStartFetch(body); } catch (error) { fail(error); }
         },
         end() {
           // Guest half-close: if no request ever arrived, close_notify then FIN;
@@ -322,9 +336,15 @@ try {
         resume() { paused = false; flushOut(); },
       };
       function tlsStartFetch(body) {
-        const host = (reqHeaders.host || addr.host).split(':')[0];
-        const url = /^https?:\/\//i.test(reqTarget) ? reqTarget : 'https://' + host + reqTarget;
-        gnLog(`tls fetch ${url}`);
+        if (!serverName || !reqHeaders.host || !reqTarget.startsWith('/') || /[\\#]/.test(reqTarget))
+          throw new Error('Guest HTTPS requires SNI, Host and an origin-form path');
+        const upstream = new URL('https://' + reqHeaders.host);
+        if (upstream.hostname !== serverName.toLowerCase() || upstream.port || upstream.href !== upstream.origin + '/' ||
+            upstream.username || upstream.password) throw new Error('Guest HTTPS Host does not match the TLS connection');
+        const url = upstream.origin + reqTarget;
+        const headers = Object.entries(reqHeaders).filter(([name]) =>
+          ['accept','authorization','content-type','range','if-range','if-modified-since','if-none-match','if-match','if-unmodified-since'].includes(name));
+        gnLog(`tls fetch ${reqMethod} ${upstream.origin}`);
         const t0 = Date.now();
         let bodyB64;
         if (body?.byteLength) {
@@ -336,28 +356,11 @@ try {
         const ctl = guestNet.fetchStream(url, {
           onHead: (head) => {
             if (closed || finished) return;
-            // Rebuild the upstream response faithfully: real status/headers when
-            // the broker has them (page-fetch), inferred 200 + no headers when
-            // it does not (extension artifact route — see broker header comment).
-            const reason = head.status === 200 ? 'OK' : 'Status ' + head.status;
-            let headStr = `HTTP/1.1 ${head.status} ${reason}\r\n`;
-            for (const [k, v] of (head.headers || [])) headStr += `${k}: ${v}\r\n`;
-            // Content-Type when the broker has none (extension artifact route
-            // returns headers:[] — the known real-headers gap): git smart HTTP
-            // REQUIRES the exact content type for info/refs and upload-pack,
-            // else it fails with 'not valid: is this a git repository?'
-            // (run 10: refs returned 200 but git rejected them). Derive it
-            // from the request URL — a workaround until the broker returns
-            // real headers; everything else keeps the octet-stream default.
-            // The body itself is passed through byte-identical.
-            if (!(head.headers || []).some(([k]) => k.toLowerCase() === 'content-type')) {
-              let ct = 'application/octet-stream';
-              try {
-                const u = new URL(url);
-                if (u.pathname.endsWith('/info/refs') && u.searchParams.get('service') === 'git-upload-pack') ct = 'application/x-git-upload-pack-advertisement';
-                else if (u.pathname.endsWith('/git-upload-pack')) ct = 'application/x-git-upload-pack-result';
-              } catch {}
-              headStr += 'Content-Type: ' + ct + '\r\n';
+            let headStr = 'HTTP/1.1 ' + head.status + ' Upstream\r\n';
+            const decoded = head.headers.some(([name]) => name === 'content-encoding');
+            for (const [name, value] of head.headers) {
+              if (name === 'content-encoding' || (decoded && name === 'content-length')) continue;
+              headStr += name + ': ' + value + '\r\n';
             }
             headStr += 'Connection: close\r\n\r\n';
             let enc;
@@ -365,7 +368,7 @@ try {
             catch (e) { return fail(e); }
             if (enc?.byteLength) outQueue.push(enc);
             headSent = true;
-            gnLog(`tls head ${head.status} via ${head.via} final=${(head.finalUrl || url).slice(0, 100)} ${Date.now() - t0}ms`);
+            gnLog(`tls head ${head.status} via ${head.via} ${Date.now() - t0}ms`);
             flushOut();
           },
           onChunk: (bytes) => {
@@ -377,7 +380,7 @@ try {
             if (enc?.byteLength) outQueue.push(enc);
             flushOut();
           },
-        }, {method: reqMethod, bodyB64, contentType: reqHeaders['content-type']});
+        }, {method: reqMethod, bodyB64, headers});
         fetchCtl = ctl;
         ctl.promise.then((done) => {
           gnLog(`tls done ${done.status} via ${done.via} ${Date.now() - t0}ms`);
@@ -526,7 +529,7 @@ try {
               const headStr = `HTTP/1.1 ${head.status} ${reason}\r\nContent-Type: ${ct ? ct[1] : 'application/octet-stream'}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n`;
               outQueue.push(new TextEncoder().encode(headStr));
               headSent = true;
-              gnLog(`head ${head.status} via ${head.via} final=${(head.finalUrl || url).slice(0, 100)} ${Date.now() - t0}ms`);
+              gnLog(`head ${head.status} via ${head.via} ${Date.now() - t0}ms`);
               flushOut();
             },
             onChunk: (bytes) => {
@@ -566,24 +569,28 @@ try {
   //   The state is NEVER printed: it contains private keys.
   // - "status": state transitions are logged; the latest status is kept
   //   in memory for debugging.
+  const tailscale = options.net?.tailscale;
+  const persistTailscale = tailscale?.ephemeral === false;
+  const stateKey = tailscale && 'tailscale-state:' + new URL(tailscale.controlURL).origin + '/' + tailscale.hostname;
   let lastTsState = "";
-  let lastTsStatus = null;
-  let tsAuthUrl = "";
   const tsLog = (line) => show(new TextEncoder().encode(line + "\r\n"));
+  if (persistTailscale && !tailscale.state) {
+    try {
+      const state = localStorage.getItem(stateKey);
+      if (state) tailscale.state = state;
+    } catch { tsLog('[tailscale] persisted node state unavailable'); }
+  }
   const onTailscale = (event) => {
     try {
       if (event.type === "authurl") {
-        tsAuthUrl = event.url;
         tsLog(`[tailscale] log in at ${event.url}`);
-      } else if (event.type === "state") {
+      } else if (event.type === "state" && persistTailscale) {
         try {
-          localStorage.setItem("tailscale-state-v1", event.state);
-          tsLog(`[tailscale] state saved (${event.state.length} bytes)`);
+          localStorage.setItem(stateKey, event.state);
         } catch {
-          tsLog("[tailscale] state not persisted (no sandbox storage); ephemeral boot will use the authKey");
+          tsLog('[tailscale] could not save node state');
         }
       } else if (event.type === "status") {
-        lastTsStatus = event.status;
         if (event.status.state !== lastTsState) {
           lastTsState = event.status.state;
           tsLog(`[tailscale] ${event.status.state}${event.status.state === "running" ? `: ${event.status.addresses.join(", ")}` : ""}${event.status.error ? ` (${event.status.error})` : ""}`);
@@ -613,9 +620,8 @@ try {
   // ca-provision.sh (idempotent, SHA-256 fingerprint match short-circuits).
   const CA_PROVISION_SH = "#!/bin/sh\n# ca-provision.sh — install the MITM CA into the Debian guest trust store.\n#\n# Invoked by the plugin frame (not by the user) right after createKernel\n# resolves, via:  vm.exec('/bin/sh', ['-c', <this script>], {input: <CA PEM>})\n# The CA PEM arrives on stdin. No network is used: stdin bytes -> trust store.\n#\n# Idempotent: if the installed cert already has the same SHA-256 fingerprint\n# as the stdin PEM, exit 0 immediately without touching anything.\n# Exit codes: 0 = installed (or already installed), 1 = usage/input error,\n# 2 = install failed, 3 = verify failed.\n# Every step prints a `CA-PROV:` line so the frame transcript shows what\n# happened; the frame also records the exec result in window.__caProvision.\nset -u\nCA_NAME=\"${CA_NAME:-mitm-ca}\"\nCA_FILE=\"/usr/local/share/ca-certificates/${CA_NAME}.crt\"\nTMP_PEM=\"/tmp/${CA_NAME}.pem.new\"\nMARKER_OLD=\"/etc/ssl/certs/${CA_NAME}.pem\"\n\nlog() { printf 'CA-PROV: %s\\n' \"$*\"; }\n\n# Root or passwordless sudo? The interactive shell is a non-root user; the\n# frame exec runs as the same console user. Use sudo only when needed.\nif [ \"$(id -u)\" -eq 0 ]; then SUDO=\"\"; else SUDO=\"sudo -n\"; fi\n\n# 1. Read the CA PEM from stdin.\nif ! cat > \"$TMP_PEM\"; then log \"ERROR cannot read CA PEM from stdin\"; exit 1; fi\nif ! grep -q \"BEGIN CERTIFICATE\" \"$TMP_PEM\"; then\n  log \"ERROR stdin is not a PEM certificate\"; rm -f \"$TMP_PEM\"; exit 1\nfi\nif ! openssl x509 -in \"$TMP_PEM\" -noout -subject >/dev/null 2>&1; then\n  log \"ERROR stdin PEM does not parse as X.509\"; rm -f \"$TMP_PEM\"; exit 1\nfi\nNEW_FP=\"$(openssl x509 -in \"$TMP_PEM\" -noout -fingerprint -sha256 | sed 's/.*=//')\"\nlog \"new CA fingerprint sha256=$NEW_FP\"\n\n# 2. Idempotence: same fingerprint already installed -> done.\nif [ -f \"$CA_FILE\" ]; then\n  OLD_FP=\"$(openssl x509 -in \"$CA_FILE\" -noout -fingerprint -sha256 2>/dev/null | sed 's/.*=//')\"\n  if [ \"$OLD_FP\" = \"$NEW_FP\" ]; then\n    log \"already installed (fingerprint match), nothing to do\"\n    rm -f \"$TMP_PEM\"\n    exit 0\n  fi\n  log \"different CA present (old=$OLD_FP), replacing\"\nfi\n\n# 3. Install + refresh the system bundle.\nif ! $SUDO cp \"$TMP_PEM\" \"$CA_FILE\"; then log \"ERROR cannot write $CA_FILE\"; rm -f \"$TMP_PEM\"; exit 2; fi\nif ! $SUDO update-ca-certificates >/tmp/ca-update.log 2>&1; then\n  log \"ERROR update-ca-certificates failed\"; cat /tmp/ca-update.log; rm -f \"$TMP_PEM\"; exit 2\nfi\nlog \"update-ca-certificates: $(tail -1 /tmp/ca-update.log)\"\nrm -f \"$TMP_PEM\"\n\n# 4. Verify: the CA must now be reachable through the system bundle.\nif [ -L \"$MARKER_OLD\" ] || [ -f \"$MARKER_OLD\" ]; then\n  log \"bundle link present: $MARKER_OLD\"\nelse\n  log \"ERROR no bundle link $MARKER_OLD after update\"; exit 3\nfi\nif ! openssl verify -CAfile /etc/ssl/certs/ca-certificates.crt \"$CA_FILE\" >/tmp/ca-verify.log 2>&1; then\n  log \"ERROR self-verify against system bundle failed\"; cat /tmp/ca-verify.log; exit 3\nfi\nlog \"self-verify OK: $(cat /tmp/ca-verify.log)\"\nlog \"DONE installed fingerprint=$NEW_FP\"\nexit 0\n";
   globalThis.__caProvision = {started: false, done: false, exitCode: null, stdout: '', stderr: '', error: null, attempts: 0, caSource: null};
-  (async () => {
+  const guestCAReady = !validating && (provisionGuestCA ?? useGuestNet) ? (async () => {
     const caProv = globalThis.__caProvision;
-    const guestNet = globalThis.wasmAgentGuestNet;
     if (!guestNet?.ca) { caProv.error = 'guest-net ca unavailable (Tailscale path)'; return; }
     caProv.started = true;
     const showCa = (line) => show(new TextEncoder().encode('[ca-provision] ' + line + '\r\n'));
@@ -648,7 +654,7 @@ try {
       await new Promise(r => setTimeout(r, 5000));
     }
     showCa(caProv.done ? 'DONE' : 'FAILED');
-  })();
+  })() : null;
   const chunkSize = 12*1024;
   const maxFile = 16*1024*1024;
   let incoming, outgoing;
@@ -656,6 +662,7 @@ try {
     async exec(command, stdin) {
       if (typeof command !== 'string' || !command.trim() || command.length > 16000 ||
           typeof stdin !== 'string' || stdin.length > 48000) throw Error('ui.tools.invalid');
+      await guestCAReady;
       const {stdout, stderr, exitCode, signal} = await vm.exec('/bin/sh', ['-c', command], {
         input: stdin, maxBuffer: 24000, signal: AbortSignal.timeout(30000),
       });

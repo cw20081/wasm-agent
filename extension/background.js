@@ -1,4 +1,5 @@
 import {openRequest} from './transport.js';
+import {guestResponseHeaders} from './guest-http.js';
 import {issuer, resource, redirect, scope, encode, random} from './auth.js';
 import {allowedAppOrigin} from './origins.js';
 import './browser-page.js';
@@ -245,7 +246,7 @@ api.runtime.onConnect.addListener(port => {
       started = true;
       const {appOrigins = []} = await api.storage.local.get('appOrigins');
       if (!allowedAppOrigin(origin, appOrigins)) throw new Error('auth.bridge.origin_denied');
-      if (message.type === 'probe') { send({type:'result',value:{http:true,artifact:true,browser:true,background:backgroundJobsAvailable() ? 3 : 0}}); return; }
+      if (message.type === 'probe') { send({type:'result',value:{http:true,artifact:true,guestHttp:true,browser:true,background:backgroundJobsAvailable() ? 3 : 0}}); return; }
       if (message.type === 'background-job') {
         await backgroundJob(port.sender,message.payload,value=>send({type:'result',value}));
         return;
@@ -254,7 +255,10 @@ api.runtime.onConnect.addListener(port => {
       if (message.type === 'browser') { send({type: 'result', value: await browser(origin, port.sender.tab, appOrigins, message.payload, abort.signal)}); return; }
       if (message.type !== 'http') throw new Error('auth.bridge.unknown_provider_operation');
       const response = await openRequest(message.payload, abort.signal);
-      if (['responses','chat','codex_responses','artifact'].includes(message.payload.route) || (message.payload.route === 'provider' && message.payload.stream === true)) { reader = response.body.getReader(); send({type: 'ready', ...(message.payload.route === 'artifact' ? {url:response.url} : {})}); }
+      if (message.payload.route === 'guest-http') {
+        reader = (response.body ?? new ReadableStream({start: controller => controller.close()})).getReader();
+        send({type:'ready',url:response.url,status:response.status,headers:guestResponseHeaders(response)});
+      } else if (['responses','chat','codex_responses','artifact'].includes(message.payload.route) || (message.payload.route === 'provider' && message.payload.stream === true)) { reader = response.body.getReader(); send({type: 'ready', ...(message.payload.route === 'artifact' ? {url:response.url} : {})}); }
       else send({type: 'result', value: await response.json()});
     })().catch(error => {
       abort.abort(); void reader?.cancel().catch(() => {});

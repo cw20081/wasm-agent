@@ -139,7 +139,7 @@ Component 清單的 `runtime.type` 改用 `component`，把 `interface.profile` 
 
 ### 工作區 Web 套件
 
-將既有檔案與 manifest 放入專用工作區目錄，再輸入 `/workspace/套件目錄/manifest.json`。單獨匯入 JSON 時，下載資源須使用絕對網址。可用 `workspaceAssets` 宣告路徑、URL 或小型 Base64 資源（Base64 須附 SHA-256），並用 `workspaceResources` 將上游絕對網址映射至套件內檔案。宿主驗證安裝內容，重新掛載時比對完整性。解除安裝會清除程式下載的副本。工作區套件最多 128 MiB、4096 個檔案。
+將既有檔案與 manifest 放入專用工作區目錄，再輸入 `/workspace/套件目錄/manifest.json`。單獨匯入 JSON 時，下載資源須使用絕對網址。可用 `workspaceAssets` 宣告路徑、URL 或小型 Base64 資源（Base64 須附 SHA-256），並用 `workspaceResources` 將上游絕對網址映射至套件內檔案。宿主驗證安裝內容，重新掛載時比對完整性。解除安裝會清除程式下載的副本。工作區套件最多 512 MiB、4096 個檔案。較大的套件仍受瀏覽器記憶體、儲存空間和下載代理的個別限制。
 
 Agent 可用 `wasm_ui_plugin__inspect` 掃描工作區套件的靜態相依，用 `wasm_ui_plugin__catalog` 查詢已安裝插件。靜態檢查無法證明執行期動態依賴可用。跨來源下載優先經可用的 extension／userscript broker。部署的 CSP 及 iframe 標頭見 [部署指南](deploy/README.md#csp-與外部連線)。
 
@@ -175,3 +175,12 @@ Opaque sandbox 沒有原生 IndexedDB 權限，因此沙箱內使用 IndexedDB �
 JavaScript 工作區插件宣告 `workspaceFileExchange: true` 後，可在側欄傳入或下載檔案。Agent 可用 `wasm_ui_plugin__send_file` 和 `wasm_ui_plugin__receive_file`，提供 `id`、工作區路徑 `path` 及插件端檔名 `name`。`/workspace/example.txt` 和 `example.txt` 指向同一檔案，可直接傳入 `file_info` 回傳的相對路徑。舊版以 `/workspace/example.txt` 寫入的檔案可能仍位於子目錄，這類檔案可用 `workspace/example.txt` 傳送。固定 bridge 使用 `js_file_put({name,offset,data,eof})` 傳入分段檔案，使用 `js_file_get({name,offset})` 讀取分段回傳 `{data,eof}`。`offset` 以位元組計，`data` 使用 Base64，每段至多 12 KiB，每檔至多 16 MiB。插件只能讀取使用者或 agent 透過此介面傳入的檔案。終端機範例的交換目錄為 `/mnt/exchange`。
 
 通用下載 manifest 可宣告 `workspaceArchives`，每筆提供 `url`、`format`（`zip`、`tar.gz`、`gzip`）、`sha256`，選填 `stripPrefix` 和 `files` 過濾檔案；單一 gzip 要指定輸出 `path`。宿主經現有 broker 下載，先驗證封存檔雜湊，再限制解壓容量及路徑並寫入隔離工作區。archive 與 `workspaceAssets` 可搭配；gzip 保留壓縮格式的程式可直接以一般資產下載。封存檔本身不保證含有可執行的 UI 或相容介面，仍需完成啟動握手。
+
+### Guest 的兩種網路模式
+
+- **Tailscale WebRTC** 使用 `examples/unkernel-workspace/manifest.tailscale-dev.json`。manifest 固定 WebRTC client、Go runtime 與 WASM 的來源和 SHA-256。於插件啟動設定調整 `net.tailscale.controlURL`，使用互動登入或設定 `net.tailscale.authKey: "!secret.tailscale-authkey"`，並在 `nativeNetworkOrigins` 列出部署使用的 WebSocket origins。啟用 `net.tailscale.exitNode` 前，需先在 tailnet 授權該節點。內部服務和對外 IP 流量由 tailnet 處理，實際 P2P、relay 回退及 exit node 路由取決於部署。預設為短期節點，設定 `ephemeral: false` 時節點狀態由插件的加密 Vault 儲存。
+- **Guest 套件下載** 使用 `examples/unkernel-workspace/manifest.guest-http.json`。範例預設啟動單核心 Debian，透過上游 SDK 的 `fetchRoutes` 將指定 hostname 的 guest HTTP GET／HEAD 送到 `packageHttpRoutes` 設定的 upstream origin。預設列出 Debian 和 Alpine 官方套件鏡像，使用 HTTPS 上游。guest 的套件來源須設定為 `http://`，並維持 apt 或 apk 的簽章驗證。Extension 0.7.5 起使用獨立 HTTP 路由，保留上游的狀態碼、Range 及快取驗證標頭。瀏覽器直連需要上游允許 CORS。安裝時的工具驗證在離線 frame 進行，掛載後首次請求每一個 origin 時才詢問授權。每個回應上限 128 MiB，可同時執行 8 個請求。上游轉址會中止，鏡像應設定為可直接取得內容的 origin。
+- **Guest HTTPS** 使用 `examples/unkernel-workspace/manifest.json`，預設啟動 Debian。需可用的 extension 和核准 DNS、目標站的 origin。插件內的 Rustls WASM 終止 guest 在 443 的 TLS，再將 HTTP/1.1 請求交給宿主 broker。broker 透過瀏覽器驗證外站 TLS，並對每個 origin 檢查授權。guest CA 每次掛載重新產生，私鑰留在 WASM 記憶體，只有公開憑證安裝到 guest。host 不攜帶瀏覽器憑證，guest 的 Authorization 僅在 HTTPS 轉送，Cookie 不轉送。支援 Fetch 可發出的 method，CONNECT、TRACE、TRACK 受 Fetch 規範禁止。上傳上限 1 MiB，回應上限 128 MiB。跨站重新導向不會自動跟隨，憑證釘選、HTTP/3 與任意 TCP 不在此介面範圍。
+- **驗收狀態（2026-12-08）：** 真實 Chromium、extension 與 Debian guest 已驗證指定路由的 apt 安裝及 curl GET，也驗證 frame 經 extension 傳送 POST body；上游 `fetchRoutes` 本身只支援 GET／HEAD，guest 送 POST 會回 405，不能把 broker 的 POST 能力當成 guest 的 POST 能力。Node 啟動器因無法連至 nodejs.org 而失敗。Tailscale WASM 以本機測試控制伺服器與支援 WebSocket 的測試 DERP 註冊成功，Debian guest 的 curl 實際連通另一個 userspace Tailscale 節點上的 HTTP 服務。exit node 的預設路由已出現在 guest，但 `getent hosts google.com` 失敗；指定 IP 的 Google HTTPS 也在 10 秒內連線逾時，同 IP 由主機直連成功。這些結果不證明一般 exit node 部署均失敗，但此測試尚未通過，不能宣稱 exit node 外網或 DNS 已可用。測試使用本機自簽 DERP 憑證及僅用於測試的瀏覽器憑證例外，不代表生產環境應停用憑證驗證。
+- **WebSocket** 由 `workspaceNativeNetwork: true` 和啟動設定的 `nativeNetworkOrigins` 共同選擇。僅允許列出的完整 `ws://` 或 `wss://` origin，掛載前逐一詢問，並在 plugin 程式執行前套用 CSP。完成撤銷後需重新掛載才能更新該 frame 的 CSP。這項限制管的是 WebSocket 端點，WebRTC 的 peer 和 exit node 路由仍由 tailnet ACL 與網路設定決定。
+- **一般 terminal** 使用 `examples/unkernel-workspace/manifest.json`，從指定的上游 release 安裝，保留 Alpine、Debian 與 base shell 啟動選項。此清單不依賴本機 testcontrol 或密碼庫項目。

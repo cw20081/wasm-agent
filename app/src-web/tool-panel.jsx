@@ -23,7 +23,7 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
       if (loaded) {abort.abort();return;}
       loaded=true;
       if(!selected.workspaceManifest)return;
-      const signal=AbortSignal.any([abort.signal,AbortSignal.timeout(30000)]);
+      const signal=AbortSignal.any([abort.signal,AbortSignal.timeout(120000)]);
       const target=frame.current;
       readWorkspacePlugin(selected,signal)
         .then(payload=>{
@@ -34,7 +34,7 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
           // mount fails with a visible `ui.secrets.missing: <name>` status
           // instead of passing the literal "!secret.…" string to the plugin.
           const launchConfig=selected.workspaceLaunchDefaults && JSON.parse(client.resolvePluginLaunch(selected.id,JSON.stringify({
-            ...selected.workspaceLaunchDefaults,...JSON.parse(client.pluginLaunch(selected.id,true)),
+            ...selected.workspaceLaunchDefaults,...JSON.parse(client.pluginLaunch(selected.id,false)),
           })));
           return mountWorkspacePlugin(target,payload,signal,selected.workspaceStorage==='vault' ? {
           state:{...selected.workspaceStorageDefaults,...JSON.parse(client.pluginState(selected.id))},save:value=>client.savePluginState(selected.id,value),signal:abort.signal,

@@ -1,4 +1,5 @@
 import {httpError} from './errors.js';
+import {guestRequest} from './guest-http.js';
 
 const routes = {
   models: ['https://api.openai.com/v1/models', 'GET'],
@@ -13,6 +14,10 @@ const routes = {
 
 // Fixed routes only. Broker owns credentials, encryption, OAuth validation and request formatting.
 export async function openRequest(payload, signal) {
+  if (payload?.route === 'guest-http') {
+    const {url,method,headers,body} = guestRequest(payload);
+    return fetch(url.href,{method,headers,body,signal,credentials:'omit',cache:'no-store',redirect:'error'});
+  }
   if (payload?.route === 'artifact') {
     const url = new URL(payload.url);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash) throw new Error('auth.provider.invalid_url');

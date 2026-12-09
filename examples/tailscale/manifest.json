@@ -155,23 +155,25 @@
     {
       "path": "tailscale-webrtc.html",
       "sha256": "5fbe1a5ca292a37da17bb1e68f0a5d2c170934a39380efe52cbc595753e04d2d",
-      "url": "https://raw.githubusercontent.com/cw20081/wasm-agent/feature/guest-net-mitm/examples/tailscale/tailscale-webrtc.html"
+      "url": "https://raw.githubusercontent.com/cw20081/wasm-agent/b96c30a528b13ce5c553e839682f871b60b3955b/examples/tailscale/tailscale-webrtc.html"
     },
     {
       "path": "wasm_exec.js",
       "sha256": "0c949f4996f9a89698e4b5c586de32249c3b69b7baadb64d220073cc04acba14",
-      "url": "https://raw.githubusercontent.com/cw20081/wasm-agent/feature/guest-net-mitm/examples/tailscale/wasm_exec.js"
+      "url": "https://raw.githubusercontent.com/cw20081/wasm-agent/b96c30a528b13ce5c553e839682f871b60b3955b/examples/tailscale/wasm_exec.js"
     },
     {
       "path": "main-webrtc.wasm",
       "sha256": "f7292c86e15a8e0ee378b919d6be548923d30f71f34de7cec8bd4200bd25ce1f",
-      "url": "https://raw.githubusercontent.com/cw20081/wasm-agent/feature/guest-net-mitm/examples/tailscale/main-webrtc.wasm"
+      "url": "https://raw.githubusercontent.com/cw20081/wasm-agent/b96c30a528b13ce5c553e839682f871b60b3955b/examples/tailscale/main-webrtc.wasm"
     }
   ],
   "workspaceLaunchDefaults": {
-    "authKey": "!secret.tailscale-authkey",
     "controlURL": "http://127.0.0.1:9911",
-    "hostname": "wasm-agent-ts"
+    "hostname": "wasm-agent-ts",
+    "nativeNetworkOrigins": [
+      "ws://127.0.0.1:9911"
+    ]
   },
   "workspaceMethods": {
     "js_ts_fetch": {
@@ -201,5 +203,6 @@
       ]
     }
   },
-  "workspaceStartupError": "#startup-error:not([hidden])"
+  "workspaceStartupError": "#startup-error:not([hidden])",
+  "workspaceNativeNetwork": true
 }
