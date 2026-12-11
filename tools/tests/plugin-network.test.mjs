@@ -47,7 +47,7 @@ test('plugin network broker forwards GET and POST', async () => {
     assert.equal(postBody.body, JSON.stringify({q: 'dune'}));
 
     for (const [label, req, want] of [
-      ['PUT rejected', {url: base + '/echo', method: 'PUT'}, 'GET and POST only'],
+      ['PUT rejected', {url: base + '/echo', method: 'PUT'}, 'GET, HEAD and POST only'],
       ['disallowed header rejected', {url: base + '/echo', method: 'POST', headers: [['X-Custom', 'x']], body: '{}'}, 'header not allowed'],
       ['non-string body rejected', {url: base + '/echo', method: 'POST', headers: [], body: 42}, 'must be text'],
       ['oversized body rejected', {url: base + '/echo', method: 'POST', headers: [], body: 'x'.repeat(1024 * 1024 + 1)}, 'exceeds 1 MiB'],

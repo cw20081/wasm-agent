@@ -21,7 +21,9 @@ test('plugin HEAD probes use the authorized socket host and preserve upstream st
     return new Response(null,{status:204,headers:{etag:'"probe"'}});
   });
   await assert.rejects(pluginNetworkFetch(pkg,{method:'HEAD',url},signal,[]),/not authorized/);
-  await assert.rejects(pluginNetworkFetch(pkg,{method:'POST',url},signal,sockets),/GET and HEAD/);
+  // Merged broker also supports POST (text body, per-method grant); a POST
+  // without a text body is rejected before any network call.
+  await assert.rejects(pluginNetworkFetch(pkg,{method:'POST',url},signal,sockets),/must be text/);
   assert.equal(bridge.mock.callCount(),0);
   assert.equal((await pluginNetworkFetch(pkg,{method:'HEAD',url},signal,sockets)).status,204);
 
