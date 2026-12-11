@@ -45,6 +45,10 @@ export async function sha256Hex(text) {
   return hex(await crypto.subtle.digest('SHA-256', encoder.encode(text)));
 }
 
+async function sha256HexBytes(bytes) {
+  return hex(await crypto.subtle.digest('SHA-256', bytes));
+}
+
 // A workspace path is inside a writePaths prefix when, after rejecting
 // traversal/absolute/backslash forms, it equals the prefix or lives under
 // it. Prefix '' or '.' means the whole workspace (only when the ticket
@@ -85,6 +89,7 @@ export function scopeSubset(child, parent) {
   if (!subsetOf(child.origins ?? [], parent.origins ?? [])) return false;
   if (!subsetOf(child.browserOrigins ?? [], parent.browserOrigins ?? [])) return false;
   if (!subsetOf(child.browserActions ?? [], parent.browserActions ?? [])) return false;
+  if (!subsetOf(child.plugins ?? [], parent.plugins ?? [])) return false;
   if ((child.memory ?? 'none') !== (parent.memory ?? 'none') &&
       !(child.memory === 'none' || (child.memory === 'read' && parent.memory === 'readwrite'))) return false;
   for (const prefix of child.writePaths ?? []) {
@@ -109,11 +114,15 @@ const ORIGIN = /^https?:\/\/[^\s/]+$/;
 
 export function validateScope(scope) {
   if (!scope || typeof scope !== 'object') throw Error('BG_INVALID');
-  for (const key of ['tools', 'writePaths', 'readPaths', 'origins', 'browserOrigins', 'browserActions']) {
+  for (const key of ['tools', 'writePaths', 'readPaths', 'origins', 'browserOrigins', 'browserActions', 'plugins']) {
     if (scope[key] != null && (!Array.isArray(scope[key]) || scope[key].length > 256 ||
         !scope[key].every(item => typeof item === 'string' && item.length <= 512))) throw Error('BG_INVALID');
   }
   if (!(scope.tools ?? []).every(tool => TOOL_NAME.test(tool))) throw Error('BG_INVALID');
+  // Plugin grants are explicit "pluginId:tool" pairs; a bare plugin id or a
+  // wildcard never authorizes a background plugin call.
+  if (!(scope.plugins ?? []).every(spec =>
+      /^[a-z][a-z0-9_]{0,23}:[a-z][a-z0-9_]{0,63}$/.test(spec))) throw Error('BG_INVALID');
   for (const origin of [...(scope.origins ?? []), ...(scope.browserOrigins ?? [])]) {
     if (!ORIGIN.test(origin)) throw Error('BG_INVALID');
     const url = new URL(origin);
@@ -130,6 +139,7 @@ export function validateScope(scope) {
     origins: [...new Set(scope.origins ?? [])],
     browserOrigins: [...new Set(scope.browserOrigins ?? [])],
     browserActions: [...new Set(scope.browserActions ?? [])],
+    plugins: [...new Set(scope.plugins ?? [])],
     memory: scope.memory ?? 'none',
   };
 }
@@ -202,7 +212,7 @@ export function runJavascriptSandbox(code, input) {
 export function createJobQueue({
   database, custodianDatabase = database + ':custodian', tier = 'B',
   owners, loadRuntime, onNotify, onDue, onEnqueue = async () => {},
-  browserCall = null, leaseMs = 30000,
+  browserCall = null, pluginCall = null, javascriptCall = null, leaseMs = 30000,
 }) {
   let running;
   let runtime;
@@ -212,6 +222,7 @@ export function createJobQueue({
   // drops it and secret jobs fall back to unlock_required. Nothing secret
   // is persisted in the app origin.
   const memoryCredentials = new Map();
+  const memoryPlugins = new Map();
 
   function openDb(name, version, stores) {
     return new Promise((resolve, reject) => {
@@ -369,7 +380,7 @@ export function createJobQueue({
         const ticket = {
           v: 2, ticketId: crypto.randomUUID(), issuedBy: 'custodian', parentTicketId: null,
           providerRef: null, secret: false, tier,
-          scope: {tools: [], writePaths: [], readPaths: [], origins: [], browserOrigins: [], browserActions: [], memory: 'none'},
+          scope: {tools: [], writePaths: [], readPaths: [], origins: [], browserOrigins: [], browserActions: [], plugins: [], memory: 'none'},
           budget: validateBudget({}), expiresAt: Date.now() + 365 * DAY, revokeEpoch: 0,
           repeatMs: row.repeatMs ?? null,
         };
@@ -533,6 +544,30 @@ export function createJobQueue({
         profileId: bundle.providerRef.profileId,
         credentialEpoch: bundle.providerRef.credentialEpoch, tier,
       });
+    }
+    // Headless binary-plugin bundles provisioned by the unlocked app for
+    // tickets whose scope names them. Tier A seals them in the custodian
+    // (extension origin); tier B keeps them memory-only and has no plugin
+    // host, so calls there fail needs_attention instead of running.
+    for (const bundle of message.plugins ?? []) {
+      if (!/^[a-z][a-z0-9_]{0,23}$/.test(bundle?.id ?? '') ||
+          !/^[a-f0-9]{64}$/.test(bundle?.sha256 ?? '') ||
+          typeof bundle?.bytesB64 !== 'string' || bundle.bytesB64.length > 12 * 1024 * 1024 ||
+          !bundle.pkg || typeof bundle.pkg !== 'object' ||
+          !['core', 'wasi', 'extism', 'component'].includes(bundle.pkg.runtime?.type)) {
+        throw Error('BG_INVALID');
+      }
+      const bytes = unb64(bundle.bytesB64);
+      if (bytes.length > 8 * 1024 * 1024 ||
+          await sha256HexBytes(bytes) !== bundle.sha256) throw Error('BG_INVALID');
+      const id = 'plugin:' + bundle.id;
+      if (tier === 'A') {
+        const sealed = await sealWith(await kek(), id, JSON.stringify(bundle));
+        await custodianPut({id, sealed, sha256: bundle.sha256, updated: Date.now()});
+      } else {
+        memoryPlugins.set(bundle.id, bundle);
+      }
+      await audit('plugin-provisioned', null, {pluginId: bundle.id, sha256: bundle.sha256, tier});
     }
     if (Number.isSafeInteger(message.revokeEpoch)) {
       const meta = await custodianGet('meta') ?? {id: 'meta', revokeEpoch: 0};
@@ -728,6 +763,7 @@ export function createJobQueue({
         runtime ??= loadRuntime();
         const run = await runtime;
         const host = makeHost(job, payload);
+        try {
         result = await run(JSON.stringify({
           task: payload.task, context: payload.context ?? null,
           sessionId: payload.sessionId ?? null, source: job.source,
@@ -737,8 +773,15 @@ export function createJobQueue({
           ticket, checkpoint,
           deadlineMs: Math.min(budget.perRunDeadlineMs, budget.maxWallMs - (job.usage?.wallMs ?? 0)),
           appliedWrites: checkpoint?.appliedWrites ?? [],
+          pluginTools: await pluginToolDefs(ticket),
           tier,
         }), host);
+        } finally {
+          // Close any browser popup the run opened (best effort).
+          if (host.browserUsed && browserCall) {
+            await browserCall({op: 'end', ticketId: ticket.ticketId}).catch(() => {});
+          }
+        }
       } finally { clearInterval(beat); }
       const parsed = typeof result === 'string' ? JSON.parse(result) : result;
       if (parsed.credentialUpdate && ticket.providerRef) {
@@ -803,10 +846,36 @@ export function createJobQueue({
     }
   }
 
+  async function pluginBundle(pluginId) {
+    if (tier === 'A') {
+      const row = await custodianGet('plugin:' + pluginId);
+      if (!row?.sealed) return null;
+      return JSON.parse(await openWith(await kek(), 'plugin:' + pluginId, row.sealed));
+    }
+    return memoryPlugins.get(pluginId) ?? null;
+  }
+
+  // Tool definitions for exactly the plugin tools this ticket grants, so
+  // the executor's model only sees scoped plugin tools.
+  async function pluginToolDefs(ticket) {
+    const defs = [];
+    for (const spec of ticket.scope.plugins ?? []) {
+      const [pluginId, toolName] = spec.split(':');
+      const bundle = await pluginBundle(pluginId).catch(() => null);
+      const tool = bundle?.pkg?.tools?.find(item => item.name === toolName);
+      if (!tool) continue;
+      defs.push({name: `wasm_ui_${pluginId}__${toolName}`, pluginId, tool: toolName,
+        description: tool.description ?? '', revision: bundle.revision ?? bundle.sha256,
+        inputSchema: tool.inputSchema ?? {type: 'object'}});
+    }
+    return defs;
+  }
+
   function makeHost(job, payload) {
     const ticket = job.ticket;
-    return {
+    const host = {
       ticket,
+      browserUsed: false,
       // Per-job origins replace the old global grant list: the global list
       // is only an upper bound captured into the ticket at issue time.
       async authorizeNetwork(value) {
@@ -823,7 +892,8 @@ export function createJobQueue({
           await audit('browser-needs-attention', ticket.ticketId, {tier});
           throw Error('BG_NEEDS_ATTENTION');
         }
-        const target = request?.url ?? request?.action?.url;
+        const inner = request?.request?.request ?? request?.request ?? request;
+        const target = request?.url ?? request?.request?.url ?? inner?.action?.url;
         if (target) {
           const origin = new URL(target).origin;
           if (!ticket.scope.browserOrigins.includes(origin)) {
@@ -831,23 +901,51 @@ export function createJobQueue({
             throw Error('BG_NETWORK_AUTHORIZATION_REQUIRED');
           }
         }
-        const action = request?.action?.type;
-        if (action && ticket.scope.browserActions.length &&
-            !ticket.scope.browserActions.includes(action)) {
+        // browser_action arrives wrapped {request:{request:{action}}}
+        // from the tools layer (inspect/action ops).
+        const action = inner?.action?.type;
+        if (action && !ticket.scope.browserActions.includes(action)) {
           await audit('browser-action-denied', ticket.ticketId, {action});
           throw Error('BG_NEEDS_ATTENTION');
         }
-        return browserCall(request);
+        host.browserUsed = true;
+        return browserCall({...request, ticketId: ticket.ticketId});
+      },
+      async plugin(request) {
+        const spec = `${request?.pluginId}:${request?.tool}`;
+        if (!(ticket.scope.plugins ?? []).includes(spec)) {
+          await audit('plugin-denied', ticket.ticketId, {spec});
+          throw Error('BG_NEEDS_ATTENTION');
+        }
+        if (tier !== 'A' || !pluginCall) {
+          await audit('plugin-needs-attention', ticket.ticketId, {spec, tier});
+          throw Error('BG_NEEDS_ATTENTION');
+        }
+        const bundle = await pluginBundle(request.pluginId);
+        if (!bundle) {
+          await audit('plugin-needs-attention', ticket.ticketId, {spec, reason: 'not-provisioned'});
+          throw Error('BG_NEEDS_ATTENTION');
+        }
+        const result = await pluginCall({
+          bundle, tool: request.tool, args: request.args ?? {}, ticketId: ticket.ticketId,
+        });
+        await audit('plugin-call', ticket.ticketId, {spec, sha256: bundle.sha256});
+        return result;
       },
       async createSubticket(request) {
         return createSubticket(job, request);
       },
       async javascript(request) {
-        return runJavascriptSandbox(request.code, request.input);
+        // Extension CSP forbids blob workers; the custodian supplies a
+        // shipped sandbox worker there. PWA tier uses the blob worker.
+        return javascriptCall
+          ? javascriptCall(request)
+          : runJavascriptSandbox(request.code, request.input);
       },
       async audit(type, detail) { await audit(type, ticket.ticketId, detail ?? {}); },
       async heartbeat() { await heartbeat(job); },
     };
+    return host;
   }
 
   async function createSubticket(parentJob, request) {
@@ -1106,7 +1204,7 @@ export function createJobQueue({
           const ticket = {
             v: 2, ticketId: crypto.randomUUID(), issuedBy: 'custodian', parentTicketId: null,
             providerRef: null, secret: false, tier,
-            scope: {tools: [], writePaths: [], readPaths: [], origins: [], browserOrigins: [], browserActions: [], memory: 'none'},
+            scope: {tools: [], writePaths: [], readPaths: [], origins: [], browserOrigins: [], browserActions: [], plugins: [], memory: 'none'},
             budget: validateBudget({}), expiresAt: Date.now() + 365 * DAY, revokeEpoch: 0,
           };
           const {key, wrappedKey} = await newJobKey();

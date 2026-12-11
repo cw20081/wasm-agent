@@ -2,7 +2,8 @@ import init, {runBackgroundLocal} from './runtime/agent_runtime.js';
 import {createJobQueue} from './runtime/job-queue.js';
 import {allowedAppOrigin} from './origins.js';
 import {openRequest} from './transport.js';
-import {custodianBrowserCall, installHostGlobals, clearHostGlobals} from './custodian.js';
+import {custodianBrowserCall, custodianJavascriptCall, installHostGlobals, clearHostGlobals} from './custodian.js';
+import {custodianPluginCall} from './plugin-host.js';
 
 const api = globalThis.browser ?? globalThis.chrome;
 const prefix = 'wasm-agent-job:';
@@ -50,6 +51,8 @@ async function queueFor(scope) {
       database:prefix+scope,
       custodianDatabase:prefix+'custodian:'+scope,
       browserCall:custodianBrowserCall,
+      pluginCall:custodianPluginCall,
+      javascriptCall:custodianJavascriptCall,
       owners:async()=>new Set((await api.tabs.query({})).filter(tab=>tab.url?.startsWith(scope)).map(tab=>tab.id)),
       async loadRuntime() {
         runtime ??= init({module_or_path:api.runtime.getURL('runtime/agent_runtime_bg.wasm')}).catch(error=>{runtime=undefined;throw error;});
@@ -97,6 +100,12 @@ function validateTicketRequest(request) {
   for (const bundle of request.credentials ?? []) {
     if (!bundle?.providerRef?.profileId || typeof bundle.provider !== 'string' ||
         bundle.userscriptProxy) throw Error('BG_INVALID');
+  }
+  for (const bundle of request.plugins ?? []) {
+    if (!/^[a-z][a-z0-9_]{0,23}$/.test(bundle?.id ?? '') ||
+        !/^[a-f0-9]{64}$/.test(bundle?.sha256 ?? '') ||
+        typeof bundle?.bytesB64 !== 'string' ||
+        bundle.bytesB64.length > 12 * 1024 * 1024) throw Error('BG_INVALID');
   }
 }
 

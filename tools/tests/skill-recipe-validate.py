@@ -28,7 +28,8 @@ ALLOWED_PARAM_KEYS = {"key", "input_type", "requirement", "description",
 # numbered-steps rule and the no-plugin-tool rule.
 SCOPE = {"price-compare", "restaurant-booking", "goals-tracker",
          "travel-search", "shopping-search", "mail-calendar", "file-output",
-         "reminders", "memory", "automation", "delegation"}
+         "reminders", "memory", "automation", "delegation", "translate",
+         "places-map", "data-analysis", "meeting-notes"}
 # Backticked words that are field names, JSON keys, parameter names or
 # skill names — not tool references.
 NON_TOOLS = {"goals", "json", "md", "csv", "yaml", "content", "description",
@@ -39,7 +40,10 @@ NON_TOOLS = {"goals", "json", "md", "csv", "yaml", "content", "description",
              "settings", "sub_recipes", "memory", "todo", "skills",
              "preference", "workflow", "source", "run", "stdin", "argv",
              "_start", "reminders", "file-output", "goals_file", "days_ahead",
-             "input_file", "output_file", "rows", "label", "value", "total"}
+             "input_file", "output_file", "rows", "label", "value", "total",
+             "sheets", "slides", "sections", "chart", "headers", "bullets",
+             "paragraphs", "heading", "labels", "series", "values", "glossary",
+             "translate", "places-map", "data-analysis", "meeting-notes"}
 
 skill_dirs = sorted(p for p in (ROOT / "skills").iterdir() if p.is_dir())
 notes.append(f"{len(skill_dirs)} skill dirs")

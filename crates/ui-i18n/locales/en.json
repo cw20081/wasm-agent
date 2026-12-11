@@ -876,5 +876,10 @@
   "ui.companion.verify_file_mismatch": "Mismatched files inside package: {files}",
   "ui.companion.warning": "The {kind} companion is {status} (not a verified native build). HTTP/login still work, but background jobs, guest HTTP and browser submit are disabled. Update it from the official source and verify the file in Settings.",
   "ui.companion.warning.dismiss": "Dismiss",
-  "ui.companion.blocked": "{capability} requires a native {kind} companion (current status: {status}). Update the companion from the official source."
+  "ui.companion.blocked": "{capability} requires a native {kind} companion (current status: {status}). Update the companion from the official source.",
+  "ui.voice.input": "Voice input",
+  "ui.voice.speak": "Read reply aloud",
+  "ui.voice.stop": "Stop",
+  "ui.voice.listening": "Listening… press again to stop",
+  "ui.voice.unsupported": "This browser has no speech recognition (Firefox does not expose SpeechRecognition); read-aloud still works"
 }

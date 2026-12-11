@@ -1543,7 +1543,7 @@ fn background_context(session: &Snapshot) -> String {
 
 const BACKGROUND_TOOLS: &[&str] = &[
     "read_file", "write_file", "str_replace", "list_dir", "delete_file", "grep",
-    "todo_write", "todo_read", "glob", "file_info", "delegate", "propose_memory",
+    "export_document", "todo_write", "todo_read", "glob", "file_info", "delegate", "propose_memory",
     "run_javascript", "manage_schedule", "browser_capabilities", "browser_open",
     "browser_snapshot", "browser_action", "remember", "retrieve", "forget",
     "list_skills", "load_skill",
@@ -1594,7 +1594,8 @@ async fn background_ticket(
     };
     let scope = if reminder {
         json!({"tools": [], "writePaths": [], "readPaths": [], "origins": [],
-               "browserOrigins": [], "browserActions": [], "memory": "none"})
+               "browserOrigins": [], "browserActions": [], "plugins": [],
+               "memory": "none"})
     } else {
         json!({
             "tools": pick("tools", json!(BACKGROUND_TOOLS)),
@@ -1603,6 +1604,7 @@ async fn background_ticket(
             "origins": pick("origins", json!(origins)),
             "browserOrigins": pick("browserOrigins", json!([])),
             "browserActions": pick("browserActions", json!([])),
+            "plugins": pick("plugins", json!([])),
             "memory": pick("memory", json!("readwrite")),
         })
     };

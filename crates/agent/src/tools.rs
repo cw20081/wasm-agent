@@ -184,7 +184,7 @@ pub fn is_instruction_path(path: &str) -> bool {
 }
 
 fn sensitive_write(tool: &str, args: &JsonObject) -> bool {
-    matches!(tool, "write_file" | "str_replace" | "delete_file")
+    matches!(tool, "write_file" | "str_replace" | "delete_file" | "export_document")
         && args
             .get("path")
             .and_then(Value::as_str)
@@ -313,6 +313,7 @@ fn summarize(tool: &str, args: &JsonObject) -> String {
             clip(s("new"))
         ),
         "delete_file" => format!("刪除 {}", s("path")),
+        "export_document" => format!("產生 {} 文件 {}", s("format"), s("path")),
         "goose_settings_write" => format!("Update Goose workspace settings: {}", clip(s("path"))),
         "read_file" => format!("讀取 {}", s("path")),
         "list_dir" => format!(
@@ -331,14 +332,27 @@ fn summarize(tool: &str, args: &JsonObject) -> String {
                 .get("notify_only")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let scope = args
+                .get("scope")
+                .map(|value| {
+                    let text = value.to_string();
+                    let clipped: String = text.chars().take(1000).collect();
+                    if text.chars().count() > clipped.chars().count() {
+                        format!("{clipped}…")
+                    } else {
+                        clipped
+                    }
+                })
+                .unwrap_or_else(|| "default".into());
             format!(
-                "{} local schedule {} ({} {}, first run {}, repeat minutes {})",
+                "{} local schedule {} ({} {}, first run {}, repeat minutes {}, scope {})",
                 s("action"),
                 s("id"),
                 if notify_only { "reminder" } else { "recipe" },
                 if notify_only { s("message") } else { s("recipe") },
                 s("start_at"),
-                args.get("repeat_minutes").unwrap_or(&Value::Null)
+                args.get("repeat_minutes").unwrap_or(&Value::Null),
+                scope
             )
         }
         "delegate_acp" => format!(
@@ -402,7 +416,7 @@ fn tool(
             .read_only(READ_ONLY.contains(&name))
             .destructive(matches!(
                 name,
-                "write_file" | "str_replace" | "delete_file" | "forget"
+                "write_file" | "str_replace" | "delete_file" | "forget" | "export_document"
             )),
     )
 }
@@ -678,6 +692,7 @@ impl FileTools {
                 "write_file"
                     | "str_replace"
                     | "delete_file"
+                    | "export_document"
                     | "wasm_ui_plugin__receive_file"
                     | "goose_settings_write"
                     | "goose_settings_mcp_write"
@@ -768,6 +783,17 @@ impl FileTools {
                 &["path", "content"],
             ),
             tool(
+                "export_document",
+                "Generate a real document file in the workspace: xlsx (sheets:[{name,rows:[[cell,...]]}], cells are strings/numbers/booleans/null or {formula:\"SUM(B2:B3)\"}), pptx (slides:[{title,bullets:[...]}]), docx/pdf/html (title plus sections:[{heading,paragraphs:[...],table:{headers,rows}}] or plain text). html also accepts chart:{type:\"bar\"|\"line\",labels:[...],series:[{name,values:[...]}]} and renders an inline SVG chart. The path extension must match the format. PDF text is WinAnsi-only (no CJK; the result warns when characters were replaced) — use docx or html for CJK. The user downloads the file from the workspace editor.",
+                json!({"path": path, "format": {"type": "string", "enum": ["xlsx", "pptx", "docx", "pdf", "html"]},
+                       "title": {"type": "string"}, "text": {"type": "string"},
+                       "sheets": {"type": "array", "items": {"type": "object"}},
+                       "slides": {"type": "array", "items": {"type": "object"}},
+                       "sections": {"type": "array", "items": {"type": "object"}},
+                       "chart": {"type": "object"}}),
+                &["path", "format"],
+            ),
+            tool(
                 "str_replace",
                 "Replace one exact occurrence of `old` with `new` in a file. Fails unless `old` occurs exactly once.",
                 json!({"path": path, "old": {"type": "string"}, "new": {"type": "string"}}),
@@ -834,8 +860,8 @@ impl FileTools {
                 json!({"action":{"type":"string","enum":["create","list","remove"]},"id":{"type":"string"},"recipe":{"type":"string"},
                     "start_at":{"type":"string"},"repeat_minutes":{"type":"integer","minimum":1,"maximum":525600},"parameters":{"type":"object"},
                     "notify_only":{"type":"boolean"},"message":{"type":"string"},
-                    "scope":{"type":"object","description":"Background ticket scope: tools, writePaths, readPaths, origins, browserOrigins, browserActions, memory (none|read|readwrite). Defaults: foreground tool set, whole workspace, provider origins only, no browser origins.",
-                      "properties":{"tools":{"type":"array","items":{"type":"string"}},"writePaths":{"type":"array","items":{"type":"string"}},"readPaths":{"type":"array","items":{"type":"string"}},"origins":{"type":"array","items":{"type":"string"}},"browserOrigins":{"type":"array","items":{"type":"string"}},"browserActions":{"type":"array","items":{"type":"string"}},"memory":{"type":"string","enum":["none","read","readwrite"]}}}}),
+                    "scope":{"type":"object","description":"Background ticket scope: tools, writePaths, readPaths, origins, browserOrigins, browserActions, plugins (explicit pluginId:tool grants for headless binary WASM plugins; UI/view plugins cannot run in background), memory (none|read|readwrite). Defaults: foreground tool set, whole workspace, provider origins only, no browser origins, no plugins. Browser work needs browserOrigins plus browserActions (empty actions denies every action).",
+                      "properties":{"tools":{"type":"array","items":{"type":"string"}},"writePaths":{"type":"array","items":{"type":"string"}},"readPaths":{"type":"array","items":{"type":"string"}},"origins":{"type":"array","items":{"type":"string"}},"browserOrigins":{"type":"array","items":{"type":"string"}},"browserActions":{"type":"array","items":{"type":"string","enum":["click","fill","select","scroll","navigate","submit"]}},"plugins":{"type":"array","items":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,23}:[a-z][a-z0-9_]{0,63}$"}},"memory":{"type":"string","enum":["none","read","readwrite"]}}}}),
                 &["action"],
             ),
             tool(
@@ -1000,6 +1026,23 @@ impl FileTools {
                 let content = need("content")?;
                 fs.write(&path, content).await?;
                 Ok(format!("wrote {} bytes to {path}", content.len()))
+            }
+            "export_document" => {
+                let path = file_path()?;
+                let format = need("format")?;
+                if !path.to_lowercase().ends_with(&format!(".{format}")) {
+                    return Err(format!("path must end with .{format}"));
+                }
+                let generated =
+                    crate::document::generate(format, &Value::Object(args.clone()))?;
+                fs.write_bytes(&path, &generated.bytes).await?;
+                Ok(match generated.warning {
+                    Some(warning) => format!(
+                        "wrote {} bytes to {path} (warning: {warning})",
+                        generated.bytes.len()
+                    ),
+                    None => format!("wrote {} bytes to {path}", generated.bytes.len()),
+                })
             }
             "str_replace" => {
                 let path = file_path()?;

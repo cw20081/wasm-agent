@@ -99,15 +99,26 @@ pub fn unique_name(existing: &[String], name: &str) -> String {
 #[derive(Default)]
 pub struct MemFs {
     pub files: Mutex<std::collections::BTreeMap<String, String>>,
+    /// Raw bytes written through write_bytes (binary documents, uploads).
+    pub bytes: Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl Fs for MemFs {
     async fn read(&self, path: &str) -> Result<Option<String>, String> {
-        Ok(self.files.lock().unwrap().get(path).cloned())
+        if let Some(text) = self.files.lock().unwrap().get(path) {
+            return Ok(Some(text.clone()));
+        }
+        Ok(self
+            .bytes
+            .lock()
+            .unwrap()
+            .get(path)
+            .map(|b| String::from_utf8_lossy(b).into_owned()))
     }
     async fn write(&self, path: &str, content: &str) -> Result<(), String> {
+        self.bytes.lock().unwrap().remove(path);
         self.files
             .lock()
             .unwrap()
@@ -115,7 +126,12 @@ impl Fs for MemFs {
         Ok(())
     }
     async fn write_bytes(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
-        self.write(path, &String::from_utf8_lossy(bytes)).await
+        self.files.lock().unwrap().remove(path);
+        self.bytes
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), bytes.to_owned());
+        Ok(())
     }
     async fn list(&self, dir: &str) -> Result<Vec<Entry>, String> {
         let prefix = if dir.is_empty() {
@@ -124,7 +140,9 @@ impl Fs for MemFs {
             format!("{dir}/")
         };
         let mut out: Vec<Entry> = Vec::new();
-        for key in self.files.lock().unwrap().keys() {
+        let text_keys: Vec<String> = self.files.lock().unwrap().keys().cloned().collect();
+        let byte_keys: Vec<String> = self.bytes.lock().unwrap().keys().cloned().collect();
+        for key in text_keys.iter().chain(byte_keys.iter()) {
             let Some(rest) = key.strip_prefix(&prefix) else {
                 continue;
             };
@@ -144,6 +162,7 @@ impl Fs for MemFs {
     }
     async fn delete(&self, path: &str) -> Result<(), String> {
         self.files.lock().unwrap().remove(path);
+        self.bytes.lock().unwrap().remove(path);
         Ok(())
     }
 }

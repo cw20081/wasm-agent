@@ -14,6 +14,7 @@ pub mod browser;
 pub mod command;
 mod context;
 mod delegation;
+pub mod document;
 pub use delegation::WorkerSelection;
 mod event;
 mod fs;

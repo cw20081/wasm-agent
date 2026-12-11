@@ -18,6 +18,10 @@ const REMINDERS: &str = include_str!("../../../skills/reminders/SKILL.md");
 const MEMORY: &str = include_str!("../../../skills/memory/SKILL.md");
 const AUTOMATION: &str = include_str!("../../../skills/automation/SKILL.md");
 const DELEGATION: &str = include_str!("../../../skills/delegation/SKILL.md");
+const TRANSLATE: &str = include_str!("../../../skills/translate/SKILL.md");
+const PLACES_MAP: &str = include_str!("../../../skills/places-map/SKILL.md");
+const DATA_ANALYSIS: &str = include_str!("../../../skills/data-analysis/SKILL.md");
+const MEETING_NOTES: &str = include_str!("../../../skills/meeting-notes/SKILL.md");
 
 /// Skills compiled into the agent. Workspace skills with these names are
 /// shadowed so load_skill always resolves to the built-in text.
@@ -37,6 +41,10 @@ const BUILT_INS: &[(&str, &str)] = &[
     ("canvas-plugin", CANVAS_PLUGIN),
     ("goose-settings", GOOSE_SETTINGS),
     ("wasm-plugin", WASM_PLUGIN),
+    ("translate", TRANSLATE),
+    ("places-map", PLACES_MAP),
+    ("data-analysis", DATA_ANALYSIS),
+    ("meeting-notes", MEETING_NOTES),
 ];
 
 #[derive(Default, Deserialize)]
@@ -221,7 +229,7 @@ mod tests {
         assert!(load(&fs, "../secret", None).await.is_err());
         assert_eq!(
             catalog(&fs).await.unwrap(),
-            "browser-tab, price-compare, restaurant-booking, goals-tracker, travel-search, shopping-search, mail-calendar, file-output, reminders, memory, automation, delegation, canvas-plugin, goose-settings, wasm-plugin, check"
+            "browser-tab, price-compare, restaurant-booking, goals-tracker, travel-search, shopping-search, mail-calendar, file-output, reminders, memory, automation, delegation, canvas-plugin, goose-settings, wasm-plugin, translate, places-map, data-analysis, meeting-notes, check"
         );
         assert!(
             load(&fs, "browser-tab", None)

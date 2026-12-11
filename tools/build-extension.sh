@@ -8,4 +8,7 @@ fi
 mkdir -p "$output/locales"
 cp app/runtime/agent_runtime.js app/runtime/agent_runtime_bg.wasm "$output/"
 cp app/pwa/job-queue.js app/pwa/icon-192.png "$output/"
+# Headless binary-plugin worker for background tickets (same bundle the
+# foreground runs; built by `npm --prefix app run build`).
+cp app/generated/plugin-binary-worker.js "$output/"
 cp crates/ui-i18n/locales/*.json "$output/locales/"

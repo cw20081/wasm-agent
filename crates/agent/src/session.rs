@@ -1672,7 +1672,7 @@ mod tests {
         assert_eq!(second, "pic (1).png");
         assert!(agent.save_upload("../escape", b"x").await.is_err());
         assert!(agent.save_upload("", b"x").await.is_err());
-        assert_eq!(fs.files.lock().unwrap().len(), 1);
+        assert_eq!(fs.bytes.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

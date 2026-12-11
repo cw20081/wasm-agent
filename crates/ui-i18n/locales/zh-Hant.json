@@ -876,5 +876,10 @@
   "ui.companion.verify_file_mismatch": "套件內不符的檔案：{files}",
   "ui.companion.warning": "{kind} companion 狀態為 {status}（非已驗證的原生版本）。HTTP/login 仍可用，但背景工作、guest HTTP 與 browser submit 已停用。請從官方來源更新並在設定中驗證檔案。",
   "ui.companion.warning.dismiss": "關閉",
-  "ui.companion.blocked": "{capability} 需要原生 {kind} companion（目前狀態：{status}）。請從官方來源更新 companion。"
+  "ui.companion.blocked": "{capability} 需要原生 {kind} companion（目前狀態：{status}）。請從官方來源更新 companion。",
+  "ui.voice.input": "語音輸入",
+  "ui.voice.speak": "朗讀回覆",
+  "ui.voice.stop": "停止",
+  "ui.voice.listening": "聆聽中…再按一次停止",
+  "ui.voice.unsupported": "此瀏覽器不支援語音辨識（Firefox 未提供 SpeechRecognition）；朗讀仍可用"
 }

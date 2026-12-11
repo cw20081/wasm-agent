@@ -35,6 +35,9 @@ struct Scope {
     browser_origins: Vec<String>,
     #[serde(default, rename = "browserActions")]
     browser_actions: Vec<String>,
+    /// Explicit "pluginId:tool" grants for headless binary plugins.
+    #[serde(default)]
+    plugins: Vec<String>,
     #[serde(default)]
     memory: String,
 }
@@ -65,6 +68,8 @@ struct Job {
     deadline_ms: Option<u64>,
     #[serde(default, rename = "appliedWrites")]
     applied_writes: Vec<String>,
+    #[serde(default, rename = "pluginTools")]
+    plugin_tools: Vec<Value>,
     #[serde(default)]
     files: Vec<Value>,
     #[serde(default)]
@@ -91,9 +96,13 @@ async fn host_call(action: &str, params: Value) -> Result<Value, String> {
     let value = wasm_bindgen_futures::JsFuture::from(promise)
         .await
         .map_err(|error| {
-            error
-                .as_string()
-                .unwrap_or_else(|| "BG_NEEDS_ATTENTION".into())
+            error.as_string().unwrap_or_else(|| {
+                js_sys::Reflect::get(&error, &"message".into())
+                    .ok()
+                    .and_then(|message| message.as_string())
+                    .filter(|message| !message.is_empty())
+                    .unwrap_or_else(|| "BG_NEEDS_ATTENTION".into())
+            })
         })?;
     let text = value.as_string().unwrap_or_else(|| "null".into());
     serde_json::from_str(&text).map_err(|e| e.to_string())
@@ -116,16 +125,33 @@ impl TicketApprover {
             }));
             Err(format!("needs_approval: {reason}"))
         };
-        if tool.starts_with("wasm_ui_") || tool.starts_with("mcp_") {
-            // Plugin/MCP hosts are not available in the service worker;
+        if tool.starts_with("mcp_") {
+            // MCP hosts are not available in the background executor;
             // explicit needs_attention instead of silently disappearing.
-            return deny("BG_NEEDS_ATTENTION plugin/mcp host unavailable in background");
+            return deny("BG_NEEDS_ATTENTION mcp host unavailable in background");
+        }
+        if let Some(rest) = tool.strip_prefix("wasm_ui_") {
+            // Headless binary plugins run in the extension custodian, but
+            // only the exact "pluginId:tool" pairs this ticket grants.
+            // UI/view plugins (panel state, canvas, DOM) are never
+            // provisioned, so they cannot appear here.
+            let granted = rest
+                .split_once("__")
+                .is_some_and(|(plugin, name)| {
+                    self.scope
+                        .plugins
+                        .iter()
+                        .any(|spec| spec == &format!("{plugin}:{name}"))
+                });
+            if !granted {
+                return deny("BG_NEEDS_ATTENTION plugin tool not in ticket scope");
+            }
         }
         if !self.scope.tools.iter().any(|allowed| allowed == tool) {
             return deny(&format!("tool {tool} not in ticket scope"));
         }
         match tool {
-            "write_file" | "str_replace" | "delete_file" => {
+            "write_file" | "str_replace" | "delete_file" | "export_document" => {
                 let path = args["path"].as_str().unwrap_or_default();
                 if !agent::path_in_prefixes(path, &self.scope.write_paths) {
                     return deny(&format!("write path {path} outside ticket writePaths"));
@@ -151,9 +177,7 @@ impl TicketApprover {
             }
             "browser_action" => {
                 let action = args["request"]["action"]["type"].as_str().unwrap_or_default();
-                if !self.scope.browser_actions.is_empty()
-                    && !self.scope.browser_actions.iter().any(|a| a == action)
-                {
+                if !self.scope.browser_actions.iter().any(|a| a == action) {
                     return deny(&format!("browser action {action} not in ticket scope"));
                 }
                 if action == "navigate" {
@@ -232,13 +256,15 @@ impl RemoteDelegate for BackgroundHost {
         let reminder = params["notify_only"] == true;
         let scope = if reminder {
             json!({"tools": [], "writePaths": [], "readPaths": [], "origins": [],
-                   "browserOrigins": [], "browserActions": [], "memory": "none"})
+                   "browserOrigins": [], "browserActions": [], "plugins": [],
+                   "memory": "none"})
         } else {
             json!({
                 "tools": self.scope.tools, "writePaths": self.scope.write_paths,
                 "readPaths": self.scope.read_paths, "origins": self.scope.origins,
                 "browserOrigins": self.scope.browser_origins,
                 "browserActions": self.scope.browser_actions,
+                "plugins": self.scope.plugins,
                 "memory": self.scope.memory,
             })
         };
@@ -279,6 +305,36 @@ impl agent::browser::Browser for BackgroundHost {
         host_call(
             "browser",
             json!({"op": operation, "request": request, "ticketId": self.ticket_id}),
+        )
+        .await
+    }
+}
+
+/// Plugin tools for the background agent: only the ticket-scoped
+/// headless binary-plugin tools the custodian provisioned. Calls go
+/// through the custodian host, which re-checks scope and audit-logs.
+struct BackgroundUiTools {
+    tools: Vec<agent::UiTool>,
+}
+
+#[async_trait(?Send)]
+impl agent::UiTools for BackgroundUiTools {
+    async fn list(&self) -> Result<Vec<agent::UiTool>, String> {
+        Ok(self.tools.clone())
+    }
+    async fn call(
+        &self,
+        tool: &agent::UiTool,
+        args: &serde_json::Map<String, Value>,
+    ) -> Result<Value, String> {
+        let rest = tool
+            .name
+            .strip_prefix("wasm_ui_")
+            .ok_or("BG_NEEDS_ATTENTION")?;
+        let (plugin_id, name) = rest.split_once("__").ok_or("BG_NEEDS_ATTENTION")?;
+        host_call(
+            "plugin",
+            json!({"pluginId": plugin_id, "tool": name, "args": args}),
         )
         .await
     }
@@ -438,6 +494,23 @@ pub async fn run_background_local(source: String) -> Result<String, JsValue> {
     agent.set_remote_delegate(host.clone());
     agent.set_javascript(host.clone());
     agent.set_browser(host);
+    let plugin_tools: Vec<agent::UiTool> = job
+        .plugin_tools
+        .iter()
+        .filter_map(|def| {
+            Some(agent::UiTool {
+                name: def["name"].as_str()?.to_owned(),
+                description: def["description"].as_str().unwrap_or_default().to_owned(),
+                revision: def["revision"].as_str().unwrap_or_default().to_owned(),
+                input_schema: def["inputSchema"].as_object()?.clone(),
+            })
+        })
+        .collect();
+    if !plugin_tools.is_empty() {
+        agent.set_ui_tools(Arc::new(BackgroundUiTools {
+            tools: plugin_tools,
+        }));
+    }
     // SmartApprove so approval-requiring tools consult the TicketApprover;
     // the ToolGate above bounds every tool regardless of mode.
     agent.set_mode(GooseMode::SmartApprove);

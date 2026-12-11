@@ -31,7 +31,7 @@ sender origin/scope on every request.
 
 `{v:2, ticketId, providerRef{profileId, credentialEpoch}, secret, tier,
 scope{tools, writePaths, readPaths, origins, browserOrigins,
-browserActions, memory}, budget{maxTurns, maxWallMs, maxRuns,
+browserActions, plugins, memory}, budget{maxTurns, maxWallMs, maxRuns,
 perRunDeadlineMs}, expiresAt, revokeEpoch, mac}` — HMAC-SHA256 over
 canonical JSON. The MAC key lives in a Vault blob; the custodian holds a
 non-extractable verify-only CryptoKey. The payload additionally seals a
@@ -82,5 +82,25 @@ credential provision/rotation, sub-ticket issue/deny, usage. Readable via
 - FSA-mounted workspace folders are not reachable from a service worker;
   tier A receives a file snapshot in the ticket payload and returns
   `workspaceWrites` in the result for the app to apply. Tier B uses OPFS.
-- Plugin/MCP hosts are unavailable in the SW: such tools are denied with
+- MCP hosts are unavailable in the background executor: denied with
   `needs_attention` in the audit log, never silently dropped.
+- Headless binary plugins (core/WASI/Extism/component) DO run in tier A:
+  the ticket scope names exact `plugins:["pluginId:tool"]` grants, the
+  unlocked app provisions the hash-verified bundle to the custodian
+  (native companion only, sealed under the KEK), and the executor's
+  plugin tools call back through the custodian, which re-checks scope
+  and audit-logs each call. Execution is the same sandboxed
+  binary-plugin worker as the foreground (Firefox event page directly;
+  Chrome MV3 via an offscreen document). UI/view plugins (unkernel
+  terminal, Tailscale panel, canvas) need DOM/canvas/panel state and
+  are refused at provision time — they remain foreground-only. Tier B
+  has no plugin host; scheduling a plugin ticket without the extension
+  fails closed (`BG_PLUGIN_REQUIRES_EXTENSION`).
+- Browser control in tier A: `browser_open`/`browser_snapshot`/
+  `browser_action` forward through the custodian to a popup-window tab
+  owned by the ticket. `browserOrigins` and `browserActions` are both
+  explicit allowlists (empty `browserActions` denies every action) and
+  are re-checked custodian-side on inspect and action.
+- Tier A workspace: the app snapshots files under `readPaths` into the
+  ticket payload (bounded) and applies returned `workspaceWrites` to
+  OPFS once when the result is read.

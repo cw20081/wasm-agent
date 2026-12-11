@@ -82,13 +82,13 @@ const bundle = (epoch = 'epoch1') => ({
   provider: JSON.stringify([{kind: 'openai'}, 'sk-canary-secret']),
   secret: true, kind: 'OpenAi', extensionProxy: true,
 });
-function makeQueue(name, {tier = 'A', runtime, notifications = []} = {}) {
+function makeQueue(name, {tier = 'A', runtime, notifications = [], browserCall, pluginCall} = {}) {
   return createJobQueue({
     database: name, custodianDatabase: name + ':custodian', tier,
     owners: async () => new Set(),
     loadRuntime: async () => runtime ?? (async () => JSON.stringify({text: 'done'})),
     onNotify: async (job, state, policy, message) => { notifications.push({state, message}); },
-    onDue: async () => {}, onEnqueue: async () => {},
+    onDue: async () => {}, onEnqueue: async () => {}, browserCall, pluginCall,
   });
 }
 async function provision(queue, credentials = [bundle()]) {
@@ -327,4 +327,91 @@ test('backup export carries no credential payload', async () => {
   assert.equal(text.includes('canary-task'), false);
   assert.equal(exported.schedules[0].ticket.providerRef.profileId, 'p1');
   assert.equal(exported.schedules[0].ticket.mac, undefined);
+});
+
+test('plugin scope: provisioned bundle callable only for granted id:tool', async () => {
+  const wasm = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+  const sha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', wasm))]
+    .map(b => b.toString(16).padStart(2, '0')).join('');
+  const pluginBundle = {
+    id: 'bgcalc', revision: 'rev1', sha256: sha,
+    pkg: {runtime: {type: 'core'}, interface: {profile: 'wasm-core', export: 'add'},
+      tools: [{name: 'add', description: 'add', inputSchema: {type: 'object'}}],
+      integrity: {sha256: sha}, limits: {timeoutMs: 5000, memoryMiB: 0}},
+    bytesB64: b64(wasm),
+  };
+  const calls = [];
+  let seenTools = null;
+  const queue = makeQueue('t-plugin', {
+    pluginCall: async ({bundle, tool, args}) => {
+      calls.push({id: bundle.id, tool, args});
+      return args.a + args.b;
+    },
+    runtime: async (source, host) => {
+      seenTools = JSON.parse(source).pluginTools;
+      const ok = await host.plugin({pluginId: 'bgcalc', tool: 'add', args: {a: 20, b: 22}});
+      let denied = '';
+      try { await host.plugin({pluginId: 'bgcalc', tool: 'sub', args: {}}); }
+      catch (e) { denied = e.message; }
+      let denied2 = '';
+      try { await host.plugin({pluginId: 'other', tool: 'add', args: {}}); }
+      catch (e) { denied2 = e.message; }
+      return JSON.stringify({text: `plugin=${ok} denied=${denied} denied2=${denied2}`});
+    },
+  });
+  await provision(queue);
+  await queue.handle({action: 'provision', plugins: [pluginBundle]}, 'owner', () => {});
+  // Tampered bundle bytes are refused at provision.
+  await assert.rejects(
+    queue.handle({action: 'provision',
+      plugins: [{...pluginBundle, bytesB64: b64(new Uint8Array([1, 2, 3]))}]}, 'owner', () => {}),
+    e => e.message === 'BG_INVALID');
+  let created;
+  await queue.handle({action: 'enqueue',
+    ticket: await ticket({scope: scope({tools: ['wasm_ui_bgcalc__add'], plugins: ['bgcalc:add']})}),
+    payload: {task: 'call plugin'}}, 'owner', row => { created = row; });
+  let result;
+  await queue.handle({action: 'read', id: created.id}, 'owner', r => { result = r; });
+  assert.equal(result.text, 'plugin=42 denied=BG_NEEDS_ATTENTION denied2=BG_NEEDS_ATTENTION');
+  assert.deepEqual(calls, [{id: 'bgcalc', tool: 'add', args: {a: 20, b: 22}}]);
+  assert.deepEqual(seenTools.map(t => t.name), ['wasm_ui_bgcalc__add']);
+  // Child scope cannot widen plugin grants.
+  assert.equal(scopeSubset(scope({plugins: ['bgcalc:add', 'x:y']}),
+    scope({plugins: ['bgcalc:add']})), false);
+  assert.equal(scopeSubset(scope({plugins: ['bgcalc:add']}),
+    scope({plugins: ['bgcalc:add']})), true);
+});
+
+test('browser host: empty browserActions denies every action', async () => {
+  const seen = [];
+  const queue = makeQueue('t-browser-scope', {
+    browserCall: async request => { seen.push(request); return {ok: true}; },
+    runtime: async (source, host) => {
+      const out = [];
+      for (const request of [
+        {op: 'open', url: 'http://127.0.0.1:19912/page.html'},
+        {op: 'open', url: 'http://127.0.0.1:19913/evil.html'},
+        {op: 'action', action: {type: 'scroll', x: 0, y: 10}},
+        {op: 'action', action: {type: 'submit', node: '1'}},
+      ]) {
+        try { await host.browser(request); out.push('ok'); }
+        catch (e) { out.push(e.message); }
+      }
+      return JSON.stringify({text: out.join(' ')});
+    },
+  });
+  await provision(queue);
+  let created;
+  await queue.handle({action: 'enqueue',
+    ticket: await ticket({scope: scope({
+      tools: ['browser_open', 'browser_action'],
+      browserOrigins: ['http://127.0.0.1:19912'], browserActions: ['scroll']})}),
+    payload: {task: 'browse'}}, 'owner', row => { created = row; });
+  let result;
+  await queue.handle({action: 'read', id: created.id}, 'owner', r => { result = r; });
+  assert.equal(result.text,
+    'ok BG_NETWORK_AUTHORIZATION_REQUIRED ok BG_NEEDS_ATTENTION');
+  // Two allowed calls plus the run-end cleanup that closes the popup.
+  assert.equal(seen.length, 3);
+  assert.equal(seen[2].op, 'end');
 });

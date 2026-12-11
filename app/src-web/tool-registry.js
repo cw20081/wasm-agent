@@ -1,6 +1,6 @@
 import {componentWorld} from '../js/wasm-tool-view.js';
 import {inspectPlugin,workspaceFile,workspaceDirectory,fetchBytes} from './plugin-inspect.js';
-import {binaryManifest,downloadBinary,removeBinary,runBinary,saveBinary,forgetBinaryState} from './plugin-binary.js';
+import {binaryBytes,binaryManifest,downloadBinary,removeBinary,runBinary,saveBinary,forgetBinaryState} from './plugin-binary.js';
 import {connectToolFrame} from './tool-rpc.js';
 import {checkExchangeName,receivePluginFile,sendPluginFile} from './plugin-file-exchange.js';
 import {fetchPlugin,maxPluginBytes} from './plugin-fetch.js';
@@ -830,4 +830,36 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
   const json = JSON.stringify(result);
   if (new TextEncoder().encode(json).length > resultLimit) throw Error('ui.tools.invalid_result');
   return json;
+};
+
+// Background-ticket plugin provision: collect headless binary-plugin
+// bundles for exactly the "pluginId:tool" specs a ticket grants. UI/view
+// plugins (workspace manifests, canvas, editor) have no binary runtime
+// and are refused here — they need DOM/canvas/panel state and cannot run
+// in the extension custodian. Bytes are hash-verified again custodian-side.
+globalThis.wasmAgentBackgroundPlugins = async specs => {
+  const bundles = [];
+  const seen = new Set();
+  for (const spec of specs ?? []) {
+    const [id, tool] = String(spec).split(':');
+    const pkg = packages().find(row => row.id === id && isEnabledPlugin(row));
+    if (!pkg?.runtime || !pkg.tools.some(item => item.name === tool)) {
+      throw Error('BG_PLUGIN_UNAVAILABLE: ' + spec);
+    }
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const bytes = await binaryBytes(pkg);
+    if (bytes.length > 8 * 1024 * 1024) throw Error('BG_PLUGIN_TOO_LARGE: ' + id);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 32768) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+    }
+    bundles.push({
+      id, revision: pkg.revision, sha256: pkg.integrity.sha256,
+      pkg: {runtime: pkg.runtime, interface: pkg.interface, tools: pkg.tools,
+        integrity: pkg.integrity, limits: pkg.limits, permissions: pkg.permissions},
+      bytesB64: btoa(binary),
+    });
+  }
+  return bundles;
 };

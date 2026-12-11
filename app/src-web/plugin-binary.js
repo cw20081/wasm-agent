@@ -220,6 +220,13 @@ export function runBinary(pkg,bytes,args,signal) {
   });
 }
 
+// Raw verified bytes for custodian provision (background tickets).
+export async function binaryBytes(pkg) {
+  const file = await (await (await directory()).getFileHandle(pkg.artifact)).getFile();
+  if (file.size > maxBytes) throw Error('ui.tools.integrity');
+  return new Uint8Array(await verifyBinary(pkg,await file.arrayBuffer()));
+}
+
 export async function invokeBinary(pkg,args,signal) {
   const file = await (await (await directory()).getFileHandle(pkg.artifact)).getFile();
   if (file.size > maxBytes) throw Error('ui.tools.integrity');
