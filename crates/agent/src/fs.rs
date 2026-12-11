@@ -277,3 +277,171 @@ mod tests {
         assert!(fs.list("nope").await.unwrap().is_empty());
     }
 }
+
+/// True when `path` (after clean_path normalisation) is inside one of the
+/// prefixes. Prefix "" grants the whole workspace. Traversal, absolute and
+/// backslash paths never match.
+pub fn path_in_prefixes(path: &str, prefixes: &[String]) -> bool {
+    let Ok(clean) = clean_path(path) else {
+        return false;
+    };
+    if path.starts_with('/') && !path.starts_with("/workspace") {
+        return false;
+    }
+    prefixes.iter().any(|prefix| {
+        let Ok(base) = clean_path(prefix) else {
+            return false;
+        };
+        base.is_empty() || clean == base || clean.starts_with(&format!("{base}/"))
+    })
+}
+
+/// Workspace view bounded by a background ticket: reads only under
+/// read_prefixes, writes/deletes only under write_prefixes. Writes are
+/// idempotent per (ticket_id, content hash): a resumed segment that
+/// re-issues an already-applied write is a no-op success instead of a
+/// duplicate side effect. `applied` is seeded from the checkpoint and
+/// read back after the segment.
+pub struct ScopedFs {
+    inner: std::sync::Arc<dyn Fs>,
+    read_prefixes: Vec<String>,
+    write_prefixes: Vec<String>,
+    ticket_id: String,
+    pub applied: Mutex<std::collections::BTreeSet<String>>,
+}
+
+impl ScopedFs {
+    pub fn new(
+        inner: std::sync::Arc<dyn Fs>,
+        read_prefixes: Vec<String>,
+        write_prefixes: Vec<String>,
+        ticket_id: String,
+        applied: Vec<String>,
+    ) -> Self {
+        Self {
+            inner,
+            read_prefixes,
+            write_prefixes,
+            ticket_id,
+            applied: Mutex::new(applied.into_iter().collect()),
+        }
+    }
+
+    pub fn applied_writes(&self) -> Vec<String> {
+        self.applied.lock().unwrap().iter().cloned().collect()
+    }
+
+    fn write_key(&self, path: &str, content: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(path.as_bytes());
+        hasher.update([0]);
+        hasher.update(content);
+        format!("{}:{:x}", self.ticket_id, hasher.finalize())
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl Fs for ScopedFs {
+    fn read_only(&self) -> bool {
+        self.write_prefixes.is_empty()
+    }
+    async fn read(&self, path: &str) -> Result<Option<String>, String> {
+        if !path_in_prefixes(path, &self.read_prefixes) {
+            // Internal readers (hints/config) treat out-of-scope as absent;
+            // model read tools are denied earlier by the ticket ToolGate.
+            return Ok(None);
+        }
+        self.inner.read(path).await
+    }
+    async fn write(&self, path: &str, content: &str) -> Result<(), String> {
+        if !path_in_prefixes(path, &self.write_prefixes) {
+            return Err(format!("needs_approval: write outside ticket scope: {path}"));
+        }
+        let key = self.write_key(path, content.as_bytes());
+        if self.applied.lock().unwrap().contains(&key) {
+            return Ok(());
+        }
+        self.inner.write(path, content).await?;
+        self.applied.lock().unwrap().insert(key);
+        Ok(())
+    }
+    async fn write_bytes(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        if !path_in_prefixes(path, &self.write_prefixes) {
+            return Err(format!("needs_approval: write outside ticket scope: {path}"));
+        }
+        let key = self.write_key(path, bytes);
+        if self.applied.lock().unwrap().contains(&key) {
+            return Ok(());
+        }
+        self.inner.write_bytes(path, bytes).await?;
+        self.applied.lock().unwrap().insert(key);
+        Ok(())
+    }
+    async fn list(&self, dir: &str) -> Result<Vec<Entry>, String> {
+        if !dir.is_empty() && !path_in_prefixes(dir, &self.read_prefixes) {
+            return Ok(Vec::new());
+        }
+        self.inner.list(dir).await
+    }
+    async fn delete(&self, path: &str) -> Result<(), String> {
+        if !path_in_prefixes(path, &self.write_prefixes) {
+            return Err(format!("needs_approval: delete outside ticket scope: {path}"));
+        }
+        let key = self.write_key(path, b"<delete>");
+        if self.applied.lock().unwrap().contains(&key) {
+            return Ok(());
+        }
+        self.inner.delete(path).await?;
+        self.applied.lock().unwrap().insert(key);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod scoped_tests {
+    use super::*;
+
+    #[test]
+    fn path_prefixes_reject_traversal() {
+        let prefixes = vec!["notes".to_string(), "out/deep".to_string()];
+        assert!(path_in_prefixes("notes/a.txt", &prefixes));
+        assert!(path_in_prefixes("out/deep/x", &prefixes));
+        assert!(!path_in_prefixes("notes/../secret", &prefixes));
+        assert!(!path_in_prefixes("../notes/a.txt", &prefixes));
+        assert!(!path_in_prefixes("/etc/passwd", &prefixes));
+        assert!(!path_in_prefixes("notes2/a.txt", &prefixes));
+        assert!(!path_in_prefixes("notes\\a.txt", &prefixes));
+        assert!(path_in_prefixes("anything", &["".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn scoped_fs_write_is_idempotent_and_bounded() {
+        let inner = std::sync::Arc::new(MemFs::default());
+        let fs = ScopedFs::new(
+            inner.clone(),
+            vec!["notes".into()],
+            vec!["notes".into()],
+            "ticket-1".into(),
+            vec![],
+        );
+        fs.write("notes/a.txt", "hello").await.unwrap();
+        let applied = fs.applied_writes();
+        assert_eq!(applied.len(), 1);
+        // Resume with the checkpoint's applied set: same write is a no-op
+        // even if the underlying file was changed meanwhile.
+        inner.write("notes/a.txt", "changed").await.unwrap();
+        let resumed = ScopedFs::new(
+            inner.clone(),
+            vec!["notes".into()],
+            vec!["notes".into()],
+            "ticket-1".into(),
+            applied,
+        );
+        resumed.write("notes/a.txt", "hello").await.unwrap();
+        assert_eq!(inner.read("notes/a.txt").await.unwrap().as_deref(), Some("changed"));
+        assert!(resumed.write("elsewhere/a.txt", "x").await.is_err());
+        assert_eq!(resumed.read("elsewhere/a.txt").await.unwrap(), None);
+    }
+}

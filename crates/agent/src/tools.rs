@@ -85,6 +85,16 @@ pub struct ApprovalRequest {
     pub tool: String,
     /// One human-readable line, e.g. "寫入 notes.txt（12 位元組）".
     pub summary: String,
+    /// Tool arguments, for scope-checking approvers (background tickets).
+    pub args: Value,
+}
+
+/// Hard scope gate checked for EVERY tool call before approval logic.
+/// Background ticket execution installs one so tools outside the ticket
+/// whitelist, paths outside writePaths, and origins outside the ticket
+/// are denied (and audited) even in modes that would not ask a user.
+pub trait ToolGate: MaybeSend + MaybeSync {
+    fn check(&self, tool: &str, args: &Value) -> Result<(), String>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -356,6 +366,7 @@ pub struct FileTools {
     policy: Mutex<Policy>,
     delegations: Mutex<Option<Arc<crate::delegation::Delegations>>>,
     approver: Mutex<Option<Arc<dyn Approver>>>,
+    gate: Mutex<Option<Arc<dyn ToolGate>>>,
     todo: Mutex<String>,
     audit: Mutex<Option<Arc<dyn AuditSink>>>,
     browser: Mutex<Option<Arc<dyn crate::browser::Browser>>>,
@@ -429,6 +440,7 @@ impl FileTools {
                 epoch: 0,
             }),
             approver: Mutex::new(None),
+            gate: Mutex::new(None),
             todo: Mutex::new(String::new()),
             audit: Mutex::new(None),
             browser: Mutex::new(None),
@@ -528,6 +540,10 @@ impl FileTools {
         *self.approver.lock().unwrap() = Some(approver);
     }
 
+    pub fn set_tool_gate(&self, gate: Arc<dyn ToolGate>) {
+        *self.gate.lock().unwrap() = Some(gate);
+    }
+
     fn browser_action_summary(&self, args: &JsonObject) -> Result<String, String> {
         use crate::browser::{Action, ActionRequest, Lease};
         let request: ActionRequest =
@@ -599,6 +615,27 @@ impl FileTools {
         fs: &dyn Fs,
         epoch: u64,
     ) -> Result<bool, String> {
+        let gate = self.gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            if let Err(reason) = gate.check(tool, &Value::Object(args.clone())) {
+                use sha2::{Digest, Sha256};
+                let arguments_hash = format!(
+                    "{:x}",
+                    Sha256::digest(serde_json::to_vec(args).map_err(|e| e.to_string())?)
+                );
+                self.record(Event::Approval {
+                    request_id: request_id.into(),
+                    tool: tool.into(),
+                    arguments_hash,
+                    summary: format!("needs_approval: {reason}"),
+                    decision: "Deny".into(),
+                    source: "ticket_scope".into(),
+                    at_ms: crate::index::now_ms(),
+                })
+                .await?;
+                return Ok(false);
+            }
+        }
         let (mode, remembered, browser_gate) = {
             let p = self.policy.lock().unwrap();
             if p.epoch != epoch {
@@ -665,6 +702,7 @@ impl FileTools {
                             request_id: request_id.into(),
                             tool: tool.to_owned(),
                             summary: summary.clone(),
+                            args: Value::Object(args.clone()),
                         })
                         .await,
                     "user",
@@ -795,7 +833,9 @@ impl FileTools {
                 "Manage local Goose recipe schedules. Create requires a stable id, workspace recipe path, and future RFC3339 start_at with timezone. An optional repeat_minutes sets a recurring elapsed-time interval. Use list to inspect schedules or remove by id. The browser runs due work on its next available wake. Reminder mode: set notify_only:true with message instead of a recipe to schedule a lightweight notification at start_at (no agent turn, no provider needed); repeat_minutes makes it recurring.",
                 json!({"action":{"type":"string","enum":["create","list","remove"]},"id":{"type":"string"},"recipe":{"type":"string"},
                     "start_at":{"type":"string"},"repeat_minutes":{"type":"integer","minimum":1,"maximum":525600},"parameters":{"type":"object"},
-                    "notify_only":{"type":"boolean"},"message":{"type":"string"}}),
+                    "notify_only":{"type":"boolean"},"message":{"type":"string"},
+                    "scope":{"type":"object","description":"Background ticket scope: tools, writePaths, readPaths, origins, browserOrigins, browserActions, memory (none|read|readwrite). Defaults: foreground tool set, whole workspace, provider origins only, no browser origins.",
+                      "properties":{"tools":{"type":"array","items":{"type":"string"}},"writePaths":{"type":"array","items":{"type":"string"}},"readPaths":{"type":"array","items":{"type":"string"}},"origins":{"type":"array","items":{"type":"string"}},"browserOrigins":{"type":"array","items":{"type":"string"}},"browserActions":{"type":"array","items":{"type":"string"}},"memory":{"type":"string","enum":["none","read","readwrite"]}}}}),
                 &["action"],
             ),
             tool(
@@ -1301,6 +1341,7 @@ impl FileTools {
                         params["task"] =
                             json!(crate::recipes::prepare(fs.as_ref(), recipe, &values).await?);
                     }
+                    params["scope"] = json!(args.get("scope"));
                     params["start_at"] = json!(need("start_at")?);
                     params["repeat_minutes"] = json!(args.get("repeat_minutes"));
                 }

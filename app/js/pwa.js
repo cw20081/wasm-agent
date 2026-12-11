@@ -106,33 +106,74 @@ globalThis.wasmAgentBackgroundRequest = async source => {
     case 'enqueue':
     case 'hold':
     case 'schedule-create': {
-      const [config]=request.job.provider ? JSON.parse(request.job.provider) : [{}];
-      if (config.userscript_proxy) throw Error('BG_USERSCRIPT_REQUIRES_PAGE');
+      // Ticket + custodian provision. The credential bundle is sensitive:
+      // it is provisioned to the extension only when the companion is
+      // verified native (extensionStatus contract); otherwise the job
+      // falls back to the PWA tier as unlock-required with no snapshot.
+      const bundle=request.provision?.credentials?.[0];
+      if (bundle?.userscriptProxy) throw Error('BG_USERSCRIPT_REQUIRES_PAGE');
       const create=async()=>{
         const policy=await direct({action:'policy'});
         if (!policy.enabled) throw Error('BG_DISABLED');
-        if (request.schedule && (await list('schedule-list',true)).some(row=>row.scheduleId===request.schedule.id))
+        if (request.schedule && (await list('schedule-list',true)).some(row=>row.scheduleId===request.schedule.id && row.state==='scheduled'))
           throw Error('BG_SCHEDULE_EXISTS');
-        if (!config.extension_proxy) return direct(request);
-        const id=config.extension_id || (config.kind==='chatgptplan' ? JSON.parse(request.job.provider)[1] : null) || 'auto';
-        await extensionRequest({action:'network-policy',origins:globalThis.wasmAgentNetworkPolicy?.list() || []},{id});
+        const {provision,...jobRequest}=request;
+        if (!bundle?.extensionProxy) {
+          if (provision) await direct({action:'provision',...provision});
+          return direct(jobRequest);
+        }
+        const id=bundle.extensionId || 'auto';
         const capability=JSON.parse(await globalThis.wasmAgentPlan(id,'probe','{}'));
         if (capability.background!==3) throw Error('BG_EXTENSION_UPDATE');
+        const status=capability.extensionStatus ?? globalThis.wasmAgentExtensionStatus ??
+          (capability.identity?.integrity===true ? 'native' : 'unverified');
+        if (status!=='native' && bundle.secret) {
+          // Do not hand credentials to an unverified companion.
+          await direct({action:'provision',macKey:provision.macKey,revokeEpoch:provision.revokeEpoch,credentials:[]});
+          return direct(jobRequest);
+        }
         localStorage.setItem(extensionState,'1');
         await extensionRequest({action:'policy',...policy},{id});
-        return extensionRows([await extensionRequest(request,{id})])[0];
+        await extensionRequest({action:'provision',...provision},{id});
+        return extensionRows([await extensionRequest(jobRequest,{id})])[0];
       };
       result=await navigator.locks.request('wasm-agent/background-policy:'+appScope,create);
+      break;
+    }
+    case 'provision': {
+      // Unlock-time provision: refresh custodian credentials (tier A
+      // sealed, tier B memory-only) and release unlock-required jobs.
+      const bundle=request.credentials?.[0];
+      if (bundle?.extensionProxy && extensionUsed()) {
+        const capability=JSON.parse(await globalThis.wasmAgentPlan(bundle.extensionId||'auto','probe','{}')).catch?.(()=>null) ?? null;
+        const status=capability?.extensionStatus ?? globalThis.wasmAgentExtensionStatus ??
+          (capability?.identity?.integrity===true ? 'native' : 'unverified');
+        if (status==='native' || !bundle.secret) {
+          result=await sendExtension(request).catch(()=>null);
+          break;
+        }
+      }
+      result=await direct(request);
       break;
     }
     case 'list':
     case 'session-jobs':
     case 'schedule-list':
-      result=await list(request.action, request.action==='session-jobs' && extensionId(request.id));
+    case 'audit-list': {
+      result=await direct(request).catch(()=>[]);
+      if (extensionUsed()) {
+        const remote=await sendExtension(request).catch(()=>[]);
+        result=[...result,...remote];
+      }
+      break;
+    }
+    case 'audit-verify':
+      result=await direct(request).catch(()=>({ok:false,entries:0}));
       break;
     case 'finish':
     case 'remove':
     case 'read':
+    case 'revoke':
       result=extensionId(request.id) ? await sendExtension({...request,id:request.id.slice(4)}) : await direct(request);
       break;
     case 'schedule-remove':
@@ -150,8 +191,8 @@ globalThis.wasmAgentBackgroundRequest = async source => {
       break;
     }
     case 'invalidate-snapshots': {
-      // Fan out to both queues; an older extension runtime may not know the
-      // action yet, which must not block the local invalidation.
+      // Legacy name: tickets are not deleted on provider change; the
+      // credential epoch mismatch surfaces at run time. Fan out the note.
       if (extensionUsed()) await sendExtension(request).catch(() => {});
       result = await direct(request).catch(() => 0);
       break;

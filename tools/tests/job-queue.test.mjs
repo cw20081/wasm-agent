@@ -1,16 +1,15 @@
-// Exercises app/pwa/job-queue.js reminder (notifyOnly) jobs with a minimal
-// in-memory IndexedDB shim: a reminder needs no provider snapshot, fires a
-// notification carrying its text, and never loads the agent runtime.
-// No browser needed: run with `node --test tools/tests/job-queue.test.mjs`.
+// Exercises app/pwa/job-queue.js v2: signed tickets, custodian KEK-wrapped
+// per-job keys, credential provision, legacy migration, result paging,
+// yielded segments and attack re-tests with a minimal in-memory IDB shim.
+// Run: node --test tools/tests/job-queue.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createJobQueue} from '../../app/pwa/job-queue.js';
+import {
+  createJobQueue, canonicalJson, scopeSubset, pathAllowed,
+} from '../../app/pwa/job-queue.js';
 
 Object.defineProperty(globalThis, 'navigator', {value: {onLine: true}, configurable: true});
 
-// Minimal fake IndexedDB: enough for createJobQueue's transact() usage.
-// A real transaction completes only after its requests settle, so oncomplete
-// fires on a later timer while getAll() resolves via microtask.
 class FakeStore {
   constructor() { this.rows = new Map(); }
   getAll() {
@@ -29,119 +28,303 @@ class FakeTx {
   }
   objectStore() { return this.store; }
 }
-const dbs = new Map();
+const dbs = new Map(); // name -> Map(storeName -> FakeStore)
 globalThis.indexedDB = {
   open(name) {
     const req = {};
     queueMicrotask(() => {
-      if (!dbs.has(name)) {
-        dbs.set(name, new FakeStore());
-        req.result = {createObjectStore: () => {}};
-        req.onupgradeneeded?.();
-      }
+      if (!dbs.has(name)) dbs.set(name, new Map());
+      const stores = dbs.get(name);
       req.result = {
-        transaction: () => new FakeTx(dbs.get(name)),
+        objectStoreNames: {contains: store => stores.has(store)},
+        createObjectStore: store => { if (!stores.has(store)) stores.set(store, new FakeStore()); },
+        transaction: store => {
+          if (!stores.has(store)) stores.set(store, new FakeStore());
+          return new FakeTx(stores.get(store));
+        },
         close: () => {},
       };
+      req.onupgradeneeded?.();
       req.onsuccess?.();
     });
     return req;
   },
 };
+const jobRows = name => [...dbs.get(name).get('jobs').rows.values()];
 
-test('notify-only reminder schedules fire notifications without a provider', async () => {
-  const notifications = [];
-  const queue = createJobQueue({
-    database: 'test-db',
-    owners: async () => new Set(),
-    loadRuntime: async () => { throw new Error('runtime must not load for reminders'); },
-    onNotify: async (job, state, policy, message) => { notifications.push({state, message}); },
-    onDue: async () => {},
-    onEnqueue: async () => {},
+const macRaw = crypto.getRandomValues(new Uint8Array(32));
+const b64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes)));
+async function sign(ticket) {
+  const key = await crypto.subtle.importKey('raw', macRaw,
+    {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
+  const mac = await crypto.subtle.sign('HMAC', key,
+    new TextEncoder().encode(canonicalJson(ticket)));
+  return {...ticket, mac: b64(mac)};
+}
+const scope = (over = {}) => ({
+  tools: ['read_file', 'write_file'], writePaths: ['notes'], readPaths: ['notes'],
+  origins: ['https://api.example.com'], browserOrigins: [], browserActions: [],
+  memory: 'readwrite', ...over,
+});
+const budget = (over = {}) => ({
+  maxTurns: 64, maxWallMs: 1800000, maxRuns: 32, perRunDeadlineMs: 60000, ...over,
+});
+async function ticket(over = {}) {
+  return sign({
+    v: 2, ticketId: crypto.randomUUID(), issuedBy: 'app', parentTicketId: null,
+    providerRef: {profileId: 'p1', credentialEpoch: 'epoch1'}, secret: true, tier: 'A',
+    scope: scope(), budget: budget(), expiresAt: Date.now() + 86400000, revokeEpoch: 0,
+    ...over,
   });
+}
+const bundle = (epoch = 'epoch1') => ({
+  providerRef: {profileId: 'p1', credentialEpoch: epoch},
+  provider: JSON.stringify([{kind: 'openai'}, 'sk-canary-secret']),
+  secret: true, kind: 'OpenAi', extensionProxy: true,
+});
+function makeQueue(name, {tier = 'A', runtime, notifications = []} = {}) {
+  return createJobQueue({
+    database: name, custodianDatabase: name + ':custodian', tier,
+    owners: async () => new Set(),
+    loadRuntime: async () => runtime ?? (async () => JSON.stringify({text: 'done'})),
+    onNotify: async (job, state, policy, message) => { notifications.push({state, message}); },
+    onDue: async () => {}, onEnqueue: async () => {},
+  });
+}
+async function provision(queue, credentials = [bundle()]) {
+  await queue.handle({action: 'policy', enabled: true, notifications: true}, 'owner', () => {});
+  await queue.handle({action: 'provision', macKey: b64(macRaw), credentials}, 'owner', () => {});
+}
 
-  await queue.handle({action: 'policy', enabled: true, notifications: true}, 'owner-1', () => {});
-
+test('reminder ticket fires without provider; tampered MAC is rejected', async () => {
+  const notifications = [];
+  const queue = makeQueue('t-reminder', {notifications,
+    runtime: async () => { throw new Error('runtime must not load for reminders'); }});
+  await provision(queue, []);
+  const reminder = await ticket({providerRef: null, secret: false,
+    scope: scope({tools: [], writePaths: [], readPaths: [], origins: [], memory: 'none'})});
   let created;
-  await queue.handle({action: 'schedule-create',
-    schedule: {id: 'rem-1', repeatMs: null},
-    job: {task: '喝水：該起來走走了', due: Date.now() + 50, source: 'schedule', notifyOnly: true},
-  }, 'owner-1', (row) => { created = row; });
-  assert.equal(created?.state, 'scheduled');
+  await queue.handle({action: 'schedule-create', schedule: {id: 'rem-1', repeatMs: null},
+    due: Date.now() + 30, ticket: reminder, payload: {task: '喝水'}}, 'owner', row => { created = row; });
+  assert.equal(created.state, 'scheduled');
+  await new Promise(r => setTimeout(r, 80));
+  await queue.wake();
+  assert.deepEqual(notifications.map(n => n.message), ['喝水']);
 
+  // Tamper scope after signing: MAC must fail.
+  const forged = await ticket();
+  forged.scope = scope({tools: ['read_file', 'write_file', 'browser_open']});
   await assert.rejects(
-    queue.handle({action: 'schedule-create',
-      schedule: {id: 'bad-1', repeatMs: null},
-      job: {task: 'x', due: Date.now() + 60000, source: 'schedule'},
-    }, 'owner-1', () => {}),
-    (e) => e.message === 'BG_INVALID');
-
-  await new Promise((r) => setTimeout(r, 150));
-  await queue.wake();
-  assert.equal(notifications.length, 1);
-  assert.equal(notifications[0].state, 'completed');
-  assert.equal(notifications[0].message, '喝水：該起來走走了');
-
-  let listed;
-  await queue.handle({action: 'schedule-list'}, 'owner-1', (rows) => { listed = rows; });
-  assert.deepEqual(listed, []);
-
-  await queue.handle({action: 'schedule-create',
-    schedule: {id: 'rem-2', repeatMs: 60000},
-    job: {task: '每小時提醒', due: Date.now() + 50, source: 'schedule', notifyOnly: true},
-  }, 'owner-1', () => {});
-  notifications.length = 0;
-  await new Promise((r) => setTimeout(r, 150));
-  await queue.wake();
-  assert.equal(notifications.length, 1);
-  assert.equal(notifications[0].message, '每小時提醒');
-  await queue.handle({action: 'schedule-list'}, 'owner-1', (rows) => { listed = rows; });
-  assert.equal(listed.length, 1);
-  assert.equal(listed[0].scheduleId, 'rem-2');
-  await queue.handle({action: 'schedule-remove', id: 'rem-2'}, 'owner-1', () => {});
+    queue.handle({action: 'enqueue', ticket: forged, payload: {task: 'x'}}, 'owner', () => {}),
+    e => e.message === 'BG_TICKET_MAC');
+  const forgedBudget = await ticket();
+  forgedBudget.budget = budget({maxWallMs: 3600000});
+  await assert.rejects(
+    queue.handle({action: 'enqueue', ticket: forgedBudget, payload: {task: 'x'}}, 'owner', () => {}),
+    e => e.message === 'BG_TICKET_MAC');
+  const forgedExpiry = await ticket();
+  forgedExpiry.expiresAt += 365 * 86400000;
+  await assert.rejects(
+    queue.handle({action: 'enqueue', ticket: forgedExpiry, payload: {task: 'x'}}, 'owner', () => {}),
+    e => e.message === 'BG_TICKET_MAC');
 });
 
-test('provider snapshots expire after 30 days and invalidate on demand; reminders survive', async () => {
-  const queue = createJobQueue({
-    database: 'test-db-snapshot',
-    owners: async () => new Set(),
-    loadRuntime: async () => { throw new Error('runtime must not load'); },
-    onNotify: async () => {},
-    onDue: async () => {},
-    onEnqueue: async () => {},
-  });
-  await queue.handle({action: 'policy', enabled: true}, 'owner-1', () => {});
-  const future = Date.now() + 3600000;
-  await queue.handle({action: 'schedule-create',
-    schedule: {id: 'snap-1', repeatMs: 60000},
-    job: {task: 'recipe', due: future, source: 'schedule', provider: '["cfg","key"]'},
-  }, 'owner-1', () => {});
-  await queue.handle({action: 'schedule-create',
-    schedule: {id: 'rem-keep', repeatMs: 60000},
-    job: {task: 'reminder', due: future, source: 'schedule', notifyOnly: true},
-  }, 'owner-1', () => {});
+test('job row alone cannot decrypt payload or credential (attack re-test)', async () => {
+  const queue = makeQueue('t-attack');
+  await provision(queue);
+  await queue.handle({action: 'schedule-create', schedule: {id: 's1', repeatMs: 60000},
+    due: Date.now() + 3600000, ticket: await ticket(),
+    payload: {task: 'canary-task-text'}}, 'owner', () => {});
+  const row = jobRows('t-attack').find(r => r.scheduleId === 's1');
+  assert.equal(row.key, undefined);
+  assert.equal(JSON.stringify(row).includes('canary-task-text'), false);
+  assert.equal(JSON.stringify(row).includes('sk-canary-secret'), false);
+  // Same-origin script with only the job row: wrapped key is useless
+  // without the custodian KEK (separate database).
+  await assert.rejects(crypto.subtle.decrypt(
+    {name: 'AES-GCM', iv: Uint8Array.from(atob(row.payload.iv), c => c.charCodeAt(0))},
+    await crypto.subtle.generateKey({name: 'AES-GCM', length: 256}, false, ['decrypt']),
+    Uint8Array.from(atob(row.payload.cipher), c => c.charCodeAt(0))));
+  // Credential in custodian DB is sealed, not plaintext.
+  const custodian = [...dbs.get('t-attack:custodian').get('custodian').rows.values()];
+  assert.equal(JSON.stringify(custodian.map(r => ({...r, key: undefined})))
+    .includes('sk-canary-secret'), false);
+  const kekRow = custodian.find(r => r.id === 'kek');
+  assert.equal(kekRow.key.extractable, false);
+  const verifyRow = custodian.find(r => r.id === 'ticket-verify-key');
+  assert.equal(verifyRow.key.extractable, false);
+  assert.deepEqual(verifyRow.key.usages, ['verify']);
+});
+
+test('provider epoch mismatch is explicit needs_attention, schedule kept', async () => {
+  const queue = makeQueue('t-epoch');
+  await provision(queue, [bundle('epoch2')]); // provider changed after ticket issued
+  await queue.handle({action: 'schedule-create', schedule: {id: 's-epoch', repeatMs: 60000},
+    due: Date.now() + 30, ticket: await ticket(), payload: {task: 'recipe'}}, 'owner', () => {});
+  await new Promise(r => setTimeout(r, 80));
+  await queue.wake();
   let listed;
-  await queue.handle({action: 'schedule-list'}, 'owner-1', (rows) => { listed = rows; });
-  assert.equal(listed.find(r => r.scheduleId === 'snap-1')?.snapshot, true);
-  assert.equal(listed.find(r => r.scheduleId === 'rem-keep')?.snapshot, false);
+  await queue.handle({action: 'list'}, 'owner', rows => { listed = rows; });
+  const occurrence = listed.find(r => r.scheduleId === 's-epoch' && r.state === 'needs_attention');
+  assert.ok(occurrence, JSON.stringify(listed));
+  assert.equal(occurrence.error, 'BG_PROVIDER_CHANGED');
+  await queue.handle({action: 'schedule-list'}, 'owner', rows => { listed = rows; });
+  assert.equal(listed.some(r => r.scheduleId === 's-epoch' && r.state === 'scheduled'), true);
+});
 
-  // Age the snapshot row past the 30-day cap: it must disappear from the
-  // schedule list (and never run), while the reminder stays.
-  const store = dbs.get('test-db-snapshot');
-  for (const row of store.rows.values()) {
-    if (row.scheduleId === 'snap-1') row.created = Date.now() - 31 * 86400000;
-  }
-  await queue.handle({action: 'schedule-list'}, 'owner-1', (rows) => { listed = rows; });
-  assert.deepEqual(listed.map(r => r.scheduleId), ['rem-keep']);
+test('tier B secret job waits unlock_required, provision releases it', async () => {
+  let ran = 0;
+  const queue = makeQueue('t-tierb', {tier: 'B',
+    runtime: async source => { ran++; return JSON.stringify({text: 'ran:' + JSON.parse(source).task}); }});
+  await provision(queue, []);
+  let created;
+  await queue.handle({action: 'enqueue', ticket: await ticket({tier: 'B'}),
+    payload: {task: 'secret task'}}, 'owner', row => { created = row; });
+  assert.equal(created.state, 'unlock_required');
+  await queue.wake();
+  assert.equal(ran, 0);
+  await queue.handle({action: 'provision', credentials: [bundle()]}, 'owner', () => {});
+  assert.equal(ran, 1);
+  let result;
+  await queue.handle({action: 'read', id: created.id}, 'owner', r => { result = r; });
+  assert.equal(result.text, 'ran:secret task');
+});
 
-  // Fresh snapshot + explicit invalidation (provider/profile change).
-  await queue.handle({action: 'schedule-create',
-    schedule: {id: 'snap-2', repeatMs: null},
-    job: {task: 'recipe', due: future, source: 'schedule', provider: '["cfg","key"]'},
-  }, 'owner-1', () => {});
-  let removed;
-  await queue.handle({action: 'invalidate-snapshots'}, 'owner-1', (n) => { removed = n; });
-  assert.equal(removed, 1);
-  await queue.handle({action: 'schedule-list'}, 'owner-1', (rows) => { listed = rows; });
-  assert.deepEqual(listed.map(r => r.scheduleId), ['rem-keep']);
+test('result over 16K is sealed whole and paged', async () => {
+  const big = 'x'.repeat(50000);
+  const queue = makeQueue('t-paging', {runtime: async () => JSON.stringify({text: big})});
+  await provision(queue);
+  let created;
+  await queue.handle({action: 'enqueue', ticket: await ticket(), payload: {task: 'big'}},
+    'owner', row => { created = row; });
+  let page;
+  await queue.handle({action: 'read', id: created.id, offset: 0, limit: 16384}, 'owner', r => { page = r; });
+  assert.equal(page.text.length, 16384);
+  assert.equal(page.total, 50000);
+  assert.equal(page.nextOffset, 16384);
+  await queue.handle({action: 'read', id: created.id, offset: page.nextOffset, limit: 100000},
+    'owner', r => { page = r; });
+  assert.equal(page.text.length, 50000 - 16384);
+  assert.equal(page.nextOffset, null);
+  const row = jobRows('t-paging').find(r => r.id === created.id);
+  assert.ok(!row.summary || row.summary.length <= 2048);
+});
+
+test('yielded segment resumes with checkpoint and applied writes', async () => {
+  const seen = [];
+  const queue = makeQueue('t-yield', {runtime: async source => {
+    const input = JSON.parse(source);
+    seen.push(input);
+    if (!input.checkpoint) {
+      return JSON.stringify({yielded: true, turns: 1, checkpoint: {
+        transcript: [{user: true, text: 'task'}], appliedWrites: ['ticket:abc'],
+      }});
+    }
+    return JSON.stringify({text: 'finished after resume'});
+  }});
+  await provision(queue);
+  let created;
+  await queue.handle({action: 'enqueue', ticket: await ticket(), payload: {task: 'long'}},
+    'owner', row => { created = row; });
+  await new Promise(r => setTimeout(r, 1200));
+  await queue.wake();
+  assert.equal(seen.length, 2);
+  assert.deepEqual(seen[1].appliedWrites, ['ticket:abc']);
+  assert.ok(seen[1].checkpoint.transcript);
+  let result;
+  await queue.handle({action: 'read', id: created.id}, 'owner', r => { result = r; });
+  assert.equal(result.text, 'finished after resume');
+});
+
+test('sub-ticket scope must be a subset of the parent', async () => {
+  assert.equal(scopeSubset(scope({tools: ['read_file']}), scope()), true);
+  assert.equal(scopeSubset(scope({tools: ['browser_open']}), scope()), false);
+  assert.equal(scopeSubset(scope({writePaths: ['notes/sub']}), scope()), true);
+  assert.equal(scopeSubset(scope({writePaths: ['other']}), scope()), false);
+  assert.equal(scopeSubset(scope({origins: ['https://evil.example']}), scope()), false);
+  assert.equal(pathAllowed('notes/../secret', ['notes']), false);
+  assert.equal(pathAllowed('/etc/passwd', ['']), false);
+  assert.equal(pathAllowed('notes/a.txt', ['notes']), true);
+
+  // Through the host: widening is denied and audited.
+  const queue = makeQueue('t-subticket', {runtime: async (source, host) => {
+    await assert.rejects(host.createSubticket({
+      task: 'child', due: Date.now() + 60000, expiresAt: Date.now() + 3600000,
+      scope: scope({tools: ['read_file', 'browser_open']}), budget: budget(),
+      providerRef: 'parent',
+    }), e => e.message === 'BG_SUBTICKET_SCOPE');
+    const child = await host.createSubticket({
+      task: 'child reminder', due: Date.now() + 60000, expiresAt: Date.now() + 3600000,
+      scope: scope({tools: [], writePaths: [], readPaths: [], origins: [], memory: 'none'}),
+      budget: budget(), providerRef: null,
+      schedule: {id: 'child-rem', repeatMs: null},
+    });
+    return JSON.stringify({text: 'child:' + child.scheduleId});
+  }});
+  await provision(queue);
+  await queue.handle({action: 'enqueue', ticket: await ticket(), payload: {task: 'parent'}},
+    'owner', () => {});
+  let listed;
+  await queue.handle({action: 'schedule-list'}, 'owner', rows => { listed = rows; });
+  assert.equal(listed.some(r => r.scheduleId === 'child-rem'), true);
+  let audit;
+  await queue.handle({action: 'audit-list'}, 'owner', rows => { audit = rows; });
+  assert.ok(audit.some(e => e.type === 'subticket-denied'));
+  assert.ok(audit.some(e => e.type === 'subticket-issued'));
+  let verify;
+  await queue.handle({action: 'audit-verify'}, 'owner', r => { verify = r; });
+  assert.equal(verify.ok, true);
+});
+
+test('legacy snapshot rows are invalidated, reminders converted', async () => {
+  const name = 't-legacy';
+  const queue = makeQueue(name);
+  await provision(queue, []);
+  // Plant v1 rows directly.
+  const store = dbs.get(name).get('jobs');
+  const legacyKey = await crypto.subtle.generateKey(
+    {name: 'AES-GCM', length: 256}, false, ['encrypt', 'decrypt']);
+  const sealLegacy = async (id, job) => {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const cipher = await crypto.subtle.encrypt(
+      {name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(id + ':payload')},
+      legacyKey, new TextEncoder().encode(JSON.stringify(job)));
+    return {iv, cipher};
+  };
+  store.put({id: 'legacy-snap', created: Date.now(), changed: Date.now(), due: Date.now() + 60000,
+    source: 'schedule', state: 'scheduled', attempts: 0, scheduleId: 'old-recipe',
+    repeatMs: 60000, snapshot: true, key: legacyKey,
+    payload: await sealLegacy('legacy-snap', {task: 'r', provider: '["cfg","sk-old"]'})});
+  store.put({id: 'legacy-rem', created: Date.now(), changed: Date.now(), due: Date.now() + 60000,
+    source: 'schedule', state: 'scheduled', attempts: 0, scheduleId: 'old-rem',
+    repeatMs: null, snapshot: false, key: legacyKey,
+    payload: await sealLegacy('legacy-rem', {task: 'stretch', notifyOnly: true})});
+  // Fresh queue instance so migration runs.
+  const queue2 = makeQueue(name);
+  let listed;
+  await queue2.handle({action: 'list'}, 'owner', rows => { listed = rows; });
+  const snap = listed.find(r => r.scheduleId === 'old-recipe');
+  assert.equal(snap.state, 'expired');
+  assert.equal(snap.error, 'BG_LEGACY_SNAPSHOT_INVALIDATED');
+  const snapRow = jobRows(name).find(r => r.id === 'legacy-snap');
+  assert.equal(snapRow.payload, null);
+  assert.equal(snapRow.wrappedKey, null);
+  await queue2.handle({action: 'schedule-list'}, 'owner', rows => { listed = rows; });
+  assert.equal(listed.some(r => r.scheduleId === 'old-rem' && r.state === 'scheduled'), true);
+});
+
+test('backup export carries no credential payload', async () => {
+  const queue = makeQueue('t-backup');
+  await provision(queue);
+  await queue.handle({action: 'schedule-create', schedule: {id: 'bk1', repeatMs: 60000},
+    due: Date.now() + 3600000, ticket: await ticket(),
+    payload: {task: 'canary-task'}}, 'owner', () => {});
+  await queue.maintain({action: 'prepare'}, () => {});
+  let exported;
+  await queue.maintain({action: 'backup-export'}, r => { exported = r; });
+  const text = JSON.stringify(exported);
+  assert.equal(text.includes('sk-canary-secret'), false);
+  assert.equal(text.includes('canary-task'), false);
+  assert.equal(exported.schedules[0].ticket.providerRef.profileId, 'p1');
+  assert.equal(exported.schedules[0].ticket.mac, undefined);
 });

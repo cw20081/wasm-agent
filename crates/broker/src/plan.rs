@@ -687,13 +687,16 @@ impl Broker {
         let id = self.vault.open(crate::BLOB_API_KEY, &self.api_key_blob)?;
         let id = std::str::from_utf8(&id).map_err(|_| BrokerError::Corrupt("extension id"))?;
         llm::validate_provider_secret(crate::ProviderKind::ChatGptPlan, id)?;
-        if let Some(crate::background::PlanCapability::Extension { access }) = &self.background_plan
+        if let Some(crate::background::PlanCapability::Custodian { credential, .. }) =
+            &self.background_plan
         {
-            let credential: serde_json::Value = serde_json::from_str(access)?;
-            if credential["expires_at"].as_f64().unwrap_or_default()
-                <= js_sys::Date::now() + 60_000.0
-            {
-                return Err(BrokerError::Agent("BG_PLAN_EXPIRED".into()));
+            let mut credential: serde_json::Value = serde_json::from_str(credential)?;
+            let now = js_sys::Date::now();
+            if credential["expires_at"].as_f64().unwrap_or_default() <= now + 60_000.0 {
+                credential = direct_refresh(self, &credential, now).await?;
+                // The custodian re-seals the rotated credential; the app
+                // credential file is reconciled on next unlock provision.
+                self.record_credential_update(&credential.to_string());
             }
             return Ok((id.to_owned(), credential));
         }
@@ -838,72 +841,5 @@ impl Broker {
                 }
                 error
             })
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-impl crate::Broker {
-    /// For extension work, hand off access only. The website retains sole
-    /// ownership of the refresh token and the encrypted credential file.
-    pub async fn prepare_background_provider(
-        &self,
-        provider: &str,
-        due: Option<u64>,
-        recurring: bool,
-    ) -> Result<zeroize::Zeroizing<String>, BrokerError> {
-        use crate::background::PlanCapability;
-        use zeroize::Zeroizing;
-        let Ok((mut config, id, mut capability)) =
-            serde_json::from_str::<(crate::ProviderConfig, Zeroizing<String>, PlanCapability)>(
-                provider,
-            )
-        else {
-            return Ok(Zeroizing::new(provider.to_owned()));
-        };
-        let _guard = self.plan_lock.lock().await;
-        let _origin = origin_lock().await?;
-        let PlanCapability::Direct { path, label, .. } = &capability else {
-            return Err(BrokerError::Agent("BG_LOGIN_REQUIRED".into()));
-        };
-        let ciphertext = crate::opfs::get(path)
-            .await?
-            .ok_or_else(|| BrokerError::Agent("BG_LOGIN_REQUIRED".into()))?;
-        let name = label
-            .strip_prefix("blob:")
-            .ok_or(BrokerError::Corrupt("OAuth label"))?;
-        let plaintext = Zeroizing::new(self.open_blob(name, &ciphertext)?);
-        let mut credential: serde_json::Value = serde_json::from_slice(&plaintext)?;
-        if credential["auth_kind"] == "device" && !config.userscript_proxy {
-            config.extension_proxy = true;
-        }
-        if config.extension_proxy && !config.userscript_proxy {
-            if recurring {
-                return Err(BrokerError::Agent("BG_PLAN_EXPIRED".into()));
-            }
-            let now = js_sys::Date::now();
-            if credential["expires_at"].as_f64().unwrap_or_default() <= now + 60_000.0
-                && *path == Self::plan_location(&self.profile_id, "credential").0
-            {
-                credential = direct_refresh(self, &credential, now).await?;
-                let clear = Zeroizing::new(credential.to_string());
-                crate::opfs::put(path, &self.seal_blob(name, clear.as_bytes())?).await?;
-            }
-            let expires = credential["expires_at"].as_f64().unwrap_or_default();
-            if expires <= due.map(|time| time as f64).unwrap_or(now) + 60_000.0 {
-                return Err(BrokerError::Agent("BG_PLAN_EXPIRED".into()));
-            }
-            let access = serde_json::json!({
-                "access_token": credential["access_token"],
-                "auth_kind": credential["auth_kind"],
-                "account_id": credential["account_id"],
-                "expires_at": credential["expires_at"],
-            });
-            capability = PlanCapability::Extension {
-                access: Zeroizing::new(access.to_string()),
-            };
-        }
-        Ok(Zeroizing::new(serde_json::to_string(&(
-            config, id, capability,
-        ))?))
     }
 }

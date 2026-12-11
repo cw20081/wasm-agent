@@ -31,7 +31,7 @@ pub mod workspace_config;
 
 pub use backend::{LineStream, ModelBackend};
 pub use event::{Event, assistant_text, tool_calls};
-pub use fs::{Entry, Fs, MemFs, ReadOnlyFs, clean_path, unique_name};
+pub use fs::{Entry, Fs, MemFs, ReadOnlyFs, ScopedFs, clean_path, path_in_prefixes, unique_name};
 #[cfg(target_arch = "wasm32")]
 pub use fs::{FsaFs, OpfsFs};
 pub use goose_agent::events::AgentEvent;
@@ -43,6 +43,6 @@ pub use log::{BlobStore, Cipher, MemoryStore, SessionLog};
 pub use provider::BrokerProvider;
 pub use session::{Agent, Turn, TurnCancelled};
 pub use tools::{
-    ApprovalRequest, Approver, AuditSink, Decision, FileTools, JavaScript, RemoteDelegate, UiTool,
-    UiTools, annotation_needs_approval, needs_approval,
+    ApprovalRequest, Approver, AuditSink, Decision, FileTools, JavaScript, RemoteDelegate, ToolGate,
+    UiTool, UiTools, annotation_needs_approval, needs_approval,
 };

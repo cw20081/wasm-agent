@@ -512,6 +512,10 @@ impl Agent {
         self.tools.set_approver(approver);
     }
 
+    pub fn set_tool_gate(&self, gate: Arc<dyn crate::ToolGate>) {
+        self.tools.set_tool_gate(gate);
+    }
+
     /// Switch the workspace the file tools operate on (e.g. after the user mounts a folder).
     pub fn set_workspace(&self, fs: Arc<dyn Fs>) {
         *self.workspace.lock().unwrap() = fs.clone();
