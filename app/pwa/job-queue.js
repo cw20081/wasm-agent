@@ -545,21 +545,37 @@ export function createJobQueue({
         credentialEpoch: bundle.providerRef.credentialEpoch, tier,
       });
     }
-    // Headless binary-plugin bundles provisioned by the unlocked app for
-    // tickets whose scope names them. Tier A seals them in the custodian
-    // (extension origin); tier B keeps them memory-only and has no plugin
-    // host, so calls there fail needs_attention instead of running.
+    // Plugin bundles provisioned by the unlocked app for tickets whose
+    // scope names them: headless binary plugins (bytesB64) and view
+    // plugins (kind:'view', pkgJson = remote view URL or workspace file
+    // snapshot, hosted in a hidden extension page). Tier A seals them in
+    // the custodian (extension origin); tier B keeps them memory-only and
+    // has no plugin host, so calls there fail needs_attention.
+    const pluginStates = {};
     for (const bundle of message.plugins ?? []) {
       if (!/^[a-z][a-z0-9_]{0,23}$/.test(bundle?.id ?? '') ||
-          !/^[a-f0-9]{64}$/.test(bundle?.sha256 ?? '') ||
-          typeof bundle?.bytesB64 !== 'string' || bundle.bytesB64.length > 12 * 1024 * 1024 ||
-          !bundle.pkg || typeof bundle.pkg !== 'object' ||
-          !['core', 'wasi', 'extism', 'component'].includes(bundle.pkg.runtime?.type)) {
+          !/^[a-f0-9]{64}$/.test(bundle?.sha256 ?? '')) {
         throw Error('BG_INVALID');
       }
-      const bytes = unb64(bundle.bytesB64);
-      if (bytes.length > 8 * 1024 * 1024 ||
-          await sha256HexBytes(bytes) !== bundle.sha256) throw Error('BG_INVALID');
+      if (bundle.kind === 'view') {
+        if (typeof bundle.pkgJson !== 'string' ||
+            bundle.pkgJson.length > 34 * 1024 * 1024 ||
+            await sha256Hex(bundle.pkgJson) !== bundle.sha256) throw Error('BG_INVALID');
+        let pkg;
+        try { pkg = JSON.parse(bundle.pkgJson); } catch { throw Error('BG_INVALID'); }
+        if (!Array.isArray(pkg.tools) || !pkg.tools.length || pkg.tools.length > 32 ||
+            !pkg.tools.every(tool => /^[a-z][a-z0-9_]{0,63}$/.test(tool?.name ?? '')) ||
+            (!pkg.workspace && typeof pkg.view !== 'string')) throw Error('BG_INVALID');
+      } else {
+        if (typeof bundle?.bytesB64 !== 'string' || bundle.bytesB64.length > 12 * 1024 * 1024 ||
+            !bundle.pkg || typeof bundle.pkg !== 'object' ||
+            !['core', 'wasi', 'extism', 'component'].includes(bundle.pkg.runtime?.type)) {
+          throw Error('BG_INVALID');
+        }
+        const bytes = unb64(bundle.bytesB64);
+        if (bytes.length > 8 * 1024 * 1024 ||
+            await sha256HexBytes(bytes) !== bundle.sha256) throw Error('BG_INVALID');
+      }
       const id = 'plugin:' + bundle.id;
       if (tier === 'A') {
         const sealed = await sealWith(await kek(), id, JSON.stringify(bundle));
@@ -568,6 +584,19 @@ export function createJobQueue({
         memoryPlugins.set(bundle.id, bundle);
       }
       await audit('plugin-provisioned', null, {pluginId: bundle.id, sha256: bundle.sha256, tier});
+      // Hand back any state a background run flushed through the plugin's
+      // vault-storage channel so the unlocked app can apply it to the
+      // vault; the custodian copy is then cleared (single handoff).
+      if (tier === 'A') {
+        const stateRow = await custodianGet('plugin-state:' + bundle.id);
+        if (stateRow?.sealed) {
+          try {
+            pluginStates[bundle.id] = JSON.parse(
+              await openWith(await kek(), 'plugin-state:' + bundle.id, stateRow.sealed));
+            await custodianPut({id: 'plugin-state:' + bundle.id, sealed: null, updated: Date.now()});
+          } catch { /* keep sealed copy for a later handoff */ }
+        }
+      }
     }
     if (Number.isSafeInteger(message.revokeEpoch)) {
       const meta = await custodianGet('meta') ?? {id: 'meta', revokeEpoch: 0};
@@ -590,7 +619,7 @@ export function createJobQueue({
         }
       });
     }
-    return {provisioned, tier};
+    return {provisioned, tier, pluginStates};
   }
 
   async function credentialFor(ticket) {
@@ -759,10 +788,12 @@ export function createJobQueue({
       await audit('run-started', ticket.ticketId, {runs: job.runs ?? 0, tier});
       const beat = setInterval(() => void heartbeat(job), Math.max(1000, leaseMs / 3));
       let result;
+      let pluginStates = {};
       try {
         runtime ??= loadRuntime();
         const run = await runtime;
         const host = makeHost(job, payload);
+        pluginStates = host.pluginStates;
         try {
         result = await run(JSON.stringify({
           task: payload.task, context: payload.context ?? null,
@@ -780,6 +811,10 @@ export function createJobQueue({
           // Close any browser popup the run opened (best effort).
           if (host.browserUsed && browserCall) {
             await browserCall({op: 'end', ticketId: ticket.ticketId}).catch(() => {});
+          }
+          // Close hosted view-plugin frames for this ticket.
+          if (pluginCall) {
+            await pluginCall({op: 'end', ticketId: ticket.ticketId}).catch(() => {});
           }
         }
       } finally { clearInterval(beat); }
@@ -824,7 +859,8 @@ export function createJobQueue({
         return true;
       }
       const output = {...parsed, task: payload.task, sessionId: payload.sessionId ?? null,
-        scheduleId: job.scheduleId ?? null};
+        scheduleId: job.scheduleId ?? null,
+        ...(Object.keys(pluginStates).length ? {pluginStates} : {})};
       delete output.audit;
       delete output.checkpoint;
       const resultRef = await storeSealedChunks(job, key, 'result', JSON.stringify(output));
@@ -862,7 +898,9 @@ export function createJobQueue({
     for (const spec of ticket.scope.plugins ?? []) {
       const [pluginId, toolName] = spec.split(':');
       const bundle = await pluginBundle(pluginId).catch(() => null);
-      const tool = bundle?.pkg?.tools?.find(item => item.name === toolName);
+      const pkg = bundle?.kind === 'view'
+        ? JSON.parse(bundle.pkgJson) : bundle?.pkg;
+      const tool = pkg?.tools?.find(item => item.name === toolName);
       if (!tool) continue;
       defs.push({name: `wasm_ui_${pluginId}__${toolName}`, pluginId, tool: toolName,
         description: tool.description ?? '', revision: bundle.revision ?? bundle.sha256,
@@ -876,6 +914,7 @@ export function createJobQueue({
     const host = {
       ticket,
       browserUsed: false,
+      pluginStates: {},
       // Per-job origins replace the old global grant list: the global list
       // is only an upper bound captured into the ticket at issue time.
       async authorizeNetwork(value) {
@@ -926,11 +965,28 @@ export function createJobQueue({
           await audit('plugin-needs-attention', ticket.ticketId, {spec, reason: 'not-provisioned'});
           throw Error('BG_NEEDS_ATTENTION');
         }
-        const result = await pluginCall({
+        const outcome = await pluginCall({
           bundle, tool: request.tool, args: request.args ?? {}, ticketId: ticket.ticketId,
         });
         await audit('plugin-call', ticket.ticketId, {spec, sha256: bundle.sha256});
-        return result;
+        if (bundle.kind === 'view') {
+          // View host wraps {result, pluginState}; seal flushed vault
+          // state in the custodian for handoff at next provision, and
+          // surface it in the job result for the reopened app.
+          const state = outcome?.pluginState;
+          if (state && typeof state === 'object' &&
+              JSON.stringify(state).length <= 1024 * 1024) {
+            host.pluginStates[request.pluginId] = state;
+            if (tier === 'A') {
+              const id = 'plugin-state:' + request.pluginId;
+              await custodianPut({id,
+                sealed: await sealWith(await kek(), id, JSON.stringify(state)),
+                updated: Date.now()}).catch(() => {});
+            }
+          }
+          return outcome?.result;
+        }
+        return outcome;
       },
       async createSubticket(request) {
         return createSubticket(job, request);

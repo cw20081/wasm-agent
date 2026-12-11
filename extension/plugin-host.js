@@ -6,15 +6,17 @@
 // sandboxed worker the foreground uses (runtime/plugin-binary-worker.js:
 // core / WASI command / Extism / component profiles, no imports beyond
 // the profile allowlist, memory + section checks inside the worker).
-// UI/view plugins (unkernel terminal, Tailscale panel, canvas) are NOT
-// runnable here: they need a DOM/canvas and live panel state, and the
-// foreground collector refuses to provision them.
+// UI/view plugins (remote view/canvas, workspace-manifest packages) are
+// hosted by plugin-view-host.js in a hidden extension page speaking the
+// same component protocol as the foreground panel.
 //
 // Execution context: Firefox background is an event page, so a dedicated
 // Worker works directly. Chrome MV3 service workers cannot spawn
 // Workers, so there we delegate to an offscreen document
 // (plugin-offscreen.html) which spawns the same worker. If neither is
 // available the call fails BG_NEEDS_ATTENTION — never silently in-page.
+import {runViewPlugin, endViewPlugins} from './plugin-view-host.js';
+
 const api = globalThis.browser ?? globalThis.chrome;
 
 const unb64 = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
@@ -60,7 +62,7 @@ function runInWorker(bundle, bytes, args) {
 }
 
 let offscreenReady = null;
-async function runInOffscreen(bundle, tool, args) {
+async function runInOffscreen(bundle, tool, args, ticketId) {
   if (!api.offscreen?.createDocument) throw Error('BG_NEEDS_ATTENTION');
   offscreenReady ??= api.offscreen.createDocument({
     url: 'plugin-offscreen.html',
@@ -72,7 +74,7 @@ async function runInOffscreen(bundle, tool, args) {
   });
   await offscreenReady;
   const response = await api.runtime.sendMessage({
-    type: 'wasm-agent-plugin-run-v1', bundle, tool, args,
+    type: 'wasm-agent-plugin-run-v1', bundle, tool, args, ticketId,
   });
   if (!response || response.error) {
     throw Error(response?.error ?? 'BG_NEEDS_ATTENTION');
@@ -80,11 +82,22 @@ async function runInOffscreen(bundle, tool, args) {
   return response.result;
 }
 
-export async function custodianPluginCall({bundle, tool, args}) {
+export async function custodianPluginCall({bundle, tool, args, ticketId, op}) {
+  if (op === 'end') {
+    endViewPlugins(ticketId);
+    return null;
+  }
+  if (JSON.stringify(args ?? {}).length > 256 * 1024) throw Error('BG_NEEDS_ATTENTION');
+  if (bundle?.kind === 'view') {
+    // DOM host: Firefox event page directly, Chrome via offscreen.
+    if (typeof document !== 'undefined') {
+      return runViewPlugin({bundle, tool, args, ticketId});
+    }
+    return runInOffscreen(bundle, tool, args, ticketId);
+  }
   const toolDef = bundle?.pkg?.tools?.find(item => item.name === tool);
   if (!toolDef || !bundle.pkg?.interface) throw Error('BG_NEEDS_ATTENTION');
-  if (JSON.stringify(args ?? {}).length > 256 * 1024) throw Error('BG_NEEDS_ATTENTION');
   const bytes = await verifiedBytes(bundle);
   if (typeof Worker !== 'undefined') return runInWorker(bundle, bytes, args);
-  return runInOffscreen(bundle, tool, args);
+  return runInOffscreen(bundle, tool, args, ticketId);
 }

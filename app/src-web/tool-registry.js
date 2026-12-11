@@ -51,6 +51,8 @@ function dropRemoved(id){
 export function bindPluginVault(client){
   if(!client)return;
   vaultClient=client;
+  // Background-run plugin state waiting for an unlocked vault.
+  try { globalThis.wasmAgentApplyPluginStates?.({}); } catch { /* retried on next bind */ }
   // Flush uninstall tombstones recorded while no client was bound. A
   // tombstone means the previous incarnation's vault data (state, saved
   // launch JSON, secret grants) must be deleted even if the id has since
@@ -832,34 +834,124 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
   return json;
 };
 
-// Background-ticket plugin provision: collect headless binary-plugin
-// bundles for exactly the "pluginId:tool" specs a ticket grants. UI/view
-// plugins (workspace manifests, canvas, editor) have no binary runtime
-// and are refused here — they need DOM/canvas/panel state and cannot run
-// in the extension custodian. Bytes are hash-verified again custodian-side.
+// Background-ticket plugin provision: collect bundles for exactly the
+// "pluginId:tool" specs a ticket grants.
+// - Binary plugins (core/wasi/component/extism): bytes, worker-hosted.
+// - View plugins (remote view/canvas, workspace-manifest packages): a
+//   pkgJson snapshot the extension hosts in a hidden page speaking the
+//   panel component protocol, so calls work with no app tab open.
+//   Workspace packages carry their file snapshot (hash-verified against
+//   workspaceIntegrity by readWorkspacePlugin), resolved launch config
+//   and vault-storage state. Packages needing host channels the
+//   extension cannot provide (guest/native network, file exchange,
+//   same-origin sandbox-off trust, the builtin editor's workspace RPC)
+//   are refused at schedule time with a specific reason, never silently.
+// Bundles are hash-verified again custodian-side.
+const b64encode = bytes => {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 32768) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  }
+  return btoa(binary);
+};
+const sha256Text = async text => Array.from(
+  new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))),
+  byte => byte.toString(16).padStart(2, '0')).join('');
 globalThis.wasmAgentBackgroundPlugins = async specs => {
   const bundles = [];
   const seen = new Set();
   for (const spec of specs ?? []) {
     const [id, tool] = String(spec).split(':');
     const pkg = packages().find(row => row.id === id && isEnabledPlugin(row));
-    if (!pkg?.runtime || !pkg.tools.some(item => item.name === tool)) {
+    const tools = pkg ? [...pkg.tools, ...(pkg.canvas ? canvasTools : [])] : [];
+    if (!pkg || pkg.builtin || !tools.some(item => item.name === tool)) {
       throw Error('BG_PLUGIN_UNAVAILABLE: ' + spec);
     }
     if (seen.has(id)) continue;
     seen.add(id);
-    const bytes = await binaryBytes(pkg);
-    if (bytes.length > 8 * 1024 * 1024) throw Error('BG_PLUGIN_TOO_LARGE: ' + id);
-    let binary = '';
-    for (let i = 0; i < bytes.length; i += 32768) {
-      binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+    if (pkg.runtime) {
+      const bytes = await binaryBytes(pkg);
+      if (bytes.length > 8 * 1024 * 1024) throw Error('BG_PLUGIN_TOO_LARGE: ' + id);
+      bundles.push({
+        id, revision: pkg.revision, sha256: pkg.integrity.sha256,
+        pkg: {runtime: pkg.runtime, interface: pkg.interface, tools: pkg.tools,
+          integrity: pkg.integrity, limits: pkg.limits, permissions: pkg.permissions},
+        bytesB64: b64encode(bytes),
+      });
+      continue;
     }
-    bundles.push({
-      id, revision: pkg.revision, sha256: pkg.integrity.sha256,
-      pkg: {runtime: pkg.runtime, interface: pkg.interface, tools: pkg.tools,
-        integrity: pkg.integrity, limits: pkg.limits, permissions: pkg.permissions},
-      bytesB64: btoa(binary),
-    });
+    if (pkg.workspaceGuestNetwork) throw Error('BG_PLUGIN_UNAVAILABLE: guest-network ' + id);
+    if (pkg.workspaceNativeNetwork) throw Error('BG_PLUGIN_UNAVAILABLE: native-network ' + id);
+    if (pkg.workspaceFileExchange) throw Error('BG_PLUGIN_UNAVAILABLE: file-exchange ' + id);
+    let viewPkg;
+    if (pkg.workspaceManifest) {
+      if (pkg.sandbox === false) throw Error('BG_PLUGIN_UNAVAILABLE: sandbox-off ' + id);
+      const payload = await readWorkspacePlugin(pkg, AbortSignal.timeout(120000));
+      let total = 0;
+      const files = [];
+      for (const {path, file} of payload.files) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        total += bytes.length;
+        if (total > 24 * 1024 * 1024) throw Error('BG_PLUGIN_TOO_LARGE: ' + id);
+        files.push({path, b64: b64encode(bytes)});
+      }
+      let launchConfig;
+      if (pkg.workspaceLaunchDefaults) {
+        if (!vaultClient?.resolvePluginLaunch) {
+          throw Error('BG_PLUGIN_UNAVAILABLE: vault-locked ' + id);
+        }
+        launchConfig = JSON.parse(vaultClient.resolvePluginLaunch(id, JSON.stringify({
+          ...pkg.workspaceLaunchDefaults,
+          ...JSON.parse(vaultClient.pluginLaunch(id, false)),
+        })));
+      }
+      let storageState;
+      if (pkg.workspaceStorage === 'vault') {
+        if (!vaultClient?.pluginState) {
+          throw Error('BG_PLUGIN_UNAVAILABLE: vault-locked ' + id);
+        }
+        storageState = {...pkg.workspaceStorageDefaults,
+          ...JSON.parse(vaultClient.pluginState(id))};
+      }
+      viewPkg = {tools, bridge: pkg.bridge, canvas: pkg.canvas === true,
+        workspace: {entry: payload.entry, resources: payload.resources ?? {},
+          // App-origin shell page: the extension hosts the frame from
+          // there because Firefox forbids moz-extension principals from
+          // loading the opaque-origin blob scripts package code runs as.
+          shell: new URL('plugin-frame.html', document.baseURI).href,
+          bridge: payload.bridge ?? null, files,
+          launchConfig: launchConfig ?? null,
+          storageState: storageState ?? null,
+          hasStorage: pkg.workspaceStorage === 'vault'}};
+    } else {
+      viewPkg = {tools, bridge: pkg.bridge, canvas: pkg.canvas === true,
+        view: pkg.view};
+    }
+    const pkgJson = JSON.stringify(viewPkg);
+    if (pkgJson.length > 34 * 1024 * 1024) throw Error('BG_PLUGIN_TOO_LARGE: ' + id);
+    bundles.push({kind: 'view', id, revision: pkg.revision,
+      sha256: await sha256Text(pkgJson), pkgJson});
   }
   return bundles;
+};
+// Apply plugin vault-storage state a background run flushed (handed back
+// at provision time or in a job result). Without a bound vault client the
+// state is stashed and applied on the next bind, before any panel reads it.
+const pendingPluginStatesKey = 'wasm-agent-plugin-bg-states-v1';
+globalThis.wasmAgentApplyPluginStates = states => {
+  if (!states || typeof states !== 'object') return;
+  const pending = {...JSON.parse(localStorage.getItem(pendingPluginStatesKey) || '{}'),
+    ...states};
+  for (const [id, state] of Object.entries(pending)) {
+    if (vaultClient?.savePluginState &&
+        packages().some(row => row.id === id && !row.builtin)) {
+      try {
+        vaultClient.savePluginState(id, JSON.stringify(state));
+        delete pending[id];
+      } catch { /* locked vault: keep pending */ }
+    }
+  }
+  if (Object.keys(pending).length) {
+    localStorage.setItem(pendingPluginStatesKey, JSON.stringify(pending));
+  } else localStorage.removeItem(pendingPluginStatesKey);
 };

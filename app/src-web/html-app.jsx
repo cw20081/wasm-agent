@@ -5,7 +5,7 @@ import {CredentialStore} from './credential-store.jsx';
 import {StorageUsage} from './storage-usage.jsx';
 import {ToolPanel} from './tool-panel.jsx';
 import {ToolPackages,usePackages} from './tool-packages.jsx';
-import {bindToolHost,editorPackage,isEnabledPlugin,watchPackages} from './tool-registry.js';
+import {bindPluginVault,bindToolHost,editorPackage,isEnabledPlugin,watchPackages} from './tool-registry.js';
 import {invokeBinary} from './plugin-binary.js';
 import {awaitToolPort} from './tool-rpc.js';
 import {useCompanions,CompanionSettings} from './companions.jsx';
@@ -59,6 +59,9 @@ export function HtmlApp({AcpClient, i18n}) {
   useEffect(()=>{
     setHeadlessRevisions([]);
     if(!data.client)return;
+    // Bind early so background-ticket plugin provision (from chat, before
+    // any panel/settings visit) can resolve launch config and vault state.
+    bindPluginVault(data.client);
     let active=true,busy=false;
     const currentCall= new AbortController();
     const unbind=bindToolHost(async ({pkg,tool},args,signal)=>{

@@ -10,7 +10,7 @@ const api = globalThis.browser ?? globalThis.chrome;
 api.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type !== 'wasm-agent-plugin-run-v1') return;
   if (sender.id !== api.runtime.id || sender.tab) return;
-  custodianPluginCall({bundle: message.bundle, tool: message.tool, args: message.args})
+  custodianPluginCall({bundle: message.bundle, tool: message.tool, args: message.args, ticketId: message.ticketId})
     .then(result => sendResponse({result}))
     .catch(error => sendResponse({error: String(error?.message ?? error).slice(0, 300)}));
   return true;

@@ -211,7 +211,10 @@ globalThis.wasmAgentBackgroundRequest = async source => {
         const pluginSpecs = request.ticket?.scope?.plugins ?? [];
         const plugins = pluginSpecs.length
           ? await globalThis.wasmAgentBackgroundPlugins(pluginSpecs) : [];
-        await extensionRequest({action:'provision',...provision,plugins},{id});
+        const provisioned = await extensionRequest({action:'provision',...provision,plugins},{id});
+        if (provisioned?.pluginStates) {
+          globalThis.wasmAgentApplyPluginStates?.(provisioned.pluginStates);
+        }
         if (jobRequest.payload && request.ticket?.scope) {
           jobRequest.payload.files = await workspaceSnapshot(request.ticket.scope.readPaths);
         }
@@ -272,6 +275,9 @@ globalThis.wasmAgentBackgroundRequest = async source => {
       result=extensionId(request.id) ? await sendExtension({...request,id:request.id.slice(4)}) : await direct(request);
       if (result?.workspaceWrites?.length) {
         await applyWorkspaceWrites(request.id, result.workspaceWrites).catch(() => {});
+      }
+      if (result?.pluginStates) {
+        globalThis.wasmAgentApplyPluginStates?.(result.pluginStates);
       }
       break;
     case 'schedule-remove':

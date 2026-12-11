@@ -103,8 +103,11 @@ function validateTicketRequest(request) {
   }
   for (const bundle of request.plugins ?? []) {
     if (!/^[a-z][a-z0-9_]{0,23}$/.test(bundle?.id ?? '') ||
-        !/^[a-f0-9]{64}$/.test(bundle?.sha256 ?? '') ||
-        typeof bundle?.bytesB64 !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(bundle?.sha256 ?? '')) throw Error('BG_INVALID');
+    if (bundle.kind === 'view') {
+      if (typeof bundle.pkgJson !== 'string' ||
+          bundle.pkgJson.length > 34 * 1024 * 1024) throw Error('BG_INVALID');
+    } else if (typeof bundle?.bytesB64 !== 'string' ||
         bundle.bytesB64.length > 12 * 1024 * 1024) throw Error('BG_INVALID');
   }
 }

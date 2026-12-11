@@ -343,7 +343,8 @@ test('plugin scope: provisioned bundle callable only for granted id:tool', async
   const calls = [];
   let seenTools = null;
   const queue = makeQueue('t-plugin', {
-    pluginCall: async ({bundle, tool, args}) => {
+    pluginCall: async ({bundle, tool, args, op}) => {
+      if (op === 'end') return null;
       calls.push({id: bundle.id, tool, args});
       return args.a + args.b;
     },
@@ -380,6 +381,59 @@ test('plugin scope: provisioned bundle callable only for granted id:tool', async
     scope({plugins: ['bgcalc:add']})), false);
   assert.equal(scopeSubset(scope({plugins: ['bgcalc:add']}),
     scope({plugins: ['bgcalc:add']})), true);
+});
+
+test('view plugin bundle: provision, scoped call, state handoff', async () => {
+  const pkgJson = JSON.stringify({tools: [{name: 'js_echo', description: 'echo',
+    inputSchema: {type: 'object'}}], bridge: 'javascript',
+    workspace: {entry: 'index.html', files: [], hasStorage: true}});
+  const sha = [...new Uint8Array(await crypto.subtle.digest(
+    'SHA-256', new TextEncoder().encode(pkgJson)))]
+    .map(b => b.toString(16).padStart(2, '0')).join('');
+  const bundle = {kind: 'view', id: 'bgview', revision: 'rev1', sha256: sha, pkgJson};
+  const calls = [];
+  let seenTools = null;
+  const queue = makeQueue('t-view-plugin', {
+    pluginCall: async ({bundle: b, tool, args, op}) => {
+      if (op === 'end') { calls.push({op}); return null; }
+      calls.push({id: b.id, kind: b.kind, tool, args});
+      return {result: {echo: args.text, count: 1}, pluginState: {count: '1'}};
+    },
+    runtime: async (source, host) => {
+      seenTools = JSON.parse(source).pluginTools;
+      const ok = await host.plugin({pluginId: 'bgview', tool: 'js_echo', args: {text: 'hi'}});
+      let denied = '';
+      try { await host.plugin({pluginId: 'bgview', tool: 'js_other', args: {}}); }
+      catch (e) { denied = e.message; }
+      return JSON.stringify({text: `echo=${ok.echo}:${ok.count} denied=${denied}`});
+    },
+  });
+  await provision(queue);
+  // Tampered pkgJson is refused at provision (hash mismatch).
+  await assert.rejects(
+    queue.handle({action: 'provision',
+      plugins: [{...bundle, pkgJson: pkgJson.replace('js_echo', 'js_evil')}]}, 'owner', () => {}),
+    e => e.message === 'BG_INVALID');
+  let reply;
+  await queue.handle({action: 'provision', plugins: [bundle]}, 'owner', r => { reply = r; });
+  assert.deepEqual(reply.pluginStates, {});
+  let created;
+  await queue.handle({action: 'enqueue',
+    ticket: await ticket({scope: scope({tools: ['wasm_ui_bgview__js_echo'],
+      plugins: ['bgview:js_echo']})}),
+    payload: {task: 'call view plugin'}}, 'owner', row => { created = row; });
+  let result;
+  await queue.handle({action: 'read', id: created.id}, 'owner', r => { result = r; });
+  assert.equal(result.text, 'echo=hi:1 denied=BG_NEEDS_ATTENTION');
+  assert.deepEqual(result.pluginStates, {bgview: {count: '1'}});
+  assert.deepEqual(seenTools.map(t => t.name), ['wasm_ui_bgview__js_echo']);
+  assert.deepEqual(calls, [
+    {id: 'bgview', kind: 'view', tool: 'js_echo', args: {text: 'hi'}}, {op: 'end'}]);
+  // Next provision hands the sealed state back exactly once.
+  await queue.handle({action: 'provision', plugins: [bundle]}, 'owner', r => { reply = r; });
+  assert.deepEqual(reply.pluginStates, {bgview: {count: '1'}});
+  await queue.handle({action: 'provision', plugins: [bundle]}, 'owner', r => { reply = r; });
+  assert.deepEqual(reply.pluginStates, {});
 });
 
 test('browser host: empty browserActions denies every action', async () => {

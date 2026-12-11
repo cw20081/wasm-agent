@@ -6,8 +6,11 @@
 <title>Wasm Agent</title>
 <meta name="theme-color" content="#10151d" />
 <!-- Defence in depth if an XSS ever lands: no inline/remote scripts, no
-     objects, no base hijack, no form exfiltration, frames only same-origin
-     or blob (plugin frames / JS sandbox). 'wasm-unsafe-eval' is required to
+     objects, no base hijack, no form exfiltration. frame-src allows
+     http/https because remote view plugins are hosted on their own
+     origin in a sandboxed opaque-origin frame (install consent plus the
+     component protocol are the gate; the frame gets no same-origin
+     access). 'wasm-unsafe-eval' is required to
      instantiate the agent WASM; style 'unsafe-inline' for Mantine.
      script-src needs blob: + 'unsafe-inline' because the sandboxed
      plugin-frame / JS-sandbox blob documents inherit this CSP and run
@@ -19,7 +22,7 @@
      tag; deployments that know their origins should serve a stricter
      header instead (tools/generate-csp.py). Agent/plugin network grants
      remain the per-origin gate for application-level requests. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: 'unsafe-inline'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: http: ws: wss: blob: data:; frame-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: 'unsafe-inline'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: http: ws: wss: blob: data:; frame-src 'self' blob: https: http:; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <link rel="manifest" href="manifest.webmanifest" />
 <link rel="apple-touch-icon" href="pwa/icon-192.png" />
 <link rel="icon" href="pwa/icon-192.png" />

@@ -84,18 +84,27 @@ credential provision/rotation, sub-ticket issue/deny, usage. Readable via
   `workspaceWrites` in the result for the app to apply. Tier B uses OPFS.
 - MCP hosts are unavailable in the background executor: denied with
   `needs_attention` in the audit log, never silently dropped.
-- Headless binary plugins (core/WASI/Extism/component) DO run in tier A:
-  the ticket scope names exact `plugins:["pluginId:tool"]` grants, the
-  unlocked app provisions the hash-verified bundle to the custodian
-  (native companion only, sealed under the KEK), and the executor's
-  plugin tools call back through the custodian, which re-checks scope
-  and audit-logs each call. Execution is the same sandboxed
-  binary-plugin worker as the foreground (Firefox event page directly;
-  Chrome MV3 via an offscreen document). UI/view plugins (unkernel
-  terminal, Tailscale panel, canvas) need DOM/canvas/panel state and
-  are refused at provision time — they remain foreground-only. Tier B
-  has no plugin host; scheduling a plugin ticket without the extension
-  fails closed (`BG_PLUGIN_REQUIRES_EXTENSION`).
+- Plugins DO run in tier A with no app tab open: the ticket scope names
+  exact `plugins:["pluginId:tool"]` grants, the unlocked app provisions
+  the hash-verified bundle to the custodian (native companion only,
+  sealed under the KEK), and the executor's plugin tools call back
+  through the custodian, which re-checks scope and audit-logs each
+  call. Binary plugins (core/WASI/Extism/component) run in the same
+  sandboxed binary-plugin worker as the foreground. View plugins
+  (remote view/canvas packages and workspace-manifest packages) are
+  hosted by the extension in a hidden page (Firefox event page; Chrome
+  MV3 offscreen document) in a sandboxed opaque-origin frame speaking
+  the same component protocol as the foreground panel; workspace
+  packages carry a file snapshot plus resolved launch config and
+  vault-storage state, and state flushed during the run is sealed in
+  the custodian and handed back to the app at next provision/result
+  read. Refused at schedule time with a specific reason: packages
+  needing host channels the extension cannot provide (guest network,
+  native network/WebSocket origins, file exchange), sandbox-off
+  same-origin packages, the builtin editor, and bundles over the size
+  caps (binary 8 MiB, workspace files 24 MiB). Tier B has no plugin
+  host; scheduling a plugin ticket without the extension fails closed
+  (`BG_PLUGIN_REQUIRES_EXTENSION`).
 - Browser control in tier A: `browser_open`/`browser_snapshot`/
   `browser_action` forward through the custodian to a popup-window tab
   owned by the ticket. `browserOrigins` and `browserActions` are both
