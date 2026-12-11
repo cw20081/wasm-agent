@@ -8,7 +8,7 @@ import {ToolPackages,usePackages} from './tool-packages.jsx';
 import {bindToolHost,editorPackage,isEnabledPlugin,watchPackages} from './tool-registry.js';
 import {invokeBinary} from './plugin-binary.js';
 import {awaitToolPort} from './tool-rpc.js';
-import {useCompanions} from './companions.jsx';
+import {useCompanions,CompanionSettings} from './companions.jsx';
 import React, {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {HtmlView} from './html-view.js';
 import {MantineProvider, Popover, Button, ActionIcon, Combobox, Select, TextInput, Loader, Modal, Tabs, Switch, useCombobox} from '@mantine/core';
@@ -381,6 +381,7 @@ export function HtmlApp({AcpClient, i18n}) {
               <p>{tr('ui.the_browser_control_companion_is_configured.982a3ffa')}</p>
             </>}
           </section>
+          <CompanionSettings tr={tr}/>
           <section className="settings-block"><h3>{tr('ui.tools.title')}</h3><ToolPackages tr={tr} rows={tools} client={data.client} onLaunchChange={restartPlugin}/></section>
         </Tabs.Panel>
         <Tabs.Panel value="recipes">{workspace('recipes')}</Tabs.Panel>

@@ -114,3 +114,15 @@ ChatGPT OAuth 請求固定送往官方 auth/API host；一般 API 請求送往�
 分頁操作請見 [分頁控制與畫面回傳](../docs/SPEC.md#網頁控制)。
 
 裝置碼授權的 token、模型清單與推論使用 companion 固定路由。Callback 登入仍依 provider 設定選擇直連或代理。
+
+## 原生驗證（0.7.6 起）
+
+Probe 回 `identity:{kind,version,buildHash,protocol:1,integrity}`。background
+會 fetch 出貨檔案（runtime.getURL）算 SHA-256 比對建置時內嵌的
+`companion-identity.js` 清單，任一不符 `integrity=false`，app 顯示 unknown 並
+降級（禁 background provision / guest-http / browser submit）。誠實上限：
+self-integrity 擋 naive 竄改，擋不住改 hashing 邏輯本身或複製 identity 字串
+的仿造者；真驗證是 AMO 簽章 + app 設定頁檔案驗證器（SHA-256 + 大小）。
+0.7.5 以前（含已簽章 0.7.4）無 identity，app 顯示 outdated；0.5.2 走
+unverified 相容路徑。Release 流程（hash 公告、AMO 重新簽章、CWS 固定 ID 與
+externally_connectable 評估）見 [部署文件](../docs/deploy/README.md#companion-原生驗證與-release-流程)。

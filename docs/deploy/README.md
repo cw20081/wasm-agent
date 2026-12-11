@@ -135,3 +135,50 @@ React 是唯一登入／Agent 介面；`editor.html` 內使用 CodeMirror 文字
 「完整清除本機資料」另會刪除此來源的 WASM Agent Vault、Passkey 綁定、本機對話、設定、OPFS 沙盒及背景任務。清除前請備份並關閉其他 App 分頁，等待背景工作完成。授權的外部資料夾和遠端資料不刪除，裝置或密碼管理器中的 Passkey 需自行移除。不要只手動刪 localStorage；session 與檔案還存在 IndexedDB／OPFS，會留下無法解密的孤立資料。
 
 工作區 WASM Plugin 使用建置輸出的 `plugin-frame.html`。若主機全站套用主頁 CSP 或 `X-Frame-Options: DENY`，為這一個靜態檔覆寫回應標頭。保留 COEP，允許同站嵌入（`frame-ancestors 'self'`、`X-Frame-Options: SAMEORIGIN`），讓文件內建的 CSP 管理套件所需的 Blob、import map 和 WASM。主頁保留原有 CSP，無需加入 `blob:` 至主頁 `script-src`。只從 WASM Agent 的隔離 iframe 掛載套件。
+
+## Companion 原生驗證與 release 流程
+
+Companion（extension / userscript）的驗證分四層，誠實定位：runtime 自報的
+version/buildHash 只能分辨原生（native）/過舊（outdated）/未知（unknown）/
+未驗證（unverified，pre-probe 的 0.5.2 相容路徑），**不能證明防偽**——仿造者
+可以複製字串。真驗證在安裝前：SHA-256 + 大小釘選、商店簽章、app 設定頁的
+檔案驗證器。MD5 不用（碰撞已實用化），用 SHA-256，成本相同。
+
+1. **發布完整性清單**：`python3 tools/build-companion-manifest.py` 產出
+   `app/js/companion-manifest.js`（app 內建 allowlist，信任根；extension 與
+   userscript 各一份 `{version, protocol, package:{file,size,sha256},
+   files:[{path,size,sha256}]}`，extension 逐檔含 runtime WASM）、
+   `extension/companion-identity.js` 與 userscript 的 `companionBuildHash`
+   常數。buildHash 是 canonical 檔案清單（`path:size:sha256`，排除
+   identity/manifest 產出本身避免循環；userscript 遮罩內嵌 hash 值）的
+   SHA-256。`--check` 驗證產出未過期；`--package-dir DIR` 另外寫出清單釘選的
+   確定性 extension zip。
+2. **Runtime 分辨分級**：probe 回 `identity:{kind,version,buildHash,
+   protocol:1,integrity}`；extension 另做 self-integrity（fetch 出貨檔案算
+   SHA-256 比對內嵌清單，擋 naive 竄改，擋不住改 hashing 邏輯本身的仿造者）。
+   app 以 `extensionStatus`/`userscriptStatus` 顯示分級與更新指引。
+3. **檔案驗證器**：設定 → 擴充功能 → Companion 驗證，拖入 `.xpi`/`.zip`/
+   `.user.js`，本機 SubtleCrypto 算 SHA-256 + 大小比對內建清單（extension
+   逐檔比對封包內容，忽略 `META-INF/` 簽章檔；userscript 過渡期遮罩手改的
+   allowedOrigins/targetOrigins 行並明示自訂 origin）。
+4. **能力分級兜底**：非 native 禁 background-job provision、guest-http、
+   browser submit；http/login 顯示警告橫幅。legacy 無 identity 標
+   unverified 降級不直接拒絕。
+
+每次 release 必做：
+
+- bump extension `manifest.json` 與 userscript `@version`，跑
+  `build-companion-manifest.py --package-dir <release-dir>`，把產出的
+  extension zip 與 `wasm-agent.user.js` 的 **SHA-256 + 大小** 公告在 release
+  說明；app 與 companion 同版發布（清單在 app 內，舊 app 會把新 companion
+  判為 unknown）。
+- Firefox：zip 送 AMO **重新簽章**（簽章後 xpi 的整檔 hash 會變，驗證器改以
+  逐檔比對為準；Firefox 本身驗簽章，竄改一 byte 即拒裝）。不要把舊簽章
+  套件改名冒充新版。
+- Chrome：評估上架 CWS 取得**固定 extension ID**（目前 unpacked ID 隨路徑
+  變，無法釘選）；上架前以 zip hash 公告 + 驗證器為準。
+- 中期評估（不在本輪硬上）：`externally_connectable` 可讓 app 直接以固定 ID
+  連 extension、免 content script 橋樑，但 Firefox 不支援網站
+  externally_connectable，需雙軌維護；等 CWS 固定 ID 定案後再評估。
+- userscript `@downloadURL`/`@updateURL` 已釘官方 repo raw HTTPS，push 後才
+  生效；origin 設定改走 GM 儲存（選單指令），官方檔內容固定可驗證。

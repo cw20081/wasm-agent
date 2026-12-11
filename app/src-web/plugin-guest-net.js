@@ -47,7 +47,11 @@ export function guestNetHandler(pkg, post) {
     extensionProbe ??= (async () => {
       try {
         const result = JSON.parse(await bridge('auto','probe','{}'));
-        if (result.guestHttp !== true) throw unsupported();
+        // Guest HTTP is sensitive: a non-native (outdated/unknown/unverified)
+        // extension must not provide it, even on this direct-probe path.
+        if (result.guestHttp !== true ||
+            globalThis.wasmAgentClassifyCompanion?.('extension', result) !== 'native')
+          throw unsupported();
       } catch (error) {
         if (error.code === 'auth.bridge.unknown_provider_operation') throw unsupported();
         throw error;

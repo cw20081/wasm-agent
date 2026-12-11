@@ -45,6 +45,7 @@ test('plugin HEAD probes use the authorized socket host and preserve upstream st
     assert.equal(cancelled,true);
   } finally {
     delete globalThis.wasmAgentCompanions;
+    delete globalThis.wasmAgentClassifyCompanion;
     delete globalThis.wasmAgentPlan;
   }
 });
@@ -114,6 +115,7 @@ test('guest network retries a negative probe and never uses page fetch when the 
   let denied = true;
   globalThis.fetch = async () => { throw Error('Unexpected page fetch'); };
   globalThis.wasmAgentCompanions = {extensionGuestHttp:false};
+  globalThis.wasmAgentClassifyCompanion = () => 'native';
   globalThis.wasmAgentPlan = async (_transport, operation, raw) => {
     const payload = JSON.parse(raw);
     calls.push([operation,payload]);
@@ -140,6 +142,7 @@ test('guest network retries a negative probe and never uses page fetch when the 
   } finally {
     globalThis.fetch = previousFetch;
     delete globalThis.wasmAgentCompanions;
+    delete globalThis.wasmAgentClassifyCompanion;
     delete globalThis.wasmAgentPlan;
   }
 });
@@ -179,6 +182,7 @@ test('guest network authorizes the actual method and refuses private writes', as
   } finally {
     delete globalThis.__authorized;
     delete globalThis.wasmAgentCompanions;
+    delete globalThis.wasmAgentClassifyCompanion;
     delete globalThis.wasmAgentPlan;
   }
 });
