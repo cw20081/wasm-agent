@@ -129,6 +129,18 @@ export function workspaceFrameUrl(pkg) {
   return new URL('plugin-frame.html'+(view.includes('?') ? '?'+view.split('?')[1] : ''),document.baseURI).href;
 }
 
+// Sandboxed (opaque-origin) frames cannot navigate straight to the
+// same-origin plugin-frame.html under COEP require-corp: Firefox blocks the
+// navigation on its CORP check whatever Cross-Origin-Resource-Policy value
+// the document carries. Fetch the shell and hand the frame a blob URL
+// instead; the frame keeps its opaque origin and the shell's own CSP.
+// Callers own the returned URL and must revoke it when the frame goes away.
+export async function pluginFrameBlobUrl(signal) {
+  const response=await fetch(new URL('plugin-frame.html',document.baseURI),{signal});
+  if(!response.ok) throw Error('Unable to load plugin frame');
+  return URL.createObjectURL(new Blob([await response.text()],{type:'text/html'}));
+}
+
 export async function readWorkspacePlugin(pkg,signal) {
   const root=pkg.workspaceManifest.slice(0,pkg.workspaceManifest.lastIndexOf('/'));
   const files=(await workspacePackageFiles(root,signal)).filter(({path})=>path!==pkg.workspaceManifest.split('/').at(-1));

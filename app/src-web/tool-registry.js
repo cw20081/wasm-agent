@@ -4,7 +4,7 @@ import {binaryManifest,downloadBinary,removeBinary,runBinary,saveBinary,forgetBi
 import {connectToolFrame} from './tool-rpc.js';
 import {checkExchangeName,receivePluginFile,sendPluginFile} from './plugin-file-exchange.js';
 import {fetchPlugin,maxPluginBytes} from './plugin-fetch.js';
-import {downloadWorkspacePlugin,isWorkspaceDownload,isWorkspaceManifest,mountWorkspacePlugin,readWorkspacePlugin,removeWorkspaceDownload,workspaceFrameUrl} from './workspace-plugin.js';
+import {downloadWorkspacePlugin,isWorkspaceDownload,isWorkspaceManifest,mountWorkspacePlugin,pluginFrameBlobUrl,readWorkspacePlugin,removeWorkspaceDownload,workspaceFrameUrl} from './workspace-plugin.js';
 
 const key = 'wasm-agent-ui-tools-v1';
 const prefix = 'wasm_ui_';
@@ -275,6 +275,7 @@ async function validateView(entry,revision,signal,payload) {
   if(!payload) url.searchParams.set('wasm-agent-revision',revision);
   const candidate={...entry,revision};
   let connection;
+  let blobUrl=null;
   try {
     await new Promise((resolve,reject)=>{
       let settled=false;
@@ -293,6 +294,7 @@ async function validateView(entry,revision,signal,payload) {
       connection=connectToolFrame({frame:{current:frame},pkg:candidate,locale:'en',onDirty:()=>{},
         onReady:value=>{ready=value;finishReady();},onError:message=>finish(Error(message)),editorRequest:()=>{throw invalid();}});
       frame.addEventListener('load',()=>{
+        if(payload && !frame.src.startsWith('blob:')) return;
         connection.navigation();
         if(payload && !mounting) {
           mounting=true;
@@ -301,11 +303,15 @@ async function validateView(entry,revision,signal,payload) {
           } : undefined,entry.workspaceLaunchDefaults).then(()=>{mounted=true;finishReady();},finish);
         }
       });
-      frame.src=url.href;
+      if(payload) {
+        pluginFrameBlobUrl(signal).then(blob=>{blobUrl=blob;frame.src=blob;},finish);
+      } else {
+        frame.src=url.href;
+      }
       document.body.append(frame);
       if(signal.aborted)abort();
     });
-  } finally { connection?.close(); frame.remove(); }
+  } finally { connection?.close(); frame.remove(); if(blobUrl)URL.revokeObjectURL(blobUrl); }
 }
 
 export async function installPackage({url,file,binary,resolveBinary,workspaceManifest,update,signal,onProgress}) {

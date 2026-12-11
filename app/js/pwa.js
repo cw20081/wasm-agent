@@ -106,7 +106,7 @@ globalThis.wasmAgentBackgroundRequest = async source => {
     case 'enqueue':
     case 'hold':
     case 'schedule-create': {
-      const [config]=JSON.parse(request.job.provider);
+      const [config]=request.job.provider ? JSON.parse(request.job.provider) : [{}];
       if (config.userscript_proxy) throw Error('BG_USERSCRIPT_REQUIRES_PAGE');
       const create=async()=>{
         const policy=await direct({action:'policy'});

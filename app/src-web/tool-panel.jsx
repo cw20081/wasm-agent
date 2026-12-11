@@ -1,7 +1,7 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {ActionIcon,Button,FileButton,Group,NativeSelect,Text,TextInput} from '@mantine/core';
 import {awaitToolPort,connectToolFrame} from './tool-rpc.js';
-import {mountWorkspacePlugin,readWorkspacePlugin,workspaceFrameUrl} from './workspace-plugin.js';
+import {mountWorkspacePlugin,pluginFrameBlobUrl,readWorkspacePlugin,workspaceFrameUrl} from './workspace-plugin.js';
 import {receivePluginFile,sendPluginFile} from './plugin-file-exchange.js';
 
 export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,selected,packages,visible=!selected.headless,generation=0}){
@@ -21,6 +21,7 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
     };
     window.addEventListener('message',onClipboard);return()=>window.removeEventListener('message',onClipboard);
   },[]);
+  const [frameSrc,setFrameSrc]=useState(null);
   useLayoutEffect(()=>{
     setStatus('ui.tools.connecting');
     const timer=setTimeout(()=>setStatus('ui.tools.timeout'),selected.workspaceManifest?120000:10000);
@@ -33,6 +34,7 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
     });
     let loaded=false;
     navigation.current=()=>{
+      if(selected.workspaceManifest && selected.sandbox!==false && !frame.current?.src.startsWith('blob:')) return;
       connection.navigation();
       if (loaded) {abort.abort();return;}
       loaded=true;
@@ -56,9 +58,17 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
         })
         .catch(error=>{if(!abort.signal.aborted){clearTimeout(timer);setStatus(error.message);}});
     };
+    let blobUrl=null;
+    if(selected.workspaceManifest && selected.sandbox!==false) {
+      pluginFrameBlobUrl(abort.signal).then(blob=>{blobUrl=blob;setFrameSrc(blob);})
+        .catch(error=>{if(!abort.signal.aborted){clearTimeout(timer);setStatus(error.message);}});
+    } else {
+      setFrameSrc(null);
+    }
     return()=>{
       clearTimeout(timer);
       abort.abort();
+      if(blobUrl)URL.revokeObjectURL(blobUrl);
       navigation.current=null;
       connection.close();
       dirty.current=false;
@@ -75,7 +85,8 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
   const url=new URL(selected.workspaceManifest?workspaceFrameUrl(selected):selected.view);
   if(selected.builtin)url.searchParams.set('locale',locale);
   else url.searchParams.set('wasm-agent-revision',selected.revision);
-  const pluginFrame=<iframe key={`${generation}:${workspace}:${locale}:${selected.revision}`} ref={frame} src={url.href} title={title}
+  const src=selected.workspaceManifest && selected.sandbox!==false ? (frameSrc || 'about:blank') : url.href;
+  const pluginFrame=<iframe key={`${generation}:${workspace}:${locale}:${selected.revision}`} ref={frame} src={src} title={title}
     referrerPolicy="no-referrer" sandbox={selected.builtin?undefined:selected.workspaceManifest&&selected.sandbox===false?'allow-scripts allow-same-origin':'allow-scripts'}
     allow={selected.builtin?undefined:"cross-origin-isolated; clipboard-read; clipboard-write; camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'"}
     onLoad={()=>navigation.current?.()}/>;
