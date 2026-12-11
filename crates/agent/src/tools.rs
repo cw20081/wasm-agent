@@ -188,14 +188,21 @@ fn summarize(tool: &str, args: &JsonObject) -> String {
             clip(s("content"))
         ),
         "forget" => format!("Remove a long-term memory: {}", clip(s("key"))),
-        "manage_schedule" => format!(
-            "{} local schedule {} (recipe {}, first run {}, repeat minutes {})",
-            s("action"),
-            s("id"),
-            s("recipe"),
-            s("start_at"),
-            args.get("repeat_minutes").unwrap_or(&Value::Null)
-        ),
+        "manage_schedule" => {
+            let notify_only = args
+                .get("notify_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            format!(
+                "{} local schedule {} ({} {}, first run {}, repeat minutes {})",
+                s("action"),
+                s("id"),
+                if notify_only { "reminder" } else { "recipe" },
+                if notify_only { s("message") } else { s("recipe") },
+                s("start_at"),
+                args.get("repeat_minutes").unwrap_or(&Value::Null)
+            )
+        }
         "delegate_acp" => format!(
             "Send task to ACP server {}: {}",
             clip(s("server")),
@@ -630,9 +637,10 @@ impl FileTools {
             ),
             tool(
                 "manage_schedule",
-                "Manage local Goose recipe schedules. Create requires a stable id, workspace recipe path, and future RFC3339 start_at with timezone. An optional repeat_minutes sets a recurring elapsed-time interval. Use list to inspect schedules or remove by id. The browser runs due work on its next available wake.",
+                "Manage local Goose recipe schedules. Create requires a stable id, workspace recipe path, and future RFC3339 start_at with timezone. An optional repeat_minutes sets a recurring elapsed-time interval. Use list to inspect schedules or remove by id. The browser runs due work on its next available wake. Reminder mode: set notify_only:true with message instead of a recipe to schedule a lightweight notification at start_at (no agent turn, no provider needed); repeat_minutes makes it recurring.",
                 json!({"action":{"type":"string","enum":["create","list","remove"]},"id":{"type":"string"},"recipe":{"type":"string"},
-                    "start_at":{"type":"string"},"repeat_minutes":{"type":"integer","minimum":1,"maximum":525600},"parameters":{"type":"object"}}),
+                    "start_at":{"type":"string"},"repeat_minutes":{"type":"integer","minimum":1,"maximum":525600},"parameters":{"type":"object"},
+                    "notify_only":{"type":"boolean"},"message":{"type":"string"}}),
                 &["action"],
             ),
             tool(
@@ -1122,13 +1130,22 @@ impl FileTools {
                 let action = need("action")?;
                 let mut params = json!({"action":action,"id":args.get("id")});
                 if action == "create" {
-                    let recipe = need("recipe")?;
-                    let values = args
-                        .get("parameters")
-                        .map(Value::to_string)
-                        .unwrap_or_default();
-                    params["task"] =
-                        json!(crate::recipes::prepare(fs.as_ref(), recipe, &values).await?);
+                    let notify_only = args
+                        .get("notify_only")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if notify_only {
+                        params["task"] = json!(need("message")?);
+                        params["notify_only"] = json!(true);
+                    } else {
+                        let recipe = need("recipe")?;
+                        let values = args
+                            .get("parameters")
+                            .map(Value::to_string)
+                            .unwrap_or_default();
+                        params["task"] =
+                            json!(crate::recipes::prepare(fs.as_ref(), recipe, &values).await?);
+                    }
                     params["start_at"] = json!(need("start_at")?);
                     params["repeat_minutes"] = json!(args.get("repeat_minutes"));
                 }

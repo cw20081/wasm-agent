@@ -7,6 +7,9 @@ const GOOSE_SETTINGS: &str = include_str!("../../../skills/goose-settings/SKILL.
 const WASM_PLUGIN: &str = include_str!("../../../skills/wasm-plugin/SKILL.md");
 const CANVAS_PLUGIN: &str = include_str!("../../../skills/canvas-plugin/SKILL.md");
 pub const BROWSER_TAB: &str = include_str!("../../../skills/browser-tab/SKILL.md");
+const PRICE_COMPARE: &str = include_str!("../../../skills/price-compare/SKILL.md");
+const RESTAURANT_BOOKING: &str = include_str!("../../../skills/restaurant-booking/SKILL.md");
+const GOALS_TRACKER: &str = include_str!("../../../skills/goals-tracker/SKILL.md");
 
 #[derive(Default, Deserialize)]
 struct Header {
@@ -70,6 +73,9 @@ pub async fn entries(fs: &dyn Fs) -> Result<std::collections::BTreeMap<String, S
     skills.remove("goose-settings");
     skills.remove("canvas-plugin");
     skills.remove("wasm-plugin");
+    skills.remove("price-compare");
+    skills.remove("restaurant-booking");
+    skills.remove("goals-tracker");
     Ok(skills)
 }
 
@@ -96,6 +102,21 @@ pub async fn load(fs: &dyn Fs, request: &str, args: Option<&str>) -> Result<Stri
         (
             "built-in/canvas-plugin".to_owned(),
             CANVAS_PLUGIN.to_owned(),
+        )
+    } else if name == "price-compare" && file.is_none() {
+        (
+            "built-in/price-compare".to_owned(),
+            PRICE_COMPARE.to_owned(),
+        )
+    } else if name == "restaurant-booking" && file.is_none() {
+        (
+            "built-in/restaurant-booking".to_owned(),
+            RESTAURANT_BOOKING.to_owned(),
+        )
+    } else if name == "goals-tracker" && file.is_none() {
+        (
+            "built-in/goals-tracker".to_owned(),
+            GOALS_TRACKER.to_owned(),
         )
     } else {
         let dir = entries(fs)
@@ -175,6 +196,9 @@ pub async fn catalog(fs: &dyn Fs) -> Result<String, String> {
     names.insert(0, "wasm-plugin".to_owned());
     names.insert(0, "goose-settings".to_owned());
     names.insert(0, "canvas-plugin".to_owned());
+    names.insert(0, "goals-tracker".to_owned());
+    names.insert(0, "restaurant-booking".to_owned());
+    names.insert(0, "price-compare".to_owned());
     names.insert(0, "browser-tab".to_owned());
     Ok(names.join(", "))
 }

@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Price Compare</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 16px; color: inherit; }
+  h1 { font-size: 16px; margin: 0 0 8px; }
+  p { font-size: 13px; color: #666; }
+  pre { font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+</style>
+</head>
+<body>
+<h1>Price Compare</h1>
+<p>Compares live prices for books and media across Google Books and the iTunes Store.
+Custom merchants can be added in Launch Settings as <code>customProviders</code>
+(each with its own URL, method, headers and API key via <code>!secret.&hellip;</code>).</p>
+<pre id="output">No search yet. Ask the agent to compare a title, or call js_compare.</pre>
+<script>
+(function () {
+  var out = document.getElementById('output');
+  function show(value) {
+    if (out) out.textContent = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+  }
+  function launchConfig() {
+    return (typeof globalThis !== 'undefined' && globalThis.wasmAgentLaunchConfig) || {};
+  }
+  async function getJson(url) {
+    var response = await fetch(url, {headers: {'Accept': 'application/json'}});
+    var text = await response.text();
+    if (!response.ok) return {ok: false, status: response.status, error: text.slice(0, 500)};
+    try { return {ok: true, status: response.status, data: JSON.parse(text)}; }
+    catch (e) { return {ok: false, status: response.status, error: 'invalid JSON response'}; }
+  }
+  function money(amount, currency) {
+    if (typeof amount !== 'number') return null;
+    return {amount: amount, currency: currency || ''};
+  }
+
+  async function searchBooks(query) {
+    var url = 'https://www.googleapis.com/books/v1/volumes?q=' + encodeURIComponent(query) +
+      '&maxResults=5&printType=books';
+    var res = await getJson(url);
+    if (!res.ok) return {source: 'Google Books', ok: false, error: res.error, status: res.status};
+    var items = (res.data.items || []).map(function (item) {
+      var info = item.volumeInfo || {};
+      var sale = item.saleInfo || {};
+      var price = money(sale.listPrice && sale.listPrice.amount, sale.listPrice && sale.listPrice.currencyCode) ||
+        money(sale.retailPrice && sale.retailPrice.amount, sale.retailPrice && sale.retailPrice.currencyCode);
+      return {
+        source: 'Google Books',
+        title: info.title || '',
+        authors: info.authors || [],
+        price: price,
+        url: info.infoLink || '',
+        saleability: sale.saleability || ''
+      };
+    });
+    var result = {source: 'Google Books', ok: true, results: items};
+    show(result);
+    return result;
+  }
+
+  async function searchItunes(query) {
+    var url = 'https://itunes.apple.com/search?term=' + encodeURIComponent(query) +
+      '&limit=5&country=TW&lang=zh_tw&media=all';
+    var res = await getJson(url);
+    if (!res.ok) return {source: 'iTunes Store', ok: false, error: res.error, status: res.status};
+    var items = (res.data.results || []).map(function (item) {
+      return {
+        source: 'iTunes Store',
+        title: item.trackName || item.collectionName || '',
+        authors: item.artistName ? [item.artistName] : [],
+        price: money(item.trackPrice, item.currency),
+        url: item.trackViewUrl || item.collectionViewUrl || '',
+        saleability: ''
+      };
+    });
+    var result = {source: 'iTunes Store', ok: true, results: items};
+    show(result);
+    return result;
+  }
+
+  async function compare(query) {
+    var settled = await Promise.all([
+      searchBooks(query).catch(function (e) { return {source: 'Google Books', ok: false, error: String(e && e.message || e)}; }),
+      searchItunes(query).catch(function (e) { return {source: 'iTunes Store', ok: false, error: String(e && e.message || e)}; })
+    ]);
+    var results = [];
+    settled.forEach(function (r) { (r.results || []).forEach(function (item) { results.push(item); }); });
+    results.sort(function (a, b) {
+      var pa = a.price ? a.price.amount : Infinity;
+      var pb = b.price ? b.price.amount : Infinity;
+      return pa - pb;
+    });
+    var priced = results.filter(function (item) { return item.price; });
+    var result = {
+      query: query,
+      comparedAt: new Date().toISOString(),
+      results: results,
+      cheapest: priced.length ? priced[0] : null,
+      errors: settled.filter(function (r) { return !r.ok; }).map(function (r) { return {source: r.source, error: r.error}; })
+    };
+    show(result);
+    return result;
+  }
+
+  async function customSearch(providerId, query) {
+    var providers = launchConfig().customProviders || [];
+    var provider = null;
+    providers.forEach(function (p) { if (p && p.id === providerId) provider = p; });
+    if (!provider) return {ok: false, error: 'unknown custom provider: ' + providerId};
+    var method = (provider.method || 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'POST') return {ok: false, error: 'custom provider method must be GET or POST'};
+    var apiKey = typeof provider.apiKey === 'string' ? provider.apiKey : '';
+    var fill = function (value) {
+      return String(value).split('{query}').join(encodeURIComponent(query)).split('{apiKey}').join(apiKey);
+    };
+    var url = fill(provider.url || '');
+    var headers = {'Accept': 'application/json'};
+    Object.keys(provider.headers || {}).forEach(function (key) { headers[key] = fill(provider.headers[key]); });
+    var body;
+    if (method === 'POST') {
+      body = provider.bodyTemplate ? fill(provider.bodyTemplate) : JSON.stringify({query: query});
+      if (!headers['Content-Type'] && !headers['content-type']) headers['Content-Type'] = 'application/json';
+    }
+    var response = await fetch(url, {method: method, headers: headers, body: body});
+    var text = await response.text();
+    var json = null;
+    try { json = JSON.parse(text); } catch (e) { /* plain-text response */ }
+    var result = {provider: providerId, ok: response.ok, status: response.status, json: json, text: json === null ? text.slice(0, 8000) : undefined};
+    show(result);
+    return result;
+  }
+
+  globalThis.priceCompare = {
+    compare: compare,
+    searchBooks: searchBooks,
+    searchItunes: searchItunes,
+    customSearch: customSearch
+  };
+})();
+</script>
+</body>
+</html>

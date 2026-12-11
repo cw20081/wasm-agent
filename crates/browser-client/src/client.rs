@@ -233,6 +233,12 @@ impl Host {
                             )
                         };
                         let id = field(&p, "id")?;
+                        // A reminder needs no provider snapshot and no model
+                        // turn: the queue fires a notification with the text.
+                        if p["notify_only"] == true {
+                            return background_command(json!({"action":"schedule-create","schedule":{"id":id,"repeatMs":repeat},
+                                "job":{"task":field(&p,"task")?,"due":due as u64,"source":"schedule","notifyOnly":true}})).await;
+                        }
                         let provider = broker.background_provider(None).map_err(error)?;
                         let provider = broker
                             .prepare_background_provider(

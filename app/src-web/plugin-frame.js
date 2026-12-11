@@ -103,10 +103,25 @@ async function mount({entry,files,resources={},bridge,storageState,launchConfig,
   const networkFetch=(input,options)=>{
     if(!networkPort)return Promise.reject(Error('Plugin network broker unavailable'));
     const request=new Request(input,options);
-    if(!['GET','HEAD'].includes(request.method)||[...request.headers].length)return Promise.reject(Error('Plugin network broker supports GET and HEAD without custom headers'));
+    const method=request.method.toUpperCase();
+    if(!['GET','HEAD','POST'].includes(method))return Promise.reject(Error('Plugin network broker supports GET, HEAD and POST only'));
+    if(method==='HEAD'&&[...request.headers].length)return Promise.reject(Error('Plugin network broker supports HEAD without custom headers'));
     if(request.signal.aborted)return Promise.reject(request.signal.reason);
+    // The host re-validates method, headers and body; filter here so a
+    // rejected header fails fast instead of travelling over the port.
+    const allowed=new Set(['authorization','content-type','accept','x-api-key','x-goog-api-key','anthropic-version','anthropic-dangerous-direct-browser-access']);
+    const headers=[];
+    request.headers.forEach((value,key)=>{if(allowed.has(key.toLowerCase()))headers.push([key,value]);});
     const id=++networkSequence;
-    return new Promise((resolve,reject)=>{networkWaiting.set(id,{resolve,reject,method:request.method});networkPort.postMessage({id,request:{url:request.url,method:request.method}});});
+    const send=async ()=>{
+      let body=null;
+      if(method==='POST'){
+        body=await request.text();
+        if(new TextEncoder().encode(body).length>1024*1024)throw Error('Plugin network request body exceeds 1 MiB');
+      }
+      return new Promise((resolve,reject)=>{networkWaiting.set(id,{resolve,reject,method});networkPort.postMessage({id,request:{url:request.url,method,headers:method==='HEAD'?[]:headers,body}});});
+    };
+    return send();
   };
   const resourceResponse=(file,input,options)=>{
     const method=(options?.method ?? input?.method ?? 'GET').toUpperCase();

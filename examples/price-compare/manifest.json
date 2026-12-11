@@ -1,0 +1,201 @@
+{
+ "bridge": "javascript",
+ "componentWorld": "wasm-agent:ui-plugin/plugin@1.0.0",
+ "id": "price_compare",
+ "manifestVersion": 2,
+ "name": "Price Compare",
+ "tools": [
+  {
+   "description": "Compare live prices for one title across Google Books and the iTunes Store. Returns every priced offer sorted cheapest-first plus the cheapest offer.",
+   "inputSchema": {
+    "properties": {
+     "query": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "type": "object"
+   },
+   "name": "js_compare",
+   "outputSchema": {
+    "properties": {
+     "cheapest": {
+      "type": "object"
+     },
+     "comparedAt": {
+      "type": "string"
+     },
+     "query": {
+      "type": "string"
+     },
+     "results": {
+      "type": "array"
+     }
+    },
+    "required": [
+     "query",
+     "results"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "description": "Search Google Books for a title. Returns offers with list price, currency and info link. No API key needed.",
+   "inputSchema": {
+    "properties": {
+     "query": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "type": "object"
+   },
+   "name": "js_search_books",
+   "outputSchema": {
+    "properties": {
+     "ok": {
+      "type": "boolean"
+     },
+     "results": {
+      "type": "array"
+     },
+     "source": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "source",
+     "ok"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "description": "Search the iTunes Store (TW storefront) for a title. Returns offers with track price, currency and store link. No API key needed.",
+   "inputSchema": {
+    "properties": {
+     "query": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "type": "object"
+   },
+   "name": "js_search_itunes",
+   "outputSchema": {
+    "properties": {
+     "ok": {
+      "type": "boolean"
+     },
+     "results": {
+      "type": "array"
+     },
+     "source": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "source",
+     "ok"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "description": "Query one custom merchant configured in Launch Settings (customProviders). Supports GET or POST with allowlisted headers and a text body; use {query} and {apiKey} placeholders.",
+   "inputSchema": {
+    "properties": {
+     "providerId": {
+      "type": "string"
+     },
+     "query": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "providerId",
+     "query"
+    ],
+    "type": "object"
+   },
+   "name": "js_custom_search",
+   "outputSchema": {
+    "properties": {
+     "json": {
+      "type": "object"
+     },
+     "ok": {
+      "type": "boolean"
+     },
+     "provider": {
+      "type": "string"
+     },
+     "status": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "provider",
+     "ok"
+    ],
+    "type": "object"
+   }
+  }
+ ],
+ "version": "1.0.0",
+ "view": "price-compare.html",
+ "workspaceAssets": [
+  {
+   "path": "price-compare.html",
+   "sha256": "a762a5427e9991a30925709c86bc4904a58ccab8ac7ab198ad79833a44fbc59f"
+  }
+ ],
+ "workspaceLaunchDefaults": {
+  "customProviders": []
+ },
+ "workspaceMethods": {
+  "js_compare": {
+   "arguments": [
+    "query"
+   ],
+   "path": [
+    "priceCompare",
+    "compare"
+   ]
+  },
+  "js_custom_search": {
+   "arguments": [
+    "providerId",
+    "query"
+   ],
+   "path": [
+    "priceCompare",
+    "customSearch"
+   ]
+  },
+  "js_search_books": {
+   "arguments": [
+    "query"
+   ],
+   "path": [
+    "priceCompare",
+    "searchBooks"
+   ]
+  },
+  "js_search_itunes": {
+   "arguments": [
+    "query"
+   ],
+   "path": [
+    "priceCompare",
+    "searchItunes"
+   ]
+  }
+ }
+}

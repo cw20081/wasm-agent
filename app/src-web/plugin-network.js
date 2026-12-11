@@ -5,25 +5,46 @@ const read=()=>{try {const value=JSON.parse(localStorage.getItem(key)||'{}');ret
 export const networkGrants=id=>Array.isArray(read()[id])?read()[id].filter(value=>typeof value==='string'):[];
 export function revokeNetworkGrant(id,origin){const grants=read();grants[id]=networkGrants(id).filter(value=>value!==origin);localStorage.setItem(key,JSON.stringify(grants));dispatchEvent(new Event('wasm-agent-network-grants'));}
 const pending=new Map();
-export async function authorizePluginOrigin(id,name,origin,signal){
+export async function authorizePluginOrigin(id,name,origin,signal,method='GET'){
   signal?.throwIfAborted();
-  if(networkGrants(id).includes(origin))return;
-  const token=JSON.stringify([id,origin]);
+  const scope=method==='GET'?origin:`${origin} ${method}`;
+  if(networkGrants(id).includes(scope))return;
+  const token=JSON.stringify([id,scope]);
   if(!pending.has(token)) pending.set(token,Promise.resolve().then(()=>{
     const tr=globalThis.wasmAgentTranslate;
-    const text=tr?.('ui.tools.network_request',{plugin:name,origin}) || `Allow ${name} to connect to ${origin}?`;
+    const display=method==='GET'?origin:`${origin} (${method})`;
+    const text=tr?.('ui.tools.network_request',{plugin:name,origin:display}) || `Allow ${name} to connect to ${display}?`;
     if(!confirm(text))throw Error('Plugin network permission denied');
-    const grants=read();grants[id]=[...new Set([...networkGrants(id),origin])];localStorage.setItem(key,JSON.stringify(grants));
+    const grants=read();grants[id]=[...new Set([...networkGrants(id),scope])];localStorage.setItem(key,JSON.stringify(grants));
     dispatchEvent(new Event('wasm-agent-network-grants'));
   }).finally(()=>pending.delete(token)));
   await pending.get(token);
   signal?.throwIfAborted();
 }
+// Plugin network requests: GET, HEAD and POST. POST (and GET) may carry an
+// allowlisted header set; HEAD takes no custom headers (upstream discovery
+// probing). Methods, headers and the text body are validated here again even
+// though the frame already filters them: the MessagePort is not a trust
+// boundary. Body is text only and capped at 1 MiB. Redirects fail closed.
+const allowedHeaders=new Set(['authorization','content-type','accept','x-api-key','x-goog-api-key','anthropic-version','anthropic-dangerous-direct-browser-access']);
 export async function pluginNetworkFetch(pkg,request,signal,socketOrigins=[]){
   const url=new URL(request.url);
   if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.hash)throw Error('Invalid plugin network URL');
-  const method=request.method;
-  if(method!=='GET' && method!=='HEAD')throw Error('Plugin network broker supports GET and HEAD only');
+  const method=(request.method || 'GET').toUpperCase();
+  if(!['GET','HEAD','POST'].includes(method))throw Error('Plugin network broker supports GET, HEAD and POST only');
+  const headers=[];
+  for(const pair of request.headers || []){
+    if(method==='HEAD')throw Error('Plugin network broker supports HEAD without custom headers');
+    if(!Array.isArray(pair) || pair.length!==2 || typeof pair[0]!=='string' || typeof pair[1]!=='string' ||
+      !allowedHeaders.has(pair[0].toLowerCase()) || /[\r\n]/.test(pair[1]))throw Error('Plugin network header not allowed');
+    headers.push([pair[0],pair[1]]);
+  }
+  let body=null;
+  if(method==='POST'){
+    if(typeof request.body!=='string')throw Error('Plugin network POST body must be text');
+    if(new TextEncoder().encode(request.body).length>1024*1024)throw Error('Plugin network request body exceeds 1 MiB');
+    body=request.body;
+  }
   if(method==='HEAD'){
     // Discovery can probe many endpoints in parallel. Reuse explicit grants
     // and the WebSocket origins authorized for this launch, without prompts.
@@ -31,7 +52,7 @@ export async function pluginNetworkFetch(pkg,request,signal,socketOrigins=[]){
     if(!networkGrants(pkg.id).includes(url.origin) && !socketOrigins.includes(socketOrigin))
       throw Error('Plugin network HEAD origin is not authorized');
   } else {
-    await authorizePluginOrigin(pkg.id,pkg.name,url.origin,signal);
+    await authorizePluginOrigin(pkg.id,pkg.name,url.origin,signal,method);
   }
   signal?.throwIfAborted();
   // The extension provider route enforces redirect:error before making a
@@ -51,8 +72,8 @@ export async function pluginNetworkFetch(pkg,request,signal,socketOrigins=[]){
       return {status:response.status,statusText:'',headers:response.headers,data:new ArrayBuffer(0)};
     } finally {signal?.removeEventListener('abort',cancel);cancel();}
   }
-  if(method==='GET' && available?.extension && globalThis.wasmAgentPlan){
-    const pending=globalThis.wasmAgentPlan('auto','http',JSON.stringify({route:'provider',url:url.href,method:'GET',headers:[],body:'',stream:true}));
+  if(method!=='HEAD' && available?.extension && globalThis.wasmAgentPlan){
+    const pending=globalThis.wasmAgentPlan('auto','http',JSON.stringify({route:'provider',url:url.href,method,headers,body:body ?? '',stream:true}));
     const cancel=()=>pending.cancel?.();signal?.addEventListener('abort',cancel,{once:true});
     try {
       const stream=await pending, chunks=[];let length=0;
@@ -63,7 +84,7 @@ export async function pluginNetworkFetch(pkg,request,signal,socketOrigins=[]){
     } finally {signal?.removeEventListener('abort',cancel);pending.cancel?.();}
   }
   // Redirects fail closed: checking the final URL after following it is too late.
-  const response=await fetch(url.href,{method,credentials:'omit',redirect:'error',cache:'no-store',signal});
+  const response=await fetch(url.href,{method,headers:headers.length?Object.fromEntries(headers):undefined,body:method==='POST'?body:undefined,credentials:'omit',redirect:'error',cache:'no-store',signal});
   const data=await response.arrayBuffer();
   if(data.byteLength>16*1024*1024)throw Error('Plugin network response exceeds 16 MiB');
   return {status:response.status,statusText:response.statusText,headers:[...response.headers],data};

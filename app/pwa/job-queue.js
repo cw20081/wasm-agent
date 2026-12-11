@@ -84,8 +84,11 @@ export function createJobQueue({database,owners,loadRuntime,onNotify,onDue,onEnq
   }
 
   async function enqueue(job, owner, schedule) {
+    // A reminder (notifyOnly) carries no provider snapshot: there is no model
+    // turn to run, the notification itself is the work.
+    const notifyOnly = job?.notifyOnly === true;
     if (typeof job?.task !== 'string' || !job.task.trim() || encoder.encode(job.task).length > 8192 ||
-        typeof job.provider !== 'string' || !job.provider || encoder.encode(JSON.stringify(job)).length > 65536) throw Error('BG_INVALID');
+        (!notifyOnly && (typeof job.provider !== 'string' || !job.provider)) || encoder.encode(JSON.stringify(job)).length > 65536) throw Error('BG_INVALID');
     const created = Date.now();
     const due = job.due ?? created;
     if (!Number.isSafeInteger(due) || due > created + 365 * DAY || (schedule && due <= created)) throw Error('BG_INVALID');
@@ -156,18 +159,22 @@ export function createJobQueue({database,owners,loadRuntime,onNotify,onDue,onEnq
     const job = await next();
     if (!job) return false;
     let state = 'completed';
-    let result, payload;
+    let result, payload, input = {};
     try {
       payload = await open(job.key,job.payloadId ?? job.id,'payload',job.payload);
-      runtime ??= loadRuntime();
-      const run = await runtime;
-      result = await run(payload);
+      input = payload ? JSON.parse(payload) : {};
+      if (input.notifyOnly === true) {
+        result = JSON.stringify({output:input.task});
+      } else {
+        runtime ??= loadRuntime();
+        const run = await runtime;
+        result = await run(payload);
+      }
     } catch (error) {
       runtime = undefined;
       state = 'failed';
       result = JSON.stringify({error:String(error?.message ?? error).match(/BG_(?:LOCAL_TIMEOUT|LOGIN_REQUIRED|PLAN_EXPIRED|EXTENSION_REQUIRED|USERSCRIPT_REQUIRES_PAGE|TOOL_CALLS_UNEXECUTED)/)?.[0] || 'BG_LOCAL_FAILED'});
     }
-    const input = payload ? JSON.parse(payload) : {};
     const output = {...JSON.parse(result), task:input.task, sessionId:input.sessionId, scheduleId:job.scheduleId};
     const sealed = await seal(job.key,job.id,'result',JSON.stringify(output));
     let finished = false;
@@ -180,13 +187,13 @@ export function createJobQueue({database,owners,loadRuntime,onNotify,onDue,onEnq
         finished = true;
       }
     });
-    if (finished) await notify(job,state);
+    if (finished) await notify(job,state,input.notifyOnly === true ? input.task : undefined);
     return true;
   }
 
-  async function notify(job,state) {
+  async function notify(job,state,message) {
     const policy = await transact((store,rows)=>rows.find(row=>row.id===POLICY));
-    if (policy?.notifications) await onNotify(job,state,policy).catch(() => {});
+    if (policy?.notifications) await onNotify(job,state,policy,message).catch(() => {});
   }
 
   async function scheduleWake() {

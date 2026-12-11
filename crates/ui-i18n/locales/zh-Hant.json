@@ -657,6 +657,7 @@
   "ui.editor.saving": "正在儲存…",
   "ui.editor.saved": "已儲存",
   "ui.editor.discard": "要捨棄尚未儲存的修改嗎？",
+  "ui.editor.download": "下載",
   "ui.editor.read_only": "此工作區為唯讀模式。",
   "ui.editor.not_text": "這是二進位資料或不支援的文字編碼，檔案未被修改。",
   "ui.editor.too_large": "編輯器支援最大 2 MiB 的檔案。",

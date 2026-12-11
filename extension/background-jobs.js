@@ -77,13 +77,14 @@ async function queueFor(scope) {
         if (due == null) await api.alarms.clear(prefix+scope);
         else await api.alarms.create(prefix+scope,{when:Math.max(Date.now()+30000,due),periodInMinutes:0.5});
       },
-      async onNotify(job,state,policy) {
+      async onNotify(job,state,policy,message) {
         const locale=policy.locale === 'zh-Hant' ? 'zh-Hant' : 'en';
         const strings=await fetch(api.runtime.getURL(`runtime/locales/${locale}.json`)).then(r=>r.json());
         const id=prefix+job.id;
         await api.storage.session.set({[id]:scope});
         await api.notifications.create(id,{
-          type:'basic',title:'WASM Agent',message:strings[state === 'completed' ? 'ui.background.notification_completed' : 'ui.background.notification_failed'],
+          type:'basic',title:'WASM Agent',message:typeof message === 'string' && message ? message.slice(0,200) :
+            strings[state === 'completed' ? 'ui.background.notification_completed' : 'ui.background.notification_failed'],
           iconUrl:api.runtime.getURL('runtime/icon-192.png'),
         });
       },
@@ -93,6 +94,7 @@ async function queueFor(scope) {
 }
 
 function validateJob(job) {
+  if (job.notifyOnly) return;
   const [provider,,plan] = JSON.parse(job.provider);
   if (!provider.extension_proxy || provider.userscript_proxy) throw Error('BG_INVALID');
   if (provider.kind === 'chatgptplan' && (!plan?.access || plan.path || plan.label)) throw Error('BG_LOGIN_REQUIRED');
@@ -118,9 +120,11 @@ export async function backgroundJob(sender,{scope,request,maintenance},reply) {
     return queue.maintain(request,reply);
   }
   if (request.job) {
-    validateJob(request.job);
-    // OPFS is isolated by origin. Extension work receives text context only.
-    request.job.read_workspace = false;
+    if (!request.job.notifyOnly) {
+      validateJob(request.job);
+      // OPFS is isolated by origin. Extension work receives text context only.
+      request.job.read_workspace = false;
+    }
   }
   if (request.action === 'release') throw Error('BG_INVALID');
   return queue.handle(request,sender.tab.id,reply);

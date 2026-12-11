@@ -20,6 +20,7 @@ globalThis.wasmAgentPlanLock = () => new Promise((resolve,reject)=>{
 });
 
 function validateDirectJob(job) {
+  if (job.notifyOnly) return;
   const [provider] = JSON.parse(job.provider);
   if (provider.userscript_proxy) throw Error('BG_USERSCRIPT_REQUIRES_PAGE');
   if (provider.extension_proxy) throw Error('BG_EXTENSION_REQUIRED');
@@ -39,13 +40,14 @@ export function installBackground(cacheName) {
         return runBackgroundLocal(source);
       };
     },
-    async onNotify(job,state,policy) {
+    async onNotify(job,state,policy,message) {
       if (self.Notification?.permission !== 'granted') return;
       const locale = policy.locale === 'zh-Hant' ? 'zh-Hant' : 'en';
       const response = await (await caches.open(cacheName)).match(appUrl(`runtime/locales/${locale}.json`));
       const strings = response ? await response.json() : {};
       await self.registration.showNotification('WASM Agent', {
-        body:strings[state === 'completed' ? 'ui.background.notification_completed' : 'ui.background.notification_failed'] || state,
+        body:typeof message === 'string' && message ? message.slice(0,200) :
+          strings[state === 'completed' ? 'ui.background.notification_completed' : 'ui.background.notification_failed'] || state,
         tag:'wasm-agent-job-'+job.id,
         data:{jobId:job.id},
         icon:appUrl('pwa/icon-192.png').href,

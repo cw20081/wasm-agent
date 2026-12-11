@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Goals Tracker</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 16px; color: inherit; }
+  h1 { font-size: 16px; margin: 0 0 8px; }
+  p { font-size: 13px; color: #666; }
+  ul { font-size: 13px; padding-left: 20px; }
+  li.done { text-decoration: line-through; color: #888; }
+  pre { font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+</style>
+</head>
+<body>
+<h1>Goals Tracker</h1>
+<p>Goals persist in the plugin's Vault-backed storage, so they survive
+reloads and restarts. The agent edits them through the tools below;
+use the <code>goals-tracker</code> skill for the full workflow.</p>
+<ul id="goals"></ul>
+<pre id="output">No goals yet.</pre>
+<script>
+(function () {
+  var KEY = 'goals-tracker-v1';
+  var listEl = document.getElementById('goals');
+  var out = document.getElementById('output');
+  function load() {
+    try {
+      var value = JSON.parse(localStorage.getItem(KEY) || '[]');
+      return Array.isArray(value) ? value : [];
+    } catch (e) { return []; }
+  }
+  function save(goals) {
+    localStorage.setItem(KEY, JSON.stringify(goals));
+    render(goals);
+    return goals;
+  }
+  function render(goals) {
+    if (listEl) {
+      listEl.innerHTML = '';
+      goals.forEach(function (g) {
+        var li = document.createElement('li');
+        if (g.done) li.className = 'done';
+        li.textContent = g.title + ' — ' + (g.done ? 'done' : (g.progress || 0) + '%') +
+          (g.due ? ' (due ' + g.due + ')' : '');
+        listEl.appendChild(li);
+      });
+    }
+    if (out) out.textContent = JSON.stringify(goals, null, 2);
+  }
+  function newId() {
+    return 'g-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1296).toString(36);
+  }
+  function publicGoal(g) {
+    return {id: g.id, title: g.title, due: g.due || '', progress: g.progress || 0, done: !!g.done, created: g.created};
+  }
+
+  function addGoal(title, due) {
+    if (!title || !String(title).trim()) return {ok: false, error: 'title is required'};
+    var goals = load();
+    var goal = {id: newId(), title: String(title).trim(), due: due ? String(due) : '', progress: 0, done: false, created: new Date().toISOString()};
+    goals.push(goal);
+    save(goals);
+    return {ok: true, goal: publicGoal(goal)};
+  }
+  function listGoals() {
+    var goals = load().map(publicGoal);
+    render(load());
+    return {ok: true, goals: goals};
+  }
+  function completeGoal(id) {
+    var goals = load();
+    var goal = null;
+    goals.forEach(function (g) { if (g.id === id) goal = g; });
+    if (!goal) return {ok: false, error: 'unknown goal: ' + id};
+    goal.done = true;
+    goal.progress = 100;
+    save(goals);
+    return {ok: true, goal: publicGoal(goal)};
+  }
+  function deleteGoal(id) {
+    var goals = load();
+    var before = goals.length;
+    goals = goals.filter(function (g) { return g.id !== id; });
+    if (goals.length === before) return {ok: false, error: 'unknown goal: ' + id};
+    save(goals);
+    return {ok: true, deleted: id};
+  }
+  function setProgress(id, percent) {
+    var goals = load();
+    var goal = null;
+    goals.forEach(function (g) { if (g.id === id) goal = g; });
+    if (!goal) return {ok: false, error: 'unknown goal: ' + id};
+    var p = Math.max(0, Math.min(100, Number(percent) || 0));
+    goal.progress = p;
+    goal.done = p >= 100;
+    save(goals);
+    return {ok: true, goal: publicGoal(goal)};
+  }
+
+  render(load());
+  globalThis.goalsTracker = {
+    addGoal: addGoal,
+    listGoals: listGoals,
+    completeGoal: completeGoal,
+    deleteGoal: deleteGoal,
+    setProgress: setProgress
+  };
+})();
+</script>
+</body>
+</html>

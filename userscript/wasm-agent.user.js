@@ -839,7 +839,7 @@ function createUserscriptBrowser(isApp, isTarget) {
       const parsed=new URL(payload.url);
       if ((parsed.protocol!=='https:' && !(parsed.protocol==='http:' && ['localhost','127.0.0.1','[::1]'].includes(parsed.hostname))) || parsed.username || parsed.password || parsed.hash) throw Error('auth.provider.invalid_url');
       if(!['GET','POST'].includes(payload.method) || !Array.isArray(payload.headers) || typeof body!=='string') throw Error('auth.provider.invalid_request');
-      const allowed=new Set(['authorization','content-type','x-api-key','x-goog-api-key','anthropic-version','anthropic-dangerous-direct-browser-access']);
+      const allowed=new Set(['authorization','content-type','accept','x-api-key','x-goog-api-key','anthropic-version','anthropic-dangerous-direct-browser-access']);
       for(const pair of payload.headers) { if(!Array.isArray(pair)||pair.length!==2||!allowed.has(String(pair[0]).toLowerCase())||typeof pair[1]!=='string'||/[\r\n]/.test(pair[1])) throw Error('auth.provider.invalid_header'); headers[pair[0]]=pair[1]; }
       url=parsed.href; method=payload.method;
     } else {

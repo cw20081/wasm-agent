@@ -13,21 +13,24 @@ import {yaml} from '@codemirror/lang-yaml';
 
 export async function startCodeEditor({view,tr,editorReady}) {
   const root=document.createElement('div');root.className='code-workspace';
-  root.innerHTML='<div class="code-bar"><span></span><button type="button"></button></div><div class="code-body"><nav><div><button type="button">/</button><button type="button">..</button><button type="button">↻</button></div><div class="code-files"></div></nav><div class="code-input"></div></div><div class="code-status" role="status"></div>';
+  root.innerHTML='<div class="code-bar"><span></span><button type="button"></button><button type="button"></button></div><div class="code-body"><nav><div><button type="button">/</button><button type="button">..</button><button type="button">↻</button></div><div class="code-files"></div></nav><div class="code-input"></div></div><div class="code-status" role="status"></div>';
   document.body.append(root);
-  const title=root.querySelector('.code-bar span'),saveButton=root.querySelector('.code-bar button'),files=root.querySelector('.code-files'),status=root.querySelector('.code-status');
+  const title=root.querySelector('.code-bar span'),saveButton=root.querySelectorAll('.code-bar button')[0],downloadButton=root.querySelectorAll('.code-bar button')[1],files=root.querySelector('.code-files'),status=root.querySelector('.code-status');
   saveButton.textContent=tr('ui.editor.save');
+  downloadButton.textContent=tr('ui.editor.download');
   let editor,path='',directory='',original='',version='',context='',readOnly=true,busy=false,endings=[];
   const call=(action,params={})=>view.request('wasm-agent/editor/workspace',{action,...params});
   const notice=e=>{status.textContent=tr(e?.message||e||'');};
   const dirty=()=>!!editor&&editor.state.doc.toString()!==original;
-  const update=()=>{title.textContent=(path||tr('ui.editor.title'))+(dirty()?' *':'');saveButton.disabled=!dirty()||readOnly||busy;globalThis.wasmAgentEditorDirty(dirty());};
+  const update=()=>{title.textContent=(path||tr('ui.editor.title'))+(dirty()?' *':'');saveButton.disabled=!dirty()||readOnly||busy;downloadButton.disabled=!path||!editor||busy;globalThis.wasmAgentEditorDirty(dirty());};
   const langs={js:javascript,jsx:javascript,ts:()=>javascript({typescript:true}),tsx:()=>javascript({typescript:true,jsx:true}),py:python,md:markdown,markdown, json,html,css,rs:rust,yaml,yml:yaml};
   const theme=EditorView.theme({'&':{height:'100%',backgroundColor:'#161b22',color:'#dde6ef'},'.cm-scroller':{overflow:'auto',fontFamily:'monospace'},'.cm-gutters':{backgroundColor:'#161b22',color:'#8090a0',borderColor:'#39424f'}} ,{dark:true});
   async function list(dir='') {const result=await call('list',{path:dir});directory=dir;files.replaceChildren();for(const [name,isDir] of [...result.entries].sort((a,b)=>Number(b[1])-Number(a[1])||a[0].localeCompare(b[0]))){const button=document.createElement('button');button.textContent=(isDir?'▸ ':'')+name;button.addEventListener('click',()=>{const next=dir?dir+'/'+name:name;(isDir?list(next):open(next)).catch(notice);});files.append(button);}}
   async function open(next) {if(busy)throw Error('ui.tools.editor_busy');if(dirty()&&!confirm(tr('ui.editor.discard')))throw Error('ui.tools.cancelled');busy=true;update();try {const result=await call('read',{path:next});path=next;version=result.version;context=result.context;readOnly=result.readOnly;endings=result.content.match(/\r\n|\r|\n/g)||[];original=result.content.replace(/\r\n|\r/g,'\n');editor?.destroy();const extension=next.split('.').pop().toLowerCase();editor=new EditorView({state:EditorState.create({doc:original,extensions:[basicSetup,keymap.of([indentWithTab]),EditorState.readOnly.of(readOnly),EditorView.editable.of(!readOnly),theme,...(langs[extension]?[langs[extension]()]:[]),EditorView.updateListener.of(update)]}),parent:root.querySelector('.code-input')});notice('');}finally{busy=false;update();}}
   async function save(){if(!dirty()||busy||readOnly)return;busy=true;update();const text=editor.state.doc.toString(),parts=text.split('\n');const content=parts.map((line,i)=>line+(i<parts.length-1?(endings[i]||endings[0]||'\n'):'')).join('');try{const result=await call('save',{path,content,version,context});version=result.version;original=text;notice(tr('ui.editor.saved'));}finally{busy=false;update();}}
   saveButton.onclick=()=>save().catch(notice);
+  const download=()=>{if(!path||!editor||busy)return;const text=editor.state.doc.toString(),parts=text.split('\n');const content=parts.map((line,i)=>line+(i<parts.length-1?(endings[i]||endings[0]||'\n'):'')).join('');const url=URL.createObjectURL(new Blob([content],{type:'text/plain;charset=utf-8'}));const link=document.createElement('a');link.href=url;link.download=path.split('/').pop()||'file.txt';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+  downloadButton.onclick=()=>{try{download();}catch(e){notice(e);}};
   root.querySelectorAll('nav button').forEach((button,index)=>button.onclick=()=>list(index===0?'':index===1?directory.split('/').slice(0,-1).join('/'):directory).catch(notice));
   root.addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){event.preventDefault();save().catch(notice);}});
   editorReady(open);await list();update();
