@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "unkernel_tailscale_dev",
   "name": "unkernel Tailscale (Base shell)",
-  "version": "0.3.7-derp",
+  "version": "0.3.8-derp",
   "componentWorld": "wasm-agent:ui-plugin/plugin@1.0.0",
   "bridge": "javascript",
   "headless": true,
@@ -18,6 +18,16 @@
         "command",
         "stdin"
       ]
+    },
+    "js_execute": {
+      "path": [
+        "terminal",
+        "write"
+      ],
+      "arguments": [
+        "text"
+      ],
+      "append": "\n"
     },
     "js_write": {
       "path": [
@@ -101,7 +111,7 @@
   "tools": [
     {
       "name": "js_exec",
-      "description": "Run a Linux shell command and wait for stdout, stderr and exit status. Supply stdin as an empty string when unused.",
+      "description": "Run a Linux shell command in a separate non-interactive shell and wait for stdout, stderr and exit status. Prefer this for one-shot commands. Supply stdin as an empty string when unused. It does not type into the visible interactive terminal; use js_execute for that.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -140,8 +150,26 @@
       }
     },
     {
+      "name": "js_execute",
+      "description": "Submit a command line to the interactive terminal: writes text followed by Enter, so it runs in the visible shell with its state. Do not add your own trailing newline. Submission is not completion; call js_read and verify output. Prefer js_exec for one-shot stdout/exit status.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "outputSchema": {
+        "type": "null"
+      }
+    },
+    {
       "name": "js_write",
-      "description": "Send raw text to the interactive terminal. Use a literal newline to submit a command and Ctrl+C (U+0003) to interrupt.",
+      "description": "Send raw text to the interactive terminal exactly as given. This does NOT press Enter: without a trailing literal newline a command stays on the prompt line and does not run. Use js_execute to run commands; js_write is for raw input like Ctrl+C (U+0003) or answering prompts.",
       "inputSchema": {
         "type": "object",
         "properties": {

@@ -147,7 +147,7 @@ Agent 可用 `wasm_ui_plugin__inspect` 掃描工作區套件的靜態相依，�
 
 JavaScript bridge 的 workspace manifest 可選擇宣告 `workspaceStartupError` CSS selector。當宣告的元素出現時，host 將其文字作為啟動錯誤回傳，不再只等待操作逾時。獨立示例清單可宣告上游的 `#boot-error:not([hidden])`；只有上游應用實際呈現錯誤時才能取得原因，沒有呈現錯誤時仍會回報逾時。安裝驗證失敗不會將插件註冊為可用。
 
-JavaScript 方法可宣告 `append`，在單一字串參數後加上固定字串。unkernel 的 `js_execute` 用此功能送出換行；`js_write` 維持原始輸入。`js_read` 是畫面文字，不是完整終端輸出或退出狀態；輸入成功也不代表命令完成。更新已安裝的工作區插件時可呼叫 `wasm_ui_plugin__update`，提供插件 id 與新 manifest 來源；宿主重新核驗現有檔案和宣告的 SHA-256，驗證成功後更新 manifest 和註冊資訊，不需重新下載資源。重新掛載會使運行中的記憶體狀態重置。設定中的已下載套件也能透過更新按鈕選取新 manifest。
+JavaScript 方法可宣告 `append`，在單一字串參數後加上固定字串。unkernel 五份 manifest 的 `js_execute` 用此功能在指令後送出換行（Enter），Agent 在互動終端機執行指令應使用 `js_execute`（不需自帶換行），或用 `js_exec` 在獨立 shell 取得 stdout/stderr/exit status；`js_write` 維持原始輸入、不會按 Enter，沒有結尾換行的指令只會停在提示行不執行，僅供 Ctrl+C、回答提示等原始輸入。`js_read` 是畫面文字，不是完整終端輸出或退出狀態；輸入成功也不代表命令完成。更新已安裝的工作區插件時可呼叫 `wasm_ui_plugin__update`，提供插件 id 與新 manifest 來源；宿主重新核驗現有檔案和宣告的 SHA-256，驗證成功後更新 manifest 和註冊資訊，不需重新下載資源。重新掛載會使運行中的記憶體狀態重置。設定中的已下載套件也能透過更新按鈕選取新 manifest。
 
 
 
