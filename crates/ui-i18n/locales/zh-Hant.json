@@ -468,6 +468,8 @@
   "auth.bridge.invalid_stream": "無效的串流讀取",
   "auth.bridge.duplicate_provider_request": "重複 provider 請求",
   "auth.bridge.origin_denied": "請在 extension 設定中授權此網站來源",
+  "auth.proxy.guest_http_unavailable": "Guest HTTP 需要相容的 wasm-agent 擴充功能（0.7.5 或更新版本）",
+  "auth.proxy.guest_redirect": "已阻擋 Guest HTTP 轉址。請直接請求最終網址並授權該來源。",
   "auth.bridge.unknown_provider_operation": "未知 provider operation",
   "auth.bridge.network_or_format": "Extension 網路或回應格式錯誤",
   "auth.network.failed": "網路請求失敗",

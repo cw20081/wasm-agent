@@ -468,6 +468,8 @@
   "auth.bridge.invalid_stream": "Invalid stream read",
   "auth.bridge.duplicate_provider_request": "Duplicate provider request",
   "auth.bridge.origin_denied": "Allow this site origin in the extension settings",
+  "auth.proxy.guest_http_unavailable": "Guest HTTP requires a compatible wasm-agent extension (0.7.5 or later)",
+  "auth.proxy.guest_redirect": "Guest HTTP redirect blocked. Request the final URL and authorize its origin.",
   "auth.bridge.unknown_provider_operation": "Unknown provider operation",
   "auth.bridge.network_or_format": "Extension network or response format error",
   "auth.network.failed": "Network request failed",

@@ -19,17 +19,39 @@ export async function authorizePluginOrigin(id,name,origin,signal){
   await pending.get(token);
   signal?.throwIfAborted();
 }
-export async function pluginNetworkFetch(pkg,request,signal){
+export async function pluginNetworkFetch(pkg,request,signal,socketOrigins=[]){
   const url=new URL(request.url);
-  if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Error('Invalid plugin network URL');
-  if(request.method!=='GET')throw Error('Plugin network broker supports GET only');
-  await authorizePluginOrigin(pkg.id,pkg.name,url.origin,signal);
+  if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.hash)throw Error('Invalid plugin network URL');
+  const method=request.method;
+  if(method!=='GET' && method!=='HEAD')throw Error('Plugin network broker supports GET and HEAD only');
+  if(method==='HEAD'){
+    // Discovery can probe many endpoints in parallel. Reuse explicit grants
+    // and the WebSocket origins authorized for this launch, without prompts.
+    const socketOrigin=(url.protocol==='https:'?'wss:':'ws:')+'//'+url.host;
+    if(!networkGrants(pkg.id).includes(url.origin) && !socketOrigins.includes(socketOrigin))
+      throw Error('Plugin network HEAD origin is not authorized');
+  } else {
+    await authorizePluginOrigin(pkg.id,pkg.name,url.origin,signal);
+  }
   signal?.throwIfAborted();
   // The extension provider route enforces redirect:error before making a
   // redirected request. Do not use the artifact route, which follows redirects.
   let available=globalThis.wasmAgentCompanions;
   if(!available?.extension && globalThis.wasmAgentProbeCompanions) available=await globalThis.wasmAgentProbeCompanions();
-  if(available?.extension && globalThis.wasmAgentPlan){
+  signal?.throwIfAborted();
+  if(method==='HEAD' && available?.extensionGuestHttp && globalThis.wasmAgentPlan){
+    const call=globalThis.wasmAgentPlan('auto','http',JSON.stringify({route:'guest-http',url:url.href,method,headers:[]}));
+    const cancel=()=>call.cancel?.();
+    signal?.addEventListener('abort',cancel,{once:true});
+    try {
+      const response=await call;
+      signal?.throwIfAborted();
+      if(response.url!==url.href || !Number.isInteger(response.status))
+        throw Error('Invalid plugin network HEAD response from extension');
+      return {status:response.status,statusText:'',headers:response.headers,data:new ArrayBuffer(0)};
+    } finally {signal?.removeEventListener('abort',cancel);cancel();}
+  }
+  if(method==='GET' && available?.extension && globalThis.wasmAgentPlan){
     const pending=globalThis.wasmAgentPlan('auto','http',JSON.stringify({route:'provider',url:url.href,method:'GET',headers:[],body:'',stream:true}));
     const cancel=()=>pending.cancel?.();signal?.addEventListener('abort',cancel,{once:true});
     try {
@@ -41,7 +63,7 @@ export async function pluginNetworkFetch(pkg,request,signal){
     } finally {signal?.removeEventListener('abort',cancel);pending.cancel?.();}
   }
   // Redirects fail closed: checking the final URL after following it is too late.
-  const response=await fetch(url.href,{method:'GET',credentials:'omit',redirect:'error',cache:'no-store',signal});
+  const response=await fetch(url.href,{method,credentials:'omit',redirect:'error',cache:'no-store',signal});
   const data=await response.arrayBuffer();
   if(data.byteLength>16*1024*1024)throw Error('Plugin network response exceeds 16 MiB');
   return {status:response.status,statusText:response.statusText,headers:[...response.headers],data};

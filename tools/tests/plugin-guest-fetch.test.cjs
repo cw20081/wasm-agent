@@ -6,6 +6,47 @@ const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname,'../../app/src-web/plugin-guest-fetch.js'));
 const modulePromise = import('data:text/javascript;base64,' + source.toString('base64'));
 
+test('plugin HEAD probes use the authorized socket host and preserve upstream status', async t => {
+  const networkSource = fs.readFileSync(path.join(__dirname,'../../app/src-web/plugin-network.js'));
+  const {pluginNetworkFetch} = await import('data:text/javascript;base64,' + networkSource.toString('base64'));
+  const pkg = {id:'test',name:'Test plugin'};
+  const url = 'https://relay.example/derp/probe';
+  const sockets = ['wss://relay.example'];
+  const signal = new AbortController().signal;
+  const bridge = t.mock.method(globalThis,'fetch',async (target,options) => {
+    assert.equal(target,url);
+    assert.equal(options.method,'HEAD');
+    assert.equal(options.credentials,'omit');
+    assert.equal(options.redirect,'error');
+    return new Response(null,{status:204,headers:{etag:'"probe"'}});
+  });
+  await assert.rejects(pluginNetworkFetch(pkg,{method:'HEAD',url},signal,[]),/not authorized/);
+  await assert.rejects(pluginNetworkFetch(pkg,{method:'POST',url},signal,sockets),/GET and HEAD/);
+  assert.equal(bridge.mock.callCount(),0);
+  assert.equal((await pluginNetworkFetch(pkg,{method:'HEAD',url},signal,sockets)).status,204);
+
+  let cancelled = false;
+  globalThis.wasmAgentCompanions = {extension:true,extensionGuestHttp:true};
+  globalThis.wasmAgentPlan = (transport,operation,input) => {
+    assert.equal(transport,'auto');
+    assert.equal(operation,'http');
+    assert.deepEqual(JSON.parse(input),{route:'guest-http',method:'HEAD',url,headers:[]});
+    return Object.assign(Promise.resolve({url,status:200,headers:[['etag','"probe"']]}),{
+      cancel(){cancelled=true;},
+    });
+  };
+  try {
+    const result = await pluginNetworkFetch(pkg,{method:'HEAD',url},signal,sockets);
+    assert.deepEqual(result.headers,[['etag','"probe"']]);
+    assert.equal(result.data.byteLength,0);
+    assert.equal(bridge.mock.callCount(),1);
+    assert.equal(cancelled,true);
+  } finally {
+    delete globalThis.wasmAgentCompanions;
+    delete globalThis.wasmAgentPlan;
+  }
+});
+
 test('guest fetch sends POST bytes and streams the response', async () => {
   const {guestFetch} = await modulePromise;
   let options, callbacks, resolveRequest;
@@ -59,4 +100,44 @@ test('extension guest HTTP validates methods and retains their bodies', async ()
   for (const method of ['CONNECT','TRACE','TRACK','BAD METHOD'])
     assert.throws(()=>guestRequest({url:'https://example.test/',method,headers:[]}));
   assert.throws(()=>guestRequest({url:'https://example.test/',method:'GET',headers:[],bodyB64:'aGVsbG8='}));
+});
+
+test('guest network retries a negative probe and never uses page fetch when the broker is denied', async () => {
+  const source = fs.readFileSync(path.join(__dirname,'../../app/src-web/plugin-guest-net.js'),'utf8')
+    .replace("import {authorizePluginOrigin} from './plugin-network.js';",
+      'const authorizePluginOrigin = async () => {};');
+  const {guestNetHandler} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+  const previousFetch = globalThis.fetch;
+  const calls = [];
+  let denied = true;
+  globalThis.fetch = async () => { throw Error('Unexpected page fetch'); };
+  globalThis.wasmAgentCompanions = {extensionGuestHttp:false};
+  globalThis.wasmAgentPlan = async (_transport, operation, raw) => {
+    const payload = JSON.parse(raw);
+    calls.push([operation,payload]);
+    if (operation === 'probe') {
+      if (denied) throw Object.assign(Error('Extension origin denied'), {code:'auth.bridge.origin_denied'});
+      return JSON.stringify({guestHttp:true});
+    }
+    return {url:payload.url,status:200,headers:[],reader:{async read() {return {done:true};}}};
+  };
+  try {
+    const message = data => new Promise(resolve => {
+      const handler = guestNetHandler({id:'test',name:'test'}, reply => {
+        if (reply.error || reply.done) { handler.close(); resolve(reply); }
+      });
+      handler.message({id:1,...data});
+    });
+    const request = {op:'fetch',url:'https://no-cors-policy.example/',method:'POST',bodyB64:'aGVsbG8='};
+    assert.equal((await message(request)).error,'Extension origin denied');
+    denied = false;
+    assert.equal((await message(request)).via,'extension');
+    assert.deepEqual(calls,[['probe',{}],['probe',{}],['http',{
+      route:'guest-http',url:request.url,method:'POST',bodyB64:'aGVsbG8=',headers:[],
+    }]]);
+  } finally {
+    globalThis.fetch = previousFetch;
+    delete globalThis.wasmAgentCompanions;
+    delete globalThis.wasmAgentPlan;
+  }
 });

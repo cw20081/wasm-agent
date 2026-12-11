@@ -98,15 +98,15 @@ async function mount({entry,files,resources={},bridge,storageState,launchConfig,
   if(networkPort)networkPort.onmessage=({data})=>{
     const waiting=networkWaiting.get(data?.id);if(!waiting)return;networkWaiting.delete(data.id);
     if(data.error)waiting.reject(Error(data.error));
-    else waiting.resolve(new Response(data.result.data,{status:data.result.status,statusText:data.result.statusText,headers:data.result.headers}));
+    else waiting.resolve(new Response(waiting.method==='HEAD' || [204,205,304].includes(data.result.status) ? null : data.result.data,{status:data.result.status,statusText:data.result.statusText,headers:data.result.headers}));
   };
   const networkFetch=(input,options)=>{
     if(!networkPort)return Promise.reject(Error('Plugin network broker unavailable'));
     const request=new Request(input,options);
-    if(request.method!=='GET'||[...request.headers].length)return Promise.reject(Error('Plugin network broker supports GET without custom headers'));
+    if(!['GET','HEAD'].includes(request.method)||[...request.headers].length)return Promise.reject(Error('Plugin network broker supports GET and HEAD without custom headers'));
     if(request.signal.aborted)return Promise.reject(request.signal.reason);
     const id=++networkSequence;
-    return new Promise((resolve,reject)=>{networkWaiting.set(id,{resolve,reject});networkPort.postMessage({id,request:{url:request.url,method:request.method}});});
+    return new Promise((resolve,reject)=>{networkWaiting.set(id,{resolve,reject,method:request.method});networkPort.postMessage({id,request:{url:request.url,method:request.method}});});
   };
   const resourceResponse=(file,input,options)=>{
     const method=(options?.method ?? input?.method ?? 'GET').toUpperCase();
@@ -224,7 +224,7 @@ async function mount({entry,files,resources={},bridge,storageState,launchConfig,
       super(bootstrap,{...options,type:'classic'});
       const link=new MessageChannel();
       link.port1.onmessage=async ({data})=>{if(!Number.isSafeInteger(data?.id))return;
-        try {const response=await networkFetch(data.url,{method:'GET'});const bytes=await response.arrayBuffer();link.port1.postMessage({id:data.id,result:{data:bytes,status:response.status,statusText:response.statusText,headers:[...response.headers]}},[bytes]);}
+        try {const response=await networkFetch(data.url,{method:data.method ?? 'GET'});const bytes=await response.arrayBuffer();link.port1.postMessage({id:data.id,result:{data:bytes,status:response.status,statusText:response.statusText,headers:[...response.headers]}},[bytes]);}
         catch(error){link.port1.postMessage({id:data.id,error:String(error.message||error)});}
       };
       this.postMessage({config,entry:path,bootstrap},[link.port2]);
@@ -321,7 +321,7 @@ async function mount({entry,files,resources={},bridge,storageState,launchConfig,
     script.async=false;
     script.src=type==='module'
       ? src ? modules.get(virtualUrl(path)) : blob(translateModule(path,text),'text/javascript')
-      : src ? asset(path) : blob(text,'text/javascript');
+      : src ? blob((await get(path).text()).replace(/^[ \t]*\/\/[#@][ \t]*sourceMappingURL=.*$/gm,''),'text/javascript') : blob(text,'text/javascript');
     await new Promise((resolve,reject)=>{
       script.onload=resolve;
       script.onerror=()=>reject(Error('Unable to load package script: '+path));

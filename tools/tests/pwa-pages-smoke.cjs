@@ -12,6 +12,7 @@ mkdirSync(path.join(root, 'runtime'));
 mkdirSync(path.join(root, 'pwa'));
 writeFileSync(path.join(root, 'runtime/.gitkeep'), '');
 writeFileSync(path.join(root, 'pwa/background.js'), 'export function installBackground() {}');
+writeFileSync(path.join(root, 'pwa/plugin-web-gateway.js'), readFileSync('app/pwa/plugin-web-gateway.js'));
 writeFileSync(path.join(root, 'index.html'), `<!doctype html><html><head></head><body>pending
 <script>navigator.serviceWorker.register('./service-worker.js').then(()=>navigator.serviceWorker.ready)
 .then(r=>document.body.textContent='READY:'+new URL(r.scope).pathname)

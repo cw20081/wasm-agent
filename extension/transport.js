@@ -16,7 +16,12 @@ const routes = {
 export async function openRequest(payload, signal) {
   if (payload?.route === 'guest-http') {
     const {url,method,headers,body} = guestRequest(payload);
-    return fetch(url.href,{method,headers,body,signal,credentials:'omit',cache:'no-store',redirect:'error'});
+    const response = await fetch(url.href,{method,headers,body,signal,credentials:'omit',cache:'no-store',redirect:'manual'});
+    if (response.type === 'opaqueredirect' || [301,302,303,307,308].includes(response.status)) {
+      void response.body?.cancel().catch(() => {});
+      throw Error('auth.proxy.guest_redirect');
+    }
+    return response;
   }
   if (payload?.route === 'artifact') {
     const url = new URL(payload.url);

@@ -61,7 +61,7 @@ test('guest HTTP preserves upstream status, ranges, and binary request bodies', 
     assert.equal(calls[1].options.headers.get('range'),'bytes=0-3');
     for(const call of calls) {
       assert.equal(call.url,url);
-      assert.equal(call.options.redirect,'error');
+      assert.equal(call.options.redirect,'manual');
       assert.equal(call.options.credentials,'omit');
     }
     await assert.rejects(openRequest({...payload,headers:[['authorization','secret']]}));
@@ -70,6 +70,21 @@ test('guest HTTP preserves upstream status, ranges, and binary request bodies', 
     await assert.rejects(openRequest({...payload,url:'http://user:password@packages.example.invalid/'}));
     assert.equal(calls.length,3);
   } finally {globalThis.fetch=saved;}
+});
+
+test('guest HTTP reports a redirect without requesting its destination', async () => {
+  const saved = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async (_url,options) => {
+    calls++;
+    assert.equal(options.redirect,'manual');
+    return {type:'opaqueredirect',status:0,body:null};
+  };
+  try {
+    await assert.rejects(openRequest({route:'guest-http',url:'https://source.example/',method:'GET',headers:[]}),
+      /auth\.proxy\.guest_redirect/);
+    assert.equal(calls,1);
+  } finally {globalThis.fetch = saved;}
 });
 
 test('proxy uses only fixed routes with omitted cookies and cache, and abort signal', async () => {

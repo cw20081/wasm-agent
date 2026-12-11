@@ -7,6 +7,20 @@ import {receivePluginFile,sendPluginFile} from './plugin-file-exchange.js';
 export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,selected,packages,visible=!selected.headless,generation=0}){
   const frame=useRef(),dirty=useRef(false),navigation=useRef();
   const [status,setStatus]=useState('ui.tools.connecting');
+  useEffect(()=>{
+    const onClipboard=async event=>{
+      if(event.source!==frame.current?.contentWindow || event.data?.type!=='wasm-agent-clipboard' || event.ports.length!==1)return;
+      const port=event.ports[0];
+      try {
+        if(!navigator.userActivation?.isActive)throw Error('User activation required');
+        if(event.data.action==='read')port.postMessage({text:await navigator.clipboard.readText()});
+        else if(event.data.action==='write' && typeof event.data.text==='string' && event.data.text.length<=1048576){await navigator.clipboard.writeText(event.data.text);port.postMessage({ok:true});}
+        else throw Error('Invalid clipboard request');
+      }catch(error){port.postMessage({error:String(error.message||error)});}
+      finally{port.close();}
+    };
+    window.addEventListener('message',onClipboard);return()=>window.removeEventListener('message',onClipboard);
+  },[]);
   useLayoutEffect(()=>{
     setStatus('ui.tools.connecting');
     const timer=setTimeout(()=>setStatus('ui.tools.timeout'),selected.workspaceManifest?120000:10000);
@@ -63,7 +77,7 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
   else url.searchParams.set('wasm-agent-revision',selected.revision);
   const pluginFrame=<iframe key={`${generation}:${workspace}:${locale}:${selected.revision}`} ref={frame} src={url.href} title={title}
     referrerPolicy="no-referrer" sandbox={selected.builtin?undefined:selected.workspaceManifest&&selected.sandbox===false?'allow-scripts allow-same-origin':'allow-scripts'}
-    allow={selected.builtin?undefined:"cross-origin-isolated; camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'"}
+    allow={selected.builtin?undefined:"cross-origin-isolated; clipboard-read; clipboard-write; camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'"}
     onLoad={()=>navigation.current?.()}/>;
   return <section className={visible?'workspace-editor-panel':undefined} hidden={!visible} aria-label={title}>
     <div className="workspace-editor-toolbar">

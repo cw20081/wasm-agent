@@ -17,7 +17,8 @@ const object = value => value !== null && typeof value === 'object' &&
 const limit = 128 * 1024;
 // WASI can return up to 256 KiB of file bytes encoded as Base64 in addition
 // to bounded stdout and stderr. The manifest limit remains separate.
-const resultLimit = 400 * 1024;
+// Leave space for the JSON-RPC envelope under agent-wire's 32 MiB limit.
+const resultLimit = 30 * 1024 * 1024;
 const invalid = () => Error('ui.tools.invalid');
 const event = 'wasm-agent-tool-registry';
 
@@ -77,7 +78,7 @@ function schema(value, depth = 0) {
     case 'array':
       return {type,items:schema(value.items,depth+1),maxItems:integerLimit(value.maxItems,512)};
     case 'string':
-      return {type,maxLength:integerLimit(value.maxLength,32768)};
+      return {type,maxLength:value.maxLength === undefined ? 32768 : integerLimit(value.maxLength,24 * 1024 * 1024)};
     case 'integer':
     case 'number':
     case 'boolean':
@@ -150,7 +151,7 @@ function manifest(value, source, allowLegacy = false, workspaceManifest = null) 
   if ((!legacy && (value?.manifestVersion !== 2 || value.componentWorld !== componentWorld)) ||
       !identifier(value.id) || value.id === builtinId ||
       !bounded(value.name,80) || !bounded(value.version,40) || !/^\d+\.\d+\.\d+(?:[-+][a-z0-9.-]+)?$/i.test(value.version) ||
-      !Array.isArray(value.tools) || (!canvas && !value.tools.length) || value.tools.length > 8) throw invalid();
+      !Array.isArray(value.tools) || (!canvas && !value.tools.length) || value.tools.length > 16) throw invalid();
   let view;
   let workspaceResources;
   let workspaceMethods;

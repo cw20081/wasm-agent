@@ -14,38 +14,48 @@ function requestUrl(value) {
   return url;
 }
 
-function requestBody(data, method) {
-  if (data.bodyB64 === undefined) return undefined;
+function validateRequestBody(data, method) {
+  if (data.bodyB64 === undefined) return;
   if (method === 'GET' || method === 'HEAD' || typeof data.bodyB64 !== 'string' || data.bodyB64.length > Math.ceil(maxBodyBytes / 3) * 4)
     throw Error('Guest request body exceeds 1 MiB');
-  const body = Uint8Array.from(atob(data.bodyB64), char => char.charCodeAt(0));
-  if (body.byteLength > maxBodyBytes) throw Error('Guest request body exceeds 1 MiB');
-  return body;
+  if (atob(data.bodyB64).length > maxBodyBytes) throw Error('Guest request body exceeds 1 MiB');
 }
 
 export function guestNetHandler(pkg, post) {
   const pending = new Map();
   let closed = false;
+  let extensionProbe;
   // A certificate belongs to the frame that published it.
   let certificate;
   const fail = (id,error) => post({id,error:String(error?.message || error)});
   const authorize = (url,signal) => authorizePluginOrigin(pkg.id,pkg.name,url.origin,signal);
 
-  async function extensionAvailable() {
-    const available = globalThis.wasmAgentCompanions ??
-      await globalThis.wasmAgentProbeCompanions?.().catch(() => null);
-    return available?.extensionGuestHttp && typeof globalThis.wasmAgentPlan === 'function';
+  async function requireExtension() {
+    const bridge = globalThis.wasmAgentPlan;
+    const unsupported = () => Error(globalThis.wasmAgentTranslate?.('auth.proxy.guest_http_unavailable')
+      ?? 'Guest HTTP requires a compatible wasm-agent extension (0.7.5 or later)');
+    if (typeof bridge !== 'function') throw unsupported();
+    if (globalThis.wasmAgentCompanions?.extensionGuestHttp) return bridge;
+    // The shared UI probe suppresses errors and can cache a negative result.
+    // Probe the extension directly to surface authorization and version errors.
+    extensionProbe ??= (async () => {
+      try {
+        const result = JSON.parse(await bridge('auto','probe','{}'));
+        if (result.guestHttp !== true) throw unsupported();
+      } catch (error) {
+        if (error.code === 'auth.bridge.unknown_provider_operation') throw unsupported();
+        throw error;
+      }
+    })().finally(() => { extensionProbe = undefined; });
+    await extensionProbe;
+    return bridge;
   }
 
   async function fetchDns(url,signal) {
-    const useExtension = await extensionAvailable();
+    const bridge = await requireExtension();
     await authorize(url,signal);
-    if (!useExtension) {
-      const response = await fetch(url,{credentials:'omit',redirect:'error',signal});
-      if (!response.ok) throw Error('Guest DNS HTTP ' + response.status);
-      return response.json();
-    }
-    const call = globalThis.wasmAgentPlan('auto','http',JSON.stringify({
+    signal.throwIfAborted();
+    const call = bridge('auto','http',JSON.stringify({
       route:'guest-http',url:url.href,method:'GET',headers:[],
     }));
     const cancel = () => call.cancel?.();
@@ -91,35 +101,28 @@ export function guestNetHandler(pkg, post) {
     const method = data.method ?? 'GET';
     if (typeof method !== 'string' || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(method) || /^(CONNECT|TRACE|TRACK)$/i.test(method))
       throw Error('Unsupported guest network method');
-    const body = requestBody(data,method);
+    validateRequestBody(data,method);
     const headers = new Headers();
     for (const [name,value] of new Headers(data.headers)) {
       if ((!requestHeaders.has(name) || (name === 'authorization' && url.protocol !== 'https:'))) throw Error('Unsupported guest network header');
       headers.set(name,value);
     }
-    if (body && data.contentType) headers.set('Content-Type',data.contentType);
+    if (data.bodyB64 !== undefined && data.contentType) headers.set('Content-Type',data.contentType);
+    const bridge = await requireExtension();
     await authorize(url,signal);
-    const useExtension = await extensionAvailable();
-    // Recheck after the async probe, before issuing any network traffic.
-    await authorize(url,signal);
+    signal.throwIfAborted();
 
-    let reader, head, cancel;
+    const call = bridge('auto','http',JSON.stringify({route:'guest-http',url:url.href,method,headers:[...headers],bodyB64:data.bodyB64}));
+    const cancel = () => call.cancel?.();
+    signal.addEventListener('abort',cancel,{once:true});
+    let reader;
     try {
-      if (useExtension) {
-        const call = globalThis.wasmAgentPlan('auto','http',JSON.stringify({route:'guest-http',url:url.href,method,headers:[...headers],bodyB64:data.bodyB64}));
-        cancel = () => call.cancel?.();
-        signal.addEventListener('abort',cancel,{once:true});
-        const stream = await call;
-        reader = stream.reader;
-        if (!reader || stream.url !== url.href || !Number.isInteger(stream.status))
-          throw Error('Invalid guest HTTP response from extension');
-        head = {status:stream.status,via:'extension',finalUrl:stream.url,headers:stream.headers};
-      } else {
-        const response = await fetch(url,{method,headers,body,credentials:'omit',cache:'no-store',redirect:'error',signal});
-        reader = response.body?.getReader();
-        head = {status:response.status,via:'page-fetch',finalUrl:response.url || url.href,headers:[...response.headers]};
-      }
-      head.headers = head.headers.filter(([name]) => responseHeaders.has(name));
+      const stream = await call;
+      reader = stream.reader;
+      if (!reader || stream.url !== url.href || !Number.isInteger(stream.status))
+        throw Error('Invalid guest HTTP response from extension');
+      const head = {status:stream.status,via:'extension',finalUrl:stream.url,
+        headers:stream.headers.filter(([name]) => responseHeaders.has(name))};
       signal.throwIfAborted();
       post({id,head});
       let size = 0;
@@ -136,10 +139,8 @@ export function guestNetHandler(pkg, post) {
       }
       post({id,done:true,...head});
     } finally {
-      if (cancel) {
-        signal.removeEventListener('abort',cancel);
-        cancel();
-      }
+      signal.removeEventListener('abort',cancel);
+      cancel();
       await reader?.cancel?.().catch(() => {});
     }
   }

@@ -201,7 +201,7 @@ export async function mountWorkspacePlugin(frame,payload,signal,storage,launchCo
     if(networkChannel){
       networkChannel.port1.onmessage=async ({data})=>{
         if(!Number.isSafeInteger(data?.id))return;
-        try {const result=await pluginNetworkFetch(network.pkg,data.request,network.signal);networkChannel.port1.postMessage({id:data.id,result},[result.data]);}
+        try {const result=await pluginNetworkFetch(network.pkg,data.request,network.signal,socketOrigins);networkChannel.port1.postMessage({id:data.id,result},[result.data]);}
         catch(error){networkChannel.port1.postMessage({id:data.id,error:String(error.message||error)});}
       };
       network.signal.addEventListener('abort',()=>networkChannel.port1.close(),{once:true});

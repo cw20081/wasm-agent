@@ -1,3 +1,4 @@
+import { pluginWebFetch } from "./pwa/plugin-web-gateway.js";
 import { installBackground } from "./pwa/background.js";
 const SHELL_PREFIX = 'wasm-agent-shell-';
 const SCOPE_PREFIX = SHELL_PREFIX + self.registration.scope + '|';
@@ -30,6 +31,8 @@ self.addEventListener('activate', event => {
 });
 
 self.addEventListener('fetch', event => {
+  const gateway = pluginWebFetch(event);
+  if (gateway) { event.respondWith(gateway); return; }
   const request = event.request;
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin) {

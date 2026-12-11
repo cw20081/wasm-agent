@@ -7,12 +7,16 @@ const {execFileSync}=require('node:child_process');
 const {tmpdir}=require('node:os');
 const {zipSync}=require('../app/node_modules/fflate');
 const esbuild=require('../app/node_modules/esbuild');
+const {serviceWorkerFixture}=require('./service-worker-fixture.cjs');
+let webGatewayWorker='';
 const {chromium}=require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
 const sql=process.env.SQLJS_DIST;
 const guestHttp=process.env.GUEST_HTTP === '1';
 const guestHttps=process.env.GUEST_HTTPS === '1';
 const tailscale=process.env.TAILSCALE_ASSETS_DIR;
-if(!sql && !guestHttp && !guestHttps && !tailscale)throw Error('Set SQLJS_DIST to the official sql.js distribution directory');
+const tailscaleExample=process.env.TAILSCALE_EXAMPLE_INSTALL === '1';
+const tailscaleExampleOrigin=process.env.TAILSCALE_EXAMPLE_ORIGIN;
+if(!sql && !guestHttp && !guestHttps && !tailscale && !process.env.TAILSCALE_STANDALONE_ARCHIVE && !tailscaleExample)throw Error('Set SQLJS_DIST to the official sql.js distribution directory');
 const compiled=paths.resolve('app/generated');
 const files=new Map();
 const add=(dest,src)=>files.set(dest,fs.readFileSync(src));
@@ -52,6 +56,7 @@ const fixture=esbuild.buildSync({stdin:{resolveDir:paths.resolve('app/src-web'),
   import {installPackage,installPackageSource,changePackage,packages,bindToolHost,updateWorkspaceManifest,setPackageSandbox} from './tool-registry.js';
   import {awaitToolPort} from './tool-rpc.js';
   import {ToolPanel} from './tool-panel.jsx';
+  import {ToolPackages} from './tool-packages.jsx';
   bindToolHost(async ({pkg,tool},args,signal)=>(await awaitToolPort(pkg,signal))(tool.name,args,signal));
   const root=createRoot(document.getElementById('root')), states={}, launch={};
   const client={pluginState:id=>states[id] || '{}',savePluginState:(id,value)=>{states[id]=value;},
@@ -61,6 +66,8 @@ const fixture=esbuild.buildSync({stdin:{resolveDir:paths.resolve('app/src-web'),
     this.open(pkg.id);return pkg;
   },installManifestFile(source){
     return installPackage({file:new File([source],'manifest.json',{type:'application/json'})});
+  },showPluginSettings(){
+    root.render(<MantineProvider><ToolPackages tr={value=>value} rows={packages()} client={client}/></MantineProvider>);
   },call(name,args,revision,activeFolder){
     return wasmAgentUiTools(JSON.stringify({action:'call',name,arguments:args,revision}),AbortSignal.timeout(60000),activeFolder).then(JSON.parse);
   },open(id,visible,generation,settings){
@@ -71,6 +78,7 @@ const fixture=esbuild.buildSync({stdin:{resolveDir:paths.resolve('app/src-web'),
 `},bundle:true,format:'iife',write:false}).outputFiles[0].contents;
 const mime={html:'text/html',js:'text/javascript',json:'application/json',wasm:'application/wasm',css:'text/css'};
 const network=[];
+const upgradedSockets=new Set();
 function guestRepository() {
   const directory=fs.mkdtempSync(paths.join(tmpdir(),'wasm-agent-guest-apt-'));
   try {
@@ -92,6 +100,10 @@ function guestRepository() {
 const server=http.createServer((req,res)=>{
   const path=new URL(req.url,'http://localhost').pathname.slice(1);
   network.push(path);
+  if(path==='service-worker.js' && webGatewayWorker){res.setHeader('Content-Type','text/javascript');return res.end(webGatewayWorker);}
+  if(path==='tailnet-demo'){res.setHeader('Set-Cookie','demo=ok; Path=/; HttpOnly');res.setHeader('Content-Type','text/html');return res.end(`<html><head><script src="/tailnet-app.js"></script></head><body><button id="run" onclick="fetch('/tailnet-api').then(r=>r.text()).then(t=>document.querySelector('#result').textContent=t)">Run</button><div id="result"></div><button id="ws-run" onclick="let w=new WebSocket('ws://'+location.host+'/socket');w.onopen=()=>w.send('PAGE_WS_OK');w.onmessage=e=>document.querySelector('#ws-result').textContent=e.data">WS</button><div id="ws-result"></div></body></html>`);}
+  if(path==='tailnet-app.js'){res.setHeader('Content-Type','text/javascript');return res.end('window.loadedFromTailnet=true');}
+  if(path==='tailnet-api'){res.setHeader('Content-Type','text/plain');return res.end(req.headers.cookie==='demo=ok'?'TAILNET_PAGE_OK':'COOKIE_MISSING');}
   res.setHeader('Content-Type',mime[path.split('.').at(-1)] || 'text/html');
   if (!process.env.NO_CROSS_ORIGIN_ISOLATION) {
     res.setHeader('Cross-Origin-Embedder-Policy','require-corp');
@@ -111,14 +123,16 @@ const server=http.createServer((req,res)=>{
   if(path==='download/manifest.json')return res.end(JSON.stringify({...manifest,id:'download_sql',workspaceAssets:[...files.keys()]}));
   if(path==='download/archive-manifest.json')return res.end(JSON.stringify({...manifest,id:'archive_sql',workspaceArchives:[{url:'package.zip',format:'zip',sha256:archiveHash,stripPrefix:'package/'}]}));
   if(path==='download/package.zip'){res.setHeader('Content-Type','application/zip');return res.end(archiveBytes);}
+  if(tailscaleExample && /^examples\/tailscale\/(?:manifest\.json|tailscale\.html|tailscale-websocket\.js|tailscale-bridge\.tgz)$/.test(path))
+    return res.end(fs.readFileSync(path));
+  if(path==='official-tsconnect.tgz' && process.env.TAILSCALE_STANDALONE_ARCHIVE)
+    return res.end(fs.readFileSync(process.env.TAILSCALE_STANDALONE_ARCHIVE));
   if(path==='official-sdk.tgz' && process.env.UNKERNEL_SDK_ARCHIVE)
     return res.end(fs.readFileSync(process.env.UNKERNEL_SDK_ARCHIVE));
   if(path==='official-smp.wasm.gz' && process.env.UNKERNEL_WEB_DIR)
     return res.end(fs.readFileSync(paths.join(process.env.UNKERNEL_WEB_DIR,'unkernel-smp.wasm.gz')));
   if(path==='xterm.tgz' && process.env.XTERM_ARCHIVE)return res.end(fs.readFileSync(process.env.XTERM_ARCHIVE));
   if(path==='xterm-fit.tgz' && process.env.XTERM_FIT_ARCHIVE)return res.end(fs.readFileSync(process.env.XTERM_FIT_ARCHIVE));
-  if(tailscale && /^tailscale\/(client\.mjs|wasm_exec\.js|main-webrtc\.wasm)$/.test(path))
-    return res.end(fs.readFileSync(paths.join(tailscale,path.slice('tailscale/'.length))));
   if(/^official-(alpine|debian)\.erofs$/.test(path) && process.env.UNKERNEL_WEB_DIR)
     return res.end(fs.readFileSync(paths.join(process.env.UNKERNEL_WEB_DIR,path.replace('official-',''))));
   if(path==='download/bad.json')return res.end(JSON.stringify({...manifest,id:'bad_sql',
@@ -127,10 +141,30 @@ const server=http.createServer((req,res)=>{
     workspaceAssets:[{path:'assets/missing.js',url:'missing.js',sha256:'0'.repeat(64)}]}));
   if(path.startsWith('download/') && files.has(path.slice(9)))return res.end(files.get(path.slice(9)));
   if(path){res.statusCode=404;return res.end();}
-  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; frame-src 'self'; connect-src 'self'");
+  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; frame-src 'self'; connect-src 'self'"+(tailscaleExampleOrigin ? ' '+new URL(tailscaleExampleOrigin).origin : ''));
   res.end('<!doctype html><div id="root"></div><script src="/chatgpt-plan.js"></script><script src="/network-policy.js"></script><script src="/fixture.js"></script>');
 });
+if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=>{
+  upgradedSockets.add(socket);
+  socket.on('close',()=>upgradedSockets.delete(socket));
+  const accept=createHash('sha1').update(request.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+  socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+accept+'\r\n\r\n');
+  let pending=Buffer.alloc(0);
+  socket.on('data',data=>{
+    pending=Buffer.concat([pending,data]);
+    while(pending.length>=6){
+      const length=pending[1]&127;
+      if(length>=126 || pending.length<6+length)return;
+      const opcode=pending[0]&15,mask=pending.subarray(2,6),body=Buffer.from(pending.subarray(6,6+length));
+      pending=pending.subarray(6+length);
+      for(let i=0;i<length;i++)body[i]^=mask[i%4];
+      socket.write(Buffer.concat([Buffer.from([128|opcode,length]),body]));
+      if(opcode===8)socket.end();
+    }
+  });
+});
 (async()=>{
+  if(process.env.TAILSCALE_EXIT_E2E === '1') webGatewayWorker=await serviceWorkerFixture({version:'plugin-web-e2e',assets:[],stub:true});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const artifacts=process.env.REAL_EXTENSION ? http.createServer(server.listeners('request')[0]) : null;
   if(artifacts)await new Promise(resolve=>artifacts.listen(0,'127.0.0.1',resolve));
@@ -141,13 +175,99 @@ const server=http.createServer((req,res)=>{
       context=await chromium.launchPersistentContext('',{executablePath:process.env.CHROMIUM_EXECUTABLE,headless:true,args:['--no-sandbox',...(process.env.TEST_SELF_SIGNED_DERP ? ['--ignore-certificate-errors'] : []),`--disable-extensions-except=${extension}`,`--load-extension=${extension}`]});
     } else browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE,headless:true,args:['--no-sandbox']});
     const page=await (context || browser).newPage();
+    page.on('requestfailed',r=>console.error('REQUEST FAILED',r.url(),r.failure()?.errorText));
+    const openedWebSockets=[];
+    page.on('websocket',socket=>openedWebSockets.push(socket.url()));
+    if(tailscaleExampleOrigin) page.on('response',response=>{
+      const url=new URL(response.url());
+      if(url.origin===new URL(tailscaleExampleOrigin).origin && response.ok()) network.push(url.pathname.slice(1));
+    });
     page.on('console',event=>{
-      if(event.type()==='error')console.error(event.text().replace(/https:\/\/login\.tailscale\.com\/\S+/g,'[Tailscale login URL]'));
+      if(event.type()==='error' || (process.env.TAILSCALE_EXIT_E2E === '1' && /\[(?:state|init|netmap|exit node|startup-error)\]/.test(event.text())))
+        console.error(event.text().replace(/https:\/\/login\.tailscale\.com\/\S+/g,'[Tailscale login URL]'));
     });
     page.on('pageerror',error=>console.error(error));
     await page.goto('http://127.0.0.1:'+server.address().port);
+    if(process.env.TAILSCALE_EXIT_E2E === '1') await page.evaluate(async()=>{await navigator.serviceWorker.register('/service-worker.js');await navigator.serviceWorker.ready;if(!navigator.serviceWorker.controller)await new Promise(resolve=>navigator.serviceWorker.addEventListener('controllerchange',resolve,{once:true}));});
     const catalog=await page.evaluate(()=>harness.call('wasm_ui_plugin__catalog',{},'builtin:plugin-management:1'));
     assert(Array.isArray(catalog.installed)); assert(!catalog.bundled?.some(row=>row.id==='unkernel'));
+    if (tailscaleExample) {
+      if(artifacts) {
+        const companion=await page.evaluate(async()=>JSON.parse(await wasmAgentPlan('auto','probe','{}')));
+        await page.evaluate(value=>{globalThis.wasmAgentCompanions={extension:value.http,extensionGuestHttp:value.guestHttp};},companion);
+      }
+      if(tailscaleExampleOrigin) page.once('dialog',dialog=>dialog.accept());
+      await page.evaluate(()=>harness.showPluginSettings());
+      await page.getByLabel('ui.tools.manifest_url',{exact:true}).fill(new URL('/examples/tailscale/manifest.json',tailscaleExampleOrigin || page.url()).href);
+      await page.evaluate(()=>{globalThis.installProgressSeen=[];new MutationObserver(()=>{for(const n of document.querySelectorAll('[role=status]')) if(n.textContent.includes('ui.tools.progress.'))globalThis.installProgressSeen.push(n.textContent)}).observe(document.body,{subtree:true,childList:true,characterData:true});});
+      await page.getByRole('button',{name:'ui.tools.install',exact:true}).click({timeout:10000});
+      const outcome=await page.waitForFunction(()=>harness.packages().some(row=>row.version==='0.1.0-bridge') ||
+        document.querySelector('[role="alert"]')?.textContent,null,{timeout:25000});
+      assert.equal(await outcome.jsonValue(),true);
+      let pkg=await page.evaluate(()=>harness.packages().find(row=>row.version==='0.1.0-bridge'));
+      assert.equal(pkg.tools.filter(tool=>tool.name.startsWith('js_ts_ws_')).length,4);
+      assert((await page.evaluate(()=>globalThis.installProgressSeen)).some(s=>s.includes('ui.tools.progress.download')), 'Installation progress was not displayed');
+      console.log('PASS: package installation displays download progress');
+      const exitE2E=process.env.TAILSCALE_EXIT_E2E === '1';
+      const allowedSocket=exitE2E ? new URL(process.env.TAILSCALE_TEST_CONTROL).origin.replace(/^http/,'ws') : 'wss://controlplane.tailscale.com';
+      page.on('dialog',dialog=>(dialog.message().endsWith(allowedSocket+'?') ||
+        exitE2E && dialog.message().endsWith(new URL(process.env.TAILSCALE_TEST_CONTROL).origin+'?')) ? dialog.accept() : dialog.dismiss());
+      const settings=exitE2E ? {controlURL:process.env.TAILSCALE_TEST_CONTROL,authKey:process.env.TAILSCALE_TEST_AUTH_KEY,hostname:'exit-e2e',nativeNetworkOrigins:[allowedSocket]} : undefined;
+      if(exitE2E) pkg=await page.evaluate(id=>{harness.setPackageSandbox(id,false);return harness.packages().find(row=>row.id===id);},pkg.id);
+      await page.evaluate(({id,settings})=>harness.open(id,true,undefined,settings),{id:pkg.id,settings});
+      const frame=(await (await page.waitForSelector('iframe[title="Tailscale (DERP)"]')).contentFrame());
+      assert(frame);
+      let logs='';
+      for (const deadline=Date.now()+20000;Date.now()<deadline;) {
+        logs=await frame.evaluate(()=>document.querySelector('#log')?.textContent || '');
+        if (/tsconnect initialized|startup-error/.test(logs)) break;
+        await new Promise(resolve=>setTimeout(resolve,200));
+      }
+      assert.match(logs,/official Tailscale tsconnect initialized/);
+      const status=await page.evaluate(pkg=>harness.call('wasm_ui_'+pkg.id+'__js_ts_status',{},pkg.revision),pkg);
+      assert.equal(typeof status.state,'string');
+      if(exitE2E) {
+        for(const deadline=Date.now()+90000;Date.now()<deadline;) {
+          const current=await page.evaluate(pkg=>harness.call('wasm_ui_'+pkg.id+'__js_ts_status',{},pkg.revision),pkg);
+          if(current.state==='Running') break;
+          await new Promise(resolve=>setTimeout(resolve,500));
+        }
+        const current=await page.evaluate(pkg=>harness.call('wasm_ui_'+pkg.id+'__js_ts_status',{},pkg.revision),pkg);
+        assert.equal(current.state,'Running',JSON.stringify(current));
+        await frame.locator('#exit-node').fill(process.env.TAILSCALE_EXIT_IP);
+        await frame.locator('#btn-exit').click();
+        await frame.locator('#exit-status').getByText(process.env.TAILSCALE_EXIT_IP).waitFor({timeout:15000});
+        let result;
+        for(let n=0;n<20;n++) {
+          result=await page.evaluate(pkg=>harness.call('wasm_ui_'+pkg.id+'__js_ts_fetch',{url:'https://google.com'},pkg.revision),pkg);
+          if(result.status===200 || result.status===301 || result.status===302) break;
+          await new Promise(resolve=>setTimeout(resolve,1000));
+        }
+        assert(result.status===200 || result.status===301 || result.status===302,JSON.stringify(result));
+        console.log('PASS: installed Tailscale plugin resolves google.com and reaches HTTPS through native exit node');
+        const call=(name,args)=>page.evaluate(({name,args,pkg})=>harness.call('wasm_ui_'+pkg.id+'__js_ts_'+name,args,pkg.revision),{name,args,pkg});
+        const websocket=await call('ws_open',{url:`ws://${process.env.TAILSCALE_EXIT_IP}:${server.address().port}/socket`,protocols:[]});
+        await call('ws_send',{id:websocket.id,text:'DERP_WEBSOCKET_OK',bodyBase64:'',type:'text'});
+        assert.equal((await call('ws_read',{id:websocket.id})).text,'DERP_WEBSOCKET_OK');
+        await call('ws_close',{id:websocket.id});
+        assert(openedWebSockets.some(url=>new URL(url).pathname==='/derp'), 'DERP WebSocket was not opened');
+        console.log('PASS: installed Tailscale plugin exchanges WebSocket messages with native node through DERP');
+        await frame.locator('#web-url').fill(`http://${process.env.TAILSCALE_EXIT_IP}:${server.address().port}/tailnet-demo`);
+        await frame.locator('#btn-web').click();
+        console.log('web iframe src',await frame.locator('#web-view').getAttribute('src'));
+        const embedded=frame.frameLocator('#web-view');
+        try { await embedded.locator('#run').click({timeout:8000}); } catch(e) { console.error('web status:',await frame.locator('#web-status').textContent(), 'frames:',page.frames().map(f=>f.url())); throw e; }
+        await embedded.locator('#result').getByText('TAILNET_PAGE_OK').waitFor({timeout:25000});
+        assert.equal(await embedded.locator('body').evaluate(()=>window.loadedFromTailnet),true);
+        await embedded.locator('#ws-run').click();
+        await embedded.locator('#ws-result').getByText('PAGE_WS_OK').waitFor({timeout:15000});
+        console.log('PASS: installed Tailscale plugin renders an interactive web page and its assets through the native node');
+      }
+      for (const file of ['manifest.json','tailscale.html','tailscale-websocket.js','tailscale-bridge.tgz'])
+        assert(network.includes('examples/tailscale/'+file),'Missing download: '+file);
+      console.log('PASS: Tailscale manifest URL installed, real WASM initialized, and status RPC called');
+      return;
+    }
     const install=async (folder,files,manifest)=>page.evaluate(async ({folder,files})=>{
       let dir=await navigator.storage.getDirectory();
       for(const part of ['wasm-agent','workspace',folder])dir=await dir.getDirectoryHandle(part,{create:true});
@@ -164,19 +284,116 @@ const server=http.createServer((req,res)=>{
       harness.open(pkg.id);
       return harness.packages().find(row=>row.id===pkg.id);
     },{folder,files:[...files,['manifest.json',Buffer.from(JSON.stringify(manifest))]].map(([path,bytes])=>[path,bytes.toString('base64')])});
+    if(process.env.TAILSCALE_STANDALONE_ARCHIVE) {
+      if (artifacts) {
+        const companion=await page.evaluate(async()=>JSON.parse(await wasmAgentPlan('auto','probe','{}')));
+        await page.evaluate(value=>{globalThis.wasmAgentCompanions={extension:value.http,extensionGuestHttp:value.guestHttp};},companion);
+      }
+      const source=JSON.parse(fs.readFileSync(process.env.TAILSCALE_STANDALONE_MANIFEST || 'examples/tailscale/manifest.json','utf8'));
+      source.workspaceArchives[0].url=new URL('/official-tsconnect.tgz',page.url()).href;
+      source.workspaceLaunchDefaults.controlURL=process.env.TAILSCALE_TEST_CONTROL;
+      source.workspaceLaunchDefaults.authKey=process.env.TAILSCALE_TEST_AUTH_KEY;
+      source.workspaceLaunchDefaults.nativeNetworkOrigins=[process.env.TAILSCALE_DERP_ORIGIN];
+      const allowed=new Set([process.env.TAILSCALE_DERP_ORIGIN,process.env.TAILSCALE_TEST_CONTROL]);
+      page.on('dialog',dialog=>[...allowed].some(origin=>dialog.message().endsWith(origin+'?'))?dialog.accept():dialog.dismiss());
+      console.log('Standalone: installing official package');
+      const pkg=await page.evaluate(source=>harness.installManifestFile(JSON.stringify(source)),source);
+      console.log('Standalone: package installed, opening panel');
+      await page.evaluate(id=>harness.open(id,true),pkg.id);
+      const call=(name,args)=>page.evaluate(({name,args,pkg})=>harness.call('wasm_ui_'+pkg.id+'__js_ts_'+name,args,pkg.revision),{name,args,pkg});
+      let status;
+      for(const until=Date.now()+90000;Date.now()<until;) {
+        status=await call('status',{});
+
+        if(status.state==='Running')break;
+        if(status.lastError) console.log('tsconnect status:',status.state,status.lastError);
+        await new Promise(resolve=>setTimeout(resolve,500));
+      }
+      assert.equal(status.state,'Running',JSON.stringify(status));
+      if (process.env.TAILSCALE_TEST_MAGICDNS) {
+        const frame=page.frames().find(f=>f.url().includes('plugin-frame.html') && f!==page.mainFrame());
+        assert(frame, 'plugin frame is present');
+        await frame.locator('#peers button').filter({hasText:'e2e-native'}).first().click({timeout:15000});
+        assert.match(await frame.locator('#fetch-url').inputValue(), /^http:\/\/e2e-native\.example\.com\//);
+        console.log('PASS: selecting a peer fills its MagicDNS URL');
+      }
+      const peer=await call('fetch',{url:process.env.TAILSCALE_PEER_URL});
+      assert.equal(peer.status,200,JSON.stringify(peer));
+      assert.equal(peer.body,'TAILNET_PEER_OK');
+      if(process.env.TAILSCALE_STANDALONE_MANIFEST) {
+        const largeBody=Buffer.alloc(512*1024); for(let i=0;i<largeBody.length;i++) largeBody[i]=i%256;
+        const encoded=largeBody.toString('base64');
+        const result=await call('request',{url:process.env.TAILSCALE_PEER_URL,method:'POST',headers:[['x-test','bridge']],bodyBase64:encoded});
+        assert.equal(result.status,201,JSON.stringify(result));
+        assert.equal(result.bodyBase64,encoded);
+        assert(result.headers.some(([name,value])=>name.toLowerCase()==='x-test-request' && value==='bridge'));
+        console.log('PASS: installed bridge plugin POST headers and binary body');
+        const httpStream=await call('http_open',{url:process.env.TAILSCALE_PEER_URL,method:'POST',headers:[['x-test','bridge']],bodyBase64:encoded});
+        assert.equal(httpStream.status,201);
+        const chunks=[];
+        for (;;) { const part=await call('http_read',{id:httpStream.id}); if(part.eof) break; chunks.push(Buffer.from(part.bodyBase64,'base64')); }
+        assert.deepEqual(Buffer.concat(chunks),largeBody);
+        console.log('PASS: installed bridge plugin streamed HTTP response');
+        const address=new URL(process.env.TAILSCALE_PEER_URL);
+        const stream=await call('tcp_open',{address:address.hostname+':'+address.port,tls:false});
+        const request=Buffer.from('GET / HTTP/1.0\r\nHost: '+address.hostname+'\r\n\r\n').toString('base64');
+        const sent=await call('tcp_write',{id:stream.id,bodyBase64:request});
+        assert(sent.written>0);
+        const read=await call('tcp_read',{id:stream.id});
+        assert.match(Buffer.from(read.bodyBase64,'base64').toString(),/200 OK/);
+        assert.equal((await call('tcp_close',{id:stream.id})).closed,true);
+        console.log('PASS: installed bridge plugin TCP stream');
+        const ws=await call('ws_open',{url:`ws://${address.hostname}:${address.port}/socket`,protocols:[]});
+        await call('ws_send',{id:ws.id,text:'TAILNET_WS_OK',bodyBase64:''});
+        assert.equal((await call('ws_read',{id:ws.id})).text,'TAILNET_WS_OK');
+        await call('ws_close',{id:ws.id});
+        console.log('PASS: WebSocket text over DERP');
+        if(process.env.TAILSCALE_TLS_PORT) {
+          const host=address.hostname, port=process.env.TAILSCALE_TLS_PORT;
+          const tlsResult=await call('request',{url:`https://${host}:${port}/`,method:'POST',headers:[['x-test','bridge']],bodyBase64:encoded});
+          assert.equal(tlsResult.status,201); assert.equal(tlsResult.bodyBase64,encoded);
+          const tlsStream=await call('tcp_open',{address:`${host}:${port}`,tls:true});
+          await call('tcp_write',{id:tlsStream.id,bodyBase64:request});
+          const tlsRead=await call('tcp_read',{id:tlsStream.id});
+          assert.match(Buffer.from(tlsRead.bodyBase64,'base64').toString(),/200 OK/);
+          await call('tcp_close',{id:tlsStream.id});
+          const wss=await call('ws_open',{url:`wss://${host}:${port}/socket`,protocols:[]});
+          await call('ws_send',{id:wss.id,text:'TAILNET_WSS_OK',bodyBase64:''});
+          assert.equal((await call('ws_read',{id:wss.id})).text,'TAILNET_WSS_OK');
+          await call('ws_close',{id:wss.id});
+          console.log('PASS: verified HTTPS and TLS TCP through DERP');
+        }
+      }
+      console.log('PASS: official tsconnect WASM plugin reaches native Tailscale peer through test DERP');
+      const firstAddresses=status.self.addresses;
+      assert(firstAddresses.length, 'registered node must expose an address');
+      await page.evaluate(()=>harness.close());
+      await new Promise(resolve=>setTimeout(resolve,1500));
+      await page.evaluate(id=>harness.open(id,true),pkg.id);
+      for(const until=Date.now()+90000;Date.now()<until;) {
+        status=await call('status',{});
+        if(status.state==='Running')break;
+        await new Promise(resolve=>setTimeout(resolve,500));
+      }
+      assert.equal(status.state,'Running',JSON.stringify(status));
+      assert.deepEqual(status.self.addresses,firstAddresses,'remount must restore node identity');
+      console.log('PASS: official tsconnect retains node addresses after remount');
+      return;
+    }
     if(process.env.TERMINAL_MANIFEST || guestHttp || guestHttps || tailscale) {
       if(guestHttp && !artifacts)throw Error('Use REAL_EXTENSION=1 for the cross-origin guest HTTP test');
       const companion=artifacts && await page.evaluate(async()=>JSON.parse(await wasmAgentPlan('auto','probe','{}')));
       if(artifacts) await page.evaluate(value=>{globalThis.wasmAgentCompanions={extension:value.http,extensionGuestHttp:value.guestHttp};},companion);
-      const example=process.env.GUEST_BASE ? 'manifest.base.json' : guestHttp?'manifest.guest-http.json':tailscale?'manifest.tailscale-dev.json':'manifest.json';
+      const example=process.env.GUEST_BASE ? 'manifest.base.json' : guestHttp?'manifest.guest-http.json':tailscale?(process.env.TAILSCALE_TEST_BASE?'manifest.tailscale-base.json':'manifest.tailscale.json'):'manifest.json';
       const source=JSON.parse(fs.readFileSync('examples/unkernel-workspace/'+example,'utf8'));
       if(process.env.UNKERNEL_SDK_ARCHIVE) {
         const origin=artifacts?'http://127.0.0.1:'+artifacts.address().port:page.url();
         source.workspaceArchives[0].url=new URL('/official-sdk.tgz',origin).href;
-        if(process.env.UNKERNEL_WEB_DIR)source.workspaceArchives[1].url=new URL('/official-smp.wasm.gz',origin).href;
+        const smp=source.workspaceArchives.find(a=>a.path==='dist/unkernel-smp.wasm');
+        if(process.env.UNKERNEL_WEB_DIR && smp)smp.url=new URL('/official-smp.wasm.gz',origin).href;
         if(process.env.UNKERNEL_WEB_DIR)for(const asset of source.workspaceAssets)if(asset.path.startsWith('distros/'))asset.url=new URL('/official-'+asset.path.slice(8),origin).href;
-        if(process.env.XTERM_ARCHIVE)source.workspaceArchives[2].url=new URL('/xterm.tgz',origin).href;
-        if(process.env.XTERM_FIT_ARCHIVE)source.workspaceArchives[3].url=new URL('/xterm-fit.tgz',origin).href;
+        if(process.env.XTERM_ARCHIVE)source.workspaceArchives.find(a=>a.url.includes('/@xterm/xterm/')).url=new URL('/xterm.tgz',origin).href;
+        if(process.env.XTERM_FIT_ARCHIVE)source.workspaceArchives.find(a=>a.url.includes('/@xterm/addon-fit/')).url=new URL('/xterm-fit.tgz',origin).href;
       }
       if (guestHttps) {
         assert(companion?.guestHttp, 'Run the HTTPS smoke test with REAL_EXTENSION=1');
@@ -225,8 +442,9 @@ const server=http.createServer((req,res)=>{
         return;
       }
       if(tailscale) {
-        if(process.env.TAILSCALE_PEER_URL || process.env.TAILSCALE_EXIT_NODE) source.workspaceLaunchDefaults.distro='debian';
-        if(process.env.TAILSCALE_EXIT_NODE) source.workspaceLaunchDefaults.net.tailscale.exitNode=process.env.TAILSCALE_EXIT_NODE;
+        if((process.env.TAILSCALE_PEER_URL || process.env.TAILSCALE_EXIT_NODE) && !process.env.TAILSCALE_TEST_BASE) source.workspaceLaunchDefaults.distro='debian';
+        if(process.env.TAILSCALE_EXIT_NODE && !process.env.TAILSCALE_TEST_SELECT_EXIT) source.workspaceLaunchDefaults.net.tailscale.exitNode=process.env.TAILSCALE_EXIT_NODE;
+        if(process.env.TAILSCALE_TEST_MINIMAL_ASSETS){source.workspaceAssets=source.workspaceAssets.filter(asset=>!asset.path.startsWith('distros/') || !process.env.TAILSCALE_TEST_BASE && asset.path==='distros/debian.erofs');source.workspaceArchives=source.workspaceArchives.filter(a=>a.path!=='dist/unkernel-smp.wasm');}
         const allowed=new Set(['https://controlplane.tailscale.com','wss://controlplane.tailscale.com']);
         const testControl=process.env.TAILSCALE_TEST_CONTROL;
         if(testControl) {
@@ -246,7 +464,7 @@ const server=http.createServer((req,res)=>{
         for(const asset of source.workspaceAssets)if(asset.path.startsWith('dist/_chunks/') && !asset.base64)
           asset.url=new URL('/tailscale/'+paths.basename(asset.path),page.url()).href;
         const pkg=await page.evaluate(source=>harness.installManifestFile(JSON.stringify(source)),source);
-        await page.evaluate(id=>harness.open(id),pkg.id);
+        await page.evaluate(id=>harness.open(id,true),pkg.id);
         const tool=async (name,args)=>{
           try {return await page.evaluate(({name,args,pkg})=>
             harness.call('wasm_ui_unkernel_tailscale_dev__js_'+name,args,pkg.revision),{name,args,pkg});}
@@ -266,6 +484,21 @@ const server=http.createServer((req,res)=>{
           assert.match(output,/\[tailscale\] running/,output);
           const linux=await tool('exec',{command:'uname -s',stdin:''});
           assert.equal(linux.stdout,'Linux\n');
+          if(process.env.TAILSCALE_TEST_CLIPBOARD) {
+            const view=page.frames().find(f=>f.url().includes('plugin-frame.html'));
+            await page.context().grantPermissions(['clipboard-read','clipboard-write'],{origin:new URL(page.url()).origin});
+            await page.evaluate(()=>navigator.clipboard.writeText('echo CLIPBOARD_PASTE_OK\n'));
+            await view.locator('#terminal-paste').click();
+            let transcript='';for(const until=Date.now()+15000;Date.now()<until&&!transcript.includes('CLIPBOARD_PASTE_OK');){transcript+=await tool('read',{});await new Promise(resolve=>setTimeout(resolve,200));}
+            if(!transcript.includes('CLIPBOARD_PASTE_OK')) console.error('clipboard status',await view.locator('#clipboard-status').textContent(),await view.evaluate(()=>({secure:isSecureContext,clipboard:!!navigator.clipboard,origin:self.origin})));
+            assert.match(transcript,/CLIPBOARD_PASTE_OK/);
+            console.log('PASS: terminal clipboard paste reaches the real unkernel guest');
+            await view.locator('#terminal-select-all').click();
+            await view.locator('#terminal-copy').click();
+            const copied=await page.evaluate(()=>navigator.clipboard.readText());
+            assert(copied && copied!=='echo CLIPBOARD_PASTE_OK\n', 'Terminal selection was not copied');
+            console.log('PASS: terminal selection is copied to the browser clipboard');
+          }
           const result=await tool('exec',{command:'ip addr; ip route; cat /etc/resolv.conf',stdin:''});
           console.log('Tailscale guest network:',JSON.stringify(result));
           if(process.env.TAILSCALE_PEER_URL) {
@@ -276,6 +509,13 @@ const server=http.createServer((req,res)=>{
             console.log('PASS: unkernel reaches a real Tailscale peer');
           }
           if(process.env.TAILSCALE_EXIT_NODE) {
+            if(process.env.TAILSCALE_TEST_SELECT_EXIT) {
+              const frame=page.frames().find(f=>f.url().includes('plugin-frame.html'));
+              await frame.locator('#exit-node-select').locator('option[value=\"'+process.env.TAILSCALE_EXIT_NODE+'\"]').waitFor({state:'attached',timeout:30000});
+              await frame.locator('#exit-node-select').selectOption(process.env.TAILSCALE_EXIT_NODE);
+              await frame.locator('#exit-node-status').getByText(/active|已連接/).waitFor({timeout:30000});
+              console.log('PASS: unkernel offers and activates the native exit node from its selector');
+            }
             if(process.env.TAILSCALE_TEST_IP) {
               const direct=await tool('exec',{command:'curl -fsS --connect-timeout 10 --max-time 20 --resolve www.google.com:443:'+
                 process.env.TAILSCALE_TEST_IP+' https://www.google.com/ >/dev/null && echo EXIT_TLS_OK',stdin:''});
@@ -283,10 +523,20 @@ const server=http.createServer((req,res)=>{
               assert.equal(direct.exitCode,0,JSON.stringify(direct));
               assert.match(direct.stdout,/EXIT_TLS_OK/);
             }
+            if(process.env.TAILSCALE_TEST_BASE) {
+              const base=await tool('exec',{command:'wget -q -O - -T 20 http://httpbingo.org/get',stdin:''});
+              assert.equal(base.exitCode,0,JSON.stringify(base));assert.match(base.stdout,/httpbingo/);
+              console.log('PASS: base shell resolves DNS and accesses HTTP through the exit node');
+              return;
+            }
             const internet=await tool('exec',{command:'getent hosts google.com && curl -fsS --connect-timeout 10 --max-time 20 https://www.google.com/ >/dev/null && echo EXIT_HTTPS_OK',stdin:''});
             assert.equal(internet.exitCode,0,JSON.stringify(internet));
             assert.match(internet.stdout,/EXIT_HTTPS_OK/);
             console.log('PASS: unkernel resolves DNS and accesses HTTPS through the exit node');
+            const post=await tool('exec',{command:"curl -fsS --connect-timeout 10 --max-time 30 -X POST --data-binary wasm_agent_exit_post https://httpbingo.org/anything",stdin:''});
+            assert.equal(post.exitCode,0,JSON.stringify(post));
+            assert.match(post.stdout,/wasm_agent_exit_post/);
+            console.log('PASS: unkernel sends HTTPS POST through the exit node');
           }
           return;
         }
@@ -739,5 +989,5 @@ const server=http.createServer((req,res)=>{
       }
       throw Error('unkernel terminal did not show command result');
     }
-  } finally {await context?.close();await browser?.close();server.close();artifacts?.close();}
+  } finally {await context?.close();await browser?.close();for(const socket of upgradedSockets)socket.destroy();server.close();artifacts?.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});
