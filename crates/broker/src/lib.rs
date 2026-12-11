@@ -647,6 +647,17 @@ pub async fn setup_named(
         Err(
             BrokerError::PrfMissing(_) | BrokerError::PrfUnsupported | BrokerError::PrfInconsistent,
         ) => None,
+        // No authenticator, the user dismissed the passkey prompt, the origin
+        // is an IP address, or WebAuthn is unavailable in this context: the
+        // passkey path cannot run here at all, so fall back to the existing
+        // recovery-key-only vault instead of failing first-run setup.
+        Err(BrokerError::Web(msg))
+            if msg.starts_with("NotAllowedError")
+                || msg.contains("Passkey 不能在 IP 位址")
+                || msg.contains("WebAuthn is unavailable") =>
+        {
+            None
+        }
         Err(e) => return Err(e),
     };
 

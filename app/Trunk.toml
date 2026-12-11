@@ -8,7 +8,7 @@ open = false
 csp = ["script-src 'self' 'wasm-unsafe-eval' 'nonce-{{NONCE}}'", "worker-src 'self' blob:", "style-src 'self' 'unsafe-inline'"]
 
 # Keep cross-origin isolation for plugins that require SharedArrayBuffer.
-headers = { "Cross-Origin-Embedder-Policy" = "require-corp", "Cross-Origin-Opener-Policy" = "same-origin" }
+headers = { "Cross-Origin-Embedder-Policy" = "require-corp", "Cross-Origin-Opener-Policy" = "same-origin", "Cross-Origin-Resource-Policy" = "same-origin" }
 
 [[hooks]]
 stage = "pre_build"

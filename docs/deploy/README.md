@@ -7,6 +7,7 @@
 ```http
 Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
+Cross-Origin-Resource-Policy: same-origin
 ```
 
 載入後在 Console 檢查 `crossOriginIsolated` 為 `true`，並檢查所有 JS、WASM、字型與 Worker 都成功載入。跨來源資源需滿足 CORS 或 CORP；COOP 也會影響 popup 的 opener。這些標頭不會替 provider 或遠端 Goose 解決 CORS。
@@ -21,6 +22,7 @@ location /local/wasm-agent/ {
     index index.html;
     add_header Cross-Origin-Opener-Policy "same-origin" always;
     add_header Cross-Origin-Embedder-Policy "require-corp" always;
+    add_header Cross-Origin-Resource-Policy "same-origin" always;
     add_header X-Content-Type-Options "nosniff" always;
 }
 ```
@@ -35,6 +37,7 @@ location /local/wasm-agent/ {
 /local/wasm-agent/*
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Embedder-Policy: require-corp
+  Cross-Origin-Resource-Policy: same-origin
   X-Content-Type-Options: nosniff
 ```
 
@@ -50,7 +53,7 @@ Pages 的 `_headers` 套用於靜態資產；如果由 Pages Functions 或 Worke
 
 Release job 使用內建 `GITHUB_TOKEN` 的 `contents: write` 權限，不需要另建個人存取權杖；若 repository 的 Actions 政策或 tag 保護規則禁止寫入，必須調整相關設定。此功能須先將 workflow 合併至 `main` 才會在 GitHub 生效；沒有設定 GitHub Pages 的 repository 須先完成上方的 Pages 設定。
 
-GitHub Pages 不能由 repository 設定自訂回應標頭。需要跨來源隔離時，請在自有網域前的反向代理或 CDN 設定上述兩個標頭，並對入口文件、Worker 與 plugin frame 的回應檢查標頭。直接使用 Pages 時請在 Console 檢查 `crossOriginIsolated`。若為 `false`，需要 SharedArrayBuffer 的多執行緒 plugin 無法使用。
+GitHub Pages 不能由 repository 設定自訂回應標頭。需要跨來源隔離時，請在自有網域前的反向代理或 CDN 設定上述三個標頭，並對入口文件、Worker 與 plugin frame 的回應檢查標頭。直接使用 Pages 時請在 Console 檢查 `crossOriginIsolated`。若為 `false`，需要 SharedArrayBuffer 的多執行緒 plugin 無法使用。
 
 GitHub 公開 repository 使用標準 GitHub-hosted runner 的 Actions 執行時間免費，並受 GitHub Pages 與 Actions 的使用限制約束。其他 repository 可依帳號方案產生費用，請確認 [GitHub Actions 計費](https://docs.github.com/en/billing/concepts/product-billing/github-actions)。
 
