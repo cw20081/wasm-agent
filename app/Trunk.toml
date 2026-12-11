@@ -7,7 +7,7 @@ port = 8080
 open = false
 # Mirror the meta CSP in index.html (see the comment there for the
 # connect-src rationale); trunk adds a nonce for its injected loader script.
-csp = ["default-src 'self'", "script-src 'self' 'wasm-unsafe-eval' 'nonce-{{NONCE}}'", "worker-src 'self' blob:", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:", "media-src 'self' data: blob:", "font-src 'self' data:", "connect-src 'self' https: http: ws: wss: blob: data:", "frame-src 'self' blob:", "manifest-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'none'"]
+csp = ["default-src 'self'", "script-src 'self' 'wasm-unsafe-eval' blob: 'unsafe-inline' 'nonce-{{NONCE}}'", "worker-src 'self' blob:", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:", "media-src 'self' data: blob:", "font-src 'self' data:", "connect-src 'self' https: http: ws: wss: blob: data:", "frame-src 'self' blob:", "manifest-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'none'"]
 
 # Keep cross-origin isolation for plugins that require SharedArrayBuffer.
 headers = { "Cross-Origin-Embedder-Policy" = "require-corp", "Cross-Origin-Opener-Policy" = "same-origin", "Cross-Origin-Resource-Policy" = "same-origin" }

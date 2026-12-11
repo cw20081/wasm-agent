@@ -9,12 +9,17 @@
      objects, no base hijack, no form exfiltration, frames only same-origin
      or blob (plugin frames / JS sandbox). 'wasm-unsafe-eval' is required to
      instantiate the agent WASM; style 'unsafe-inline' for Mantine.
+     script-src needs blob: + 'unsafe-inline' because the sandboxed
+     plugin-frame / JS-sandbox blob documents inherit this CSP and run
+     inline bootstraps plus a dynamic importmap; their own stricter CSP
+     still governs inside the frames. Tradeoff: this policy does not
+     block inline-script XSS in the main page itself.
      connect-src stays scheme-level because provider/MCP/plugin origins are
      user-configured at runtime and cannot be enumerated in a static meta
      tag; deployments that know their origins should serve a stricter
      header instead (tools/generate-csp.py). Agent/plugin network grants
      remain the per-origin gate for application-level requests. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: http: ws: wss: blob: data:; frame-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: 'unsafe-inline'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: http: ws: wss: blob: data:; frame-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <link rel="manifest" href="manifest.webmanifest" />
 <link rel="apple-touch-icon" href="pwa/icon-192.png" />
 <link rel="icon" href="pwa/icon-192.png" />
