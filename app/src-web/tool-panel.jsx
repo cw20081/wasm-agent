@@ -4,12 +4,16 @@ import {awaitToolPort,connectToolFrame} from './tool-rpc.js';
 import {mountWorkspacePlugin,pluginFrameBlobUrl,readWorkspacePlugin,workspaceFrameUrl} from './workspace-plugin.js';
 import {receivePluginFile,sendPluginFile} from './plugin-file-exchange.js';
 import {authorizeClipboardRead} from './plugin-network.js';
-import {bindPluginVault} from './tool-registry.js';
+import {bindPluginVault,packages} from './tool-registry.js';
 
 export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,selected,packages,visible=!selected.headless,generation=0}){
   const frame=useRef(),dirty=useRef(false),navigation=useRef();
   const [status,setStatus]=useState('ui.tools.connecting');
-  useEffect(()=>{bindPluginVault(client);},[client]);
+  // Layout effect, declared before the mount effect below: binding flushes
+  // uninstall tombstones, and that must happen before the panel reads
+  // plugin state/launch data, or a reinstalled plugin resurrects the
+  // previous incarnation's settings.
+  useLayoutEffect(()=>{bindPluginVault(client);},[client]);
   useEffect(()=>{
     const onClipboard=async event=>{
       if(event.source!==frame.current?.contentWindow || event.data?.type!=='wasm-agent-clipboard' || event.ports.length!==1)return;
@@ -73,7 +77,11 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
             ...selected.workspaceLaunchDefaults,...JSON.parse(client.pluginLaunch(selected.id,false)),
           })));
           return mountWorkspacePlugin(target,payload,signal,selected.workspaceStorage==='vault' ? {
-          state:{...selected.workspaceStorageDefaults,...JSON.parse(client.pluginState(selected.id))},save:value=>client.savePluginState(selected.id,value),signal:abort.signal,
+          state:{...selected.workspaceStorageDefaults,...JSON.parse(client.pluginState(selected.id))},
+          // A frame still flushing state while its plugin is removed (or
+          // replaced by an update) must not recreate the deleted settings.
+          save:value=>{if(packages().some(row=>row.id===selected.id&&row.revision===selected.revision))
+            client.savePluginState(selected.id,value);},signal:abort.signal,
         } : undefined, launchConfig, {pkg:selected,signal:abort.signal});
         })
         .catch(error=>{if(!abort.signal.aborted){clearTimeout(timer);

@@ -31,26 +31,69 @@ const event = 'wasm-agent-tool-registry';
 let vaultClient;
 const removedKey='wasm-agent-plugin-removed-v1';
 const translate=(key,args,fallback)=>globalThis.wasmAgentTranslate?.(key,args) || fallback;
+function readRemoved(){
+  try {
+    const removed=JSON.parse(localStorage.getItem(removedKey)||'[]');
+    return Array.isArray(removed)?removed.filter(id=>typeof id==='string'):[];
+  }catch{return [];}
+}
+function writeRemoved(removed){
+  if(removed.length)localStorage.setItem(removedKey,JSON.stringify(removed));
+  else localStorage.removeItem(removedKey);
+}
+function queueRemoved(id){
+  const removed=readRemoved();
+  if(!removed.includes(id))writeRemoved([...removed,id]);
+}
+function dropRemoved(id){
+  writeRemoved(readRemoved().filter(value=>value!==id));
+}
 export function bindPluginVault(client){
   if(!client)return;
   vaultClient=client;
-  // Flush uninstall tombstones recorded while no client was bound.
-  let removed=[];
-  try {removed=JSON.parse(localStorage.getItem(removedKey)||'[]');}catch{}
-  if(!Array.isArray(removed)||!removed.length)return;
-  const installed=new Set(packages().map(row=>row.id));
+  // Flush uninstall tombstones recorded while no client was bound. A
+  // tombstone means the previous incarnation's vault data (state, saved
+  // launch JSON, secret grants) must be deleted even if the id has since
+  // been reinstalled: dropping it because the plugin is installed again
+  // resurrects the old settings. Settings/panel bind before they can read
+  // or write plugin data, so flushing here cannot delete settings saved
+  // by the new incarnation. Failures stay queued and are logged.
+  const removed=readRemoved();
+  if(!removed.length)return;
   const pending=removed.filter(id=>{
-    if(installed.has(id))return false;
-    try {vaultClient.removePluginData?.(id);return !vaultClient.removePluginData;}
-    catch {return true;}
+    if(!vaultClient.removePluginData)return true;
+    try {vaultClient.removePluginData(id);return false;}
+    catch(error){
+      console.error('[WASM Plugin] uninstall cleanup failed for',id,error?.message||error);
+      return true;
+    }
   });
-  localStorage.setItem(removedKey,JSON.stringify(pending));
+  try {writeRemoved(pending);}
+  catch(error){console.error('[WASM Plugin] uninstall tombstone update failed:',error?.message||error);}
 }
-function queueRemoved(id){
-  let removed=[];
-  try {removed=JSON.parse(localStorage.getItem(removedKey)||'[]');}catch{}
-  if(Array.isArray(removed)&&!removed.includes(id))
-    localStorage.setItem(removedKey,JSON.stringify([...removed,id]));
+// Delete every host-side per-plugin record that does not need the registry
+// row: network/clipboard grants and the vault blobs. When no vault client
+// is bound (or it is locked), queue a tombstone flushed on the next bind;
+// fresh installs queue one too, so residue from a previous incarnation is
+// deleted before the new one can read it. Returns cleanup errors instead
+// of swallowing them; callers surface them to the user/agent.
+function clearPluginData(id,{deferVaultErrors=false}={}){
+  const errors=[];
+  try {clearPluginGrants(id);}
+  catch(error){errors.push(error);}
+  try {
+    if(vaultClient?.removePluginData){vaultClient.removePluginData(id);dropRemoved(id);}
+    else queueRemoved(id);
+  } catch(error){
+    // A locked/absent vault defers to the tombstone; the deletion still
+    // happens on the next bind, before settings or a panel can read it.
+    if(!deferVaultErrors)errors.push(error);
+    else console.error('[WASM Plugin] plugin data cleanup deferred for',id,error?.message||error);
+    try {queueRemoved(id);}catch(queueError){errors.push(queueError);}
+  }
+  for(const error of errors)
+    console.error('[WASM Plugin] uninstall cleanup failed for',id,error?.message||error);
+  return errors;
 }
 // Mirror of the broker's reference scan, for disclosure only.
 export function secretReferences(value,found=new Set(),depth=0){
@@ -95,8 +138,9 @@ function grantedSecrets(id){
 function confirmSecretGrant(entry,current){
   const refs=manifestSecretRefs(entry);
   if(!refs.size)return [];
-  const assumed=grantedSecrets(entry.id) ??
-    (current?manifestSecretRefs(current):new Set());
+  // A fresh install inherits nothing: residue grants from a previous
+  // incarnation are cleared at save time and must not suppress consent.
+  const assumed=current?(grantedSecrets(entry.id) ?? manifestSecretRefs(current)):new Set();
   const fresh=[...refs].filter(name=>!assumed.has(name));
   if(!fresh.length)return [];
   let existing=null;
@@ -498,6 +542,16 @@ export async function installPackage({url,file,binary,resolveBinary,workspaceMan
       manifestTrustFields(entry)!==manifestTrustFields(current) ||
       (source && current.source && source!==current.source));
     const trust=confirmUpdateTrust(entry,current,changed);
+    if(!current){
+      // Fresh install: removal deletes settings, so anything still stored
+      // under this id is residue from a previous incarnation (removed
+      // while the vault was locked/unbound, or by an older version).
+      // Clear it before registering; updates keep their settings.
+      const errors=clearPluginData(entry.id,{deferVaultErrors:true});
+      if(errors.length)
+        throw Error('Plugin install aborted: stale data cleanup failed: '+
+          errors.map(error=>error?.message||error).join('; '));
+    }
     const saved = {...entry,source,artifact,workspaceDownload:Boolean(downloaded ||
       current?.workspaceDownload && current.workspaceManifest===entry.workspaceManifest),enabled:current?.enabled ?? true,sandbox:trust.sandbox,revision};
     write([...rows.filter(row=>row.id!==entry.id),saved]);
@@ -521,20 +575,25 @@ export async function changePackage(id, enabled) {
   if (enabled === null) {
     forgetBinaryState(current.revision);
     write(rows.filter(row=>row.id!==id));
-    // Revoke every grant and delete vault state/launch/secret grants so a
-    // different plugin reusing this id inherits nothing. If no vault client
-    // is bound yet, queue a tombstone flushed on next bind.
-    clearPluginGrants(id);
-    try {
-      if(vaultClient?.removePluginData)vaultClient.removePluginData(id);
-      else queueRemoved(id);
-    } catch { queueRemoved(id); }
+    // Removal deletes everything per-plugin: network/clipboard grants,
+    // vault state + saved launch JSON + secret grants, the cached binary
+    // and the downloaded package folder, so a later plugin reusing this
+    // id inherits nothing. Other plugins and global settings are keyed
+    // separately and untouched. Attempt every step; surface failures
+    // instead of silently leaving residue behind.
+    const errors=clearPluginData(id);
     if (current.artifact) await removeBinary(current.artifact).catch(error=>{
-      if (error.name !== 'NotFoundError') throw error;
+      if (error.name !== 'NotFoundError') errors.push(error);
     });
-    if (current.workspaceDownload) await removeWorkspaceDownload(current.workspaceManifest).catch(error=>{
-      if (error.name !== 'NotFoundError') throw error;
-    });
+    // Downloaded packages live under wasm-plugin-downloads/<uuid>/; delete
+    // by path shape as well as the flag, in case the flag was lost.
+    if (current.workspaceDownload || isWorkspaceDownload(current.workspaceManifest))
+      await removeWorkspaceDownload(current.workspaceManifest).catch(error=>{
+        if (error.name !== 'NotFoundError') errors.push(error);
+      });
+    if (errors.length)
+      throw Error('Plugin removed, but cleanup was incomplete: '+
+        errors.map(error=>error?.message||error).join('; '));
   } else { forgetBinaryState(current.revision); write(rows.map(row=>row===current?{...row,enabled,revision:crypto.randomUUID()}:row)); }
 }
 

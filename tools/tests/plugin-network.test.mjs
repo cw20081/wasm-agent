@@ -96,3 +96,22 @@ test('clipboard read grant is per-plugin and cleared on uninstall', () => {
   assert.equal(clipboardGranted('clip'),false);
   assert.deepEqual(networkGrants('clip'),[]);
 });
+
+test('clearing grants on uninstall preserves other plugins', () => {
+  store.set('wasm-agent-plugin-network-grants-v1',JSON.stringify({
+    gone:['https://a.example'],kept:['https://b.example']}));
+  store.set('wasm-agent-plugin-clipboard-grants-v1',JSON.stringify({gone:true,kept:true}));
+  clearPluginGrants('gone');
+  assert.deepEqual(networkGrants('gone'),[]);
+  assert.deepEqual(networkGrants('kept'),['https://b.example']);
+  assert.equal(clipboardGranted('gone'),false);
+  assert.equal(clipboardGranted('kept'),true);
+});
+
+test('corrupt grants storage fails visibly instead of wiping other plugins', () => {
+  store.set('wasm-agent-plugin-network-grants-v1','{corrupt');
+  store.set('wasm-agent-plugin-clipboard-grants-v1',JSON.stringify({kept:true}));
+  assert.throws(()=>clearPluginGrants('gone'));
+  assert.equal(store.get('wasm-agent-plugin-network-grants-v1'),'{corrupt');
+  assert.equal(clipboardGranted('kept'),true);
+});

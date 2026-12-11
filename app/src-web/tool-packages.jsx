@@ -1,4 +1,4 @@
-import React,{useEffect,useState} from 'react';
+import React,{useEffect,useLayoutEffect,useState} from 'react';
 import {Button,FileButton,Group,Progress,Stack,Switch,Text,Textarea,TextInput} from '@mantine/core';
 import {bindPluginVault,changePackage,installPackage,installPackageSource,isSupportedPlugin,packages,pluginCapabilities,secretReferences,watchPackages,updateWorkspaceManifest,setPackageSandbox} from './tool-registry.js';
 import {clipboardGranted,networkGrants,revokeClipboardGrant,revokeNetworkGrant} from './plugin-network.js';
@@ -11,7 +11,8 @@ export function usePackages() {
 }
 
 export function ToolPackages({tr,rows,client,onLaunchChange}) {
-  useEffect(()=>{bindPluginVault(client);},[client]);
+  // Flush uninstall tombstones before any launch/state UI can read them.
+  useLayoutEffect(()=>{bindPluginVault(client);},[client]);
   const [url,setUrl]=useState('');
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');

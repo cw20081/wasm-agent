@@ -6,9 +6,21 @@ const read=()=>{try {const value=JSON.parse(localStorage.getItem(key)||'{}');ret
 export const networkGrants=id=>Array.isArray(read()[id])?read()[id].filter(value=>typeof value==='string'):[];
 export function revokeNetworkGrant(id,origin){const grants=read();grants[id]=networkGrants(id).filter(value=>value!==origin);localStorage.setItem(key,JSON.stringify(grants));dispatchEvent(new Event('wasm-agent-network-grants'));}
 // Uninstall cleanup: a later plugin reusing the id inherits no grants.
+// Parse strictly here: overwriting a corrupt grants object with {} would
+// silently revoke every other plugin's grants, so fail visibly instead.
 export function clearPluginGrants(id){
-  const grants=read();delete grants[id];localStorage.setItem(key,JSON.stringify(grants));
-  try {const clipboard=JSON.parse(localStorage.getItem(clipboardKey)||'{}');delete clipboard[id];localStorage.setItem(clipboardKey,JSON.stringify(clipboard));}catch{}
+  const strict=storageKey=>{
+    const raw=localStorage.getItem(storageKey);
+    if(raw===null)return {};
+    const value=JSON.parse(raw);
+    if(!value||typeof value!=='object'||Array.isArray(value))
+      throw Error('Stored plugin grants are corrupt: '+storageKey);
+    return value;
+  };
+  const grants=strict(key);delete grants[id];
+  const clipboard=strict(clipboardKey);delete clipboard[id];
+  localStorage.setItem(key,JSON.stringify(grants));
+  localStorage.setItem(clipboardKey,JSON.stringify(clipboard));
   dispatchEvent(new Event('wasm-agent-network-grants'));
 }
 // Loopback/private/link-local targets get an explicit warning in the grant
