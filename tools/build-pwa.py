@@ -12,7 +12,9 @@ digest = hashlib.sha256()
 paths = []
 for path in files:
     relative = path.relative_to(root).as_posix()
-    if relative.endswith((".d.ts", ".map")):
+    # Deployment providers commonly omit dotfiles (for example .gitkeep).
+    # A single missing precache entry makes cache.addAll reject the install.
+    if any(part.startswith('.') for part in path.relative_to(root).parts) or relative.endswith((".d.ts", ".map")):
         continue
     paths.append("./" + relative)
     digest.update(relative.encode())

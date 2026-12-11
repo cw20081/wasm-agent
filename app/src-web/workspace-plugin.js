@@ -61,17 +61,18 @@ export async function downloadWorkspacePlugin(value,source,signal,onProgress) {
     try {await writable.write(bytes);await writable.close();}
     catch(error){await writable.abort().catch(()=>{});throw error;}
   }
-  let completed=0; const count=archives.length+paths.length;
-  const progress=(phase,name)=>onProgress?.({phase,name,completed,count});
   try {
+    let completed=0;
+    const count=archives.length+paths.length;
     for(const archive of archives) {
-      progress('download',new URL(archive.url,source ?? document.baseURI).pathname.split('/').pop());
       signal.throwIfAborted();
       if(!archive || typeof archive.url!=='string' || !/^[a-f0-9]{64}$/.test(archive.sha256 || '') || !['zip','tar.gz','gzip'].includes(archive.format))throw Error('Invalid workspace archive');
       const url=new URL(archive.url,source ?? document.baseURI);
       if(!['http:','https:'].includes(url.protocol) || url.username || url.password || url.hash || ((source ? new URL(source).protocol : location.protocol)==='https:' && url.protocol!=='https:'))throw Error('Invalid workspace archive URL');
-      const compressed=await fetchBytes(url.href,signal);
+      onProgress?.({phase:'download',name:archive.path || new URL(archive.url,source ?? document.baseURI).pathname.split('/').pop(),completed,count});
+      const compressed=await fetchBytes(url.href,signal,(loaded,total)=>onProgress?.({phase:'download',name:archive.path || url.pathname.split('/').pop(),completed,count,loaded,total}));
       if(await digest(compressed)!==archive.sha256)throw Error('Workspace archive SHA-256 mismatch');
+      onProgress?.({phase:'extract',name:archive.path || url.pathname.split('/').pop(),completed,count});
       const items=await extractArchive(compressed,archive.format);
       const prefix=archive.stripPrefix ?? '';
       if(prefix && (!/^(?:[\w.-]+\/)+$/.test(prefix) || prefix.split('/').some(part=>part==='.' || part==='..')))throw Error('Invalid archive prefix');
@@ -92,11 +93,11 @@ export async function downloadWorkspacePlugin(value,source,signal,onProgress) {
       completed++;
     }
     for(const {path,url,sha256,inline} of paths) {
-      progress('download',path);
       signal.throwIfAborted();
+      onProgress?.({phase:inline===undefined?'download':'prepare',name:path,completed,count});
       let bytes;
       try {
-        bytes=inline===undefined ? await fetchBytes(url.href,signal) : Uint8Array.from(atob(inline),c=>c.charCodeAt(0));
+        bytes=inline===undefined ? await fetchBytes(url.href,signal,(loaded,total)=>onProgress?.({phase:'download',name:path,completed,count,loaded,total})) : Uint8Array.from(atob(inline),c=>c.charCodeAt(0));
       } catch(error) {
         if(signal.aborted) throw error;
         const status=Number.isInteger(error?.status) ? `HTTP ${error.status}` : String(error?.message || error)
@@ -110,7 +111,6 @@ export async function downloadWorkspacePlugin(value,source,signal,onProgress) {
       await write(path,bytes);
       completed++;
     }
-    progress('verify','');
     await write('manifest.json',new TextEncoder().encode(JSON.stringify(value)));
     return manifest;
   } catch(error) {

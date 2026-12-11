@@ -199,14 +199,14 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
       if(tailscaleExampleOrigin) page.once('dialog',dialog=>dialog.accept());
       await page.evaluate(()=>harness.showPluginSettings());
       await page.getByLabel('ui.tools.manifest_url',{exact:true}).fill(new URL('/examples/tailscale/manifest.json',tailscaleExampleOrigin || page.url()).href);
-      await page.evaluate(()=>{globalThis.installProgressSeen=[];new MutationObserver(()=>{for(const n of document.querySelectorAll('[role=status]')) if(n.textContent.includes('ui.tools.progress_'))globalThis.installProgressSeen.push(n.textContent)}).observe(document.body,{subtree:true,childList:true,characterData:true});});
+      await page.evaluate(()=>{globalThis.installProgressSeen=[];new MutationObserver(()=>{for(const n of document.querySelectorAll('[role=status]')) if(n.textContent.includes('ui.tools.progress.'))globalThis.installProgressSeen.push(n.textContent)}).observe(document.body,{subtree:true,childList:true,characterData:true});});
       await page.getByRole('button',{name:'ui.tools.install',exact:true}).click({timeout:10000});
       const outcome=await page.waitForFunction(()=>harness.packages().some(row=>row.version==='0.1.0-bridge') ||
         document.querySelector('[role="alert"]')?.textContent,null,{timeout:25000});
       assert.equal(await outcome.jsonValue(),true);
       let pkg=await page.evaluate(()=>harness.packages().find(row=>row.version==='0.1.0-bridge'));
       assert.equal(pkg.tools.filter(tool=>tool.name.startsWith('js_ts_ws_')).length,4);
-      assert((await page.evaluate(()=>globalThis.installProgressSeen)).some(s=>s.includes('ui.tools.progress_download')), 'Installation progress was not displayed');
+      assert((await page.evaluate(()=>globalThis.installProgressSeen)).some(s=>s.includes('ui.tools.progress.download')), 'Installation progress was not displayed');
       console.log('PASS: package installation displays download progress');
       const exitE2E=process.env.TAILSCALE_EXIT_E2E === '1';
       const allowedSocket=exitE2E ? new URL(process.env.TAILSCALE_TEST_CONTROL).origin.replace(/^http/,'ws') : 'wss://controlplane.tailscale.com';

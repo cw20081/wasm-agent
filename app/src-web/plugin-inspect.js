@@ -75,10 +75,10 @@ export async function workspacePackageFiles(path, signal) {
   return files;
 }
 
-export async function fetchBytes(url, signal) {
+export async function fetchBytes(url, signal, onProgress) {
   const parsed = new URL(url);
   if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw Error('An HTTP or HTTPS URL is required');
-  const response = await fetchPlugin(parsed.href, {signal});
+  const response = await fetchPlugin(parsed.href, {signal,onProgress});
   if (!response.ok) throw Error(`HTTP ${response.status}`);
   const finalUrl = new URL(response.url);
   if (!['http:', 'https:'].includes(finalUrl.protocol) || (parsed.protocol === 'https:' && finalUrl.protocol !== 'https:')) throw Error('Unsafe download redirect');

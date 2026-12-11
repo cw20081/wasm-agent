@@ -291,3 +291,30 @@ html[data-ui="html"] .layout.editor-open .editor-toggle{display:none}
   padding: 1.25rem;
 }
 .backup-dialog h2 { margin: 0 0 1rem; }
+
+/* Keep scroll tracks unobtrusive across the workspace and dialogs. */
+html[data-ui="html"] { --scroll-thumb:rgba(180,185,195,.55); --glass:rgba(36,36,39,.48); --glass-border:rgba(255,255,255,.22); }
+html[data-ui="html"][data-theme="light"] { --scroll-thumb:rgba(80,85,95,.5); --glass:rgba(248,248,250,.55); --glass-border:rgba(0,0,0,.14); }
+html[data-ui="html"] *, html[data-ui="html"] { scrollbar-width:thin; scrollbar-color:var(--scroll-thumb) transparent; }
+html[data-ui="html"] ::-webkit-scrollbar { width:8px; height:8px; }
+html[data-ui="html"] ::-webkit-scrollbar-track, html[data-ui="html"] ::-webkit-scrollbar-corner { background:transparent; }
+html[data-ui="html"] ::-webkit-scrollbar-thumb { background:var(--scroll-thumb); border:2px solid transparent; background-clip:padding-box; border-radius:8px; }
+
+/* The settings header stays outside the scrollable content. */
+html[data-ui="html"] #settings[open] { display:flex; flex-direction:column; overflow:hidden; }
+html[data-ui="html"] #settings .settings-header { position:static; flex:none; background:transparent; }
+html[data-ui="html"] #settings .settings-content { flex:1 1 auto; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
+html[data-ui="html"] .mantine-Tabs-tab[aria-selected="true"] { color:var(--mantine-color-blue-4); border-color:var(--mantine-color-blue-4); background:rgba(116,192,252,.1); }
+html[data-ui="html"][data-theme="light"] .mantine-Tabs-tab[aria-selected="true"] { color:var(--mantine-color-blue-8); border-color:var(--mantine-color-blue-8); background:rgba(25,113,194,.1); }
+
+/* Native dialogs and Mantine modals share the composer's glass treatment. */
+html[data-ui="html"] dialog, html[data-ui="html"] .mantine-Modal-content,
+html[data-ui="html"] .composer-popover {
+  background:var(--glass); border:1px solid var(--glass-border);
+  -webkit-backdrop-filter:blur(24px) saturate(160%); backdrop-filter:blur(24px) saturate(160%);
+  box-shadow:0 8px 32px #0005;
+}
+html[data-ui="html"] #settings { background:var(--glass); }
+html[data-ui="html"] .mantine-Modal-header { background:transparent; }
+html[data-ui="html"] dialog::backdrop { background:rgba(0,0,0,.22); }
+html[data-ui="html"] .mantine-Modal-overlay { background:rgba(0,0,0,.22); }

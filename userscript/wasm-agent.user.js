@@ -822,8 +822,8 @@ function createUserscriptBrowser(isApp, isTarget) {
         offset=end;
       };
       state.pull=()=>{waiting=true;flush();};
-      state.abort=bridgeXHR({url:url.href,method:'GET',anonymous:true,nocache:true,responseType:'arraybuffer',timeout:180000,
-        onprogress:r=>{if(r.loaded>128*1024*1024){state.abort?.abort?.();send({error:'auth.proxy.response_too_large'});}},
+      state.abort=bridgeXHR({url:url.href,method:'GET',anonymous:true,nocache:true,responseType:'arraybuffer',timeout:900000,
+        onprogress:r=>{if(r.loaded>128*1024*1024){state.abort?.abort?.();send({error:'auth.proxy.response_too_large'});}else send({type:'download-progress',loaded:r.loaded,total:r.lengthComputable?r.total:0});},
         onload:r=>{
           if(r.status<200||r.status>=300){send({error:`auth.proxy.http_error:${r.status}`,status:r.status});return;}
           const finalUrl=new URL(r.finalUrl || url.href);

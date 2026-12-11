@@ -19,7 +19,7 @@ export function ToolPackages({tr,rows,client,onLaunchChange}) {
     if (!files.length) return;
     const manifests=files.filter(file=>/\.json$/i.test(file.name));
     const binaries=files.filter(file=>/\.wasm$/i.test(file.name));
-    perform(async(onProgress)=>{
+    perform(async onProgress=>{
       if (manifests.length!==1 || binaries.length>1 || manifests.length+binaries.length!==files.length)
         throw Error('ui.tools.invalid');
       const current=update && rows.find(row=>row.id===update);
@@ -49,12 +49,16 @@ export function ToolPackages({tr,rows,client,onLaunchChange}) {
     <Text size="sm">{tr('ui.tools.description')}</Text>
     <TextInput label={tr('ui.tools.manifest_url')} value={url} onChange={event=>setUrl(event.currentTarget.value)} />
     <Group gap="xs">
-      <Button disabled={busy||!url.trim()} onClick={()=>perform(async(onProgress)=>{await installPackageSource(url.trim(),{onProgress});setUrl('');})}>{tr('ui.tools.install')}</Button>
+      <Button disabled={busy||!url.trim()} onClick={()=>perform(async onProgress=>{await installPackageSource(url.trim(),{onProgress});setUrl('');})}>{tr('ui.tools.install')}</Button>
       <FileButton multiple accept=".json,.wasm" disabled={busy} onChange={files=>importFiles(files)}>
         {props=><Button variant="default" disabled={busy} {...props}>{tr('ui.tools.import')}</Button>}
       </FileButton>
     </Group>
-    {progress&&<Stack gap={4} role="status" aria-live="polite"><Text size="sm">{tr('ui.tools.progress_'+progress.phase)}{progress.name?' · '+progress.name:''}{progress.count?' ('+progress.completed+'/'+progress.count+')':''}</Text><Progress value={progress.count?100*progress.completed/progress.count:undefined} animated={!progress.count} /></Stack>}
+    {progress&&<Stack gap={4} role="status" aria-live="polite">
+      <Text size="sm">{tr(`ui.tools.progress.${progress.phase}`)}{progress.name ? ` · ${progress.name}` : ''}{progress.count ? ` (${progress.completed}/${progress.count})` : ''}</Text>
+      {progress.loaded>0&&<Text size="xs">{(progress.loaded/1048576).toFixed(1)} MiB{progress.total>0 ? ` / ${(progress.total/1048576).toFixed(1)} MiB` : ''}</Text>}
+      <Progress value={progress.total>0 ? Math.min(100,100*progress.loaded/progress.total) : 100} animated={!(progress.total>0)} />
+    </Stack>}
     {rows.map(row=><Stack key={row.id} gap="xs">
       <Group gap="xs">
         <Text fw={600}>{row.builtin?tr(row.name):row.name}</Text>

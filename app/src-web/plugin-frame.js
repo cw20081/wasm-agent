@@ -285,9 +285,6 @@ async function mount({entry,files,resources={},bridge,storageState,launchConfig,
     scripts.push({type,path,attributes:[...el.attributes].map(({name,value})=>[name,value]),src,text:el.textContent});
     el.replaceWith(document.createComment('package script'));
   }
-  if(bridge) scripts.push({type:'module',path:bridge.script,src:true,attributes:[
-    ['type','module'],['data-wasm-agent-javascript',''],['data-config',bridge.config],
-  ]});
   for (const [path,file] of byPath) {
     if (/\.m?js$/i.test(path) && !classicPaths.has(path)) {
       const source=decoder.decode(await file.arrayBuffer());
@@ -300,6 +297,24 @@ async function mount({entry,files,resources={},bridge,storageState,launchConfig,
   document.head.append(map);
 
   document.body.replaceChildren(content);
+  // Start the generic adapter independently of application module evaluation.
+  // A module may await a long-running boot before its load event fires; the
+  // adapter must already be listening so it can report startup errors.
+  let bridgeLoaded=Promise.resolve();
+  if(bridge) {
+    const script=document.createElement('script');
+    script.type='module';
+    script.dataset.wasmAgentJavascript='';
+    script.dataset.config=bridge.config;
+    script.src=modules.get(virtualUrl(bridge.script));
+    bridgeLoaded=new Promise((resolve,reject)=>{
+      script.onload=resolve;
+      script.onerror=()=>reject(Error('Unable to load package bridge'));
+    });
+    document.body.append(script);
+    // Attach a handler immediately while application scripts are loading.
+    bridgeLoaded.catch(()=>{});
+  }
   for (const {type,path,attributes,src,text} of scripts) {
     const script=document.createElement('script');
     for (const [name,value] of attributes) if(!['src','integrity','crossorigin','async','defer'].includes(name)) script.setAttribute(name,value);
@@ -313,6 +328,7 @@ async function mount({entry,files,resources={},bridge,storageState,launchConfig,
       document.body.append(script);
     });
   }
+  await bridgeLoaded;
 }
 
 if (parent!==window && (self.origin==='null' || self.origin===location.origin)) {
