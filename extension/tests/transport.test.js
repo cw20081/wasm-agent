@@ -5,12 +5,24 @@ import {openRequest} from '../transport.js';
 import {guestResponseHeaders} from '../guest-http.js';
 import {allowedAppOrigin} from '../origins.js';
 
-test('only authorized app origins and loopback can call the proxy', () => {
-  assert.equal(allowedAppOrigin('http://localhost:9999', []), true);
+test('only exact authorized app origins can call the proxy', () => {
+  // Default dev origins, exact port included.
+  assert.equal(allowedAppOrigin('http://localhost:8080', []), true);
+  assert.equal(allowedAppOrigin('http://127.0.0.1:8080', []), true);
+  // Any other loopback port/host is not implicitly trusted.
+  assert.equal(allowedAppOrigin('http://localhost:9999', []), false);
+  assert.equal(allowedAppOrigin('http://127.0.0.1:9926', []), false);
+  assert.equal(allowedAppOrigin('http://[::1]:8080', []), false);
+  assert.equal(allowedAppOrigin('http://localhost', []), false);
+  // Explicitly listed origins (extension options) are allowed.
+  assert.equal(allowedAppOrigin('http://localhost:9999', ['http://localhost:9999']), true);
+  assert.equal(allowedAppOrigin('http://[::1]:3000', ['http://[::1]:3000']), true);
   assert.equal(allowedAppOrigin('https://agent.example.com', ['https://agent.example.com']), true);
   assert.equal(allowedAppOrigin('https://other.example.com', ['https://agent.example.com']), false);
+  // Listing cannot authorize non-loopback HTTP or a lookalike host.
   assert.equal(allowedAppOrigin('http://example.com', ['http://example.com']), false);
   assert.equal(allowedAppOrigin('https://agent.example.com.evil.test', ['https://agent.example.com']), false);
+  assert.equal(allowedAppOrigin('http://localhost:8080/path', []), false);
 });
 
 test('Chrome and Firefox manifest share module implementation and content bridge', async () => {

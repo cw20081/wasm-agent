@@ -1,4 +1,4 @@
-import {authorizePluginOrigin} from './plugin-network.js';
+import {authorizePluginOrigin,isPrivateOrigin} from './plugin-network.js';
 
 const maxBodyBytes = 1024 * 1024;
 const maxResponseBytes = 128 * 1024 * 1024;
@@ -28,7 +28,13 @@ export function guestNetHandler(pkg, post) {
   // A certificate belongs to the frame that published it.
   let certificate;
   const fail = (id,error) => post({id,error:String(error?.message || error)});
-  const authorize = (url,signal) => authorizePluginOrigin(pkg.id,pkg.name,url.origin,signal);
+  // The actual method is part of the grant scope: a read approval for an
+  // origin must never authorize guest writes (PUT/DELETE/…) to it.
+  const authorize = (url,signal,method='GET') => {
+    if(method!=='GET' && method!=='HEAD' && isPrivateOrigin(url.origin))
+      throw Error(`Guest ${method} requests to loopback/private addresses are refused`);
+    return authorizePluginOrigin(pkg.id,pkg.name,url.origin,signal,method);
+  };
 
   async function requireExtension() {
     const bridge = globalThis.wasmAgentPlan;
@@ -98,8 +104,10 @@ export function guestNetHandler(pkg, post) {
     const {id} = data;
     const {signal} = request.controller;
     const url = requestUrl(data.url);
-    const method = data.method ?? 'GET';
-    if (typeof method !== 'string' || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(method) || /^(CONNECT|TRACE|TRACK)$/i.test(method))
+    // Normalize case before every check so 'get'/'delete' cannot slip past
+    // the body, grant-scope or private-address rules keyed on the method.
+    const method = typeof data.method === 'string' ? data.method.toUpperCase() : data.method ?? 'GET';
+    if (typeof method !== 'string' || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(method) || /^(CONNECT|TRACE|TRACK)$/.test(method))
       throw Error('Unsupported guest network method');
     validateRequestBody(data,method);
     const headers = new Headers();
@@ -109,7 +117,7 @@ export function guestNetHandler(pkg, post) {
     }
     if (data.bodyB64 !== undefined && data.contentType) headers.set('Content-Type',data.contentType);
     const bridge = await requireExtension();
-    await authorize(url,signal);
+    await authorize(url,signal,method);
     signal.throwIfAborted();
 
     const call = bridge('auto','http',JSON.stringify({route:'guest-http',url:url.href,method,headers:[...headers],bodyB64:data.bodyB64}));

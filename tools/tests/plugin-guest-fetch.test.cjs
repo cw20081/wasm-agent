@@ -106,8 +106,8 @@ test('extension guest HTTP validates methods and retains their bodies', async ()
 
 test('guest network retries a negative probe and never uses page fetch when the broker is denied', async () => {
   const source = fs.readFileSync(path.join(__dirname,'../../app/src-web/plugin-guest-net.js'),'utf8')
-    .replace("import {authorizePluginOrigin} from './plugin-network.js';",
-      'const authorizePluginOrigin = async () => {};');
+    .replace("import {authorizePluginOrigin,isPrivateOrigin} from './plugin-network.js';",
+      'const authorizePluginOrigin = async () => {}; const isPrivateOrigin = () => false;');
   const {guestNetHandler} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
   const previousFetch = globalThis.fetch;
   const calls = [];
@@ -139,6 +139,45 @@ test('guest network retries a negative probe and never uses page fetch when the 
     }]]);
   } finally {
     globalThis.fetch = previousFetch;
+    delete globalThis.wasmAgentCompanions;
+    delete globalThis.wasmAgentPlan;
+  }
+});
+
+test('guest network authorizes the actual method and refuses private writes', async () => {
+  const authorized = [];
+  const source = fs.readFileSync(path.join(__dirname,'../../app/src-web/plugin-guest-net.js'),'utf8')
+    .replace("import {authorizePluginOrigin,isPrivateOrigin} from './plugin-network.js';",
+      `const authorizePluginOrigin = async (id,name,origin,signal,method) => { globalThis.__authorized.push([origin,method]); };
+       const isPrivateOrigin = origin => /127\\.0\\.0\\.1|localhost/.test(origin);`);
+  const {guestNetHandler} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+  globalThis.__authorized = authorized;
+  globalThis.wasmAgentCompanions = {extensionGuestHttp:true};
+  globalThis.wasmAgentPlan = async (_transport, operation, raw) => {
+    if (operation === 'probe') return JSON.stringify({guestHttp:true});
+    const payload = JSON.parse(raw);
+    return {url:payload.url,status:200,headers:[],reader:{async read() {return {done:true};}}};
+  };
+  try {
+    const message = data => new Promise(resolve => {
+      const handler = guestNetHandler({id:'test',name:'test'}, reply => {
+        if (reply.error || reply.done) { handler.close(); resolve(reply); }
+      });
+      handler.message({id:1,...data});
+    });
+    // A DELETE is authorized as DELETE, not under the GET scope, and a
+    // lowercase method is normalized before authorization.
+    assert.equal((await message({op:'fetch',url:'https://api.example.test/item',method:'delete'})).done,true);
+    assert.deepEqual(authorized,[['https://api.example.test','DELETE']]);
+    // Writes to loopback are refused before any authorization prompt.
+    const refused = await message({op:'fetch',url:'http://127.0.0.1:8080/admin',method:'PUT',bodyB64:'aGk='});
+    assert.match(refused.error,/loopback\/private/);
+    assert.equal(authorized.length,1);
+    // Reads to loopback still go through the (warned) grant prompt.
+    assert.equal((await message({op:'fetch',url:'http://localhost:8080/',method:'GET'})).done,true);
+    assert.deepEqual(authorized[1],['http://localhost:8080','GET']);
+  } finally {
+    delete globalThis.__authorized;
     delete globalThis.wasmAgentCompanions;
     delete globalThis.wasmAgentPlan;
   }

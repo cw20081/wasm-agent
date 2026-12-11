@@ -39,8 +39,12 @@
   const containsEmail = value => /[^\s@]+@[^\s@]+\.[^\s@]+/.test(String(value));
   function navigationRisk(url) {
     if (transaction.test(url.pathname)) return 'transaction';
-    return Array.from(url.searchParams).some(([key, value]) =>
-      personal.test(key) || containsEmail(value)) ? 'personal_data' : null;
+    // Any query string can carry exfiltrated data (/collect?x=<secret>), not
+    // only recognisably personal keys, so every query navigation needs the
+    // user's approval card (which shows the full URL). This also covers
+    // click-a-link destinations, whose href the agent side cannot see.
+    if (url.search) return 'personal_data';
+    return null;
   }
   globalThis.wasmAgentBrowserNavigationRisk = navigationRisk;
   function actionRisk(action, el) {

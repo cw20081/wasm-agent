@@ -149,6 +149,13 @@ globalThis.wasmAgentBackgroundRequest = async source => {
       }) : await direct(request);
       break;
     }
+    case 'invalidate-snapshots': {
+      // Fan out to both queues; an older extension runtime may not know the
+      // action yet, which must not block the local invalidation.
+      if (extensionUsed()) await sendExtension(request).catch(() => {});
+      result = await direct(request).catch(() => 0);
+      break;
+    }
     case 'wake':
       if (extensionUsed()) void sendExtension(request).catch(()=>{});
       result=await direct(request);

@@ -4,7 +4,7 @@
 import http from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {pluginNetworkFetch} from '../../app/src-web/plugin-network.js';
+import {authorizeClipboardRead,authorizePluginOrigin,clearPluginGrants,clipboardGranted,isPrivateOrigin,networkGrants,pluginNetworkFetch} from '../../app/src-web/plugin-network.js';
 
 const store = new Map();
 globalThis.localStorage = {
@@ -63,4 +63,36 @@ test('plugin network broker forwards GET and POST', async () => {
   } finally {
     server.close();
   }
+});
+
+test('grant scopes separate methods and warn on private origins', async () => {
+  const prompts = [];
+  globalThis.confirm = (text) => { prompts.push(text); return true; };
+  await authorizePluginOrigin('scoped','Scoped','https://api.example.test',undefined,'GET');
+  await authorizePluginOrigin('scoped','Scoped','https://api.example.test',undefined,'HEAD');
+  assert.equal(prompts.length,1,'HEAD shares the GET read grant');
+  await authorizePluginOrigin('scoped','Scoped','https://api.example.test',undefined,'DELETE');
+  assert.equal(prompts.length,2,'DELETE needs its own grant');
+  assert.match(prompts[1],/DELETE/);
+  assert.deepEqual(networkGrants('scoped').sort(),
+    ['https://api.example.test','https://api.example.test DELETE']);
+  await authorizePluginOrigin('scoped','Scoped','http://127.0.0.1:9000',undefined,'POST');
+  assert.match(prompts[2],/loopback\/private/);
+  for (const origin of ['http://localhost:1','http://127.5.0.1','http://10.0.0.2',
+    'http://172.16.0.1','http://192.168.1.1','http://[::1]:8080','http://[fd00::1]'])
+    assert.equal(isPrivateOrigin(origin),true,origin);
+  for (const origin of ['https://example.com','http://172.32.0.1','http://8.8.8.8'])
+    assert.equal(isPrivateOrigin(origin),false,origin);
+});
+
+test('clipboard read grant is per-plugin and cleared on uninstall', () => {
+  let prompts = 0;
+  globalThis.confirm = () => { prompts++; return true; };
+  authorizeClipboardRead('clip','Clip');
+  authorizeClipboardRead('clip','Clip');
+  assert.equal(prompts,1,'second read reuses the recorded grant');
+  assert.equal(clipboardGranted('clip'),true);
+  clearPluginGrants('clip');
+  assert.equal(clipboardGranted('clip'),false);
+  assert.deepEqual(networkGrants('clip'),[]);
 });

@@ -1,25 +1,73 @@
 // Explicit grants cover only requests issued through this broker. They are not
 // a security boundary for a same-origin, unsandboxed plugin.
 const key='wasm-agent-plugin-network-grants-v1';
+const clipboardKey='wasm-agent-plugin-clipboard-grants-v1';
 const read=()=>{try {const value=JSON.parse(localStorage.getItem(key)||'{}');return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}catch{return {};}};
 export const networkGrants=id=>Array.isArray(read()[id])?read()[id].filter(value=>typeof value==='string'):[];
 export function revokeNetworkGrant(id,origin){const grants=read();grants[id]=networkGrants(id).filter(value=>value!==origin);localStorage.setItem(key,JSON.stringify(grants));dispatchEvent(new Event('wasm-agent-network-grants'));}
+// Uninstall cleanup: a later plugin reusing the id inherits no grants.
+export function clearPluginGrants(id){
+  const grants=read();delete grants[id];localStorage.setItem(key,JSON.stringify(grants));
+  try {const clipboard=JSON.parse(localStorage.getItem(clipboardKey)||'{}');delete clipboard[id];localStorage.setItem(clipboardKey,JSON.stringify(clipboard));}catch{}
+  dispatchEvent(new Event('wasm-agent-network-grants'));
+}
+// Loopback/private/link-local targets get an explicit warning in the grant
+// prompt, and guest-net write methods to them are refused outright.
+export function isPrivateOrigin(origin){
+  let host;
+  try {host=new URL(origin).hostname.toLowerCase().replace(/^\[|\]$/g,'');}catch{return false;}
+  if(host==='localhost'||host.endsWith('.localhost')||host==='::1'||host==='0.0.0.0')return true;
+  const v4=/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host);
+  if(v4){
+    const [a,b]=[Number(v4[1]),Number(v4[2])];
+    return a===127||a===10||a===0||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||
+      (a===169&&b===254)||(a===100&&b>=64&&b<=127);
+  }
+  return /^(fc|fd|fe[89ab])/.test(host);
+}
 const pending=new Map();
 export async function authorizePluginOrigin(id,name,origin,signal,method='GET'){
   signal?.throwIfAborted();
-  const scope=method==='GET'?origin:`${origin} ${method}`;
+  method=String(method).toUpperCase();
+  // GET and HEAD share the read-only origin scope; every other method is
+  // granted separately, so a read approval never authorizes a write.
+  const scope=method==='GET'||method==='HEAD'?origin:`${origin} ${method}`;
   if(networkGrants(id).includes(scope))return;
   const token=JSON.stringify([id,scope]);
   if(!pending.has(token)) pending.set(token,Promise.resolve().then(()=>{
     const tr=globalThis.wasmAgentTranslate;
-    const display=method==='GET'?origin:`${origin} (${method})`;
-    const text=tr?.('ui.tools.network_request',{plugin:name,origin:display}) || `Allow ${name} to connect to ${display}?`;
+    const display=`${origin} (${method})`;
+    let text=tr?.('ui.tools.network_request',{plugin:name,origin:display}) || `Allow ${name} to connect to ${display}? This grants future brokered ${method} requests to this origin until revoked.`;
+    if(isPrivateOrigin(origin))
+      text+='\n'+(tr?.('ui.tools.network_private_warning') || 'Warning: this is a loopback/private-network address, not a public website.');
     if(!confirm(text))throw Error('Plugin network permission denied');
     const grants=read();grants[id]=[...new Set([...networkGrants(id),scope])];localStorage.setItem(key,JSON.stringify(grants));
     dispatchEvent(new Event('wasm-agent-network-grants'));
   }).finally(()=>pending.delete(token)));
   await pending.get(token);
   signal?.throwIfAborted();
+}
+// Clipboard reads require per-plugin consent, recorded like network grants.
+// Writes keep the existing user-activation + length checks in the panel.
+export const clipboardGranted=id=>{
+  try {return JSON.parse(localStorage.getItem(clipboardKey)||'{}')[id]===true;}catch{return false;}
+};
+export function authorizeClipboardRead(id,name){
+  if(clipboardGranted(id))return;
+  const tr=globalThis.wasmAgentTranslate;
+  const text=tr?.('ui.tools.clipboard_request',{plugin:name}) ||
+    `Allow ${name} to read your clipboard? This grant persists until the plugin is removed.`;
+  if(!confirm(text))throw Error('Plugin clipboard permission denied');
+  let grants={};
+  try {grants=JSON.parse(localStorage.getItem(clipboardKey)||'{}');}catch{}
+  grants[id]=true;localStorage.setItem(clipboardKey,JSON.stringify(grants));
+  dispatchEvent(new Event('wasm-agent-network-grants'));
+}
+export function revokeClipboardGrant(id){
+  let grants={};
+  try {grants=JSON.parse(localStorage.getItem(clipboardKey)||'{}');}catch{}
+  delete grants[id];localStorage.setItem(clipboardKey,JSON.stringify(grants));
+  dispatchEvent(new Event('wasm-agent-network-grants'));
 }
 // Plugin network requests: GET, HEAD and POST. POST (and GET) may carry an
 // allowlisted header set; HEAD takes no custom headers (upstream discovery

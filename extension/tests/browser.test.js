@@ -82,7 +82,9 @@ test('Chrome opens a background tab, follows its new origin, and resumes its ID 
       let receive;
       connect({
         name:'wasm-agent-plan-v1',sender:{id:'companion',url:appOrigin+'/',frameId:0,tab:{id:2,windowId:3}},
-        onDisconnect:event(()=>{}),onMessage:event(fn => {receive=fn;}),postMessage:resolve,
+        onDisconnect:event(()=>{}),onMessage:event(fn => {receive=fn;}),
+        // 'connected' is the post-authorization handshake, not the result.
+        postMessage:message => { if (message.type !== 'connected') resolve(message); },
       });
       receive({type:'browser',payload:{op,turn,session:'conversation',request,window_options}});
     });

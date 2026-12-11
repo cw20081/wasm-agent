@@ -1,7 +1,7 @@
 import {openRequest} from './transport.js';
 import {guestResponseHeaders} from './guest-http.js';
 import {issuer, resource, redirect, scope, encode, random} from './auth.js';
-import {allowedAppOrigin} from './origins.js';
+import {allowedAppOrigin, DEFAULT_APP_ORIGINS} from './origins.js';
 import './browser-page.js';
 import {backgroundJob,backgroundJobsAvailable} from './background-jobs.js';
 
@@ -222,18 +222,32 @@ async function browser(origin, source, appOrigins, payload, signal) {
   return sendBrowser(target, key, op, payload.request, signal, origin, appOrigins);
 }
 
-// Only loopback or explicitly authorized application origins can use the bridge.
+// Only exact authorized application origins can use the bridge: the two
+// default loopback dev origins (origins.js) or origins the user explicitly
+// listed in the extension options. Authorization happens at connect time,
+// before anything is sent back: an unauthorized origin gets a silent
+// disconnect with no message at all, so it cannot even fingerprint the
+// extension's presence. High-privilege operations (browser, login,
+// background-job, http proxy) all sit behind this same sender check
+// (extension id, top frame, real tab, exact origin allowlist).
 api.runtime.onConnect.addListener(port => {
   let origin;
   try { origin = new URL(port.sender.url).origin; } catch { port.disconnect(); return; }
   if ((port.sender.id != null && port.sender.id !== api.runtime.id) ||
       (port.sender.frameId != null && port.sender.frameId !== 0) || !Number.isInteger(port.sender.tab?.id) || port.name !== 'wasm-agent-plan-v1') { port.disconnect(); return; }
-  let started = false, reader, pulling = false;
+  let started = false, reader, pulling = false, appOrigins = [];
   const abort = new AbortController();
   const send = message => { try { port.postMessage(message); } catch { abort.abort(); } };
   port.onDisconnect.addListener(() => { abort.abort(); void reader?.cancel().catch(() => {}); });
+  const authorized = (async () => {
+    ({appOrigins = []} = await api.storage.local.get('appOrigins'));
+    if (!allowedAppOrigin(origin, appOrigins)) { port.disconnect(); return false; }
+    send({type: 'connected'});
+    return true;
+  })().catch(() => { try { port.disconnect(); } catch { /* already gone */ } return false; });
   port.onMessage.addListener(message => {
     void (async () => {
+      if (!await authorized) return;
       if (message.type === 'ping') return;
       if (message.type === 'pull') {
         if (!reader || pulling) throw new Error('auth.bridge.invalid_stream');
@@ -244,15 +258,13 @@ api.runtime.onConnect.addListener(port => {
       }
       if (started) throw new Error('auth.bridge.duplicate_provider_request');
       started = true;
-      const {appOrigins = []} = await api.storage.local.get('appOrigins');
-      if (!allowedAppOrigin(origin, appOrigins)) throw new Error('auth.bridge.origin_denied');
       if (message.type === 'probe') { send({type:'result',value:{http:true,artifact:true,guestHttp:true,browser:true,background:backgroundJobsAvailable() ? 3 : 0}}); return; }
       if (message.type === 'background-job') {
         await backgroundJob(port.sender,message.payload,value=>send({type:'result',value}));
         return;
       }
       if (message.type === 'login') { send({type: 'result', value: await (message.payload?.device ? deviceLogin(message.payload?.host_id, abort.signal, send) : login(port, message.payload?.host_id))}); return; }
-      if (message.type === 'browser') { send({type: 'result', value: await browser(origin, port.sender.tab, appOrigins, message.payload, abort.signal)}); return; }
+      if (message.type === 'browser') { send({type: 'result', value: await browser(origin, port.sender.tab, [...DEFAULT_APP_ORIGINS, ...appOrigins], message.payload, abort.signal)}); return; }
       if (message.type !== 'http') throw new Error('auth.bridge.unknown_provider_operation');
       const response = await openRequest(message.payload, abort.signal);
       if (message.payload.route === 'guest-http') {

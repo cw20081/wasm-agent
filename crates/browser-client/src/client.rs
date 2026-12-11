@@ -1758,6 +1758,32 @@ impl AcpClient {
             .map_err(js_error)
     }
 
+    #[wasm_bindgen(js_name = pluginSecretGrants)]
+    pub fn plugin_secret_grants(&self, id: String) -> Result<String, JsValue> {
+        let names = self
+            .ui_broker()?
+            .plugin_secret_grants(&id)
+            .map_err(js_error)?;
+        Ok(json!(names).to_string())
+    }
+
+    #[wasm_bindgen(js_name = grantPluginSecrets)]
+    pub fn grant_plugin_secrets(&self, id: String, names: String) -> Result<(), JsValue> {
+        self.ui_broker()?
+            .grant_plugin_secrets(&id, &names)
+            .map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = revokePluginSecrets)]
+    pub fn revoke_plugin_secrets(&self, id: String) -> Result<(), JsValue> {
+        self.ui_broker()?.revoke_plugin_secrets(&id).map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = removePluginData)]
+    pub fn remove_plugin_data(&self, id: String) -> Result<(), JsValue> {
+        self.ui_broker()?.remove_plugin_data(&id).map_err(js_error)
+    }
+
     #[wasm_bindgen(js_name = secretNames)]
     pub fn secret_names(&self) -> Result<String, JsValue> {
         let names = self.ui_broker()?.secret_names().map_err(js_error)?;

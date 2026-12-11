@@ -50,6 +50,12 @@ struct Header {
     arguments: Vec<String>,
 }
 
+/// Compiled-in skills are part of the agent itself (trusted instructions);
+/// workspace skills are file content and treated as untrusted data.
+pub fn is_built_in(name: &str) -> bool {
+    BUILT_INS.iter().any(|(n, _)| *n == name)
+}
+
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64

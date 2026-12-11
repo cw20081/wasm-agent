@@ -100,3 +100,48 @@ test('notify-only reminder schedules fire notifications without a provider', asy
   assert.equal(listed[0].scheduleId, 'rem-2');
   await queue.handle({action: 'schedule-remove', id: 'rem-2'}, 'owner-1', () => {});
 });
+
+test('provider snapshots expire after 30 days and invalidate on demand; reminders survive', async () => {
+  const queue = createJobQueue({
+    database: 'test-db-snapshot',
+    owners: async () => new Set(),
+    loadRuntime: async () => { throw new Error('runtime must not load'); },
+    onNotify: async () => {},
+    onDue: async () => {},
+    onEnqueue: async () => {},
+  });
+  await queue.handle({action: 'policy', enabled: true}, 'owner-1', () => {});
+  const future = Date.now() + 3600000;
+  await queue.handle({action: 'schedule-create',
+    schedule: {id: 'snap-1', repeatMs: 60000},
+    job: {task: 'recipe', due: future, source: 'schedule', provider: '["cfg","key"]'},
+  }, 'owner-1', () => {});
+  await queue.handle({action: 'schedule-create',
+    schedule: {id: 'rem-keep', repeatMs: 60000},
+    job: {task: 'reminder', due: future, source: 'schedule', notifyOnly: true},
+  }, 'owner-1', () => {});
+  let listed;
+  await queue.handle({action: 'schedule-list'}, 'owner-1', (rows) => { listed = rows; });
+  assert.equal(listed.find(r => r.scheduleId === 'snap-1')?.snapshot, true);
+  assert.equal(listed.find(r => r.scheduleId === 'rem-keep')?.snapshot, false);
+
+  // Age the snapshot row past the 30-day cap: it must disappear from the
+  // schedule list (and never run), while the reminder stays.
+  const store = dbs.get('test-db-snapshot');
+  for (const row of store.rows.values()) {
+    if (row.scheduleId === 'snap-1') row.created = Date.now() - 31 * 86400000;
+  }
+  await queue.handle({action: 'schedule-list'}, 'owner-1', (rows) => { listed = rows; });
+  assert.deepEqual(listed.map(r => r.scheduleId), ['rem-keep']);
+
+  // Fresh snapshot + explicit invalidation (provider/profile change).
+  await queue.handle({action: 'schedule-create',
+    schedule: {id: 'snap-2', repeatMs: null},
+    job: {task: 'recipe', due: future, source: 'schedule', provider: '["cfg","key"]'},
+  }, 'owner-1', () => {});
+  let removed;
+  await queue.handle({action: 'invalidate-snapshots'}, 'owner-1', (n) => { removed = n; });
+  assert.equal(removed, 1);
+  await queue.handle({action: 'schedule-list'}, 'owner-1', (rows) => { listed = rows; });
+  assert.deepEqual(listed.map(r => r.scheduleId), ['rem-keep']);
+});

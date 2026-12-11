@@ -37,9 +37,10 @@ export async function downloadWorkspacePlugin(value,source,signal,onProgress) {
       throw Error('Invalid inline workspace asset: '+path);
     const url=inline===undefined ? new URL(typeof entry==='string'?path:entry.url,source ?? document.baseURI) : null;
     const sha256=typeof entry==='string'?undefined:entry.sha256;
-    if(sha256!==undefined && (typeof sha256!=='string' || !/^[a-f0-9]{64}$/.test(sha256)))
-      throw Error('Invalid workspace asset SHA-256: '+path);
-    if(inline!==undefined && !sha256) throw Error('Inline workspace asset requires SHA-256: '+path);
+    // Every downloaded/inline asset is pinned: without a hash the manifest
+    // author (or a redirected download) could swap code after review.
+    if(typeof sha256!=='string' || !/^[a-f0-9]{64}$/.test(sha256))
+      throw Error('Workspace asset requires SHA-256: '+path);
     if(url && (!['http:','https:'].includes(url.protocol) || url.username || url.password || url.hash ||
        (source ? new URL(source).protocol : location.protocol)==='https:' && url.protocol!=='https:')
       ) throw Error('Invalid workspace asset URL');
@@ -107,7 +108,7 @@ export async function downloadWorkspacePlugin(value,source,signal,onProgress) {
       }
       total+=bytes.length;
       if(total>maxPluginBytes) throw Error('Package exceeds 512 MiB');
-      if(sha256) { const actual=await digest(bytes); if(actual!==sha256) throw Error(`Workspace asset SHA-256 mismatch: ${path} (expected ${sha256}, received ${actual}, source ${url?.href ?? 'inline'})`); }
+      { const actual=await digest(bytes); if(actual!==sha256) throw Error(`Workspace asset SHA-256 mismatch: ${path} (expected ${sha256}, received ${actual}, source ${url?.href ?? 'inline'})`); }
       await write(path,bytes);
       completed++;
     }
@@ -188,7 +189,7 @@ export async function mountWorkspacePlugin(frame,payload,signal,storage,launchCo
       return url.origin;
     });
     for (const origin of new Set(urls)) {
-      await authorizePluginOrigin(network.pkg.id,network.pkg.name,origin,signal);
+      await authorizePluginOrigin(network.pkg.id,network.pkg.name,origin,signal,'WS');
       socketOrigins.push(origin);
     }
   }
@@ -234,7 +235,7 @@ export async function mountWorkspacePlugin(frame,payload,signal,storage,launchCo
     };
     signal.addEventListener('abort',abort,{once:true});
     channel.port1.onmessage=({data})=>finish(data?.ok ? null : Error(data?.error || 'Workspace plugin could not start'));
-    try {frame.contentWindow.postMessage({type:'wasm-agent-workspace-mount',...payload,launchConfig,...(storage?{storageState:storage.state}:{}),hasStorage:!!stateChannel,hasNetwork:!!networkChannel,hasGuestNet:!!guestNetChannel,socketOrigins},'*',[channel.port2,...(stateChannel?[stateChannel.port2]:[]),...(networkChannel?[networkChannel.port2]:[]),...(guestNetChannel?[guestNetChannel.port2]:[])]);}
+    try {frame.contentWindow.postMessage({type:'wasm-agent-workspace-mount',...payload,launchConfig,...(storage?{storageState:storage.state}:{}),hasStorage:!!stateChannel,hasNetwork:!!networkChannel,hasGuestNet:!!guestNetChannel,socketOrigins,allowRtc:!!network?.pkg.workspaceNativeNetwork},'*',[channel.port2,...(stateChannel?[stateChannel.port2]:[]),...(networkChannel?[networkChannel.port2]:[]),...(guestNetChannel?[guestNetChannel.port2]:[])]);}
     catch(error){channel.port2.close();stateChannel?.port1.close();stateChannel?.port2.close();networkChannel?.port1.close();networkChannel?.port2.close();guestNetChannel?.port2.close();finish(error);}
   });
 }

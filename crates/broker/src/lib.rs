@@ -661,6 +661,18 @@ pub async fn setup_named(
         Err(e) => return Err(e),
     };
 
+    // Downgrading to recovery-only is a security-relevant choice (every
+    // future unlock types the bearer recovery key, with no origin-bound
+    // passkey), so it needs an explicit confirmation, not just a status
+    // line after the fact. Nothing is persisted yet, so declining here
+    // leaves no vault behind.
+    if passkey.is_none() && !confirm_recovery_only() {
+        return Err(BrokerError::Web(
+            "已取消建立 Vault：未確認改用僅復原金鑰解鎖 / Vault creation cancelled: recovery-key-only unlock was not confirmed"
+                .into(),
+        ));
+    }
+
     let provision::Provisioned {
         vault,
         mut file,
@@ -679,6 +691,18 @@ pub async fn setup_named(
         recovery_key: recovery.to_display(),
         passkey_enabled: passkey.is_some(),
     })
+}
+
+/// Explicit user confirmation before creating a recovery-key-only vault.
+/// In the browser this is a blocking confirm dialog; declining aborts setup
+/// before anything is persisted.
+fn confirm_recovery_only() -> bool {
+    let message = "Passkey 無法在此裝置/位址使用。將建立只能用復原金鑰解鎖的 Vault：之後每次解鎖都要輸入復原金鑰，且沒有 Passkey 的 origin 綁定防釣魚保護。確定要繼續嗎？\n\nPasskey is unavailable on this device/address. This will create a vault that can only be unlocked with the recovery key: every unlock will require typing it, without the passkey's origin-bound anti-phishing protection. Continue?";
+    match web_sys::window() {
+        Some(window) => window.confirm_with_message(message).unwrap_or(false),
+        // No window (native tests): there is no user to ask and no vault UI.
+        None => true,
+    }
 }
 
 /// Create a passkey and prove a later plain get() returns the same PRF.

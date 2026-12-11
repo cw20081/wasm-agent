@@ -146,8 +146,15 @@ function inspectWit(bytes) {
 }
 
 function describeManifest(source,entry) {
+  const secretReferences=[...new Set(JSON.stringify({
+    launch:entry.workspaceLaunchDefaults,storage:entry.workspaceStorageDefaults,
+  }).match(/!secret\.[A-Za-z0-9_-]{1,64}/g) ?? [])].map(ref=>ref.slice(8));
   return {source,kind:'manifest',manifestValid:true,runtime:entry.runtime?.type ?? 'web-component',
     world:entry.componentWorld,view:entry.view,canvas:entry.canvas,tools:entry.tools.map(t=>t.name),
+    capabilities:{guestNetwork:!!entry.workspaceGuestNetwork,nativeNetwork:!!entry.workspaceNativeNetwork,
+      fileExchange:!!entry.workspaceFileExchange,headless:!!entry.headless,
+      vaultStorage:entry.workspaceStorage==='vault'},
+    secretReferences,
     conclusion:entry.runtime?.type==='core'
       ? 'Manifest declares a scalar ABI. Installation checks the SHA-256, imports and exact export signature.'
       : entry.runtime?.type==='wasi'

@@ -56,10 +56,18 @@ fn build(
 }
 
 pub async fn authorize_network(url: &str) -> Result<(), BrokerError> {
+    authorize_network_method(url, "HTTP").await
+}
+
+/// Like `authorize_network`, but the grant confirmation names the method so
+/// the user sees whether this origin will receive reads or writes.
+pub async fn authorize_network_method(url: &str, method: &str) -> Result<(), BrokerError> {
     let global = js_sys::global();
     let function: Function = Reflect::get(&global, &"wasmAgentAuthorizeNetwork".into())?
         .dyn_into().map_err(|_| BrokerError::Web("Network authorization unavailable".into()))?;
-    let promise: Promise = function.call1(&global, &url.into())?.dyn_into()?;
+    let promise: Promise = function
+        .call2(&global, &url.into(), &method.into())?
+        .dyn_into()?;
     JsFuture::from(promise).await?;
     Ok(())
 }
@@ -80,7 +88,7 @@ pub(crate) async fn send_method(
 ) -> Result<(u16, Vec<u8>), BrokerError> {
     let abort = AbortController::new()?;
     let _guard = AbortOnDrop(Some(abort.clone()));
-    authorize_network(&req.url).await?;
+    authorize_network_method(&req.url, method).await?;
     let request = build(req, Some(&abort), method)?;
     let response: Response = timed(
         JsFuture::from(global_fetch(&request)?),
@@ -157,7 +165,7 @@ pub async fn open_stream(
 ) -> Result<Result<ByteStream, (u16, Vec<u8>, Option<u64>)>, BrokerError> {
     let abort = AbortController::new()?;
     let mut guard = AbortOnDrop(Some(abort.clone()));
-    authorize_network(&req.url).await?;
+    authorize_network_method(&req.url, "POST").await?;
     let request = build(req, Some(&abort), "POST")?;
     let response: Response = timed(
         JsFuture::from(global_fetch(&request)?),

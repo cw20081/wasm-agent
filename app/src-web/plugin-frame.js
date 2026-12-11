@@ -14,7 +14,7 @@ const mime = {
   woff:'font/woff', woff2:'font/woff2', ttf:'font/ttf',
 };
 
-async function mount({entry,files,resources={},bridge,storageState,launchConfig,validation=false,socketOrigins=[]},storagePort,networkPort,guestNetPort) {
+async function mount({entry,files,resources={},bridge,storageState,launchConfig,validation=false,socketOrigins=[],allowRtc=false},storagePort,networkPort,guestNetPort) {
   // The bootstrap is trusted. Before package code runs, narrow connect-src
   // to the WebSocket origins authorized by the parent for this launch.
   const policy=document.createElement('meta');
@@ -25,6 +25,17 @@ async function mount({entry,files,resources={},bridge,storageState,launchConfig,
   });
   policy.content=['connect-src','blob:','data:',...allowedSockets].join(' ');
   document.head.append(policy);
+  // Remove direct-egress APIs the CSP cannot govern (RTC is not covered by
+  // connect-src; navigate-to is deprecated and unsupported in Firefox).
+  // Package code only runs through this mount, so deleting here is before
+  // any plugin code. RTC stays only for plugins that declared native
+  // network (e.g. Tailscale WebRTC) and passed the install disclosure.
+  const egressApis=['WebTransport','EventSource','BroadcastChannel','SharedWorker',
+    ...(allowRtc?[]:['RTCPeerConnection','webkitRTCPeerConnection'])];
+  for(const capability of egressApis) {
+    try {Object.defineProperty(globalThis,capability,{value:undefined,configurable:true});}catch{}
+  }
+  try {Object.defineProperty(navigator,'sendBeacon',{value:undefined,configurable:true});}catch{}
   await init;
   // guest-net — host-provided RPC port for the guest's HTTP/DNS egress.
   // doh(name) -> {answers:[ip...], via}; fetchStream(url, cb) streams the body
@@ -233,7 +244,7 @@ async function mount({entry,files,resources={},bridge,storageState,launchConfig,
       if(blobModule && options?.type!=='module') {super(value,options);return;}
       const path=blobModule ? value : resolve(entry,value);
       if(options?.type!=='module') {super(asset(path),options);return;}
-      const config={origin:virtualOrigin,resources,assets:Object.fromEntries([...byPath.keys()].map(key=>[key,asset(key)])),
+      const config={origin:virtualOrigin,allowRtc,resources,assets:Object.fromEntries([...byPath.keys()].map(key=>[key,asset(key)])),
         modules:Object.fromEntries([...modules].map(([url,blob])=>[decodeURIComponent(new URL(url).pathname.slice(1)),blob]))};
       const bootstrap=blob(workerBootstrap,'text/javascript');
       super(bootstrap,{...options,type:'classic'});
