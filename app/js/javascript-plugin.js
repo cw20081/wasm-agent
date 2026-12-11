@@ -8,7 +8,7 @@ export function connectJavascriptPlugin({name, version, componentUrl, methods, s
   if (!methods || Object.getPrototypeOf(methods) !== Object.prototype)
     throw Error('ui.tools.invalid');
   const entries = Object.entries(methods);
-  if (!entries.length || entries.length > 8) throw Error('ui.tools.invalid');
+  if (!entries.length || entries.length > 16) throw Error('ui.tools.invalid');
   if (startupError !== undefined) {
     if (typeof startupError !== 'string' || !startupError || startupError.length > 512) throw Error('ui.tools.invalid');
     try { document.querySelector(startupError); } catch { throw Error('ui.tools.invalid'); }
@@ -81,7 +81,7 @@ export function connectJavascriptPlugin({name, version, componentUrl, methods, s
       signal.throwIfAborted();
       if (result === undefined) return null;
       const json = JSON.stringify(result);
-      if (json === undefined || new TextEncoder().encode(json).length > 400 * 1024)
+      if (json === undefined || new TextEncoder().encode(json).length > 30 * 1024 * 1024)
         throw Error('ui.tools.invalid_result');
       return JSON.parse(json);
     }}});

@@ -6,10 +6,19 @@
   .terminal { height: 100%; display: flex; flex-direction: column; color: #e4e7ef; }
   #screen { flex: 1; min-height: 0; padding: 8px; }
   #startup-error { color: #ff8798; }
+  #tailscale-exit { padding: 5px 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  #tailscale-exit[hidden] { display: none; }
+  #terminal-actions { padding: 4px 8px; display: flex; gap: 8px; align-items: center; }
 </style>
 <link rel="stylesheet" href="./css/xterm.css">
 <div class="terminal">
   <p id="startup-error" role="alert" hidden></p>
+  <div id="tailscale-exit" hidden>
+    <label for="exit-node-select">Exit Node</label>
+    <select id="exit-node-select" disabled><option value="">未選擇（僅內網）</option></select>
+    <span id="exit-node-status" role="status"></span>
+  </div>
+  <div id="terminal-actions"><button id="terminal-select-all" type="button">Select all</button><button id="terminal-copy" type="button">Copy</button><button id="terminal-paste" type="button">Paste</button><span id="clipboard-status" role="status"></span></div>
   <div id="screen" aria-label="Terminal"></div>
 </div>
 <script src="./lib/xterm.js"></script>
@@ -28,6 +37,37 @@ const resize=()=>{
 };
 new ResizeObserver(resize).observe(document.querySelector('#screen'));
 display.onData(text=>activeVm?.write(text));
+const clipboardStatus=document.querySelector('#clipboard-status');
+const copyButton=document.querySelector('#terminal-copy'), pasteButton=document.querySelector('#terminal-paste');
+document.querySelector('#terminal-select-all').textContent=chinese?'全選':'Select all';
+document.querySelector('#terminal-select-all').addEventListener('click',()=>display.selectAll());
+copyButton.textContent=chinese?'複製':'Copy'; pasteButton.textContent=chinese?'貼上':'Paste';
+function clipboardBridge(action,text) {
+  return new Promise((resolve,reject)=>{
+    const channel=new MessageChannel(),timer=setTimeout(()=>{channel.port1.close();reject(Error('Clipboard request timed out'));},5000);
+    channel.port1.onmessage=({data})=>{clearTimeout(timer);channel.port1.close();data.error?reject(Error(data.error)):resolve(data.text);};
+    parent.postMessage({type:'wasm-agent-clipboard',action,text},'*',[channel.port2]);
+  });
+}
+async function copySelection() {
+  const text=display.getSelection();
+  if (!text) { clipboardStatus.textContent=chinese?'請先選取終端文字':'Select terminal text first'; return; }
+  try { await clipboardBridge('write',text); clipboardStatus.textContent=chinese?'已複製':'Copied'; }
+  catch { clipboardStatus.textContent=chinese?'無法存取剪貼簿，請使用瀏覽器複製':'Clipboard unavailable; use browser copy'; }
+}
+async function pasteClipboard() {
+  try { const text=await clipboardBridge('read'); display.focus(); display.paste(text); clipboardStatus.textContent=''; }
+  catch { display.focus(); clipboardStatus.textContent=chinese?'請在終端機使用瀏覽器貼上':'Use browser paste in the terminal'; }
+}
+copyButton.addEventListener('click',copySelection);
+pasteButton.addEventListener('click',pasteClipboard);
+display.attachCustomKeyEventHandler(event=>{
+  if (event.type!=='keydown') return true;
+  const key=event.key.toLowerCase();
+  if ((event.metaKey || event.ctrlKey && event.shiftKey) && key==='c' && display.hasSelection()) { event.preventDefault(); void copySelection(); return false; }
+  if ((event.metaKey || event.ctrlKey && event.shiftKey) && key==='v') { event.preventDefault(); void pasteClipboard(); return false; }
+  return true;
+});
 const decoder = new TextDecoder();
 let transcript = '';
 function show(bytes) {
@@ -563,10 +603,10 @@ try {
       },
     };
   }
-  // Tailscale (net.tailscale) events from the WebRTC drop-in client.
+  // Tailscale (net.tailscale) events from the unkernel SDK DERP client.
   // - "authurl": interactive login URL; shown in the terminal so it can be
   //   opened (with an authKey in the launch config this never fires).
-  // - "state": a ts_state_save JSON string (the node's keys -- keep it
+  // - "state": a ControlState object (the node's keys -- keep it
   //   secret). Best-effort save to the host-backed localStorage shim, if
   //   the frame provides one; opaque sandbox storage may be unavailable,
   //   in which case the launch defaults (ephemeral:true + authKey) simply
@@ -575,14 +615,31 @@ try {
   // - "status": state transitions are logged; the latest status is kept
   //   in memory for debugging.
   const tailscale = options.net?.tailscale;
+  const exitPanel = document.querySelector('#tailscale-exit');
+  const exitSelect = document.querySelector('#exit-node-select');
+  const exitStatus = document.querySelector('#exit-node-status');
+  const exitStorageKey = tailscale && 'tailscale-exit:' + new URL(tailscale.controlURL).origin;
+  if (tailscale) {
+    exitPanel.hidden = false;
+    if (!tailscale.exitNode) {
+      try { tailscale.exitNode = localStorage.getItem(exitStorageKey) || ''; } catch {}
+    }
+    exitSelect.addEventListener('change', () => {
+      if (!activeVm?.tailscale?.setExitNode) return;
+      const choice = exitSelect.value;
+      tailscale.exitNode = choice;
+      activeVm.tailscale.setExitNode(choice || null);
+      try { localStorage.setItem(exitStorageKey, choice); } catch {}
+    });
+  }
   const persistTailscale = tailscale?.ephemeral === false;
-  const stateKey = tailscale && 'tailscale-state:' + new URL(tailscale.controlURL).origin + '/' + tailscale.hostname;
-  let lastTsState = "";
+  const stateKey = tailscale && 'tailscale-state:' + new URL(tailscale.controlURL).origin;
+  let lastTsState = "", lastExitState = "";
   const tsLog = (line) => show(new TextEncoder().encode(line + "\r\n"));
   if (persistTailscale && !tailscale.state) {
     try {
       const state = localStorage.getItem(stateKey);
-      if (state) tailscale.state = state;
+      if (state) tailscale.state = JSON.parse(state);
     } catch { tsLog('[tailscale] persisted node state unavailable'); }
   }
   const onTailscale = (event) => {
@@ -591,11 +648,23 @@ try {
         tsLog(`[tailscale] log in at ${event.url}`);
       } else if (event.type === "state" && persistTailscale) {
         try {
-          localStorage.setItem(stateKey, event.state);
+          localStorage.setItem(stateKey, JSON.stringify(event.state));
         } catch {
           tsLog('[tailscale] could not save node state');
         }
       } else if (event.type === "status") {
+        const current = event.status.exitNode;
+        const selected = current?.selected || tailscale?.exitNode || '';
+        const nodes = event.status.exitNodes || [];
+        const choices = nodes.map(node => ({value:node.address || node.name, text:(node.name || node.address) + (node.online === false ? ' (offline)' : '')}));
+        if (selected && !choices.some(node => node.value === selected)) choices.unshift({value:selected,text:selected});
+        exitSelect.replaceChildren(new Option(chinese ? '未選擇（僅內網）' : 'None (tailnet only)', ''), ...choices.map(node => new Option(node.text,node.value)));
+        exitSelect.value = selected;
+        exitSelect.disabled = !activeVm?.tailscale?.setExitNode;
+        const message = current ? (current.usable ? (chinese ? '已連接出口' : 'Exit node active') : (current.reason || 'connecting')) : (chinese ? '未啟用出口；外網不會經 Tailscale' : 'No exit node; internet traffic does not use Tailscale');
+        exitStatus.textContent = message;
+        const summary = selected + ':' + message;
+        if (summary !== lastExitState) { lastExitState = summary; tsLog('[tailscale] exit node: ' + (selected || 'none') + ' — ' + message); }
         if (event.status.state !== lastTsState) {
           lastTsState = event.status.state;
           tsLog(`[tailscale] ${event.status.state}${event.status.state === "running" ? `: ${event.status.addresses.join(", ")}` : ""}${event.status.error ? ` (${event.status.error})` : ""}`);
@@ -613,9 +682,11 @@ try {
     kernel,
     mounts: {...options.mounts,'/mnt/exchange':exchange},
     onOutput: show,
+    log: message => /\b(error|failed|fatal|panic)\b/i.test(String(message)) ? console.warn(message) : console.info(message),
     onTailscale,
   });
   activeVm=vm;
+  if (tailscale) exitSelect.disabled = !vm.tailscale?.setExitNode;
   resize();
   document.querySelector('#screen').dataset.ready='true';
   // CA auto-provision P1 (MITM; CA-PROVISIONING-DESIGN.md §3/§6): if the host

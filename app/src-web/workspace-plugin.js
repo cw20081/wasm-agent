@@ -21,7 +21,7 @@ export async function removeWorkspaceDownload(manifest) {
   await folder.removeEntry(id,{recursive:true});
 }
 
-export async function downloadWorkspacePlugin(value,source,signal) {
+export async function downloadWorkspacePlugin(value,source,signal,onProgress) {
   const entries=value.workspaceAssets ?? [];
   const archives=value.workspaceArchives ?? [];
   if(!Array.isArray(entries) || !Array.isArray(archives) || (!entries.length&&!archives.length) || entries.length>4095 || archives.length>16)
@@ -61,8 +61,11 @@ export async function downloadWorkspacePlugin(value,source,signal) {
     try {await writable.write(bytes);await writable.close();}
     catch(error){await writable.abort().catch(()=>{});throw error;}
   }
+  let completed=0; const count=archives.length+paths.length;
+  const progress=(phase,name)=>onProgress?.({phase,name,completed,count});
   try {
     for(const archive of archives) {
+      progress('download',new URL(archive.url,source ?? document.baseURI).pathname.split('/').pop());
       signal.throwIfAborted();
       if(!archive || typeof archive.url!=='string' || !/^[a-f0-9]{64}$/.test(archive.sha256 || '') || !['zip','tar.gz','gzip'].includes(archive.format))throw Error('Invalid workspace archive');
       const url=new URL(archive.url,source ?? document.baseURI);
@@ -86,8 +89,10 @@ export async function downloadWorkspacePlugin(value,source,signal) {
         await write(path,bytes);
       }
       if(selected && selected.some(path=>!found.has(path)))throw Error('Archive is missing a selected file');
+      completed++;
     }
     for(const {path,url,sha256,inline} of paths) {
+      progress('download',path);
       signal.throwIfAborted();
       let bytes;
       try {
@@ -103,7 +108,9 @@ export async function downloadWorkspacePlugin(value,source,signal) {
       if(total>maxPluginBytes) throw Error('Package exceeds 512 MiB');
       if(sha256) { const actual=await digest(bytes); if(actual!==sha256) throw Error(`Workspace asset SHA-256 mismatch: ${path} (expected ${sha256}, received ${actual}, source ${url?.href ?? 'inline'})`); }
       await write(path,bytes);
+      completed++;
     }
+    progress('verify','');
     await write('manifest.json',new TextEncoder().encode(JSON.stringify(value)));
     return manifest;
   } catch(error) {
@@ -194,7 +201,7 @@ export async function mountWorkspacePlugin(frame,payload,signal,storage,launchCo
     if(networkChannel){
       networkChannel.port1.onmessage=async ({data})=>{
         if(!Number.isSafeInteger(data?.id))return;
-        try {const result=await pluginNetworkFetch(network.pkg,data.request,network.signal);networkChannel.port1.postMessage({id:data.id,result},[result.data]);}
+        try {const result=await pluginNetworkFetch(network.pkg,data.request,network.signal,socketOrigins);networkChannel.port1.postMessage({id:data.id,result},[result.data]);}
         catch(error){networkChannel.port1.postMessage({id:data.id,error:String(error.message||error)});}
       };
       network.signal.addEventListener('abort',()=>networkChannel.port1.close(),{once:true});

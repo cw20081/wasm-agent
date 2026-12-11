@@ -61,6 +61,7 @@ The Trunk build prepares the pinned third-party sources under `vendor/` and appl
 
 - [System specification](docs/SPEC.md)
 - [WASM plugin formats, installation and security](docs/wasm-agent-plugin-host.md)
+- [unkernel setup with MITM, Tailscale DERP, or Headscale (Traditional Chinese)](examples/unkernel-workspace/README.md)
 - [Static deployment, remote ACP and background execution](docs/deploy/README.md)
 - [Backlog](docs/TODO.md)
 

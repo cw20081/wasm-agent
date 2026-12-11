@@ -61,6 +61,7 @@ Trunk 建置時會把固定版本的第三方原始碼準備到 `vendor/`，並�
 
 - [系統規格](docs/SPEC.md)
 - [WASM 插件格式、安裝與安全](docs/wasm-agent-plugin-host.md)
+- [unkernel 安裝與 MITM、Tailscale DERP、Headscale 設定](examples/unkernel-workspace/README.md)
 - [靜態部署、遠端 ACP 與背景執行](docs/deploy/README.md)
 - [待辦](docs/TODO.md)
 

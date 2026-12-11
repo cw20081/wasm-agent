@@ -1,0 +1,515 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>Tailscale DERP</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body{font-family:system-ui,sans-serif;max-width:820px;margin:16px auto;padding:0 16px}
+  pre{background:#111;color:#0f0;padding:12px;white-space:pre-wrap;word-break:break-all;min-height:120px}
+  input,button{padding:8px;margin:4px 0}
+  input{width:100%;box-sizing:border-box}
+  #startup-error{background:#fee;border:1px solid #c00;color:#900;padding:10px;white-space:pre-wrap;word-break:break-all}
+</style>
+</head>
+<body>
+<h1>Tailscale DERP 節點</h1>
+<p id="startup-error" hidden></p>
+<p>狀態：<b id="state">loading</b></p>
+<p>自己的節點：<span id="self">—</span></p>
+<p>Peers：</p>
+<ul id="peers"></ul>
+<h2>登入</h2>
+<p><button id="btn-login">登入 login()</button> <span id="login-url"></span></p>
+<h2>Exit Node</h2>
+<label>Tailscale IP <input id="exit-node" placeholder="100.x.x.x"></label>
+<button id="btn-exit">套用 Exit Node</button>
+<button id="btn-exit-clear">停用 Exit Node</button>
+<span id="exit-status"></span>
+<h2>內網網頁</h2>
+<label>網址 <input id="web-url" placeholder="http://100.x.x.x:8123/ 或 MagicDNS 網址"></label>
+<button id="btn-web">開啟網頁</button> <span id="web-status" role="status"></span>
+<div id="web-view-container"></div>
+<h2>連線測試</h2>
+<label>Fetch URL <input id="fetch-url" placeholder="例如 http://device.tailnet.example:8080/ 或 http://100.x.x.x:8080/"></label><br>
+<button id="btn-fetch">Fetch 測試</button>
+<h2>Log</h2>
+<pre id="log"></pre>
+
+<script src="./tailscale-websocket.js"></script>
+<script type="module">
+// Tailscale DERP plugin view for wasm-agent.
+// Bridge contract: globalThis.tailscale is defined synchronously at script
+// evaluation time (before the WASM finishes loading) so the host handshake
+// can find the methods. All methods return JSON-serializable values.
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var logEl = $('log');
+  var stateEl = $('state');
+  var selfEl = $('self');
+  var peersEl = $('peers');
+  var errorEl = $('startup-error');
+  var loginUrlEl = $('login-url');
+
+  // Mutable node state, always JSON-serializable.
+  var st = {
+    state: 'loading',
+    self: { name: '', addresses: [] },
+    peers: [],
+    lastError: '',
+    loginUrl: ''
+  };
+
+  function log() {
+    var s = Array.prototype.map.call(arguments, function (x) {
+      return typeof x === 'string' ? x : JSON.stringify(x);
+    }).join(' ');
+    var line = '[' + new Date().toISOString() + '] ' + s;
+    if (logEl) logEl.textContent += line + '\n';
+    if (typeof console !== 'undefined' && console.log) console.log(line);
+  }
+
+  function showStartupError(msg) {
+    st.lastError = String(msg);
+    if (errorEl) {
+      errorEl.textContent = String(msg);
+      errorEl.removeAttribute('hidden');
+    }
+    log('[startup-error]', msg);
+  }
+
+  function renderState() {
+    if (stateEl) stateEl.textContent = st.state;
+    if (selfEl) {
+      selfEl.textContent = st.self && st.self.name
+        ? (st.self.name + ' ' + (st.self.addresses || []).join(','))
+        : '—';
+    }
+    if (peersEl) {
+      peersEl.innerHTML = '';
+      (st.peers || []).forEach(function (p) {
+        var li = document.createElement('li');
+        var choose = document.createElement('button');
+        choose.type = 'button';
+        choose.textContent = p.name || (p.addresses || [])[0] || '—';
+        choose.disabled = !p.name && !(p.addresses || []).length;
+        choose.addEventListener('click', function () {
+          var host = (p.name || (p.addresses || [])[0] || '').replace(/\.$/, '');
+          if (host) { var selectedUrl = 'http://' + (host.includes(':') ? '[' + host + ']' : host) + '/'; $('fetch-url').value = selectedUrl; $('web-url').value = selectedUrl; }
+        });
+        li.appendChild(choose);
+        li.appendChild(document.createTextNode(' ' + (p.addresses || []).join(',') + ' online=' + p.online));
+        peersEl.appendChild(li);
+      });
+    }
+    if (loginUrlEl) {
+      loginUrlEl.textContent = st.loginUrl ? ('登入連結：' + st.loginUrl) : '';
+    }
+  }
+
+  function snapshot() {
+    return {
+      state: st.state,
+      self: { name: st.self.name || '', addresses: (st.self.addresses || []).slice() },
+      peers: (st.peers || []).map(function (p) {
+        return { name: p.name || '', addresses: (p.addresses || []).slice(), online: !!p.online };
+      }),
+      lastError: st.lastError || '',
+      loginUrl: st.loginUrl || ''
+    };
+  }
+
+  var ipn = null;      // active newIPN() instance, null until created
+  var wasmReady = false;
+
+  // Auto-login: run() alone leaves the node at NeedsLogin even with an
+  // authKey in the config; the backend only consumes the key on login()
+  // (StartLoginInteractive). When we reach NeedsLogin with an authKey
+  // configured, call login() (throttled to once per 15s while stuck).
+  var activeCfg = null;
+  var lastAutoLoginAt = 0;
+
+  function ipnCallbacks() {
+    return {
+      notifyState: function (s) {
+        st.state = String(s);
+        log('[state]', s);
+        renderState();
+        if (s === 'Running' && activeCfg && activeCfg.exitNode && ipn && typeof ipn.setExitNode === 'function') {
+          ipn.setExitNode(activeCfg.exitNode).then(function () {
+            $('exit-status').textContent = activeCfg.exitNode;
+            log('[exit node] selected', activeCfg.exitNode);
+          }).catch(function (error) { $('exit-status').textContent = String(error); log('[exit node]', String(error)); });
+        }
+        if (s === 'NeedsLogin' && activeCfg && activeCfg.authKey) {
+          var now = Date.now();
+          if (now - lastAutoLoginAt > 15000) {
+            lastAutoLoginAt = now;
+            setTimeout(function () {
+              try { if (ipn) { ipn.login(); log('[init] auto login() called (authKey configured)'); } }
+              catch (e) { log('[init] auto login() failed:', e); }
+            }, 0);
+          }
+        }
+      },
+      notifyNetMap: function (nm) {
+        try {
+          var m = typeof nm === 'string' ? JSON.parse(nm) : nm;
+          if (m.self) {
+            st.self = {
+              name: m.self.name || '',
+              addresses: Array.isArray(m.self.addresses) ? m.self.addresses.slice() : []
+            };
+          }
+          st.peers = (m.peers || []).map(function (p) {
+            return {
+              name: p.name || '',
+              addresses: Array.isArray(p.addresses) ? p.addresses.slice() : [],
+              online: !!p.online
+            };
+          });
+          log('[netmap] peers=', st.peers.length, 'self=', st.self.name || '—');
+        } catch (e) {
+          log('[netmap raw]', nm);
+        }
+        renderState();
+      },
+      notifyBrowseToURL: function (u) {
+        st.loginUrl = String(u);
+        log('[login URL]', u);
+        renderState();
+      },
+      notifyPanicRecover: function (e) {
+        st.lastError = String(e && e.stack || e);
+        log('[panic]', e);
+        renderState();
+      }
+    };
+  }
+
+  function launchConfig() {
+    var cfg = (typeof globalThis !== 'undefined' && globalThis.wasmAgentLaunchConfig) || {};
+    var out = {};
+    out.controlURL = (typeof cfg.controlURL === 'string' && cfg.controlURL)
+      ? cfg.controlURL
+      : 'https://controlplane.tailscale.com';
+    // Host resolves "!secret.*" at mount time. If it is still empty or still
+    // starts with "!secret", treat as "no authKey" and do not pass it to newIPN.
+    if (typeof cfg.authKey === 'string') {
+      var k = cfg.authKey.trim();
+      if (k !== '' && k.indexOf('!secret') !== 0) out.authKey = k;
+    }
+    out.hostname = (typeof cfg.hostname === 'string' && cfg.hostname)
+      ? cfg.hostname
+      : 'wasm-agent-ts';
+    if (typeof cfg.exitNode === 'string' && cfg.exitNode.trim()) out.exitNode = cfg.exitNode.trim();
+    return out;
+  }
+
+  function createIPN(config) {
+    if (typeof globalThis.wasmAgentWorkspaceValidation === 'boolean') {
+      // The workspace host backs localStorage with the encrypted plugin Vault.
+      // A display-name change must not create a different machine profile.
+      var server = new URL(config.controlURL);
+      var namespace = 'ipn:' + server.href.replace(/\/+$/, '') + ':';
+      var storage = globalThis.localStorage;
+      config.stateStorage = {
+        getState: function (key) { return storage.getItem(namespace + key) || ''; },
+        setState: function (key, value) { storage.setItem(namespace + key, value); }
+      };
+    }
+    return newIPN(config);
+  }
+
+  // ---- bridge API: defined synchronously, before WASM loads ----
+  function status() {
+    return snapshot();
+  }
+
+  async function fetchViaTailnet(url) {
+    if (!ipn || st.state !== 'Running') {
+      return { ok: false, error: 'not running: ' + st.state };
+    }
+    try {
+      var target = url, r;
+      for (var redirects = 0; redirects <= 5; redirects++) {
+        r = await ipn.request(target, {method:'GET', headers:[]});
+        var location = (r.headers || []).find(function (header) { return header[0].toLowerCase() === 'location'; });
+        if (![301, 302, 303, 307, 308].includes(r.status) || !location) break;
+        target = new URL(location[1], target).href;
+        if (!/^https?:\/\//i.test(target)) throw Error('Unsupported redirect URL');
+        if (redirects === 5) throw Error('Too many redirects');
+      }
+      var body = new TextDecoder().decode(r.body);
+      return { status: r.status, statusText: r.statusText || '', body: body.slice(0, 2000), ok: r.status >= 200 && r.status < 300 };
+    } catch (e) {
+      return { ok: false, error: String(e && e.stack || e) };
+    }
+  }
+
+  // Binary data is base64 at the plugin RPC boundary; raw bytes remain inside
+  // the WASM bridge. An unmodified upstream package has no request method.
+  async function requestViaTailnet(url, method, headers, bodyBase64) {
+    if (!ipn || st.state !== 'Running') throw Error('Tailscale is not connected');
+    if (typeof ipn.request !== 'function') throw Error('Installed Tailscale package does not provide the request bridge');
+    var body = bodyBase64 ? Uint8Array.from(atob(bodyBase64), function(c) { return c.charCodeAt(0); }) : undefined;
+    var response = await ipn.request(url, {method: method || 'GET', headers: headers || [], body: body});
+    var bytes = response.body, parts = [];
+    for (var offset = 0; offset < bytes.length; offset += 0x8000) parts.push(String.fromCharCode.apply(null, bytes.subarray(offset, offset + 0x8000)));
+    return {status: response.status, statusText: response.statusText, headers: response.headers, bodyBase64: btoa(parts.join(''))};
+  }
+
+  var streams = new Map();
+  async function httpOpen(url, method, headers, bodyBase64) {
+    if (!ipn || st.state !== 'Running' || typeof ipn.requestStream !== 'function') throw Error('Tailscale HTTP stream is unavailable');
+    if (streams.size >= 8) throw Error('Too many open streams');
+    var body = bodyBase64 ? Uint8Array.from(atob(bodyBase64), function(c) { return c.charCodeAt(0); }) : undefined;
+    var response = await ipn.requestStream(url, {method:method || 'GET', headers:headers || [], body:body});
+    var id = crypto.randomUUID(); streams.set(id, response);
+    return {id:id, status:response.status, statusText:response.statusText, headers:response.headers};
+  }
+  async function tcpOpen(address, tls) {
+    if (!ipn || st.state !== 'Running' || typeof ipn.dialTCP !== 'function') throw Error('Tailscale TCP bridge is unavailable');
+    if (streams.size >= 8) throw Error('Too many open TCP streams');
+    var conn = await ipn.dialTCP(address, !!tls), id = crypto.randomUUID();
+    streams.set(id, conn); return {id: id};
+  }
+  async function tcpWrite(id, bodyBase64) {
+    var conn = streams.get(id); if (!conn) throw Error('Unknown TCP stream');
+    var bytes = Uint8Array.from(atob(bodyBase64), function(c) { return c.charCodeAt(0); });
+    return {written: await conn.write(bytes)};
+  }
+  async function tcpRead(id) {
+    var conn = streams.get(id); if (!conn) throw Error('Unknown TCP stream');
+    var bytes = await conn.read();
+    if (bytes === null) { conn.close(); streams.delete(id); return {eof: true, bodyBase64: ''}; }
+    var parts = []; for (var n = 0; n < bytes.length; n += 0x8000) parts.push(String.fromCharCode.apply(null, bytes.subarray(n, n + 0x8000)));
+    return {eof: false, bodyBase64: btoa(parts.join(''))};
+  }
+  function tcpClose(id) { var conn = streams.get(id); if (conn) { conn.close(); streams.delete(id); } return {closed: !!conn}; }
+  var sockets = new Map();
+  async function wsOpen(url, protocols) {
+    if (!ipn || st.state !== 'Running' || typeof ipn.dialTCP !== 'function') throw Error('Tailscale WebSocket bridge is unavailable');
+    if (sockets.size >= 8) throw Error('Too many open WebSockets');
+    var socket = createProxiedWebSocket(ipn, url, protocols || []), id = crypto.randomUUID();
+    socket.binaryType = 'arraybuffer';
+    var state = {socket:socket,queue:[],waiter:null,closed:false}; sockets.set(id,state);
+    socket.addEventListener('message', function(event) {
+      var data = typeof event.data === 'string' ? {type:'text',text:event.data,bodyBase64:''} : {type:'binary',text:'',bodyBase64:btoa(Array.from(new Uint8Array(event.data), function(x){return String.fromCharCode(x);}).join(''))};
+      if (state.waiter) { var resolve = state.waiter; state.waiter = null; resolve(data); }
+      else if (state.queue.length < 128) state.queue.push(data); else socket.close(1000, 'receive queue full');
+    });
+    socket.addEventListener('close', function() { state.closed=true; if(state.waiter){var resolve=state.waiter;state.waiter=null;resolve({type:'closed',text:'',bodyBase64:''});} });
+    await new Promise(function(resolve,reject) { socket.addEventListener('open',resolve,{once:true}); socket.addEventListener('error',function(){reject(Error('WebSocket connection failed'));},{once:true}); }).catch(function(error){sockets.delete(id);throw error;});
+    return {id:id,protocol:socket.protocol};
+  }
+  function wsSend(id, text, bodyBase64, type) {
+    var state=sockets.get(id); if(!state || state.closed) throw Error('Unknown or closed WebSocket');
+    state.socket.send(type === 'binary' || bodyBase64 ? Uint8Array.from(atob(bodyBase64),function(c){return c.charCodeAt(0);}) : text);
+    return {sent:true};
+  }
+  async function wsRead(id) {
+    var state=sockets.get(id); if(!state) throw Error('Unknown WebSocket');
+    if(state.queue.length) return state.queue.shift();
+    if(state.closed) return {type:'closed',text:'',bodyBase64:''};
+    if(state.waiter) throw Error('A WebSocket read is already pending');
+    return await new Promise(function(resolve){state.waiter=resolve;});
+  }
+  function wsClose(id) { var state=sockets.get(id); if(state){state.socket.close();sockets.delete(id);} return {closed:!!state}; }
+
+  function login(authKey, controlURL) {
+    try {
+      if ((typeof authKey === 'string' && authKey) ||
+          (typeof controlURL === 'string' && controlURL)) {
+        // Rebuild IPN with the supplied settings, then log in.
+        var cfg = launchConfig();
+        if (typeof authKey === 'string' && authKey) cfg.authKey = authKey;
+        if (typeof controlURL === 'string' && controlURL) cfg.controlURL = controlURL;
+        if (typeof newIPN !== 'function') {
+          return { state: st.state, error: 'newIPN not available yet' };
+        }
+        activeCfg = cfg;
+        ipn = createIPN(cfg);
+        ipn.run(ipnCallbacks());
+        log('[login] IPN rebuilt with supplied config, calling login()');
+      }
+      if (!ipn) return { state: st.state, error: 'ipn not initialized yet' };
+      if (st.state === 'Running' && activeCfg && !authKey && !controlURL) return { state: st.state };
+      ipn.login();
+      log('[login] login() called');
+    } catch (e) {
+      st.lastError = String(e && e.stack || e);
+      log('[login] failed:', e);
+      return { state: st.state, error: st.lastError };
+    }
+    if (st.loginUrl) return { loginUrl: st.loginUrl };
+    return { state: st.state };
+  }
+
+  globalThis.tailscale = {
+    status: status,
+    fetch: fetchViaTailnet,
+    request: requestViaTailnet,
+    tcpOpen: tcpOpen,
+    tcpWrite: tcpWrite,
+    tcpRead: tcpRead,
+    tcpClose: tcpClose,
+    httpOpen: httpOpen,
+    httpRead: tcpRead,
+    httpClose: tcpClose,
+    wsOpen: wsOpen,
+    wsSend: wsSend,
+    wsRead: wsRead,
+    wsClose: wsClose,
+    login: login
+  };
+
+  // ---- background auto-init ----
+  var MAX_ATTEMPTS = 24;   // ~2 minutes at 5s intervals
+  var RETRY_MS = 5000;
+
+  async function loadWasm() {
+    var pkg = await import('./pkg.js');
+    var cfg = launchConfig();
+    var server = new URL(cfg.controlURL);
+    var namespace = 'ipn:' + server.href.replace(/\/+$/, '') + ':';
+    if (typeof globalThis.wasmAgentWorkspaceValidation === 'boolean') {
+      var storage = globalThis.localStorage;
+      cfg.stateStorage = {
+        getState: function (key) { return storage.getItem(namespace + key) || ''; },
+        setState: function (key, value) { storage.setItem(namespace + key, value); }
+      };
+    }
+    cfg.wasmURL = new URL('./main.wasm', globalThis.wasmAgentWorkspaceBase || location.href).href;
+    cfg.panicHandler = function (error) { showStartupError(error); };
+    activeCfg = cfg;
+    ipn = await pkg.createIPN(cfg);
+    wasmReady = true;
+    log('[wasm] official Tailscale tsconnect initialized');
+  }
+
+  function tryCreateIPN() {
+    if (typeof newIPN !== 'function') {
+      throw new Error('newIPN is not defined after WASM start');
+    }
+    var cfg = launchConfig();
+    $('exit-node').value = cfg.exitNode || '';
+    activeCfg = cfg;
+    log('[init] newIPN config keys:', Object.keys(cfg), 'controlURL=', cfg.controlURL, 'hostname=', cfg.hostname);
+    if (!ipn) ipn = createIPN(cfg);
+    ipn.run(ipnCallbacks());
+    log('[init] ipn.run() called, waiting for state Running / NeedsLogin');
+  }
+
+  async function init() {
+    if (globalThis.wasmAgentWorkspaceValidation === true) {
+      st.state = 'validation';
+      renderState();
+      return;
+    }
+    // WASM load failure is a startup error (do not retry: the asset is local).
+    try {
+      await loadWasm();
+    } catch (e) {
+      showStartupError('WASM 載入失敗：' + (e && e.stack || e));
+      return;
+    }
+    // Control plane / IPN creation: retry every 5s for ~2 min before giving up.
+    // The Tailscale backend itself also retries control connections internally
+    // once ipn.run() has started, so this loop only covers failures to even
+    // construct/start the IPN instance.
+    for (var attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      try {
+        tryCreateIPN();
+        // Watchdog: if we never reach Running/NeedsLogin (or get a login URL)
+        // within ~2 min, note it in state (visible via status()) but do NOT
+        // surface it as a startup error — the backend keeps retrying.
+        setTimeout(function () {
+          if (st.state !== 'Running' && st.state !== 'NeedsLogin' && !st.loginUrl) {
+            st.lastError = 'control plane unreachable after ~2 min (backend still retrying)';
+            log('[watchdog]', st.lastError, 'state=', st.state);
+            renderState();
+          }
+        }, MAX_ATTEMPTS * RETRY_MS);
+        return;
+      } catch (e) {
+        st.lastError = String(e && e.stack || e);
+        log('[init] attempt ' + attempt + '/' + MAX_ATTEMPTS + ' failed:', e);
+        renderState();
+        if (attempt >= MAX_ATTEMPTS) {
+          showStartupError('建立 Tailscale IPN 失敗（已重試約 2 分鐘）：' + st.lastError);
+          return;
+        }
+        await new Promise(function (res) { setTimeout(res, RETRY_MS); });
+      }
+    }
+  }
+
+  // Manual controls in the panel (same code paths as the bridge methods).
+  var btnLogin = $('btn-login');
+  if (btnLogin) btnLogin.addEventListener('click', function () { login(); });
+  async function chooseExitNode(address) {
+    try {
+      if (!ipn || st.state !== 'Running' || typeof ipn.setExitNode !== 'function') throw Error('Tailscale 尚未連線');
+      await ipn.setExitNode(address);
+      activeCfg.exitNode = address;
+      $('exit-status').textContent = address || '已停用';
+      log('[exit node]', address || 'disabled');
+    } catch (error) { $('exit-status').textContent = String(error); log('[exit node]', String(error)); }
+  }
+  $('btn-exit').addEventListener('click', function () { chooseExitNode($('exit-node').value.trim()); });
+  $('btn-exit-clear').addEventListener('click', function () { $('exit-node').value = ''; chooseExitNode(''); });
+  // The web gateway is available only in the user's non-isolated plugin mode:
+  // a sandboxed opaque origin cannot be controlled by a service worker.
+  var gatewayPort;
+  globalThis.__pluginWebSocket = function(url, protocols, targetOrigin) {
+    if (!ipn || st.state !== 'Running') throw Error('Tailscale is not connected');
+    var parsed = new URL(url, targetOrigin);
+    if (parsed.protocol === 'http:') parsed.protocol = 'ws:';
+    if (parsed.protocol === 'https:') parsed.protocol = 'wss:';
+    return createProxiedWebSocket(ipn, parsed.href, protocols);
+  };
+  $('btn-web').addEventListener('click', async function() {
+    var status=$('web-status');
+    try {
+      if (!ipn || st.state !== 'Running') throw Error('請先連線 Tailscale');
+      if (!navigator.serviceWorker || !navigator.serviceWorker.controller) throw Error('請關閉此 plugin 的隔離模式，並確認 Service Worker 已啟用');
+      var target=new URL($('web-url').value);
+      if (!['http:','https:'].includes(target.protocol) || target.username || target.password) throw Error('請輸入 HTTP 或 HTTPS 網址');
+      if (gatewayPort) gatewayPort.close();
+      var channel=new MessageChannel(), token=crypto.randomUUID(); gatewayPort=channel.port1;
+      var ready=new Promise(function(resolve,reject){var timer=setTimeout(function(){reject(Error('網頁代理啟動逾時'));},5000);gatewayPort.onmessage=function(event){
+        var data=event.data;
+        if (data.type==='ready') {clearTimeout(timer);resolve();return;}
+        if (data.type!=='request') return;
+        (async function(){
+          var result=await ipn.request(data.url,{method:data.method,headers:data.headers,body:data.body?new Uint8Array(data.body):undefined});
+          var body=result.body.slice().buffer;
+          gatewayPort.postMessage({id:data.id,result:{status:result.status,statusText:result.statusText,headers:result.headers,body:body}},[body]);
+        })().catch(function(error){gatewayPort.postMessage({id:data.id,error:String(error.message||error)});});
+      };});
+      navigator.serviceWorker.controller.postMessage({type:'plugin-web-register',token:token,origin:target.origin},[channel.port2]);
+      await ready;
+      var frame=$('web-view');
+      if(!frame){frame=document.createElement('iframe');frame.id='web-view';frame.title='Tailscale 內網網頁';frame.style.cssText='width:100%;height:70vh;border:1px solid #888;background:white';$('web-view-container').append(frame);}
+      var gateway=new URL('./__plugin_web/'+token+target.pathname+target.search+target.hash,location.href);
+      frame.src=gateway.href; status.textContent='';
+    } catch(error) { status.textContent=String(error.message||error); }
+  });
+  var btnFetch = $('btn-fetch');
+  if (btnFetch) btnFetch.addEventListener('click', async function () {
+    var url = $('fetch-url') ? $('fetch-url').value : '';
+    if (!url) { log('[fetch] 先填 Fetch URL'); return; }
+    log('[fetch]', url);
+    var r = await fetchViaTailnet(url);
+    log('[fetch] result:', r);
+  });
+
+  renderState();
+  log('Tailscale DERP view 就緒，背景開始初始化…');
+  init();
+})();
+</script>
+</body>
+</html>

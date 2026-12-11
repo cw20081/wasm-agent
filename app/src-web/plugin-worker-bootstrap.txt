@@ -7,8 +7,8 @@ addEventListener('message', function initialize(event) {
   removeEventListener('message', initialize, true);
   const {config, entry, bootstrap} = event.data;
   const networkPort=event.ports[0];let sequence=0;const pendingNetwork=new Map();
-  if(networkPort)networkPort.onmessage=({data})=>{const wait=pendingNetwork.get(data?.id);if(!wait)return;pendingNetwork.delete(data.id);if(data.error)wait.reject(Error(data.error));else wait.resolve(new Response(data.result.data,{status:data.result.status,statusText:data.result.statusText,headers:data.result.headers}));};
-  const networkFetch=(input,options)=>{if(!networkPort)return Promise.reject(Error('Plugin network broker unavailable'));const req=new Request(input,options);if(req.method!=='GET'||[...req.headers].length)return Promise.reject(Error('Plugin network broker supports GET without custom headers'));const id=++sequence;return new Promise((resolve,reject)=>{pendingNetwork.set(id,{resolve,reject});networkPort.postMessage({id,url:req.url});});};
+  if(networkPort)networkPort.onmessage=({data})=>{const wait=pendingNetwork.get(data?.id);if(!wait)return;pendingNetwork.delete(data.id);if(data.error)wait.reject(Error(data.error));else wait.resolve(new Response(wait.method==='HEAD' || [204,205,304].includes(data.result.status) ? null : data.result.data,{status:data.result.status,statusText:data.result.statusText,headers:data.result.headers}));};
+  const networkFetch=(input,options)=>{if(!networkPort)return Promise.reject(Error('Plugin network broker unavailable'));const req=new Request(input,options);if(!['GET','HEAD'].includes(req.method)||[...req.headers].length)return Promise.reject(Error('Plugin network broker supports GET and HEAD without custom headers'));const id=++sequence;return new Promise((resolve,reject)=>{pendingNetwork.set(id,{resolve,reject,method:req.method});networkPort.postMessage({id,url:req.url,method:req.method});});};
   const resolve = (value, base = entry) => {
     value = String(value);
     if (Object.hasOwn(config.resources, value)) return config.resources[value];

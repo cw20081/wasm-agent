@@ -4,7 +4,7 @@
   "headless": true,
   "id": "tailscale_webrtc",
   "manifestVersion": 2,
-  "name": "Tailscale WebRTC",
+  "name": "Tailscale (DERP)",
   "tools": [
     {
       "description": "Get the current Tailscale node status: IPN state, this node's name and Tailscale addresses, peers with online flags, last error, and login URL when issued. Never throws when the node is not ready.",
@@ -80,7 +80,7 @@
       }
     },
     {
-      "description": "Fetch a URL over the Tailscale network (through the WebRTC node, not DERP-only) once the node is Running. Returns {status, statusText, body (first 2000 chars), ok}. Returns {ok:false, error} when not Running.",
+      "description": "Fetch a tailnet URL once the node is Running. A successful response can travel over a direct path or DERP. Returns status, statusText, body (first 2000 characters), and ok.",
       "inputSchema": {
         "properties": {
           "url": {
@@ -147,33 +147,468 @@
         "required": [],
         "type": "object"
       }
+    },
+    {
+      "name": "js_ts_request",
+      "description": "Send an HTTP request through Tailscale. Binary request and response bodies are base64; redirects are returned without following.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "headers": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "bodyBase64": {
+            "type": "string",
+            "maxLength": 25165824
+          }
+        },
+        "required": [
+          "url"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "integer"
+          },
+          "statusText": {
+            "type": "string"
+          },
+          "headers": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "bodyBase64": {
+            "type": "string",
+            "maxLength": 25165824
+          }
+        },
+        "required": [
+          "status",
+          "headers",
+          "bodyBase64"
+        ]
+      }
+    },
+    {
+      "name": "js_ts_tcp_open",
+      "description": "Open a TCP stream to host:port. Set tls=true for a certificate-verified TLS connection.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "tls": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "address",
+          "tls"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "js_ts_tcp_write",
+      "description": "Write base64-encoded bytes to an open TCP stream.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "bodyBase64": {
+            "type": "string",
+            "maxLength": 25165824
+          }
+        },
+        "required": [
+          "id",
+          "bodyBase64"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "written": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "written"
+        ]
+      }
+    },
+    {
+      "name": "js_ts_tcp_read",
+      "description": "Read bytes from an open TCP stream as base64; eof marks a closed peer.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "eof": {
+            "type": "boolean"
+          },
+          "bodyBase64": {
+            "type": "string",
+            "maxLength": 25165824
+          }
+        },
+        "required": [
+          "eof",
+          "bodyBase64"
+        ]
+      }
+    },
+    {
+      "name": "js_ts_tcp_close",
+      "description": "Close an open TCP stream.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "closed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "closed"
+        ]
+      }
+    },
+    {
+      "name": "js_ts_http_open",
+      "description": "Start a streaming HTTP request. Redirects are returned to the caller.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "headers": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "bodyBase64": {
+            "type": "string",
+            "maxLength": 25165824
+          }
+        },
+        "required": [
+          "url",
+          "method",
+          "headers",
+          "bodyBase64"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "statusText": {
+            "type": "string"
+          },
+          "headers": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "headers"
+        ]
+      }
+    },
+    {
+      "name": "js_ts_http_read",
+      "description": "Read the next base64 chunk from a streaming HTTP response.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "eof": {
+            "type": "boolean"
+          },
+          "bodyBase64": {
+            "type": "string",
+            "maxLength": 25165824
+          }
+        },
+        "required": [
+          "eof",
+          "bodyBase64"
+        ]
+      }
+    },
+    {
+      "name": "js_ts_http_close",
+      "description": "Close a streaming HTTP response.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "closed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "closed"
+        ]
+      }
+    },
+    {
+      "name": "js_ts_ws_open",
+      "description": "Open a WebSocket through Tailscale; wss uses verified TLS.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "protocols": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "url",
+          "protocols"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "protocol": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "protocol"
+        ]
+      }
+    },
+    {
+      "name": "js_ts_ws_send",
+      "description": "Send text or base64 binary; set type to binary to send an empty binary message.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 25165824
+          },
+          "bodyBase64": {
+            "type": "string",
+            "maxLength": 25165824
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "text",
+              "binary"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "bodyBase64"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "sent": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sent"
+        ]
+      }
+    },
+    {
+      "name": "js_ts_ws_read",
+      "description": "Read the next WebSocket message.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 25165824
+          },
+          "bodyBase64": {
+            "type": "string",
+            "maxLength": 25165824
+          }
+        },
+        "required": [
+          "type",
+          "text",
+          "bodyBase64"
+        ]
+      }
+    },
+    {
+      "name": "js_ts_ws_close",
+      "description": "Close a WebSocket.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "closed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "closed"
+        ]
+      }
     }
   ],
-  "version": "1.107.0-webrtc.1",
-  "view": "tailscale-webrtc.html",
+  "version": "0.1.0-bridge",
+  "view": "tailscale.html",
   "workspaceAssets": [
     {
-      "path": "tailscale-webrtc.html",
-      "sha256": "5fbe1a5ca292a37da17bb1e68f0a5d2c170934a39380efe52cbc595753e04d2d",
-      "url": "https://raw.githubusercontent.com/cw20081/wasm-agent/b96c30a528b13ce5c553e839682f871b60b3955b/examples/tailscale/tailscale-webrtc.html"
+      "path": "tailscale.html",
+      "url": "tailscale.html",
+      "sha256": "5b69cbd964e4d92443776f3b85496b57fc65133e46dd048276c7b5dc36d641a1"
     },
     {
-      "path": "wasm_exec.js",
-      "sha256": "0c949f4996f9a89698e4b5c586de32249c3b69b7baadb64d220073cc04acba14",
-      "url": "https://raw.githubusercontent.com/cw20081/wasm-agent/b96c30a528b13ce5c553e839682f871b60b3955b/examples/tailscale/wasm_exec.js"
-    },
-    {
-      "path": "main-webrtc.wasm",
-      "sha256": "f7292c86e15a8e0ee378b919d6be548923d30f71f34de7cec8bd4200bd25ce1f",
-      "url": "https://raw.githubusercontent.com/cw20081/wasm-agent/b96c30a528b13ce5c553e839682f871b60b3955b/examples/tailscale/main-webrtc.wasm"
+      "path": "tailscale-websocket.js",
+      "url": "tailscale-websocket.js",
+      "sha256": "992a00ac89e97196aa168803956af474e371dc94a16c4da82cf115195b6ce6ce"
     }
   ],
   "workspaceLaunchDefaults": {
-    "controlURL": "http://127.0.0.1:9911",
+    "controlURL": "https://controlplane.tailscale.com",
     "hostname": "wasm-agent-ts",
     "nativeNetworkOrigins": [
-      "ws://127.0.0.1:9911"
-    ]
+      "wss://controlplane.tailscale.com"
+    ],
+    "exitNode": ""
   },
   "workspaceMethods": {
     "js_ts_fetch": {
@@ -201,8 +636,140 @@
         "tailscale",
         "status"
       ]
+    },
+    "js_ts_request": {
+      "path": [
+        "tailscale",
+        "request"
+      ],
+      "arguments": [
+        "url",
+        "method",
+        "headers",
+        "bodyBase64"
+      ]
+    },
+    "js_ts_tcp_open": {
+      "path": [
+        "tailscale",
+        "tcpOpen"
+      ],
+      "arguments": [
+        "address",
+        "tls"
+      ]
+    },
+    "js_ts_tcp_write": {
+      "path": [
+        "tailscale",
+        "tcpWrite"
+      ],
+      "arguments": [
+        "id",
+        "bodyBase64"
+      ]
+    },
+    "js_ts_tcp_read": {
+      "path": [
+        "tailscale",
+        "tcpRead"
+      ],
+      "arguments": [
+        "id"
+      ]
+    },
+    "js_ts_tcp_close": {
+      "path": [
+        "tailscale",
+        "tcpClose"
+      ],
+      "arguments": [
+        "id"
+      ]
+    },
+    "js_ts_http_open": {
+      "path": [
+        "tailscale",
+        "httpOpen"
+      ],
+      "arguments": [
+        "url",
+        "method",
+        "headers",
+        "bodyBase64"
+      ]
+    },
+    "js_ts_http_read": {
+      "path": [
+        "tailscale",
+        "httpRead"
+      ],
+      "arguments": [
+        "id"
+      ]
+    },
+    "js_ts_http_close": {
+      "path": [
+        "tailscale",
+        "httpClose"
+      ],
+      "arguments": [
+        "id"
+      ]
+    },
+    "js_ts_ws_open": {
+      "path": [
+        "tailscale",
+        "wsOpen"
+      ],
+      "arguments": [
+        "url",
+        "protocols"
+      ]
+    },
+    "js_ts_ws_send": {
+      "path": [
+        "tailscale",
+        "wsSend"
+      ],
+      "arguments": [
+        "id",
+        "text",
+        "bodyBase64",
+        "type"
+      ]
+    },
+    "js_ts_ws_read": {
+      "path": [
+        "tailscale",
+        "wsRead"
+      ],
+      "arguments": [
+        "id"
+      ]
+    },
+    "js_ts_ws_close": {
+      "path": [
+        "tailscale",
+        "wsClose"
+      ],
+      "arguments": [
+        "id"
+      ]
     }
   },
   "workspaceStartupError": "#startup-error:not([hidden])",
-  "workspaceNativeNetwork": true
+  "workspaceNativeNetwork": true,
+  "workspaceStorage": "vault",
+  "workspaceArchives": [
+    {
+      "url": "tailscale-bridge.tgz",
+      "format": "tar.gz",
+      "sha256": "4721a84cdff5d797488de948fa3df93ad7dcf07923ab2dbadbd0399c180e2fbd",
+      "files": [
+        "pkg.js",
+        "main.wasm"
+      ]
+    }
+  ]
 }
