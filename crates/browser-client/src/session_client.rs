@@ -590,7 +590,7 @@ impl SessionClient {
                 return Ok(result);
             }
             "_wasm_agent/settings/background" => {
-                if !matches!(params["action"].as_str(), Some("policy" | "list" | "read" | "remove")) {
+                if !matches!(params["action"].as_str(), Some("policy" | "list" | "read" | "remove" | "audit-list" | "audit-verify" | "revoke" | "schedule-remove" | "schedule-list")) {
                     return Err(BrokerError::Agent("BG_INVALID".into()));
                 }
                 return background_command(params).await.map_err(|e| BrokerError::Agent(e.to_string()));

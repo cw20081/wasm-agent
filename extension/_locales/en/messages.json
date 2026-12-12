@@ -6,7 +6,7 @@
     "message": "Sites allowed to use the proxy"
   },
   "ext_allowed_description": {
-    "message": "Enter one HTTPS origin per line, for example https://agent.example.com. Localhost is allowed on any port."
+    "message": "Enter one exact app origin per line, for example https://agent.example.com or http://localhost:3000. Only http://localhost:8080 and http://127.0.0.1:8080 are allowed by default; any other port must be listed here. Never list an origin you do not control: every page on a listed origin can use the proxy and browser control."
   },
   "ext_save": {
     "message": "Save"
@@ -15,7 +15,7 @@
     "message": "Saved. Reload the app."
   },
   "ext_invalid_origin": {
-    "message": "Enter an HTTPS origin without a path."
+    "message": "Enter an exact origin without a path: HTTPS anywhere, or HTTP on localhost/127.0.0.1/[::1] only."
   },
   "ext_browser_title": {
     "message": "Browser control"

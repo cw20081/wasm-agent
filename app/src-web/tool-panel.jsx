@@ -1,26 +1,36 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {ActionIcon,Button,FileButton,Group,NativeSelect,Text,TextInput} from '@mantine/core';
 import {awaitToolPort,connectToolFrame} from './tool-rpc.js';
-import {mountWorkspacePlugin,readWorkspacePlugin,workspaceFrameUrl} from './workspace-plugin.js';
+import {mountWorkspacePlugin,pluginFrameBlobUrl,readWorkspacePlugin,workspaceFrameUrl} from './workspace-plugin.js';
 import {receivePluginFile,sendPluginFile} from './plugin-file-exchange.js';
+import {authorizeClipboardRead} from './plugin-network.js';
+import {bindPluginVault,packages} from './tool-registry.js';
 
 export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,selected,packages,visible=!selected.headless,generation=0}){
   const frame=useRef(),dirty=useRef(false),navigation=useRef();
   const [status,setStatus]=useState('ui.tools.connecting');
+  // Layout effect, declared before the mount effect below: binding flushes
+  // uninstall tombstones, and that must happen before the panel reads
+  // plugin state/launch data, or a reinstalled plugin resurrects the
+  // previous incarnation's settings.
+  useLayoutEffect(()=>{bindPluginVault(client);},[client]);
   useEffect(()=>{
     const onClipboard=async event=>{
       if(event.source!==frame.current?.contentWindow || event.data?.type!=='wasm-agent-clipboard' || event.ports.length!==1)return;
       const port=event.ports[0];
       try {
         if(!navigator.userActivation?.isActive)throw Error('User activation required');
-        if(event.data.action==='read')port.postMessage({text:await navigator.clipboard.readText()});
+        // Reads need recorded per-plugin consent; a click inside the plugin
+        // (user activation) alone must not expose the clipboard.
+        if(event.data.action==='read'){authorizeClipboardRead(selected.id,selected.name);port.postMessage({text:await navigator.clipboard.readText()});}
         else if(event.data.action==='write' && typeof event.data.text==='string' && event.data.text.length<=1048576){await navigator.clipboard.writeText(event.data.text);port.postMessage({ok:true});}
         else throw Error('Invalid clipboard request');
       }catch(error){port.postMessage({error:String(error.message||error)});}
       finally{port.close();}
     };
     window.addEventListener('message',onClipboard);return()=>window.removeEventListener('message',onClipboard);
-  },[]);
+  },[selected.id,selected.name]);
+  const [frameSrc,setFrameSrc]=useState(null);
   useLayoutEffect(()=>{
     setStatus('ui.tools.connecting');
     const timer=setTimeout(()=>setStatus('ui.tools.timeout'),selected.workspaceManifest?120000:10000);
@@ -31,10 +41,26 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
       onError:message=>{clearTimeout(timer);setStatus(message);},
       editorRequest:source=>client.editorRequest(source),
     });
-    let loaded=false;
+    let loaded=false,terminated=false;
     navigation.current=()=>{
+      if(terminated)return;
+      if(selected.workspaceManifest && selected.sandbox!==false && !frame.current?.src.startsWith('blob:')) return;
       connection.navigation();
-      if (loaded) {abort.abort();return;}
+      if (loaded) {
+        // Second load: the frame navigated away from its initial document
+        // (CSP navigate-to is deprecated/unsupported in Firefox, so this
+        // host-side detection is the enforcement). Terminate the frame so
+        // it cannot keep running or exfiltrate further; data already sent
+        // in the navigation URL cannot be recalled, which is why secrets
+        // require explicit grants in the first place.
+        terminated=true;
+        abort.abort();
+        clearTimeout(timer);
+        console.warn('[WASM Plugin] frame navigated away; terminated:',selected.id);
+        setStatus(tr('ui.tools.frame_navigated'));
+        if(frame.current)frame.current.src='about:blank';
+        return;
+      }
       loaded=true;
       if(!selected.workspaceManifest)return;
       const signal=AbortSignal.any([abort.signal,AbortSignal.timeout(120000)]);
@@ -51,14 +77,30 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
             ...selected.workspaceLaunchDefaults,...JSON.parse(client.pluginLaunch(selected.id,false)),
           })));
           return mountWorkspacePlugin(target,payload,signal,selected.workspaceStorage==='vault' ? {
-          state:{...selected.workspaceStorageDefaults,...JSON.parse(client.pluginState(selected.id))},save:value=>client.savePluginState(selected.id,value),signal:abort.signal,
+          state:{...selected.workspaceStorageDefaults,...JSON.parse(client.pluginState(selected.id))},
+          // A frame still flushing state while its plugin is removed (or
+          // replaced by an update) must not recreate the deleted settings.
+          save:value=>{if(packages().some(row=>row.id===selected.id&&row.revision===selected.revision))
+            client.savePluginState(selected.id,value);},signal:abort.signal,
         } : undefined, launchConfig, {pkg:selected,signal:abort.signal});
         })
-        .catch(error=>{if(!abort.signal.aborted){clearTimeout(timer);setStatus(error.message);}});
+        .catch(error=>{if(!abort.signal.aborted){clearTimeout(timer);
+          const secret=/ui\.secrets\.(unauthorized|missing): ([A-Za-z0-9_-]+)/.exec(error.message||'');
+          setStatus(secret?tr('ui.secrets.'+secret[1],{name:secret[2]}):error.message);}});
     };
+    let blobUrl=null;
+    if(selected.workspaceManifest && selected.sandbox!==false) {
+      pluginFrameBlobUrl(abort.signal).then(blob=>{blobUrl=blob;setFrameSrc(blob);})
+        .catch(error=>{if(!abort.signal.aborted){clearTimeout(timer);
+          const secret=/ui\.secrets\.(unauthorized|missing): ([A-Za-z0-9_-]+)/.exec(error.message||'');
+          setStatus(secret?tr('ui.secrets.'+secret[1],{name:secret[2]}):error.message);}});
+    } else {
+      setFrameSrc(null);
+    }
     return()=>{
       clearTimeout(timer);
       abort.abort();
+      if(blobUrl)URL.revokeObjectURL(blobUrl);
       navigation.current=null;
       connection.close();
       dirty.current=false;
@@ -75,7 +117,8 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
   const url=new URL(selected.workspaceManifest?workspaceFrameUrl(selected):selected.view);
   if(selected.builtin)url.searchParams.set('locale',locale);
   else url.searchParams.set('wasm-agent-revision',selected.revision);
-  const pluginFrame=<iframe key={`${generation}:${workspace}:${locale}:${selected.revision}`} ref={frame} src={url.href} title={title}
+  const src=selected.workspaceManifest && selected.sandbox!==false ? (frameSrc || 'about:blank') : url.href;
+  const pluginFrame=<iframe key={`${generation}:${workspace}:${locale}:${selected.revision}`} ref={frame} src={src} title={title}
     referrerPolicy="no-referrer" sandbox={selected.builtin?undefined:selected.workspaceManifest&&selected.sandbox===false?'allow-scripts allow-same-origin':'allow-scripts'}
     allow={selected.builtin?undefined:"cross-origin-isolated; clipboard-read; clipboard-write; camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'"}
     onLoad={()=>navigation.current?.()}/>;

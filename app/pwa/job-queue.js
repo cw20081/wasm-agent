@@ -1,148 +1,675 @@
+// Background job queue v2: credential-for-ticket, queue-for-custodian/executor.
+//
+// Physical tiers (explicit tradeoff, see docs in README/security report):
+//   A "extension" — custodian lives in the extension origin. KEK and the
+//      ticket verify key are non-extractable CryptoKeys in a custodian
+//      database separate from the job database; provider credentials are
+//      sealed under the KEK in the custodian. Jobs run while the Vault is
+//      locked, and a same-origin page script cannot read the extension
+//      databases at all.
+//   B "pwa" — custodian lives in the app origin (service worker), still a
+//      separate database from the job rows, so reading a job row alone
+//      cannot decrypt its payload (per-job key is wrapped by the KEK).
+//      Only reminders and non-secret tasks run here; secret tasks are
+//      never given a credential snapshot.
+//   C "unlock-required" — a secret task in the PWA tier is stored as a
+//      signed ticket with an encrypted payload and NO credential. It
+//      waits (state unlock_required) until the app unlocks and provisions
+//      the credential into custodian memory only; it is never silently
+//      deleted and never stores a plaintext snapshot.
+//
+// A job row contains only: the signed ticket (scope/budget/providerRef/
+// expiry/repeat/tier), state, lease, a KEK-wrapped per-job key, the
+// AES-GCM sealed payload, checkpoint/result references and a short
+// summary. There is no row.key usable by itself and no provider snapshot.
 const STORE = 'jobs';
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+const BLOBS = 'blobs';
+const CUSTODIAN_STORE = 'custodian';
 const POLICY = 'background-policy';
 const DAY = 86400000;
-const status = ({id, state, created, changed, due, source, repeatMs, scheduleId}) => (
-  {id, state, created, changed, due, source, repeatMs, scheduleId}
-);
-const enabled = rows => rows.some(row => row.id === POLICY && row.enabled);
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const b64 = bytes => { const view = new Uint8Array(bytes); let out = ''; for (let i = 0; i < view.length; i += 32768) out += String.fromCharCode(...view.subarray(i, i + 32768)); return btoa(out); };
+const unb64 = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
+const hex = bytes => [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, '0')).join('');
 
-// Both background environments use the same encrypted queue and job lifecycle.
-export function createJobQueue({database,owners,loadRuntime,onNotify,onDue,onEnqueue = async () => {}}) {
+export function canonicalJson(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
+  return '{' + Object.keys(value).sort()
+    .filter(key => value[key] !== undefined)
+    .map(key => JSON.stringify(key) + ':' + canonicalJson(value[key])).join(',') + '}';
+}
+
+export async function sha256Hex(text) {
+  return hex(await crypto.subtle.digest('SHA-256', encoder.encode(text)));
+}
+
+async function sha256HexBytes(bytes) {
+  return hex(await crypto.subtle.digest('SHA-256', bytes));
+}
+
+// A workspace path is inside a writePaths prefix when, after rejecting
+// traversal/absolute/backslash forms, it equals the prefix or lives under
+// it. Prefix '' or '.' means the whole workspace (only when the ticket
+// explicitly grants it).
+export function cleanWorkspacePath(path) {
+  if (typeof path !== 'string' || path.includes('\\') || path.includes('\0')) return null;
+  let raw = path;
+  if (raw === '/workspace') raw = '';
+  else if (raw.startsWith('/workspace/')) raw = raw.slice('/workspace/'.length);
+  else if (raw.startsWith('/')) return null;
+  const parts = [];
+  for (const part of raw.split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') return null;
+    parts.push(part);
+  }
+  return parts.join('/');
+}
+
+export function pathAllowed(path, prefixes) {
+  const clean = cleanWorkspacePath(path);
+  if (clean === null || !Array.isArray(prefixes)) return false;
+  return prefixes.some(prefix => {
+    const base = cleanWorkspacePath(prefix);
+    if (base === null) return false;
+    return base === '' || clean === base || clean.startsWith(base + '/');
+  });
+}
+
+const subsetOf = (child, parent) => Array.isArray(child) && Array.isArray(parent) &&
+  child.every(item => parent.includes(item));
+
+// Child scope must be a subset of the parent in every dimension; writePaths
+// are prefix-checked (a child prefix must itself be inside a parent prefix).
+export function scopeSubset(child, parent) {
+  if (!child || !parent) return false;
+  if (!subsetOf(child.tools ?? [], parent.tools ?? [])) return false;
+  if (!subsetOf(child.origins ?? [], parent.origins ?? [])) return false;
+  if (!subsetOf(child.browserOrigins ?? [], parent.browserOrigins ?? [])) return false;
+  if (!subsetOf(child.browserActions ?? [], parent.browserActions ?? [])) return false;
+  if (!subsetOf(child.plugins ?? [], parent.plugins ?? [])) return false;
+  if ((child.memory ?? 'none') !== (parent.memory ?? 'none') &&
+      !(child.memory === 'none' || (child.memory === 'read' && parent.memory === 'readwrite'))) return false;
+  for (const prefix of child.writePaths ?? []) {
+    if (!pathAllowed(prefix, parent.writePaths ?? [])) return false;
+  }
+  for (const prefix of child.readPaths ?? []) {
+    if (!pathAllowed(prefix, parent.readPaths ?? parent.writePaths ?? [])) return false;
+  }
+  return true;
+}
+
+export function budgetSubset(child, parent, remaining = {}) {
+  const cap = (key, fallback) => Math.min(parent?.[key] ?? fallback, remaining[key] ?? Infinity);
+  return (child?.maxTurns ?? 0) <= cap('maxTurns', 0) &&
+    (child?.maxWallMs ?? 0) <= cap('maxWallMs', 0) &&
+    (child?.maxRuns ?? 0) <= cap('maxRuns', 0) &&
+    (child?.perRunDeadlineMs ?? 0) <= (parent?.perRunDeadlineMs ?? 0);
+}
+
+const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
+const ORIGIN = /^https?:\/\/[^\s/]+$/;
+
+export function validateScope(scope) {
+  if (!scope || typeof scope !== 'object') throw Error('BG_INVALID');
+  for (const key of ['tools', 'writePaths', 'readPaths', 'origins', 'browserOrigins', 'browserActions', 'plugins']) {
+    if (scope[key] != null && (!Array.isArray(scope[key]) || scope[key].length > 256 ||
+        !scope[key].every(item => typeof item === 'string' && item.length <= 512))) throw Error('BG_INVALID');
+  }
+  if (!(scope.tools ?? []).every(tool => TOOL_NAME.test(tool))) throw Error('BG_INVALID');
+  // Plugin grants are explicit "pluginId:tool" pairs; a bare plugin id or a
+  // wildcard never authorizes a background plugin call.
+  if (!(scope.plugins ?? []).every(spec =>
+      /^[a-z][a-z0-9_]{0,23}:[a-z][a-z0-9_]{0,63}$/.test(spec))) throw Error('BG_INVALID');
+  for (const origin of [...(scope.origins ?? []), ...(scope.browserOrigins ?? [])]) {
+    if (!ORIGIN.test(origin)) throw Error('BG_INVALID');
+    const url = new URL(origin);
+    if (url.origin !== origin || url.username || url.password) throw Error('BG_INVALID');
+  }
+  for (const prefix of [...(scope.writePaths ?? []), ...(scope.readPaths ?? [])]) {
+    if (cleanWorkspacePath(prefix) === null) throw Error('BG_INVALID');
+  }
+  if (!['none', 'read', 'readwrite'].includes(scope.memory ?? 'none')) throw Error('BG_INVALID');
+  return {
+    tools: [...new Set(scope.tools ?? [])],
+    writePaths: [...new Set((scope.writePaths ?? []).map(cleanWorkspacePath))],
+    readPaths: [...new Set((scope.readPaths ?? scope.writePaths ?? []).map(cleanWorkspacePath))],
+    origins: [...new Set(scope.origins ?? [])],
+    browserOrigins: [...new Set(scope.browserOrigins ?? [])],
+    browserActions: [...new Set(scope.browserActions ?? [])],
+    plugins: [...new Set(scope.plugins ?? [])],
+    memory: scope.memory ?? 'none',
+  };
+}
+
+export function validateBudget(budget) {
+  const value = {
+    maxTurns: budget?.maxTurns ?? 64,
+    maxWallMs: budget?.maxWallMs ?? 30 * 60000,
+    maxRuns: budget?.maxRuns ?? 32,
+    perRunDeadlineMs: budget?.perRunDeadlineMs ?? 60000,
+  };
+  for (const [key, max] of Object.entries({maxTurns: 10000, maxWallMs: 7 * DAY, maxRuns: 10000, perRunDeadlineMs: 10 * 60000})) {
+    if (!Number.isSafeInteger(value[key]) || value[key] <= 0 || value[key] > max) throw Error('BG_INVALID');
+  }
+  return value;
+}
+
+const status = row => ({
+  id: row.id, state: row.state, created: row.created, changed: row.changed, due: row.due,
+  source: row.source, repeatMs: row.repeatMs ?? null, scheduleId: row.scheduleId ?? null,
+  ticketId: row.ticket?.ticketId ?? null, tier: row.ticket?.tier ?? row.tier ?? null,
+  providerRef: row.ticket?.providerRef ?? null, expiresAt: row.ticket?.expiresAt ?? null,
+  error: row.error ?? null, attempts: row.attempts ?? 0, runs: row.runs ?? 0,
+  summary: row.summary ?? null,
+  renewalDue: !!(row.repeatMs && row.ticket && row.ticket.expiresAt - Date.now() < 7 * DAY),
+  needsAttention: row.state === 'needs_attention' || row.state === 'unlock_required',
+});
+
+// run_javascript in a disposable Worker with network surfaces removed.
+// The worker has no DOM, no filesystem and (after the prelude) no
+// fetch/XHR/WebSocket/importScripts; it is terminated on timeout.
+export function runJavascriptSandbox(code, input) {
+  return new Promise((resolve, reject) => {
+    if (typeof Worker === 'undefined' || typeof Blob === 'undefined') {
+      reject(Error('BG_NEEDS_ATTENTION'));
+      return;
+    }
+    const prelude = `'use strict';
+      for (const name of ['fetch','XMLHttpRequest','WebSocket','EventSource','importScripts','Worker','SharedWorker','indexedDB','caches']) {
+        try { Object.defineProperty(globalThis, name, {value: undefined, configurable: false}); } catch {}
+      }
+      onmessage = async event => {
+        try {
+          const fn = new Function('input', '"use strict"; return (async () => {' + event.data.code + '})()');
+          const output = await fn(event.data.input);
+          postMessage({output: JSON.stringify(output ?? null)});
+        } catch (error) { postMessage({error: String(error?.message ?? error).slice(0, 512)}); }
+      };`;
+    const url = URL.createObjectURL(new Blob([prelude], {type: 'text/javascript'}));
+    const worker = new Worker(url);
+    const finish = (error, output) => {
+      clearTimeout(timer);
+      worker.terminate();
+      URL.revokeObjectURL(url);
+      if (error) reject(Error(error));
+      else resolve(output);
+    };
+    const timer = setTimeout(() => finish('JS_SANDBOX_TIMEOUT'), 4500);
+    worker.onmessage = event => {
+      const {output, error} = event.data ?? {};
+      if (error) finish(error);
+      else if (typeof output !== 'string' || output.length > 65536) finish('JS_INVALID_RESULT');
+      else finish(null, output);
+    };
+    worker.onerror = () => finish('JS_SANDBOX_LOAD');
+    worker.postMessage({code, input});
+  });
+}
+
+export function createJobQueue({
+  database, custodianDatabase = database + ':custodian', tier = 'B',
+  owners, loadRuntime, onNotify, onDue, onEnqueue = async () => {},
+  browserCall = null, pluginCall = null, javascriptCall = null, leaseMs = 30000,
+}) {
   let running;
   let runtime;
   let maintenance = false;
+  let migrated = false;
+  // Tier B/C credential provision is memory-only: a service-worker restart
+  // drops it and secret jobs fall back to unlock_required. Nothing secret
+  // is persisted in the app origin.
+  const memoryCredentials = new Map();
+  const memoryPlugins = new Map();
 
-  function openDatabase() {
+  function openDb(name, version, stores) {
     return new Promise((resolve, reject) => {
-      const request = indexedDB.open(database, 1);
-      request.onupgradeneeded = () => request.result.createObjectStore(STORE, {keyPath:'id'});
+      const request = indexedDB.open(name, version);
+      request.onupgradeneeded = () => {
+        for (const store of stores) {
+          if (!request.result.objectStoreNames?.contains?.(store)) {
+            try { request.result.createObjectStore(store, {keyPath: 'id'}); } catch { /* fake shim */ }
+          }
+        }
+      };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
   }
 
-  // Mutations are synchronous within one IDB transaction. A job is claimed once
-  // even if activation overlaps a previous worker's message or sync event.
-  async function transact(action) {
-    const db = await openDatabase();
+  async function transact(storeName, action, custodian = false) {
+    const db = custodian
+      ? await openDb(custodianDatabase, 1, [CUSTODIAN_STORE])
+      : await openDb(database, 2, [STORE, BLOBS]);
     try {
       return await new Promise((resolve, reject) => {
-        const transaction = db.transaction(STORE, 'readwrite');
-        const store = transaction.objectStore(STORE);
+        const transaction = db.transaction(storeName, 'readwrite');
+        const store = transaction.objectStore(storeName);
         const read = store.getAll();
         let result;
         read.onsuccess = () => {
           try { result = action(store, read.result); }
-          catch (error) { reject(error); transaction.abort(); }
+          catch (error) { reject(error); transaction.abort?.(); }
         };
         transaction.oncomplete = () => resolve(result);
         transaction.onabort = () => reject(transaction.error ?? Error('BG_STORAGE'));
       });
     } finally { db.close(); }
   }
+  const transactJobs = action => transact(STORE, action);
+  const transactBlobs = action => transact(BLOBS, action);
+  const transactCustodian = action => transact(CUSTODIAN_STORE, action, true);
 
-  async function seal(key, id, kind, value) {
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const cipher = await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:encoder.encode(id + ':' + kind)}, key, encoder.encode(value));
-    return {iv, cipher};
+  async function custodianGet(id) {
+    const rows = await transactCustodian((store, rows) => rows);
+    return rows.find(row => row.id === id) ?? null;
+  }
+  async function custodianPut(row) {
+    await transactCustodian(store => store.put(row));
   }
 
-  async function open(key, id, kind, {iv,cipher}) {
-    const clear = await crypto.subtle.decrypt({name:'AES-GCM',iv,additionalData:encoder.encode(id + ':' + kind)}, key, cipher);
+  async function kek() {
+    const existing = await custodianGet('kek');
+    if (existing?.key) return existing.key;
+    const key = await crypto.subtle.generateKey(
+      {name: 'AES-GCM', length: 256}, false, ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey']);
+    await custodianPut({id: 'kek', key, created: Date.now()});
+    return key;
+  }
+
+  async function audit(type, ticketId, detail = {}) {
+    const detailHash = await sha256Hex(canonicalJson(detail));
+    const rows = await transactCustodian((store, rows) => rows);
+    const entries = rows.filter(row => row.id.startsWith('audit:'))
+      .sort((a, b) => a.seq - b.seq);
+    const prev = entries.at(-1)?.hash ?? '0'.repeat(64);
+    const seq = (entries.at(-1)?.seq ?? 0) + 1;
+    const entry = {id: 'audit:' + seq, seq, ts: Date.now(), type, ticketId: ticketId ?? null, detailHash, prev};
+    entry.hash = await sha256Hex(canonicalJson(entry));
+    await custodianPut(entry);
+    // Bound growth: keep the newest 2000 entries; the chain head hash of
+    // the first kept entry still anchors verification of what remains.
+    if (entries.length > 2000) {
+      const drop = entries.slice(0, entries.length - 2000);
+      await transactCustodian(store => { for (const row of drop) store.delete(row.id); });
+    }
+    return entry;
+  }
+
+  async function sealWith(key, aad, value) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const cipher = await crypto.subtle.encrypt(
+      {name: 'AES-GCM', iv, additionalData: encoder.encode(aad)}, key, encoder.encode(value));
+    return {iv: b64(iv), cipher: b64(cipher)};
+  }
+  async function openWith(key, aad, sealed) {
+    const clear = await crypto.subtle.decrypt(
+      {name: 'AES-GCM', iv: unb64(sealed.iv), additionalData: encoder.encode(aad)},
+      key, unb64(sealed.cipher));
     return decoder.decode(clear);
   }
 
-  function obsolete(row) {
-    return row.payload && (row.source === 'task' || row.source === 'hook' || (row.source === 'resume' && !row.handoff));
+  async function newJobKey() {
+    const key = await crypto.subtle.generateKey({name: 'AES-GCM', length: 256}, true, ['encrypt', 'decrypt']);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const wrapped = await crypto.subtle.wrapKey('raw', key, await kek(), {name: 'AES-GCM', iv});
+    return {key, wrappedKey: {iv: b64(iv), cipher: b64(wrapped)}};
+  }
+  async function jobKey(row) {
+    return crypto.subtle.unwrapKey('raw', unb64(row.wrappedKey.cipher), await kek(),
+      {name: 'AES-GCM', iv: unb64(row.wrappedKey.iv)},
+      {name: 'AES-GCM', length: 256}, false, ['encrypt', 'decrypt']);
+  }
+
+  const enabled = rows => rows.some(row => row.id === POLICY && row.enabled);
+
+  async function verifyTicket(ticket, internal = false) {
+    if (!ticket || ticket.v !== 2 || typeof ticket.ticketId !== 'string') throw Error('BG_TICKET_INVALID');
+    validateScope(ticket.scope);
+    validateBudget(ticket.budget);
+    if (!Number.isSafeInteger(ticket.expiresAt) || !Number.isSafeInteger(ticket.revokeEpoch ?? 0)) {
+      throw Error('BG_TICKET_INVALID');
+    }
+    const meta = await custodianGet('meta');
+    if ((ticket.revokeEpoch ?? 0) < (meta?.revokeEpoch ?? 0)) throw Error('BG_TICKET_REVOKED');
+    if (ticket.issuedBy === 'custodian') {
+      if (!internal) throw Error('BG_TICKET_INVALID');
+      // Child/migration tickets are authenticated by the sealed ticketHash
+      // inside the payload (checked at run time), not by MAC: the custodian
+      // deliberately holds only a verify-only MAC key.
+      return;
+    }
+    const verifyRow = await custodianGet('ticket-verify-key');
+    if (!verifyRow?.key) throw Error('BG_TICKET_KEY_REQUIRED');
+    const {mac, ...unsigned} = ticket;
+    if (typeof mac !== 'string') throw Error('BG_TICKET_INVALID');
+    const ok = await crypto.subtle.verify('HMAC', verifyRow.key, unb64(mac),
+      encoder.encode(canonicalJson(unsigned)));
+    if (!ok) throw Error('BG_TICKET_MAC');
+  }
+
+  async function sealPayload(key, ticket, payload) {
+    const ticketHash = await sha256Hex(canonicalJson(ticket));
+    return sealWith(key, ticket.ticketId + ':payload',
+      JSON.stringify({...payload, ticketHash}));
+  }
+
+  // ---- legacy migration -------------------------------------------------
+  // Snapshot-bearing v1 rows are invalidated (payload/key/result cleared,
+  // visible expired record kept). v1 reminders carry no credential and are
+  // converted to provider-less tickets with tools=[].
+  async function migrate() {
+    if (migrated) return;
+    migrated = true;
+    const rows = await transactJobs((store, rows) => rows);
+    for (const row of rows) {
+      if (row.id === POLICY || row.v === 2) continue;
+      let reminder = null;
+      if (row.key && row.payload && row.snapshot === false) {
+        try {
+          const clear = await crypto.subtle.decrypt(
+            {name: 'AES-GCM', iv: row.payload.iv, additionalData: encoder.encode(row.id + ':payload')},
+            row.key, row.payload.cipher);
+          const parsed = JSON.parse(decoder.decode(clear));
+          if (parsed.notifyOnly === true && typeof parsed.task === 'string') reminder = parsed;
+        } catch { /* fall through to invalidation */ }
+      }
+      if (reminder && ['scheduled', 'queued', 'held'].includes(row.state)) {
+        const ticket = {
+          v: 2, ticketId: crypto.randomUUID(), issuedBy: 'custodian', parentTicketId: null,
+          providerRef: null, secret: false, tier,
+          scope: {tools: [], writePaths: [], readPaths: [], origins: [], browserOrigins: [], browserActions: [], plugins: [], memory: 'none'},
+          budget: validateBudget({}), expiresAt: Date.now() + 365 * DAY, revokeEpoch: 0,
+          repeatMs: row.repeatMs ?? null,
+        };
+        const {key, wrappedKey} = await newJobKey();
+        const payload = await sealPayload(key, ticket, {task: reminder.task, reminder: true});
+        await transactJobs(store => store.put({
+          v: 2, id: row.id, created: row.created, changed: Date.now(), due: row.due,
+          source: row.source, state: row.state, attempts: 0, runs: 0, usage: {wallMs: 0, turns: 0},
+          scheduleId: row.scheduleId, repeatMs: row.repeatMs ?? null,
+          ticket, wrappedKey, payload, lease: null, checkpointRef: null, resultRef: null,
+          summary: null, error: null,
+        }));
+        await audit('ticket-migrated-reminder', ticket.ticketId, {scheduleId: row.scheduleId ?? null});
+      } else {
+        await transactJobs(store => store.put({
+          v: 2, id: row.id, created: row.created, changed: Date.now(), due: row.due,
+          source: row.source, state: 'expired', attempts: row.attempts ?? 0, runs: 0,
+          usage: {wallMs: 0, turns: 0}, scheduleId: row.scheduleId, repeatMs: row.repeatMs ?? null,
+          ticket: null, wrappedKey: null, payload: null, lease: null,
+          checkpointRef: null, resultRef: null, summary: null,
+          error: 'BG_LEGACY_SNAPSHOT_INVALIDATED',
+        }));
+        await audit('legacy-snapshot-invalidated', null, {scheduleId: row.scheduleId ?? null});
+      }
+    }
   }
 
   function expire(store, rows) {
     const now = Date.now();
-    const jobs = rows.filter(row => row.id !== POLICY && row.state !== 'scheduled');
-    for (const row of jobs) {
-      if (obsolete(row)) {
+    const jobs = [];
+    for (const row of rows) {
+      if (row.id === POLICY) continue;
+      if (row.v !== 2) continue; // migrate() handles these before reads
+      if (now - row.changed > 30 * DAY && !['scheduled', 'queued', 'held', 'unlock_required', 'needs_attention'].includes(row.state)) {
         store.delete(row.id);
         continue;
       }
-      const expired = row.payload && now > row.due + DAY;
-      const interrupted = row.state === 'running' && now - row.changed > 120000;
-      if (expired || interrupted) {
-        row.state = expired ? 'expired' : row.attempts < 2 ? 'queued' : 'interrupted';
+      // Lease expiry (heartbeat-based) replaces the old 120s guess: a
+      // running job whose lease lapsed is re-queued, bounded by budget.
+      if (row.state === 'running' && row.lease && row.lease.expiresAt < now) {
+        row.state = (row.runs ?? 0) < (row.ticket?.budget?.maxRuns ?? 1) ? 'queued' : 'interrupted';
+        row.lease = null;
         row.changed = now;
-        if (expired) {
-          delete row.payload;
-          delete row.result;
-          delete row.key;
-        }
         store.put(row);
       }
-      if (now - row.changed > 7 * DAY) store.delete(row.id);
+      // Expired recurring tickets become visible needs_attention, never
+      // silently deleted.
+      if (row.state === 'scheduled' && row.ticket && row.ticket.expiresAt < now) {
+        row.state = 'needs_attention';
+        row.error = 'BG_TICKET_EXPIRED_RENEWAL_REQUIRED';
+        row.changed = now;
+        store.put(row);
+      }
+      jobs.push(row);
     }
-    return jobs.filter(row => !obsolete(row) && now - row.changed <= 7 * DAY);
+    return jobs;
   }
 
-  async function enqueue(job, owner, schedule) {
-    if (typeof job?.task !== 'string' || !job.task.trim() || encoder.encode(job.task).length > 8192 ||
-        typeof job.provider !== 'string' || !job.provider || encoder.encode(JSON.stringify(job)).length > 65536) throw Error('BG_INVALID');
+  const liveScheduled = rows => rows.filter(row => row.v === 2 && row.state === 'scheduled');
+
+  function initialState(ticket, schedule, owner) {
+    if (schedule) return 'scheduled';
+    if (owner) return 'held';
+    if (tier !== 'A' && ticket.secret) return 'unlock_required';
+    return 'queued';
+  }
+
+  async function enqueue(message, owner, internal = false) {
+    const {ticket, payload, schedule} = message;
+    await verifyTicket(ticket, internal);
+    if (!payload || typeof payload.task !== 'string' || !payload.task.trim() ||
+        encoder.encode(payload.task).length > 8192 ||
+        encoder.encode(JSON.stringify(payload)).length > 256 * 1024) throw Error('BG_INVALID');
+    if (payload.provider !== undefined) throw Error('BG_PROVIDER_SNAPSHOT_FORBIDDEN');
+    const reminder = ticket.providerRef == null;
+    if (reminder && (ticket.scope.tools.length || ticket.secret)) throw Error('BG_INVALID');
+    if (!reminder && !ticket.providerRef?.profileId) throw Error('BG_INVALID');
+    // Tier B/C: ChatGPT plan and any secret credential are not persisted.
+    // The ticket is accepted and waits for unlock (C) instead of storing
+    // a snapshot; recurring secret schedules in B are marked the same way
+    // at run time.
     const created = Date.now();
-    const due = job.due ?? created;
+    const due = message.due ?? payload.due ?? created;
     if (!Number.isSafeInteger(due) || due > created + 365 * DAY || (schedule && due <= created)) throw Error('BG_INVALID');
+    if (ticket.expiresAt <= due) throw Error('BG_TICKET_EXPIRED');
     const id = crypto.randomUUID();
-    const key = await crypto.subtle.generateKey({name:'AES-GCM',length:256}, false, ['encrypt','decrypt']);
-    const payload = await seal(key,id,'payload',JSON.stringify(job));
-    if (!schedule && !owner) throw Error('BG_INVALID');
-    const source = schedule ? 'schedule' : 'resume';
-    const row = {id,created,changed:created,due,source,state:schedule ? 'scheduled' : owner ? 'held' : 'queued',attempts:0,key,payload};
-    if (owner) Object.assign(row,{owner,handoff:true});
+    const {key, wrappedKey} = await newJobKey();
+    const sealed = await sealPayload(key, ticket, payload);
+    const row = {
+      v: 2, id, created, changed: created, due,
+      source: schedule ? 'schedule' : 'resume',
+      state: initialState(ticket, schedule, owner),
+      attempts: 0, runs: 0, usage: {wallMs: 0, turns: 0},
+      ticket, wrappedKey, payload: sealed, lease: null,
+      checkpointRef: null, resultRef: null, summary: null, error: null,
+    };
+    if (owner) Object.assign(row, {owner, handoff: true});
     if (schedule) {
       const {id: scheduleId, repeatMs} = schedule;
       if (typeof scheduleId !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(scheduleId) ||
-          (repeatMs != null && (!Number.isSafeInteger(repeatMs) || repeatMs < 60000 || repeatMs > 365 * DAY))) throw Error('BG_INVALID');
-      Object.assign(row, {scheduleId,repeatMs});
+          (repeatMs != null && (!Number.isSafeInteger(repeatMs) || repeatMs < 60000 || repeatMs > 365 * DAY))) {
+        throw Error('BG_INVALID');
+      }
+      Object.assign(row, {scheduleId, repeatMs: repeatMs ?? null});
     }
-    await transact((store, rows) => {
+    await transactJobs((store, rows) => {
       if (!enabled(rows)) throw Error('BG_DISABLED');
-      const jobs = expire(store,rows);
-      const schedules = rows.filter(item=>item.state === 'scheduled');
-      if (schedule ? schedules.length >= 20 : jobs.filter(item=>['held','queued','running'].includes(item.state)).length >= 20) throw Error('BG_QUEUE_FULL');
-      if (schedule && rows.some(item=>item.state === 'scheduled' && item.scheduleId === row.scheduleId)) throw Error('BG_SCHEDULE_EXISTS');
+      const jobs = expire(store, rows);
+      const schedules = liveScheduled(rows);
+      if (schedule ? schedules.length >= 20
+        : jobs.filter(item => ['held', 'queued', 'running', 'unlock_required'].includes(item.state)).length >= 20) {
+        throw Error('BG_QUEUE_FULL');
+      }
+      if (schedule && schedules.some(item => item.scheduleId === row.scheduleId)) throw Error('BG_SCHEDULE_EXISTS');
       store.add(row);
+    });
+    await audit('ticket-issued', ticket.ticketId, {
+      scheduleId: row.scheduleId ?? null, providerRef: ticket.providerRef, tier: ticket.tier,
+      scopeHash: await sha256Hex(canonicalJson(ticket.scope)),
     });
     await onEnqueue();
     return status(row);
   }
 
-  async function next() {
-    if (maintenance) return null;
-    if (navigator.onLine === false) return null;
+  // ---- credential custodian ---------------------------------------------
+  async function provision(message) {
+    // message: {macKey?: base64 raw HMAC key, credentials?: [bundle],
+    //           revokeEpoch?: number}
+    // bundle: {providerRef:{profileId,credentialEpoch}, provider: string
+    //          (broker tuple), secret: boolean, kind: string}
+    if (message.macKey) {
+      const raw = unb64(message.macKey);
+      if (raw.length < 32) throw Error('BG_INVALID');
+      const existing = await custodianGet('ticket-verify-key');
+      if (existing?.key) {
+        const signKey = await crypto.subtle.importKey('raw', raw,
+          {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
+        const probe = await crypto.subtle.sign('HMAC', signKey, encoder.encode('wasm-agent-ticket-key-probe'));
+        const ok = await crypto.subtle.verify('HMAC', existing.key, probe,
+          encoder.encode('wasm-agent-ticket-key-probe'));
+        if (!ok) throw Error('BG_TICKET_KEY_MISMATCH');
+      } else {
+        const verifyKey = await crypto.subtle.importKey('raw', raw,
+          {name: 'HMAC', hash: 'SHA-256'}, false, ['verify']);
+        await custodianPut({id: 'ticket-verify-key', key: verifyKey, created: Date.now()});
+        await audit('ticket-key-provisioned', null, {tier});
+      }
+    }
+    let provisioned = 0;
+    for (const bundle of message.credentials ?? []) {
+      if (!bundle?.providerRef?.profileId || typeof bundle.provider !== 'string') throw Error('BG_INVALID');
+      const id = 'credential:' + bundle.providerRef.profileId;
+      if (tier === 'A') {
+        const sealed = await sealWith(await kek(), id, JSON.stringify(bundle));
+        await custodianPut({id, sealed, credentialEpoch: bundle.providerRef.credentialEpoch, updated: Date.now()});
+      } else {
+        memoryCredentials.set(bundle.providerRef.profileId, bundle);
+      }
+      provisioned++;
+      await audit('credential-provisioned', null, {
+        profileId: bundle.providerRef.profileId,
+        credentialEpoch: bundle.providerRef.credentialEpoch, tier,
+      });
+    }
+    // Plugin bundles provisioned by the unlocked app for tickets whose
+    // scope names them: headless binary plugins (bytesB64) and view
+    // plugins (kind:'view', pkgJson = remote view URL or workspace file
+    // snapshot, hosted in a hidden extension page). Tier A seals them in
+    // the custodian (extension origin); tier B keeps them memory-only and
+    // has no plugin host, so calls there fail needs_attention.
+    const pluginStates = {};
+    for (const bundle of message.plugins ?? []) {
+      if (!/^[a-z][a-z0-9_]{0,23}$/.test(bundle?.id ?? '') ||
+          !/^[a-f0-9]{64}$/.test(bundle?.sha256 ?? '')) {
+        throw Error('BG_INVALID');
+      }
+      if (bundle.kind === 'view') {
+        if (typeof bundle.pkgJson !== 'string' ||
+            bundle.pkgJson.length > 34 * 1024 * 1024 ||
+            await sha256Hex(bundle.pkgJson) !== bundle.sha256) throw Error('BG_INVALID');
+        let pkg;
+        try { pkg = JSON.parse(bundle.pkgJson); } catch { throw Error('BG_INVALID'); }
+        if (!Array.isArray(pkg.tools) || !pkg.tools.length || pkg.tools.length > 32 ||
+            !pkg.tools.every(tool => /^[a-z][a-z0-9_]{0,63}$/.test(tool?.name ?? '')) ||
+            (!pkg.workspace && typeof pkg.view !== 'string')) throw Error('BG_INVALID');
+      } else {
+        if (typeof bundle?.bytesB64 !== 'string' || bundle.bytesB64.length > 12 * 1024 * 1024 ||
+            !bundle.pkg || typeof bundle.pkg !== 'object' ||
+            !['core', 'wasi', 'extism', 'component'].includes(bundle.pkg.runtime?.type)) {
+          throw Error('BG_INVALID');
+        }
+        const bytes = unb64(bundle.bytesB64);
+        if (bytes.length > 8 * 1024 * 1024 ||
+            await sha256HexBytes(bytes) !== bundle.sha256) throw Error('BG_INVALID');
+      }
+      const id = 'plugin:' + bundle.id;
+      if (tier === 'A') {
+        const sealed = await sealWith(await kek(), id, JSON.stringify(bundle));
+        await custodianPut({id, sealed, sha256: bundle.sha256, updated: Date.now()});
+      } else {
+        memoryPlugins.set(bundle.id, bundle);
+      }
+      await audit('plugin-provisioned', null, {pluginId: bundle.id, sha256: bundle.sha256, tier});
+      // Hand back any state a background run flushed through the plugin's
+      // vault-storage channel so the unlocked app can apply it to the
+      // vault; the custodian copy is then cleared (single handoff).
+      if (tier === 'A') {
+        const stateRow = await custodianGet('plugin-state:' + bundle.id);
+        if (stateRow?.sealed) {
+          try {
+            pluginStates[bundle.id] = JSON.parse(
+              await openWith(await kek(), 'plugin-state:' + bundle.id, stateRow.sealed));
+            await custodianPut({id: 'plugin-state:' + bundle.id, sealed: null, updated: Date.now()});
+          } catch { /* keep sealed copy for a later handoff */ }
+        }
+      }
+    }
+    if (Number.isSafeInteger(message.revokeEpoch)) {
+      const meta = await custodianGet('meta') ?? {id: 'meta', revokeEpoch: 0};
+      if (message.revokeEpoch > meta.revokeEpoch) {
+        meta.revokeEpoch = message.revokeEpoch;
+        await custodianPut(meta);
+        await audit('tickets-revoked', null, {revokeEpoch: message.revokeEpoch});
+      }
+    }
+    // Unlock provision releases tier-C jobs whose credential just arrived.
+    if (tier !== 'A' && provisioned) {
+      await transactJobs((store, rows) => {
+        for (const row of rows) {
+          if (row.state === 'unlock_required' &&
+              memoryCredentials.has(row.ticket?.providerRef?.profileId)) {
+            row.state = 'queued';
+            row.changed = Date.now();
+            store.put(row);
+          }
+        }
+      });
+    }
+    return {provisioned, tier, pluginStates};
+  }
+
+  async function credentialFor(ticket) {
+    if (!ticket.providerRef) return null;
+    const {profileId, credentialEpoch} = ticket.providerRef;
+    let bundle = null;
+    if (tier === 'A') {
+      const row = await custodianGet('credential:' + profileId);
+      if (row?.sealed) bundle = JSON.parse(await openWith(await kek(), 'credential:' + profileId, row.sealed));
+    } else {
+      bundle = memoryCredentials.get(profileId) ?? null;
+    }
+    if (!bundle) return {error: tier === 'A' ? 'BG_CREDENTIAL_NOT_PROVISIONED' : 'BG_UNLOCK_REQUIRED'};
+    if (bundle.providerRef.credentialEpoch !== credentialEpoch) return {error: 'BG_PROVIDER_CHANGED'};
+    return {bundle};
+  }
+
+  // ---- execution ----------------------------------------------------------
+  async function claim() {
+    if (maintenance || navigator.onLine === false) return null;
     const clients = await owners();
-    return transact((store, rows) => {
+    return transactJobs((store, rows) => {
       if (maintenance || !enabled(rows)) return null;
-      const active = expire(store,rows);
+      const jobs = expire(store, rows);
       const now = Date.now();
-      for (const row of active) {
+      for (const row of jobs) {
         if (row.state === 'held' && !clients.has(row.owner)) {
-          row.state = 'queued';
+          row.state = tier !== 'A' && row.ticket?.secret ? 'unlock_required' : 'queued';
           row.changed = now;
           delete row.owner;
           store.put(row);
         }
       }
-      if (active.some(row => row.state === 'running')) return null;
-      const job = [...active.filter(row=>row.state === 'queued'), ...rows.filter(row=>row.state === 'scheduled')]
-        .filter(row=>row.due <= now).sort((a,b) => a.due-b.due || a.created-b.created)[0];
+      if (jobs.some(row => row.state === 'running')) return null;
+      const candidates = jobs.filter(row =>
+        (row.state === 'queued' || row.state === 'scheduled') && row.due <= now)
+        .sort((a, b) => a.due - b.due || a.created - b.created);
+      const job = candidates[0];
       if (!job) return null;
-      const claimed = {...job,state:'running',attempts:job.attempts+1,changed:now};
+      const claimed = {
+        ...job, state: 'running', attempts: job.attempts + 1, changed: now,
+        lease: {id: crypto.randomUUID(), heartbeat: now, expiresAt: now + leaseMs},
+      };
       if (job.state === 'scheduled') {
-        // Advance the schedule and claim the occurrence in the same transaction.
-        // A late wake executes one occurrence and skips earlier missed intervals.
-        const due = job.repeatMs ? job.due + (Math.floor((now-job.due)/job.repeatMs)+1)*job.repeatMs : null;
+        const due = job.repeatMs
+          ? job.due + (Math.floor((now - job.due) / job.repeatMs) + 1) * job.repeatMs : null;
         if (due == null) store.delete(job.id);
-        else store.put({...job,due,changed:now});
+        else store.put({...job, due, changed: now});
         claimed.id = crypto.randomUUID();
-        claimed.payloadId = job.id;
+        claimed.occurrenceOf = job.id;
         claimed.created = now;
         claimed.due = now;
         delete claimed.repeatMs;
@@ -152,53 +679,379 @@ export function createJobQueue({database,owners,loadRuntime,onNotify,onDue,onEnq
     });
   }
 
-  async function runOne() {
-    const job = await next();
-    if (!job) return false;
-    let state = 'completed';
-    let result, payload;
-    try {
-      payload = await open(job.key,job.payloadId ?? job.id,'payload',job.payload);
-      runtime ??= loadRuntime();
-      const run = await runtime;
-      result = await run(payload);
-    } catch (error) {
-      runtime = undefined;
-      state = 'failed';
-      result = JSON.stringify({error:String(error?.message ?? error).match(/BG_(?:LOCAL_TIMEOUT|LOGIN_REQUIRED|PLAN_EXPIRED|EXTENSION_REQUIRED|USERSCRIPT_REQUIRES_PAGE|TOOL_CALLS_UNEXECUTED)/)?.[0] || 'BG_LOCAL_FAILED'});
-    }
-    const input = payload ? JSON.parse(payload) : {};
-    const output = {...JSON.parse(result), task:input.task, sessionId:input.sessionId, scheduleId:job.scheduleId};
-    const sealed = await seal(job.key,job.id,'result',JSON.stringify(output));
-    let finished = false;
-    await transact((store, rows) => {
-      if (expire(store,rows).some(row => row.id === job.id && row.state === 'running' && row.changed === job.changed)) {
-        const row = {...job,state,changed:Date.now(),result:sealed};
-        delete row.payload;
-        delete row.payloadId;
+  async function heartbeat(job) {
+    const now = Date.now();
+    await transactJobs((store, rows) => {
+      const row = rows.find(item => item.id === job.id);
+      if (row?.state === 'running' && row.lease?.id === job.lease.id) {
+        row.lease = {...row.lease, heartbeat: now, expiresAt: now + leaseMs};
+        row.changed = now;
         store.put(row);
+      }
+    }).catch(() => {});
+  }
+
+  async function storeSealedChunks(job, key, kind, text) {
+    const chunks = [];
+    for (let offset = 0; offset < text.length || offset === 0; offset += 65536) {
+      chunks.push(text.slice(offset, offset + 65536));
+      if (offset + 65536 >= text.length) break;
+    }
+    const sealed = [];
+    for (let i = 0; i < chunks.length; i++) {
+      sealed.push({id: `${job.id}:${kind}:${i}`, jobId: job.id, kind, seq: i,
+        sealed: await sealWith(key, `${job.id}:${kind}:${i}`, chunks[i])});
+    }
+    await transactBlobs(store => { for (const row of sealed) store.put(row); });
+    return {chunks: sealed.length, bytes: encoder.encode(text).length};
+  }
+
+  async function readSealedChunks(job, key, kind, ref) {
+    if (!ref) return null;
+    const rows = await transactBlobs((store, rows) => rows);
+    const parts = rows.filter(row => row.jobId === job.id && row.kind === kind)
+      .sort((a, b) => a.seq - b.seq);
+    let text = '';
+    for (const part of parts) text += await openWith(key, `${job.id}:${kind}:${part.seq}`, part.sealed);
+    return text;
+  }
+
+  async function finish(job, patch) {
+    let finished = false;
+    await transactJobs((store, rows) => {
+      const row = rows.find(item => item.id === job.id);
+      if (row?.state === 'running' && row.lease?.id === job.lease.id) {
+        store.put({...row, ...patch, lease: null, changed: Date.now()});
         finished = true;
       }
     });
-    if (finished) await notify(job,state);
-    return true;
+    return finished;
   }
 
-  async function notify(job,state) {
-    const policy = await transact((store,rows)=>rows.find(row=>row.id===POLICY));
-    if (policy?.notifications) await onNotify(job,state,policy).catch(() => {});
+  async function runOne() {
+    const job = await claim();
+    if (!job) return false;
+    const started = Date.now();
+    const ticket = job.ticket;
+    let payload = {};
+    const fail = async (error, state = 'failed', detail = null) => {
+      const output = {error, detail: detail ? String(detail).slice(0, 300) : null,
+        task: payload.task, sessionId: payload.sessionId, scheduleId: job.scheduleId ?? null};
+      let resultRef = null;
+      try {
+        const key = await jobKey(job);
+        resultRef = await storeSealedChunks(job, key, 'result', JSON.stringify(output));
+      } catch { /* row still records the error code */ }
+      await finish(job, {state, error, resultRef, payload: null, runs: (job.runs ?? 0) + 1,
+        usage: {wallMs: (job.usage?.wallMs ?? 0) + (Date.now() - started), turns: job.usage?.turns ?? 0}});
+      await audit('run-blocked', ticket?.ticketId, {error, state});
+      await notify(job, state);
+      return true;
+    };
+    try {
+      await verifyTicket(ticket, true);
+      if (ticket.expiresAt < Date.now()) return fail('BG_TICKET_EXPIRED', 'needs_attention');
+      const key = await jobKey(job);
+      payload = JSON.parse(await openWith(key, ticket.ticketId + ':payload', job.payload));
+      const ticketHash = await sha256Hex(canonicalJson(ticket));
+      if (payload.ticketHash !== ticketHash) return fail('BG_TICKET_TAMPERED', 'needs_attention');
+      delete payload.ticketHash;
+      const budget = ticket.budget;
+      if ((job.runs ?? 0) >= budget.maxRuns || (job.usage?.wallMs ?? 0) >= budget.maxWallMs ||
+          (job.usage?.turns ?? 0) >= budget.maxTurns) {
+        return fail('BG_BUDGET_EXHAUSTED', 'needs_attention');
+      }
+      if (!ticket.providerRef) {
+        // Reminder: provider-less ticket, tools=[]; notification is the work.
+        const output = {output: payload.task, text: payload.task, task: payload.task,
+          sessionId: payload.sessionId ?? null, scheduleId: job.scheduleId ?? null};
+        const resultRef = await storeSealedChunks(job, key, 'result', JSON.stringify(output));
+        await finish(job, {state: 'completed', error: null, resultRef, payload: null,
+          summary: payload.task.slice(0, 512), runs: (job.runs ?? 0) + 1,
+          usage: {wallMs: (job.usage?.wallMs ?? 0) + (Date.now() - started), turns: job.usage?.turns ?? 0}});
+        await audit('run-completed', ticket.ticketId, {reminder: true});
+        await notify(job, 'completed', payload.task);
+        return true;
+      }
+      const credential = await credentialFor(ticket);
+      if (credential.error) {
+        const state = credential.error === 'BG_UNLOCK_REQUIRED' ? 'unlock_required' : 'needs_attention';
+        // Provider change / missing provision: explicit visible state,
+        // schedule row (if recurring) is untouched and not deleted.
+        await finish(job, {state, error: credential.error});
+        await audit('run-blocked', ticket.ticketId, {error: credential.error});
+        await notify(job, 'failed');
+        return true;
+      }
+      const checkpointText = await readSealedChunks(job, key, 'checkpoint', job.checkpointRef);
+      const checkpoint = checkpointText ? JSON.parse(checkpointText) : null;
+      await audit('run-started', ticket.ticketId, {runs: job.runs ?? 0, tier});
+      const beat = setInterval(() => void heartbeat(job), Math.max(1000, leaseMs / 3));
+      let result;
+      let pluginStates = {};
+      try {
+        runtime ??= loadRuntime();
+        const run = await runtime;
+        const host = makeHost(job, payload);
+        pluginStates = host.pluginStates;
+        try {
+        result = await run(JSON.stringify({
+          task: payload.task, context: payload.context ?? null,
+          sessionId: payload.sessionId ?? null, source: job.source,
+          read_workspace: payload.readWorkspace === true,
+          files: payload.files ?? [],
+          provider: credential.bundle.provider,
+          ticket, checkpoint,
+          deadlineMs: Math.min(budget.perRunDeadlineMs, budget.maxWallMs - (job.usage?.wallMs ?? 0)),
+          appliedWrites: checkpoint?.appliedWrites ?? [],
+          pluginTools: await pluginToolDefs(ticket),
+          tier,
+        }), host);
+        } finally {
+          // Close any browser popup the run opened (best effort).
+          if (host.browserUsed && browserCall) {
+            await browserCall({op: 'end', ticketId: ticket.ticketId}).catch(() => {});
+          }
+          // Close hosted view-plugin frames for this ticket.
+          if (pluginCall) {
+            await pluginCall({op: 'end', ticketId: ticket.ticketId}).catch(() => {});
+          }
+        }
+      } finally { clearInterval(beat); }
+      const parsed = typeof result === 'string' ? JSON.parse(result) : result;
+      if (parsed.credentialUpdate && ticket.providerRef) {
+        // Rotated ChatGPT credential from the executor: re-seal into the
+        // custodian bundle (tier A) or refresh memory (tier B/C).
+        try {
+          const current = await credentialFor(ticket);
+          if (current.bundle) {
+            const tuple = JSON.parse(current.bundle.provider);
+            if (tuple[2] && typeof tuple[2] === 'object') tuple[2].credential = parsed.credentialUpdate;
+            const bundle = {...current.bundle, provider: JSON.stringify(tuple)};
+            if (tier === 'A') {
+              const id = 'credential:' + ticket.providerRef.profileId;
+              await custodianPut({id, sealed: await sealWith(await kek(), id, JSON.stringify(bundle)),
+                credentialEpoch: ticket.providerRef.credentialEpoch, updated: Date.now()});
+            } else memoryCredentials.set(ticket.providerRef.profileId, bundle);
+            await audit('credential-rotated', ticket.ticketId, {});
+          }
+        } catch { /* next provision reconciles */ }
+        delete parsed.credentialUpdate;
+      }
+      const wallMs = (job.usage?.wallMs ?? 0) + (Date.now() - started);
+      const turns = (job.usage?.turns ?? 0) + (parsed.turns ?? 1);
+      for (const entry of parsed.audit ?? []) {
+        await audit(entry.type ?? 'tool-call', ticket.ticketId, entry.detail ?? {});
+      }
+      if (parsed.yielded) {
+        // Segment deadline: checkpoint and re-queue; the turn is not lost.
+        const checkpointRef = await storeSealedChunks(job, key, 'checkpoint',
+          JSON.stringify(parsed.checkpoint ?? {}));
+        const exhausted = wallMs >= budget.maxWallMs || turns >= budget.maxTurns ||
+          (job.runs ?? 0) + 1 >= budget.maxRuns;
+        await finish(job, {
+          state: exhausted ? 'needs_attention' : 'queued',
+          error: exhausted ? 'BG_BUDGET_EXHAUSTED' : null,
+          checkpointRef, runs: (job.runs ?? 0) + 1, usage: {wallMs, turns},
+          due: Date.now() + 1000,
+        });
+        await audit('run-yielded', ticket.ticketId, {wallMs, turns, exhausted});
+        return true;
+      }
+      const output = {...parsed, task: payload.task, sessionId: payload.sessionId ?? null,
+        scheduleId: job.scheduleId ?? null,
+        ...(Object.keys(pluginStates).length ? {pluginStates} : {})};
+      delete output.audit;
+      delete output.checkpoint;
+      const resultRef = await storeSealedChunks(job, key, 'result', JSON.stringify(output));
+      const text = typeof parsed.text === 'string' ? parsed.text : '';
+      await finish(job, {state: 'completed', error: null, resultRef, payload: null,
+        // Row summary is capped well under 2KiB; secret jobs keep only a
+        // generic marker in the row, full text is in the sealed result.
+        summary: ticket.secret ? null : text.slice(0, 512),
+        runs: (job.runs ?? 0) + 1, usage: {wallMs, turns}});
+      await audit('run-completed', ticket.ticketId, {wallMs, turns, resultBytes: resultRef.bytes});
+      await notify(job, 'completed');
+      return true;
+    } catch (error) {
+      runtime = undefined;
+      const code = String(error?.message ?? error)
+        .match(/BG_(?:LOCAL_TIMEOUT|LOGIN_REQUIRED|PLAN_EXPIRED|EXTENSION_REQUIRED|USERSCRIPT_REQUIRES_PAGE|TOOL_CALLS_UNEXECUTED|TICKET_[A-Z_]+|PROVIDER_CHANGED|BUDGET_EXHAUSTED|NEEDS_ATTENTION)/)?.[0]
+        || 'BG_LOCAL_FAILED';
+      return fail(code, code.startsWith('BG_TICKET') ? 'needs_attention' : 'failed', error?.message ?? error);
+    }
+  }
+
+  async function pluginBundle(pluginId) {
+    if (tier === 'A') {
+      const row = await custodianGet('plugin:' + pluginId);
+      if (!row?.sealed) return null;
+      return JSON.parse(await openWith(await kek(), 'plugin:' + pluginId, row.sealed));
+    }
+    return memoryPlugins.get(pluginId) ?? null;
+  }
+
+  // Tool definitions for exactly the plugin tools this ticket grants, so
+  // the executor's model only sees scoped plugin tools.
+  async function pluginToolDefs(ticket) {
+    const defs = [];
+    for (const spec of ticket.scope.plugins ?? []) {
+      const [pluginId, toolName] = spec.split(':');
+      const bundle = await pluginBundle(pluginId).catch(() => null);
+      const pkg = bundle?.kind === 'view'
+        ? JSON.parse(bundle.pkgJson) : bundle?.pkg;
+      const tool = pkg?.tools?.find(item => item.name === toolName);
+      if (!tool) continue;
+      defs.push({name: `wasm_ui_${pluginId}__${toolName}`, pluginId, tool: toolName,
+        description: tool.description ?? '', revision: bundle.revision ?? bundle.sha256,
+        inputSchema: tool.inputSchema ?? {type: 'object'}});
+    }
+    return defs;
+  }
+
+  function makeHost(job, payload) {
+    const ticket = job.ticket;
+    const host = {
+      ticket,
+      browserUsed: false,
+      pluginStates: {},
+      // Per-job origins replace the old global grant list: the global list
+      // is only an upper bound captured into the ticket at issue time.
+      async authorizeNetwork(value) {
+        const url = new URL(value);
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+            !ticket.scope.origins.includes(url.origin)) {
+          await audit('origin-denied', ticket.ticketId, {origin: url.origin});
+          throw Error('BG_NETWORK_AUTHORIZATION_REQUIRED');
+        }
+        await audit('origin-connect', ticket.ticketId, {origin: url.origin});
+      },
+      async browser(request) {
+        if (tier !== 'A' || !browserCall) {
+          await audit('browser-needs-attention', ticket.ticketId, {tier});
+          throw Error('BG_NEEDS_ATTENTION');
+        }
+        const inner = request?.request?.request ?? request?.request ?? request;
+        const target = request?.url ?? request?.request?.url ?? inner?.action?.url;
+        if (target) {
+          const origin = new URL(target).origin;
+          if (!ticket.scope.browserOrigins.includes(origin)) {
+            await audit('browser-origin-denied', ticket.ticketId, {origin});
+            throw Error('BG_NETWORK_AUTHORIZATION_REQUIRED');
+          }
+        }
+        // browser_action arrives wrapped {request:{request:{action}}}
+        // from the tools layer (inspect/action ops).
+        const action = inner?.action?.type;
+        if (action && !ticket.scope.browserActions.includes(action)) {
+          await audit('browser-action-denied', ticket.ticketId, {action});
+          throw Error('BG_NEEDS_ATTENTION');
+        }
+        host.browserUsed = true;
+        return browserCall({...request, ticketId: ticket.ticketId});
+      },
+      async plugin(request) {
+        const spec = `${request?.pluginId}:${request?.tool}`;
+        if (!(ticket.scope.plugins ?? []).includes(spec)) {
+          await audit('plugin-denied', ticket.ticketId, {spec});
+          throw Error('BG_NEEDS_ATTENTION');
+        }
+        if (tier !== 'A' || !pluginCall) {
+          await audit('plugin-needs-attention', ticket.ticketId, {spec, tier});
+          throw Error('BG_NEEDS_ATTENTION');
+        }
+        const bundle = await pluginBundle(request.pluginId);
+        if (!bundle) {
+          await audit('plugin-needs-attention', ticket.ticketId, {spec, reason: 'not-provisioned'});
+          throw Error('BG_NEEDS_ATTENTION');
+        }
+        const outcome = await pluginCall({
+          bundle, tool: request.tool, args: request.args ?? {}, ticketId: ticket.ticketId,
+        });
+        await audit('plugin-call', ticket.ticketId, {spec, sha256: bundle.sha256});
+        if (bundle.kind === 'view') {
+          // View host wraps {result, pluginState}; seal flushed vault
+          // state in the custodian for handoff at next provision, and
+          // surface it in the job result for the reopened app.
+          const state = outcome?.pluginState;
+          if (state && typeof state === 'object' &&
+              JSON.stringify(state).length <= 1024 * 1024) {
+            host.pluginStates[request.pluginId] = state;
+            if (tier === 'A') {
+              const id = 'plugin-state:' + request.pluginId;
+              await custodianPut({id,
+                sealed: await sealWith(await kek(), id, JSON.stringify(state)),
+                updated: Date.now()}).catch(() => {});
+            }
+          }
+          return outcome?.result;
+        }
+        return outcome;
+      },
+      async createSubticket(request) {
+        return createSubticket(job, request);
+      },
+      async javascript(request) {
+        // Extension CSP forbids blob workers; the custodian supplies a
+        // shipped sandbox worker there. PWA tier uses the blob worker.
+        return javascriptCall
+          ? javascriptCall(request)
+          : runJavascriptSandbox(request.code, request.input);
+      },
+      async audit(type, detail) { await audit(type, ticket.ticketId, detail ?? {}); },
+      async heartbeat() { await heartbeat(job); },
+    };
+    return host;
+  }
+
+  async function createSubticket(parentJob, request) {
+    const parent = parentJob.ticket;
+    const scope = validateScope(request.scope);
+    const budget = validateBudget(request.budget);
+    const remaining = {
+      maxTurns: parent.budget.maxTurns - (parentJob.usage?.turns ?? 0),
+      maxWallMs: parent.budget.maxWallMs - (parentJob.usage?.wallMs ?? 0),
+      maxRuns: parent.budget.maxRuns - (parentJob.runs ?? 0),
+    };
+    if (!scopeSubset(scope, parent.scope) || !budgetSubset(budget, parent.budget, remaining) ||
+        !Number.isSafeInteger(request.expiresAt) || request.expiresAt > parent.expiresAt ||
+        (request.providerRef && request.providerRef !== 'parent' &&
+         canonicalJson(request.providerRef) !== canonicalJson(parent.providerRef))) {
+      await audit('subticket-denied', parent.ticketId, {});
+      throw Error('BG_SUBTICKET_SCOPE');
+    }
+    const ticket = {
+      v: 2, ticketId: crypto.randomUUID(), issuedBy: 'custodian',
+      parentTicketId: parent.ticketId,
+      providerRef: request.providerRef === 'parent' ? parent.providerRef
+        : ('providerRef' in request ? request.providerRef : parent.providerRef),
+      secret: (request.providerRef === null) ? false : parent.secret,
+      tier: parent.tier, scope, budget,
+      expiresAt: request.expiresAt, revokeEpoch: parent.revokeEpoch ?? 0,
+    };
+    const child = await enqueue({
+      ticket, due: request.due, schedule: request.schedule ?? null,
+      payload: {task: request.task, context: request.context ?? null},
+    }, null, true);
+    await audit('subticket-issued', ticket.ticketId, {parentTicketId: parent.ticketId});
+    return child;
+  }
+
+  async function notify(job, state, message) {
+    const policy = await transactJobs((store, rows) => rows.find(row => row.id === POLICY));
+    if (policy?.notifications) await onNotify(job, state, policy, message).catch(() => {});
   }
 
   async function scheduleWake() {
-    const nextDue = await transact((store,rows) => {
+    const nextDue = await transactJobs((store, rows) => {
       if (!enabled(rows)) return null;
-      const active = [...expire(store,rows), ...rows.filter(row=>row.state === 'scheduled')];
-      return active.reduce((earliest,row) => {
-        if (row.state === 'held') return Math.min(earliest,Date.now()+30000);
-        if (row.state === 'running') return Math.min(earliest,row.changed+121000);
-        if (['queued','scheduled'].includes(row.state)) return Math.min(earliest,row.due);
+      const jobs = expire(store, rows);
+      return jobs.reduce((earliest, row) => {
+        if (row.state === 'held') return Math.min(earliest, Date.now() + 30000);
+        if (row.state === 'running') return Math.min(earliest, (row.lease?.expiresAt ?? row.changed) + 1000);
+        if (['queued', 'scheduled'].includes(row.state)) return Math.min(earliest, row.due);
         return earliest;
-      },Infinity);
+      }, Infinity);
     });
     await onDue(Number.isFinite(nextDue) ? nextDue : null);
   }
@@ -206,8 +1059,12 @@ export function createJobQueue({database,owners,loadRuntime,onNotify,onDue,onEnq
   function wake() {
     if (running) return running;
     const drain = async () => {
+      await migrate();
+      // Fair drain: due order, bounded by a generous anti-explosion cap
+      // (64 jobs / 10 minutes) instead of the old 4-job/5s window that
+      // starved due batches. Segments yield and re-queue within budget.
       const started = Date.now();
-      for (let i = 0; i < 4 && Date.now() - started < 5000; i++) {
+      for (let i = 0; i < 64 && Date.now() - started < 10 * 60000; i++) {
         if (!await runOne()) break;
       }
       await scheduleWake();
@@ -216,72 +1073,146 @@ export function createJobQueue({database,owners,loadRuntime,onNotify,onDue,onEnq
     return running;
   }
 
+  async function readResult(message) {
+    const row = await transactJobs((store, rows) =>
+      expire(store, rows).find(item => item.id === message.id));
+    if (!row?.resultRef) return null;
+    const key = await jobKey(row);
+    const text = await readSealedChunks(row, key, 'result', row.resultRef);
+    const output = JSON.parse(text);
+    const full = typeof output.text === 'string' ? output.text
+      : typeof output.output === 'string' ? output.output : '';
+    const offset = Math.max(0, message.offset ?? 0);
+    const limit = Math.min(Math.max(1, message.limit ?? 16384), 262144);
+    return {
+      ...output,
+      text: full.slice(offset, offset + limit),
+      total: full.length, offset,
+      nextOffset: offset + limit < full.length ? offset + limit : null,
+    };
+  }
+
   async function handle(message, owner, reply) {
     if (maintenance) throw Error('ui.maintenance.running');
-    if (['enqueue','hold','schedule-create'].includes(message.action)) {
-      const row = await enqueue(message.job, message.action === 'hold' ? owner : null, message.schedule);
+    await migrate();
+    if (['enqueue', 'hold', 'schedule-create'].includes(message.action)) {
+      const row = await enqueue(message, message.action === 'hold' ? owner : null);
       reply(row);
       if (message.action !== 'hold') await wake();
       else await scheduleWake();
+    } else if (message.action === 'provision') {
+      reply(await provision(message));
+      await wake();
+    } else if (message.action === 'revoke') {
+      const removed = await transactJobs((store, rows) => {
+        let count = 0;
+        for (const row of rows) {
+          if (row.id !== POLICY && row.v === 2 &&
+              (row.ticket?.ticketId === message.ticketId || row.scheduleId === message.id) &&
+              ['scheduled', 'queued', 'held', 'unlock_required', 'needs_attention'].includes(row.state)) {
+            row.state = 'cancelled';
+            row.error = 'BG_TICKET_REVOKED';
+            row.payload = null;
+            row.wrappedKey = null;
+            row.changed = Date.now();
+            store.put(row);
+            count++;
+          }
+        }
+        return count;
+      });
+      await audit('ticket-revoked', message.ticketId ?? null, {count: removed});
+      reply(removed);
+      await scheduleWake();
     } else if (message.action === 'policy') {
-      const result = await transact((store,rows) => {
-        const policy = {...rows.find(row=>row.id===POLICY),id:POLICY};
-        if (typeof message.enabled === 'boolean') policy.enabled=message.enabled;
-        if (typeof message.notifications === 'boolean') policy.notifications=message.notifications;
-        if (['en','zh-Hant'].includes(message.locale)) policy.locale=message.locale;
+      const result = await transactJobs((store, rows) => {
+        const policy = {...rows.find(row => row.id === POLICY), id: POLICY};
+        if (typeof message.enabled === 'boolean') policy.enabled = message.enabled;
+        if (typeof message.notifications === 'boolean') policy.notifications = message.notifications;
+        if (['en', 'zh-Hant'].includes(message.locale)) policy.locale = message.locale;
         store.put(policy);
         if (message.enabled === false) {
           for (const row of rows) {
-            if (['held','queued','failed','interrupted'].includes(row.state)) store.delete(row.id);
+            if (['held', 'queued', 'failed', 'interrupted', 'unlock_required'].includes(row.state)) store.delete(row.id);
           }
         }
-        return {enabled:!!policy.enabled,notifications:!!policy.notifications,locale:policy.locale};
+        return {enabled: !!policy.enabled, notifications: !!policy.notifications, locale: policy.locale};
       });
       reply(result);
       if (message.enabled) await wake();
       else if (message.enabled === false) await scheduleWake();
     } else if (message.action === 'finish') {
-      await transact((store,rows) => {
-        if (rows.some(row=>row.id === message.id && row.owner === owner && row.state === 'held')) store.delete(message.id);
+      await transactJobs((store, rows) => {
+        if (rows.some(row => row.id === message.id && row.owner === owner && row.state === 'held')) {
+          store.delete(message.id);
+        }
       });
       reply(null);
       await scheduleWake();
-    } else if (['list','schedule-list','session-jobs'].includes(message.action)) {
-      const result = await transact((store,rows) => {
-        const jobs = expire(store,rows);
-        if (message.action === 'schedule-list') return rows.filter(row=>row.state === 'scheduled').map(status);
-        if (message.action === 'session-jobs') return jobs.filter(row=>row.source === 'resume').map(status);
-        return [...rows.filter(row=>row.state === 'scheduled'), ...jobs.filter(row=>row.state !== 'held')]
-          .map(status).sort((a,b) => b.created-a.created);
+    } else if (['list', 'schedule-list', 'session-jobs'].includes(message.action)) {
+      const result = await transactJobs((store, rows) => {
+        const jobs = expire(store, rows);
+        if (message.action === 'schedule-list') {
+          return jobs.filter(row => ['scheduled', 'needs_attention'].includes(row.state) && row.scheduleId)
+            .map(status);
+        }
+        if (message.action === 'session-jobs') return jobs.filter(row => row.source === 'resume').map(status);
+        return jobs.filter(row => row.state !== 'held').map(status).sort((a, b) => b.created - a.created);
       });
       reply(result);
+    } else if (message.action === 'invalidate-snapshots') {
+      // Back-compat name: provider/profile/key changed. Tickets are NOT
+      // deleted; the credential epoch mismatch surfaces explicitly at run
+      // time (BG_PROVIDER_CHANGED / needs_attention). Only legacy rows
+      // (already migrated/invalidated) are affected. Returns 0 deletions.
+      await audit('provider-change-noted', null, {});
+      reply(0);
     } else if (message.action === 'schedule-remove') {
-      const result = await transact((store,rows) => {
-        const schedule = rows.find(row=>row.state === 'scheduled' && row.scheduleId === message.id);
+      const result = await transactJobs((store, rows) => {
+        const schedule = rows.find(row => row.scheduleId === message.id &&
+          ['scheduled', 'needs_attention'].includes(row.state));
         if (schedule) store.delete(schedule.id);
         return !!schedule;
       });
+      if (result) await audit('schedule-removed', null, {scheduleId: message.id});
       reply(result);
       await scheduleWake();
     } else if (message.action === 'release') {
-      await transact((store,rows)=>{
-        for (const row of rows.filter(row=>row.state==='held' && row.owner===owner)) {
+      await transactJobs((store, rows) => {
+        for (const row of rows.filter(row => row.state === 'held' && row.owner === owner)) {
           delete row.owner;
-          store.put({...row,state:'queued',changed:Date.now()});
+          store.put({...row, state: tier !== 'A' && row.ticket?.secret ? 'unlock_required' : 'queued', changed: Date.now()});
         }
       });
       reply(null);
       await wake();
-    } else if (message.action === 'read' || message.action === 'remove') {
-      const row = await transact((store,rows) => {
-        const row = expire(store,rows).find(item => item.id === message.id);
-        if (row && message.action === 'remove' && !['running','held'].includes(row.state)) store.delete(row.id);
+    } else if (message.action === 'read') {
+      reply(await readResult(message));
+    } else if (message.action === 'remove') {
+      const row = await transactJobs((store, rows) => {
+        const row = expire(store, rows).find(item => item.id === message.id);
+        if (row && !['running', 'held'].includes(row.state)) store.delete(row.id);
         return row;
       });
-      if (message.action === 'remove' && row?.state === 'running') throw Error('BG_RUNNING');
-      const result = message.action === 'read' && row?.result
-        ? JSON.parse(await open(row.key,row.id,'result',row.result)) : null;
-      reply(result);
+      if (row?.state === 'running') throw Error('BG_RUNNING');
+      reply(null);
+    } else if (message.action === 'audit-list') {
+      const rows = await transactCustodian((store, rows) => rows);
+      const entries = rows.filter(row => row.id.startsWith('audit:'))
+        .sort((a, b) => b.seq - a.seq)
+        .slice(0, Math.min(message.limit ?? 100, 1000))
+        .map(({id, ...entry}) => entry);
+      reply(entries);
+    } else if (message.action === 'audit-verify') {
+      const rows = await transactCustodian((store, rows) => rows);
+      const entries = rows.filter(row => row.id.startsWith('audit:')).sort((a, b) => a.seq - b.seq);
+      let ok = true;
+      for (let i = 0; i < entries.length; i++) {
+        const {hash, ...unsigned} = entries[i];
+        if (await sha256Hex(canonicalJson(unsigned)) !== hash) { ok = false; break; }
+        if (i > 0 && entries[i].prev !== entries[i - 1].hash) { ok = false; break; }
+      }
+      reply({ok, entries: entries.length});
     } else if (message.action === 'wake') {
       reply(null);
       await wake();
@@ -289,37 +1220,89 @@ export function createJobQueue({database,owners,loadRuntime,onNotify,onDue,onEnq
   }
 
   async function maintain(message, reply) {
-    if(message.action==='resume'){maintenance=false;await scheduleWake();reply(true);return;}
-    if(message.action==='backup-export'){
-      if(!maintenance)throw Error('BG_DISABLED');
-      const rows=await transact((store,rows)=>rows.filter(row=>row.id===POLICY||row.state==='scheduled'));
-      const schedules=[];
-      for(const row of rows.filter(row=>row.state==='scheduled'))schedules.push({id:row.id,created:row.created,changed:row.changed,due:row.due,scheduleId:row.scheduleId,repeatMs:row.repeatMs,job:await open(row.key,row.id,'payload',row.payload)});
-      reply({policy:rows.find(row=>row.id===POLICY)||null,schedules});return;
-    }
-    if(message.action==='backup-import'){
-      if(!maintenance)throw Error('BG_DISABLED');
-      const data=message.data;if(!data||!Array.isArray(data.schedules)||data.schedules.length>20)throw Error('BG_INVALID');
-      const records=[];
-      for(const s of data.schedules){
-        if(typeof s.id!=='string'||!/^[a-f0-9-]{36}$/i.test(s.id)||typeof s.scheduleId!=='string'||!/^[a-zA-Z0-9_-]{1,64}$/.test(s.scheduleId)||!Number.isSafeInteger(s.due)||!Number.isSafeInteger(s.created)||!Number.isSafeInteger(s.changed)||typeof s.job!=='string'||s.job.length>65536||(s.repeatMs!=null&&(!Number.isSafeInteger(s.repeatMs)||s.repeatMs<60000||s.repeatMs>365*DAY)))throw Error('BG_INVALID');
-        const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
-        records.push({id:s.id,created:s.created,changed:s.changed,due:s.due,source:'schedule',state:'scheduled',attempts:0,scheduleId:s.scheduleId,repeatMs:s.repeatMs,key,payload:await seal(key,s.id,'payload',s.job)});
+    if (message.action === 'resume') { maintenance = false; await scheduleWake(); reply(true); return; }
+    if (message.action === 'backup-export') {
+      if (!maintenance) throw Error('BG_DISABLED');
+      await migrate();
+      const rows = await transactJobs((store, rows) => rows);
+      const schedules = [];
+      for (const row of liveScheduled(rows)) {
+        // Export never carries a credential-bearing payload in plaintext:
+        // provider schedules export ticket metadata only and must be
+        // re-authorized after import. Reminders (no provider, tools=[])
+        // export their message text.
+        const base = {id: row.id, created: row.created, changed: row.changed, due: row.due,
+          scheduleId: row.scheduleId, repeatMs: row.repeatMs};
+        if (!row.ticket?.providerRef) {
+          const key = await jobKey(row);
+          const payload = JSON.parse(await openWith(key, row.ticket.ticketId + ':payload', row.payload));
+          schedules.push({...base, reminderTask: payload.task});
+        } else {
+          schedules.push({...base, ticket: {...row.ticket, mac: undefined}});
+        }
       }
-      if(data.policy&&(data.policy.id!==POLICY||typeof data.policy.enabled!=='boolean'))throw Error('BG_INVALID');
-      await transact((store,rows)=>{if(rows.length)throw Error('ui.backup.not_empty');if(data.policy)store.add({id:POLICY,enabled:data.policy.enabled,notifications:!!data.policy.notifications,locale:data.policy.locale==='zh-Hant'?'zh-Hant':'en'});for(const row of records)store.add(row);});
-      reply(true);return;
+      reply({policy: rows.find(row => row.id === POLICY) ?? null, schedules, version: 2});
+      return;
     }
-    if(message.action==='backup-rollback'||message.action==='reset'){
-      if(!maintenance)throw Error('BG_DISABLED');
-      await transact((store,rows)=>{for(const row of rows)store.delete(row.id);});reply(true);return;
+    if (message.action === 'backup-import') {
+      if (!maintenance) throw Error('BG_DISABLED');
+      const data = message.data;
+      if (!data || !Array.isArray(data.schedules) || data.schedules.length > 20) throw Error('BG_INVALID');
+      const records = [];
+      for (const s of data.schedules) {
+        if (typeof s.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(s.id) ||
+            typeof s.scheduleId !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(s.scheduleId) ||
+            !Number.isSafeInteger(s.due) ||
+            (s.repeatMs != null && (!Number.isSafeInteger(s.repeatMs) || s.repeatMs < 60000 || s.repeatMs > 365 * DAY))) {
+          throw Error('BG_INVALID');
+        }
+        if (typeof s.reminderTask === 'string') {
+          const ticket = {
+            v: 2, ticketId: crypto.randomUUID(), issuedBy: 'custodian', parentTicketId: null,
+            providerRef: null, secret: false, tier,
+            scope: {tools: [], writePaths: [], readPaths: [], origins: [], browserOrigins: [], browserActions: [], plugins: [], memory: 'none'},
+            budget: validateBudget({}), expiresAt: Date.now() + 365 * DAY, revokeEpoch: 0,
+          };
+          const {key, wrappedKey} = await newJobKey();
+          records.push({v: 2, id: s.id, created: Date.now(), changed: Date.now(), due: s.due,
+            source: 'schedule', state: 'scheduled', attempts: 0, runs: 0, usage: {wallMs: 0, turns: 0},
+            scheduleId: s.scheduleId, repeatMs: s.repeatMs ?? null, ticket, wrappedKey,
+            payload: await sealPayload(key, ticket, {task: s.reminderTask, reminder: true}),
+            lease: null, checkpointRef: null, resultRef: null, summary: null, error: null});
+        } else {
+          // Metadata-only provider schedule: visible placeholder that must
+          // be re-authorized (new signed ticket) before it can run.
+          records.push({v: 2, id: s.id, created: Date.now(), changed: Date.now(), due: s.due,
+            source: 'schedule', state: 'needs_attention', attempts: 0, runs: 0, usage: {wallMs: 0, turns: 0},
+            scheduleId: s.scheduleId, repeatMs: s.repeatMs ?? null,
+            ticket: s.ticket ?? null, wrappedKey: null, payload: null,
+            lease: null, checkpointRef: null, resultRef: null, summary: null,
+            error: 'BG_REIMPORT_REQUIRES_REAUTHORIZE'});
+        }
+      }
+      if (data.policy && (data.policy.id !== POLICY || typeof data.policy.enabled !== 'boolean')) throw Error('BG_INVALID');
+      await transactJobs((store, rows) => {
+        if (rows.length) throw Error('ui.backup.not_empty');
+        if (data.policy) store.add({id: POLICY, enabled: data.policy.enabled,
+          notifications: !!data.policy.notifications, locale: data.policy.locale === 'zh-Hant' ? 'zh-Hant' : 'en'});
+        for (const row of records) store.add(row);
+      });
+      reply(true);
+      return;
     }
-    if(message.action!=='prepare')throw Error('ui.maintenance.check_failed');
-    maintenance=true;
-    if(running)await Promise.race([running,new Promise(resolve=>setTimeout(resolve,1000))]);
-    if(running){maintenance=false;throw Error('ui.maintenance.running');}
+    if (message.action === 'backup-rollback' || message.action === 'reset') {
+      if (!maintenance) throw Error('BG_DISABLED');
+      await transactJobs((store, rows) => { for (const row of rows) store.delete(row.id); });
+      await transactBlobs((store, rows) => { for (const row of rows) store.delete(row.id); });
+      reply(true);
+      return;
+    }
+    if (message.action !== 'prepare') throw Error('ui.maintenance.check_failed');
+    maintenance = true;
+    if (running) await Promise.race([running, new Promise(resolve => setTimeout(resolve, 1000))]);
+    if (running) { maintenance = false; throw Error('ui.maintenance.running'); }
     reply(true);
   }
 
-  return {handle,maintain,wake};
+  return {handle, maintain, wake};
 }

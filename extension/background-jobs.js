@@ -2,6 +2,8 @@ import init, {runBackgroundLocal} from './runtime/agent_runtime.js';
 import {createJobQueue} from './runtime/job-queue.js';
 import {allowedAppOrigin} from './origins.js';
 import {openRequest} from './transport.js';
+import {custodianBrowserCall, custodianJavascriptCall, installHostGlobals, clearHostGlobals} from './custodian.js';
+import {custodianPluginCall} from './plugin-host.js';
 
 const api = globalThis.browser ?? globalThis.chrome;
 const prefix = 'wasm-agent-job:';
@@ -9,15 +11,6 @@ const scopesKey = 'backgroundJobScopes';
 const queues = new Map();
 let registryWrite = Promise.resolve();
 let runtime;
-let activeScope;
-globalThis.wasmAgentAuthorizeNetwork=async value=>{
-  if(!activeScope)throw Error('BG_NETWORK_AUTHORIZATION_REQUIRED');
-  const url=new URL(value);if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Error('BG_NETWORK_AUTHORIZATION_REQUIRED');
-  const key='wasm-agent-network-policy:'+activeScope;
-  const data=await api.storage.local.get(key);
-  if(!Array.isArray(data[key])||!data[key].includes(url.origin))throw Error('BG_NETWORK_AUTHORIZATION_REQUIRED');
-};
-
 export const backgroundJobsAvailable = () => !!api.alarms && !!api.runtime.getManifest().content_security_policy?.extension_pages;
 
 function registerScope(scope) {
@@ -54,17 +47,23 @@ globalThis.wasmAgentPlan = (_id,operation,source) => {
 async function queueFor(scope) {
   if (!queues.has(scope)) {
     queues.set(scope,createJobQueue({
+      tier:'A',
       database:prefix+scope,
+      custodianDatabase:prefix+'custodian:'+scope,
+      browserCall:custodianBrowserCall,
+      pluginCall:custodianPluginCall,
+      javascriptCall:custodianJavascriptCall,
       owners:async()=>new Set((await api.tabs.query({})).filter(tab=>tab.url?.startsWith(scope)).map(tab=>tab.id)),
       async loadRuntime() {
         runtime ??= init({module_or_path:api.runtime.getURL('runtime/agent_runtime_bg.wasm')}).catch(error=>{runtime=undefined;throw error;});
         await runtime;
-        return async source=>{
+        return async (source,host)=>{
           // Chrome can suspend its worker during a quiet SSE stream. Scope
           // the lifetime extension to the bounded WASM job.
           const heartbeat=setInterval(()=>void api.runtime.getPlatformInfo().catch(()=>{}),20000);
           try { return await navigator.locks.request('wasm-agent-extension-network-scope',async()=>{
-            activeScope=scope;try{return await runBackgroundLocal(source);}finally{activeScope=undefined;}
+            installHostGlobals(host);
+            try{return await runBackgroundLocal(source);}finally{clearHostGlobals();}
           }); }
           finally { clearInterval(heartbeat); }
         };
@@ -77,13 +76,14 @@ async function queueFor(scope) {
         if (due == null) await api.alarms.clear(prefix+scope);
         else await api.alarms.create(prefix+scope,{when:Math.max(Date.now()+30000,due),periodInMinutes:0.5});
       },
-      async onNotify(job,state,policy) {
+      async onNotify(job,state,policy,message) {
         const locale=policy.locale === 'zh-Hant' ? 'zh-Hant' : 'en';
         const strings=await fetch(api.runtime.getURL(`runtime/locales/${locale}.json`)).then(r=>r.json());
         const id=prefix+job.id;
         await api.storage.session.set({[id]:scope});
         await api.notifications.create(id,{
-          type:'basic',title:'WASM Agent',message:strings[state === 'completed' ? 'ui.background.notification_completed' : 'ui.background.notification_failed'],
+          type:'basic',title:'WASM Agent',message:typeof message === 'string' && message ? message.slice(0,200) :
+            strings[state === 'completed' ? 'ui.background.notification_completed' : 'ui.background.notification_failed'],
           iconUrl:api.runtime.getURL('runtime/icon-192.png'),
         });
       },
@@ -92,10 +92,24 @@ async function queueFor(scope) {
   return queues.get(scope);
 }
 
-function validateJob(job) {
-  const [provider,,plan] = JSON.parse(job.provider);
-  if (!provider.extension_proxy || provider.userscript_proxy) throw Error('BG_INVALID');
-  if (provider.kind === 'chatgptplan' && (!plan?.access || plan.path || plan.label)) throw Error('BG_LOGIN_REQUIRED');
+function validateTicketRequest(request) {
+  // Custodian-side shape check; MAC/scope verification happens in the queue.
+  if (request.ticket && (request.ticket.v !== 2 || typeof request.ticket.mac !== 'string')) {
+    throw Error('BG_TICKET_INVALID');
+  }
+  for (const bundle of request.credentials ?? []) {
+    if (!bundle?.providerRef?.profileId || typeof bundle.provider !== 'string' ||
+        bundle.userscriptProxy) throw Error('BG_INVALID');
+  }
+  for (const bundle of request.plugins ?? []) {
+    if (!/^[a-z][a-z0-9_]{0,23}$/.test(bundle?.id ?? '') ||
+        !/^[a-f0-9]{64}$/.test(bundle?.sha256 ?? '')) throw Error('BG_INVALID');
+    if (bundle.kind === 'view') {
+      if (typeof bundle.pkgJson !== 'string' ||
+          bundle.pkgJson.length > 34 * 1024 * 1024) throw Error('BG_INVALID');
+    } else if (typeof bundle?.bytesB64 !== 'string' ||
+        bundle.bytesB64.length > 12 * 1024 * 1024) throw Error('BG_INVALID');
+  }
 }
 
 export async function backgroundJob(sender,{scope,request,maintenance},reply) {
@@ -106,21 +120,22 @@ export async function backgroundJob(sender,{scope,request,maintenance},reply) {
       !url.pathname.endsWith('/') || url.search || url.hash || url.username || url.password || scope !== url.href)
     throw Error('BG_INVALID');
   if(request.action==='network-policy') {
-    if(!Array.isArray(request.origins)||request.origins.length>256 || !request.origins.every(value=>{try{const url=new URL(value);return ['http:','https:'].includes(url.protocol)&&!url.username&&!url.password&&url.origin===value;}catch{return false;}}))throw Error('BG_INVALID');
-    await api.storage.local.set({['wasm-agent-network-policy:'+scope]:[...new Set(request.origins)]});reply(true);return;
+    // Legacy global grant list: no longer authorizes background traffic.
+    // Per-job ticket origins are the authorization; the global list is
+    // only an upper bound captured at ticket issue time. Accept and ignore
+    // so older app builds do not break.
+    reply(true);return;
   }
   await registerScope(scope);
   const queue = await queueFor(scope);
   if (maintenance) {
-    if (request.action === 'backup-import') {
-      for (const schedule of request.data?.schedules ?? []) validateJob(JSON.parse(schedule.job));
-    }
     return queue.maintain(request,reply);
   }
-  if (request.job) {
-    validateJob(request.job);
-    // OPFS is isolated by origin. Extension work receives text context only.
-    request.job.read_workspace = false;
+  validateTicketRequest(request);
+  if (request.payload) {
+    // OPFS is isolated by origin: extension work receives a file snapshot
+    // in the ticket payload and returns workspaceWrites, never live OPFS.
+    request.payload.readWorkspace = false;
   }
   if (request.action === 'release') throw Error('BG_INVALID');
   return queue.handle(request,sender.tab.id,reply);

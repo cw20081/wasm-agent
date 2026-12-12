@@ -80,7 +80,7 @@ export async function clearApplication({reset=false,stop=async()=>{}}={}){
   if(reset){
    // Vault/session storage is shared by this app on the same origin.
    const names=new Set(['wasm-agent','wasm-agent-local-background:'+scope]);
-   if(indexedDB.databases)for(const {name} of await indexedDB.databases())if(['wasm-agent-local-background:','wasm-agent-background-proxy:'].some(prefix=>name?.startsWith(prefix)))names.add(name);
+   if(indexedDB.databases)for(const {name} of await indexedDB.databases())if(['wasm-agent-local-background:','wasm-agent-local-custodian:','wasm-agent-background-proxy:'].some(prefix=>name?.startsWith(prefix)))names.add(name);
    for(const name of names)await deleteDatabase(name);
    if(navigator.storage?.getDirectory){const root=await navigator.storage.getDirectory();try{await root.removeEntry('wasm-agent',{recursive:true});}catch(error){if(error.name!=='NotFoundError')throw error;}}
    for(const storage of [localStorage,sessionStorage])for(const key of Object.keys(storage))if(/^wasm-agent(?:[/:\-]|$)/.test(key))storage.removeItem(key);

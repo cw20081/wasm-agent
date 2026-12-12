@@ -138,6 +138,34 @@ pub async fn text_file(
     Ok(Some(crate::text_file::decode(&bytes)?))
 }
 
+/// Read a whole file as raw bytes, bounded by `limit` (editor download of
+/// binary documents). `Ok(None)` = no such file.
+pub async fn get_bytes(
+    root: &JsValue,
+    path: &str,
+    limit: usize,
+) -> Result<Option<Vec<u8>>, BrokerError> {
+    let (parts, name) = split(path)?;
+    let Some(d) = dir(root, &parts, false).await? else {
+        return Ok(None);
+    };
+    let handle = match call(&d, "getFileHandle", &[JsValue::from_str(name)]).await {
+        Ok(h) => h,
+        Err(e) if is_not_found(&e) => return Ok(None),
+        Err(e) => return Err(BrokerError::Web(describe_js_error(&e))),
+    };
+    let file = call(&handle, "getFile", &[]).await?;
+    let size = Reflect::get(&file, &"size".into())?
+        .as_f64()
+        .unwrap_or(f64::INFINITY);
+    if size > limit as f64 {
+        return Err(BrokerError::Agent("ui.editor.too_large".into()));
+    }
+    Ok(Some(
+        js_sys::Uint8Array::new(&call(&file, "arrayBuffer", &[]).await?).to_vec(),
+    ))
+}
+
 pub async fn put(root: &JsValue, path: &str, contents: &str) -> Result<(), BrokerError> {
     let (parts, name) = split(path)?;
     let d = dir(root, &parts, true)

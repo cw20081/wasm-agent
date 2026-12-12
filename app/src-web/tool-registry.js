@@ -1,10 +1,11 @@
 import {componentWorld} from '../js/wasm-tool-view.js';
 import {inspectPlugin,workspaceFile,workspaceDirectory,fetchBytes} from './plugin-inspect.js';
-import {binaryManifest,downloadBinary,removeBinary,runBinary,saveBinary,forgetBinaryState} from './plugin-binary.js';
+import {binaryBytes,binaryManifest,downloadBinary,removeBinary,runBinary,saveBinary,forgetBinaryState} from './plugin-binary.js';
 import {connectToolFrame} from './tool-rpc.js';
 import {checkExchangeName,receivePluginFile,sendPluginFile} from './plugin-file-exchange.js';
 import {fetchPlugin,maxPluginBytes} from './plugin-fetch.js';
-import {downloadWorkspacePlugin,isWorkspaceDownload,isWorkspaceManifest,mountWorkspacePlugin,readWorkspacePlugin,removeWorkspaceDownload,workspaceFrameUrl} from './workspace-plugin.js';
+import {downloadWorkspacePlugin,isWorkspaceDownload,isWorkspaceManifest,mountWorkspacePlugin,pluginFrameBlobUrl,readWorkspacePlugin,removeWorkspaceDownload,workspaceFrameUrl} from './workspace-plugin.js';
+import {clearPluginGrants} from './plugin-network.js';
 
 const key = 'wasm-agent-ui-tools-v1';
 const prefix = 'wasm_ui_';
@@ -21,6 +22,170 @@ const limit = 128 * 1024;
 const resultLimit = 30 * 1024 * 1024;
 const invalid = () => Error('ui.tools.invalid');
 const event = 'wasm-agent-tool-registry';
+
+// --- Plugin consent / lifecycle -------------------------------------------
+// Secret grants live in the vault (broker plugin_grants:{id}); the registry
+// only reaches them through the unlocked client bound by the settings/panel
+// UI. Without a bound client, installs still warn and simply record no
+// grant, so references stay unresolved (fail closed).
+let vaultClient;
+const removedKey='wasm-agent-plugin-removed-v1';
+const translate=(key,args,fallback)=>globalThis.wasmAgentTranslate?.(key,args) || fallback;
+function readRemoved(){
+  try {
+    const removed=JSON.parse(localStorage.getItem(removedKey)||'[]');
+    return Array.isArray(removed)?removed.filter(id=>typeof id==='string'):[];
+  }catch{return [];}
+}
+function writeRemoved(removed){
+  if(removed.length)localStorage.setItem(removedKey,JSON.stringify(removed));
+  else localStorage.removeItem(removedKey);
+}
+function queueRemoved(id){
+  const removed=readRemoved();
+  if(!removed.includes(id))writeRemoved([...removed,id]);
+}
+function dropRemoved(id){
+  writeRemoved(readRemoved().filter(value=>value!==id));
+}
+export function bindPluginVault(client){
+  if(!client)return;
+  vaultClient=client;
+  // Background-run plugin state waiting for an unlocked vault.
+  try { globalThis.wasmAgentApplyPluginStates?.({}); } catch { /* retried on next bind */ }
+  // Flush uninstall tombstones recorded while no client was bound. A
+  // tombstone means the previous incarnation's vault data (state, saved
+  // launch JSON, secret grants) must be deleted even if the id has since
+  // been reinstalled: dropping it because the plugin is installed again
+  // resurrects the old settings. Settings/panel bind before they can read
+  // or write plugin data, so flushing here cannot delete settings saved
+  // by the new incarnation. Failures stay queued and are logged.
+  const removed=readRemoved();
+  if(!removed.length)return;
+  const pending=removed.filter(id=>{
+    if(!vaultClient.removePluginData)return true;
+    try {vaultClient.removePluginData(id);return false;}
+    catch(error){
+      console.error('[WASM Plugin] uninstall cleanup failed for',id,error?.message||error);
+      return true;
+    }
+  });
+  try {writeRemoved(pending);}
+  catch(error){console.error('[WASM Plugin] uninstall tombstone update failed:',error?.message||error);}
+}
+// Delete every host-side per-plugin record that does not need the registry
+// row: network/clipboard grants and the vault blobs. When no vault client
+// is bound (or it is locked), queue a tombstone flushed on the next bind;
+// fresh installs queue one too, so residue from a previous incarnation is
+// deleted before the new one can read it. Returns cleanup errors instead
+// of swallowing them; callers surface them to the user/agent.
+function clearPluginData(id,{deferVaultErrors=false}={}){
+  const errors=[];
+  try {clearPluginGrants(id);}
+  catch(error){errors.push(error);}
+  try {
+    if(vaultClient?.removePluginData){vaultClient.removePluginData(id);dropRemoved(id);}
+    else queueRemoved(id);
+  } catch(error){
+    // A locked/absent vault defers to the tombstone; the deletion still
+    // happens on the next bind, before settings or a panel can read it.
+    if(!deferVaultErrors)errors.push(error);
+    else console.error('[WASM Plugin] plugin data cleanup deferred for',id,error?.message||error);
+    try {queueRemoved(id);}catch(queueError){errors.push(queueError);}
+  }
+  for(const error of errors)
+    console.error('[WASM Plugin] uninstall cleanup failed for',id,error?.message||error);
+  return errors;
+}
+// Mirror of the broker's reference scan, for disclosure only.
+export function secretReferences(value,found=new Set(),depth=0){
+  if(depth>32)return found;
+  if(typeof value==='string'){
+    const match=/^(?:Bearer )?(!secret\.)([A-Za-z0-9_-]{1,64})$/.exec(value);
+    if(match)found.add(match[2]);
+    else if(value.startsWith('{')||value.startsWith('[')){
+      try {secretReferences(JSON.parse(value),found,depth+1);}catch{}
+    }
+  }else if(Array.isArray(value))for(const item of value)secretReferences(item,found,depth+1);
+  else if(value&&typeof value==='object')for(const item of Object.values(value))secretReferences(item,found,depth+1);
+  return found;
+}
+const manifestSecretRefs=entry=>secretReferences({
+  launch:entry?.workspaceLaunchDefaults,storage:entry?.workspaceStorageDefaults});
+export function pluginCapabilities(entry){
+  const capabilities=[];
+  if(entry?.workspaceGuestNetwork)capabilities.push('guestNetwork');
+  if(entry?.workspaceNativeNetwork)capabilities.push('nativeNetwork');
+  if(entry?.workspaceFileExchange)capabilities.push('fileExchange');
+  if(entry?.headless)capabilities.push('headless');
+  if(entry?.workspaceStorage==='vault')capabilities.push('vaultStorage');
+  const secrets=[...manifestSecretRefs(entry)];
+  if(secrets.length)capabilities.push('secretRefs');
+  return {capabilities,secrets};
+}
+const capabilityLabels={guestNetwork:'guest network (brokered HTTP/DNS for the guest)',
+  nativeNetwork:'native network (direct WebSocket/WebRTC to authorized origins)',
+  fileExchange:'file exchange with the workspace',headless:'headless background mounting',
+  vaultStorage:'encrypted per-plugin storage',secretRefs:'named secret references'};
+function grantedSecrets(id){
+  try {
+    if(!vaultClient?.pluginSecretGrants)return null;
+    const names=JSON.parse(vaultClient.pluginSecretGrants(id));
+    return Array.isArray(names)?new Set(names):null;
+  }catch{return null;}
+}
+// Warn before any package code runs. OK records grants for the listed
+// secrets after a successful install; Cancel installs without secret
+// access (references then fail closed at mount). Returns names to grant.
+function confirmSecretGrant(entry,current){
+  const refs=manifestSecretRefs(entry);
+  if(!refs.size)return [];
+  // A fresh install inherits nothing: residue grants from a previous
+  // incarnation are cleared at save time and must not suppress consent.
+  const assumed=current?(grantedSecrets(entry.id) ?? manifestSecretRefs(current)):new Set();
+  const fresh=[...refs].filter(name=>!assumed.has(name));
+  if(!fresh.length)return [];
+  let existing=null;
+  try {existing=vaultClient?.secretNames?new Set(JSON.parse(vaultClient.secretNames())):null;}catch{}
+  const missing=existing?fresh.filter(name=>!existing.has(name)):[];
+  const grantable=fresh.filter(name=>!missing.includes(name));
+  const {capabilities}=pluginCapabilities(entry);
+  const lines=[
+    translate('ui.tools.secret_request',{plugin:entry.name},
+      `Plugin ${entry.name} (${entry.id}) requests access to these secrets from your credential vault:`),
+    ...fresh.map(name=>'  !secret.'+name+(missing.includes(name)?' (not in vault yet)':'')),
+    ...(capabilities.length?['Declared capabilities: '+capabilities.map(cap=>capabilityLabels[cap]).join('; ')]:[]),
+    'OK: grant these secrets to this plugin. Cancel: install/update without secret access.',
+  ];
+  if(!vaultClient?.grantPluginSecrets)
+    lines.push('The vault client is unavailable here, so no grant can be recorded now; grant later from plugin settings.');
+  if(!confirm(lines.join('\n')))return [];
+  return vaultClient?.grantPluginSecrets?grantable:[];
+}
+function applySecretConsent(id,{grant=[],revoke=false}={}){
+  try {if(revoke)vaultClient?.revokePluginSecrets?.(id);}catch(error){console.warn('[WASM Plugin] secret grant revoke failed:',error?.message);}
+  try {if(grant.length)vaultClient?.grantPluginSecrets?.(id,JSON.stringify(grant));}
+  catch(error){console.warn('[WASM Plugin] secret grant failed; references stay unresolved:',error?.message);}
+}
+// Code/source changed under an existing id: sandbox-off and secret grants
+// were consented for the old code, so re-confirm. Declining restores the
+// sandbox / revokes secret grants instead of blocking the update.
+const manifestTrustFields=row=>JSON.stringify([row?.workspaceLaunchDefaults,row?.workspaceStorageDefaults,
+  row?.workspaceGuestNetwork,row?.workspaceNativeNetwork,row?.workspaceFileExchange,row?.headless,row?.tools]);
+function confirmUpdateTrust(entry,current,changed){
+  const result={sandbox:current?.sandbox!==false,revokeSecrets:false};
+  if(!current||!changed)return result;
+  if(current.sandbox===false){
+    result.sandbox=!confirm(translate('ui.tools.sandbox_update_confirm',{plugin:entry.name},
+      `Plugin ${entry.name} was updated and its sandbox is OFF (same-origin access to this site's data). OK: keep the sandbox off for the new code. Cancel: restore the sandbox.`));
+  }
+  const grants=grantedSecrets(entry.id) ?? manifestSecretRefs(current);
+  if(grants.size){
+    result.revokeSecrets=!confirm(translate('ui.tools.secret_retain_confirm',{plugin:entry.name,secrets:[...grants].join(', ')},
+      `Plugin ${entry.name} was updated and holds grants for: ${[...grants].join(', ')}. OK: keep these secret grants for the new code. Cancel: revoke them.`));
+  }
+  return result;
+}
 
 const filePath = {type:'string',maxLength:1024};
 export const editorPackage = {
@@ -275,6 +440,7 @@ async function validateView(entry,revision,signal,payload) {
   if(!payload) url.searchParams.set('wasm-agent-revision',revision);
   const candidate={...entry,revision};
   let connection;
+  let blobUrl=null;
   try {
     await new Promise((resolve,reject)=>{
       let settled=false;
@@ -286,13 +452,17 @@ async function validateView(entry,revision,signal,payload) {
         error?reject(error):resolve();
       };
       const abort=()=>finish(Error('ui.tools.cancelled'));
-      let ready=false, mounted=!payload, mounting=false;
+      let ready=false, mounted=!payload, mounting=false, loads=0;
       const finishReady=()=>{if(ready && mounted)finish();};
       const timer=setTimeout(()=>finish(Error(payload?'Plugin startup timed out before the bridge became ready':'ui.tools.protocol')),payload?120000:10000);
       signal.addEventListener('abort',abort,{once:true});
       connection=connectToolFrame({frame:{current:frame},pkg:candidate,locale:'en',onDirty:()=>{},
         onReady:value=>{ready=value;finishReady();},onError:message=>finish(Error(message)),editorRequest:()=>{throw invalid();}});
       frame.addEventListener('load',()=>{
+        if(payload && !frame.src.startsWith('blob:')) return;
+        // A second load means the frame navigated away from its initial
+        // document (self-navigation exfiltration); terminate validation.
+        if(++loads>1){finish(Error('Plugin frame navigated away from its package document'));return;}
         connection.navigation();
         if(payload && !mounting) {
           mounting=true;
@@ -301,11 +471,15 @@ async function validateView(entry,revision,signal,payload) {
           } : undefined,entry.workspaceLaunchDefaults).then(()=>{mounted=true;finishReady();},finish);
         }
       });
-      frame.src=url.href;
+      if(payload) {
+        pluginFrameBlobUrl(signal).then(blob=>{blobUrl=blob;frame.src=blob;},finish);
+      } else {
+        frame.src=url.href;
+      }
       document.body.append(frame);
       if(signal.aborted)abort();
     });
-  } finally { connection?.close(); frame.remove(); }
+  } finally { connection?.close(); frame.remove(); if(blobUrl)URL.revokeObjectURL(blobUrl); }
 }
 
 export async function installPackage({url,file,binary,resolveBinary,workspaceManifest,update,signal,onProgress}) {
@@ -339,6 +513,7 @@ export async function installPackage({url,file,binary,resolveBinary,workspaceMan
     return {rows,current};
   }
   const initial = checkRegistry();
+  const grantSecrets=confirmSecretGrant(entry,initial.current);
   let downloaded;
   try {
     if (artifact) {
@@ -364,9 +539,25 @@ export async function installPackage({url,file,binary,resolveBinary,workspaceMan
     signal.throwIfAborted();
     const {rows,current} = checkRegistry();
     if (current?.revision !== initial.current?.revision) throw Error('ui.tools.busy');
+    const changed=!!current && (entry.workspaceIntegrity!==current.workspaceIntegrity ||
+      entry.integrity?.sha256!==current.integrity?.sha256 || entry.view!==current.view ||
+      manifestTrustFields(entry)!==manifestTrustFields(current) ||
+      (source && current.source && source!==current.source));
+    const trust=confirmUpdateTrust(entry,current,changed);
+    if(!current){
+      // Fresh install: removal deletes settings, so anything still stored
+      // under this id is residue from a previous incarnation (removed
+      // while the vault was locked/unbound, or by an older version).
+      // Clear it before registering; updates keep their settings.
+      const errors=clearPluginData(entry.id,{deferVaultErrors:true});
+      if(errors.length)
+        throw Error('Plugin install aborted: stale data cleanup failed: '+
+          errors.map(error=>error?.message||error).join('; '));
+    }
     const saved = {...entry,source,artifact,workspaceDownload:Boolean(downloaded ||
-      current?.workspaceDownload && current.workspaceManifest===entry.workspaceManifest),enabled:current?.enabled ?? true,sandbox:current?.sandbox!==false,revision};
+      current?.workspaceDownload && current.workspaceManifest===entry.workspaceManifest),enabled:current?.enabled ?? true,sandbox:trust.sandbox,revision};
     write([...rows.filter(row=>row.id!==entry.id),saved]);
+    applySecretConsent(entry.id,{grant:grantSecrets,revoke:trust.revokeSecrets});
     forgetBinaryState(current?.revision);
     if (current?.artifact) await removeBinary(current.artifact).catch(()=>{});
     if (current?.workspaceDownload && current.workspaceManifest!==entry.workspaceManifest)
@@ -386,12 +577,25 @@ export async function changePackage(id, enabled) {
   if (enabled === null) {
     forgetBinaryState(current.revision);
     write(rows.filter(row=>row.id!==id));
+    // Removal deletes everything per-plugin: network/clipboard grants,
+    // vault state + saved launch JSON + secret grants, the cached binary
+    // and the downloaded package folder, so a later plugin reusing this
+    // id inherits nothing. Other plugins and global settings are keyed
+    // separately and untouched. Attempt every step; surface failures
+    // instead of silently leaving residue behind.
+    const errors=clearPluginData(id);
     if (current.artifact) await removeBinary(current.artifact).catch(error=>{
-      if (error.name !== 'NotFoundError') throw error;
+      if (error.name !== 'NotFoundError') errors.push(error);
     });
-    if (current.workspaceDownload) await removeWorkspaceDownload(current.workspaceManifest).catch(error=>{
-      if (error.name !== 'NotFoundError') throw error;
-    });
+    // Downloaded packages live under wasm-plugin-downloads/<uuid>/; delete
+    // by path shape as well as the flag, in case the flag was lost.
+    if (current.workspaceDownload || isWorkspaceDownload(current.workspaceManifest))
+      await removeWorkspaceDownload(current.workspaceManifest).catch(error=>{
+        if (error.name !== 'NotFoundError') errors.push(error);
+      });
+    if (errors.length)
+      throw Error('Plugin removed, but cleanup was incomplete: '+
+        errors.map(error=>error?.message||error).join('; '));
   } else { forgetBinaryState(current.revision); write(rows.map(row=>row===current?{...row,enabled,revision:crypto.randomUUID()}:row)); }
 }
 
@@ -427,6 +631,7 @@ export async function updateWorkspaceManifest(id,value,signal) {
       if(hash!==asset.sha256) throw Error('Workspace asset SHA-256 mismatch: '+asset.path);
     }
   }
+  const grantSecrets=confirmSecretGrant(entry,current);
   const revision=crypto.randomUUID();
   await validateView(entry,revision,signal,payload);
   signal.throwIfAborted();
@@ -438,8 +643,11 @@ export async function updateWorkspaceManifest(id,value,signal) {
   const writable=await handle.createWritable();
   try {await writable.write(JSON.stringify(value));await writable.close();}
   catch(error){await writable.abort().catch(()=>{});throw error;}
-  const saved={...entry,source:current.source,workspaceIntegrity:payload.integrity,workspaceDownload:current.workspaceDownload,enabled:current.enabled,sandbox:current.sandbox,revision};
+  const trust=confirmUpdateTrust(entry,current,
+    manifestTrustFields(entry)!==manifestTrustFields(current) || entry.view!==current.view);
+  const saved={...entry,source:current.source,workspaceIntegrity:payload.integrity,workspaceDownload:current.workspaceDownload,enabled:current.enabled,sandbox:trust.sandbox,revision};
   write(rows.map(row=>row.id===id?saved:row));
+  applySecretConsent(id,{grant:grantSecrets,revoke:trust.revokeSecrets});
   forgetBinaryState(current.revision);
   return saved;
 }
@@ -566,6 +774,9 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
         id:pkg.id,version:pkg.version,enabled:isEnabledPlugin(pkg),
         runtime:pkg.runtime?.type ?? 'web-component',interface:pkg.interface ?? pkg.componentWorld,
         permissions:pkg.permissions ?? (pkg.builtin ? {workspace:'editor'} : {}),
+        capabilities:pluginCapabilities(pkg).capabilities,
+        secretReferences:pluginCapabilities(pkg).secrets,
+        sandbox:pkg.workspaceManifest?pkg.sandbox!==false:undefined,
         limits:pkg.limits,fileExchange:pkg.workspaceFileExchange,tools:[...pkg.tools,...(pkg.canvas?canvasTools:[])],
       });
       await changePackage(pkg.id,management.name.endsWith('__uninstall')?null:false);
@@ -621,4 +832,126 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
   const json = JSON.stringify(result);
   if (new TextEncoder().encode(json).length > resultLimit) throw Error('ui.tools.invalid_result');
   return json;
+};
+
+// Background-ticket plugin provision: collect bundles for exactly the
+// "pluginId:tool" specs a ticket grants.
+// - Binary plugins (core/wasi/component/extism): bytes, worker-hosted.
+// - View plugins (remote view/canvas, workspace-manifest packages): a
+//   pkgJson snapshot the extension hosts in a hidden page speaking the
+//   panel component protocol, so calls work with no app tab open.
+//   Workspace packages carry their file snapshot (hash-verified against
+//   workspaceIntegrity by readWorkspacePlugin), resolved launch config
+//   and vault-storage state. Packages needing host channels the
+//   extension cannot provide (guest/native network, file exchange,
+//   same-origin sandbox-off trust, the builtin editor's workspace RPC)
+//   are refused at schedule time with a specific reason, never silently.
+// Bundles are hash-verified again custodian-side.
+const b64encode = bytes => {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 32768) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  }
+  return btoa(binary);
+};
+const sha256Text = async text => Array.from(
+  new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))),
+  byte => byte.toString(16).padStart(2, '0')).join('');
+globalThis.wasmAgentBackgroundPlugins = async specs => {
+  const bundles = [];
+  const seen = new Set();
+  for (const spec of specs ?? []) {
+    const [id, tool] = String(spec).split(':');
+    const pkg = packages().find(row => row.id === id && isEnabledPlugin(row));
+    const tools = pkg ? [...pkg.tools, ...(pkg.canvas ? canvasTools : [])] : [];
+    if (!pkg || pkg.builtin || !tools.some(item => item.name === tool)) {
+      throw Error('BG_PLUGIN_UNAVAILABLE: ' + spec);
+    }
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (pkg.runtime) {
+      const bytes = await binaryBytes(pkg);
+      if (bytes.length > 8 * 1024 * 1024) throw Error('BG_PLUGIN_TOO_LARGE: ' + id);
+      bundles.push({
+        id, revision: pkg.revision, sha256: pkg.integrity.sha256,
+        pkg: {runtime: pkg.runtime, interface: pkg.interface, tools: pkg.tools,
+          integrity: pkg.integrity, limits: pkg.limits, permissions: pkg.permissions},
+        bytesB64: b64encode(bytes),
+      });
+      continue;
+    }
+    if (pkg.workspaceGuestNetwork) throw Error('BG_PLUGIN_UNAVAILABLE: guest-network ' + id);
+    if (pkg.workspaceNativeNetwork) throw Error('BG_PLUGIN_UNAVAILABLE: native-network ' + id);
+    if (pkg.workspaceFileExchange) throw Error('BG_PLUGIN_UNAVAILABLE: file-exchange ' + id);
+    let viewPkg;
+    if (pkg.workspaceManifest) {
+      if (pkg.sandbox === false) throw Error('BG_PLUGIN_UNAVAILABLE: sandbox-off ' + id);
+      const payload = await readWorkspacePlugin(pkg, AbortSignal.timeout(120000));
+      let total = 0;
+      const files = [];
+      for (const {path, file} of payload.files) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        total += bytes.length;
+        if (total > 24 * 1024 * 1024) throw Error('BG_PLUGIN_TOO_LARGE: ' + id);
+        files.push({path, b64: b64encode(bytes)});
+      }
+      let launchConfig;
+      if (pkg.workspaceLaunchDefaults) {
+        if (!vaultClient?.resolvePluginLaunch) {
+          throw Error('BG_PLUGIN_UNAVAILABLE: vault-locked ' + id);
+        }
+        launchConfig = JSON.parse(vaultClient.resolvePluginLaunch(id, JSON.stringify({
+          ...pkg.workspaceLaunchDefaults,
+          ...JSON.parse(vaultClient.pluginLaunch(id, false)),
+        })));
+      }
+      let storageState;
+      if (pkg.workspaceStorage === 'vault') {
+        if (!vaultClient?.pluginState) {
+          throw Error('BG_PLUGIN_UNAVAILABLE: vault-locked ' + id);
+        }
+        storageState = {...pkg.workspaceStorageDefaults,
+          ...JSON.parse(vaultClient.pluginState(id))};
+      }
+      viewPkg = {tools, bridge: pkg.bridge, canvas: pkg.canvas === true,
+        workspace: {entry: payload.entry, resources: payload.resources ?? {},
+          // App-origin shell page: the extension hosts the frame from
+          // there because Firefox forbids moz-extension principals from
+          // loading the opaque-origin blob scripts package code runs as.
+          shell: new URL('plugin-frame.html', document.baseURI).href,
+          bridge: payload.bridge ?? null, files,
+          launchConfig: launchConfig ?? null,
+          storageState: storageState ?? null,
+          hasStorage: pkg.workspaceStorage === 'vault'}};
+    } else {
+      viewPkg = {tools, bridge: pkg.bridge, canvas: pkg.canvas === true,
+        view: pkg.view};
+    }
+    const pkgJson = JSON.stringify(viewPkg);
+    if (pkgJson.length > 34 * 1024 * 1024) throw Error('BG_PLUGIN_TOO_LARGE: ' + id);
+    bundles.push({kind: 'view', id, revision: pkg.revision,
+      sha256: await sha256Text(pkgJson), pkgJson});
+  }
+  return bundles;
+};
+// Apply plugin vault-storage state a background run flushed (handed back
+// at provision time or in a job result). Without a bound vault client the
+// state is stashed and applied on the next bind, before any panel reads it.
+const pendingPluginStatesKey = 'wasm-agent-plugin-bg-states-v1';
+globalThis.wasmAgentApplyPluginStates = states => {
+  if (!states || typeof states !== 'object') return;
+  const pending = {...JSON.parse(localStorage.getItem(pendingPluginStatesKey) || '{}'),
+    ...states};
+  for (const [id, state] of Object.entries(pending)) {
+    if (vaultClient?.savePluginState &&
+        packages().some(row => row.id === id && !row.builtin)) {
+      try {
+        vaultClient.savePluginState(id, JSON.stringify(state));
+        delete pending[id];
+      } catch { /* locked vault: keep pending */ }
+    }
+  }
+  if (Object.keys(pending).length) {
+    localStorage.setItem(pendingPluginStatesKey, JSON.stringify(pending));
+  } else localStorage.removeItem(pendingPluginStatesKey);
 };

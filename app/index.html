@@ -5,6 +5,24 @@
 <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0" />
 <title>Wasm Agent</title>
 <meta name="theme-color" content="#10151d" />
+<!-- Defence in depth if an XSS ever lands: no inline/remote scripts, no
+     objects, no base hijack, no form exfiltration. frame-src allows
+     http/https because remote view plugins are hosted on their own
+     origin in a sandboxed opaque-origin frame (install consent plus the
+     component protocol are the gate; the frame gets no same-origin
+     access). 'wasm-unsafe-eval' is required to
+     instantiate the agent WASM; style 'unsafe-inline' for Mantine.
+     script-src needs blob: + 'unsafe-inline' because the sandboxed
+     plugin-frame / JS-sandbox blob documents inherit this CSP and run
+     inline bootstraps plus a dynamic importmap; their own stricter CSP
+     still governs inside the frames. Tradeoff: this policy does not
+     block inline-script XSS in the main page itself.
+     connect-src stays scheme-level because provider/MCP/plugin origins are
+     user-configured at runtime and cannot be enumerated in a static meta
+     tag; deployments that know their origins should serve a stricter
+     header instead (tools/generate-csp.py). Agent/plugin network grants
+     remain the per-origin gate for application-level requests. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: 'unsafe-inline'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: http: ws: wss: blob: data:; frame-src 'self' blob: https: http:; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <link rel="manifest" href="manifest.webmanifest" />
 <link rel="apple-touch-icon" href="pwa/icon-192.png" />
 <link rel="icon" href="pwa/icon-192.png" />
@@ -16,6 +34,7 @@
 <script data-trunk src="js/file-picker.js"></script>
 <script data-trunk src="js/network-policy.js"></script>
 <script data-trunk src="js/chatgpt-plan.js"></script>
+<script data-trunk src="js/companion-manifest.js"></script>
 <script data-trunk src="js/proxy-client.js"></script>
 <script data-trunk src="js/oauth-identity.js"></script>
 <link data-trunk rel="copy-file" href="generated/react-shell.js" />
@@ -36,6 +55,7 @@
 <link data-trunk rel="copy-file" href="html-client.css" />
 
 <link data-trunk rel="copy-file" href="js/chatgpt-plan.js" />
+<link data-trunk rel="copy-file" href="js/companion-manifest.js" />
 <link data-trunk rel="copy-file" href="js/proxy-client.js" />
 <link data-trunk rel="copy-file" href="js/oauth-identity.js" />
 

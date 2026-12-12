@@ -120,7 +120,7 @@ const server=http.createServer((req,res)=>{
     return res.end(fs.readFileSync('app/js/'+path));
   if (['runtime/ui-plugin/browser-ui.js','runtime/ui-plugin/browser-ui.core.wasm'].includes(path))
     return res.end(fs.readFileSync('app/'+path));
-  if(path==='download/manifest.json')return res.end(JSON.stringify({...manifest,id:'download_sql',workspaceAssets:[...files.keys()]}));
+  if(path==='download/manifest.json')return res.end(JSON.stringify({...manifest,id:'download_sql',workspaceAssets:[...files].map(([path,bytes])=>({path,url:path,sha256:createHash('sha256').update(bytes).digest('hex')}))}));
   if(path==='download/archive-manifest.json')return res.end(JSON.stringify({...manifest,id:'archive_sql',workspaceArchives:[{url:'package.zip',format:'zip',sha256:archiveHash,stripPrefix:'package/'}]}));
   if(path==='download/package.zip'){res.setHeader('Content-Type','application/zip');return res.end(archiveBytes);}
   if(tailscaleExample && /^examples\/tailscale\/(?:manifest\.json|tailscale\.html|tailscale-websocket\.js|tailscale-bridge\.tgz)$/.test(path))

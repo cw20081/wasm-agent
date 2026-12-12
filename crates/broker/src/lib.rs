@@ -77,6 +77,7 @@ pub struct Broker {
     plan_lock: futures::lock::Mutex<()>,
     chat_options: std::sync::Mutex<Option<ProviderConfig>>,
     background_plan: Option<background::PlanCapability>,
+    credential_update: std::sync::Mutex<Option<String>>,
 }
 
 impl Broker {
@@ -129,55 +130,8 @@ impl Broker {
             plan_lock: futures::lock::Mutex::new(()),
             chat_options: std::sync::Mutex::new(None),
             background_plan: None,
+            credential_update: Default::default(),
         })
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub fn background_provider(&self, id: Option<&str>) -> Result<Zeroizing<String>, BrokerError> {
-        let (file, catalog) = self.profile_file()?;
-        let id = id.filter(|id| !id.is_empty()).unwrap_or(&catalog.active);
-        if !catalog.entries.iter().any(|entry| entry.id == id) {
-            return Err(BrokerError::Agent("BG_PROVIDER_REQUIRED".into()));
-        }
-        let (config, key) = if id == catalog.active {
-            (
-                self.current_config(),
-                self.vault.open(BLOB_API_KEY, &self.api_key_blob)?,
-            )
-        } else {
-            let config_label = profiles::config_key(id);
-            let key_label = profiles::secret_key(id);
-            let config = self.vault.open(
-                &config_label,
-                file.blobs
-                    .get(&config_label)
-                    .ok_or(BrokerError::Corrupt("profile config"))?,
-            )?;
-            let key = self.vault.open(
-                &key_label,
-                file.blobs
-                    .get(&key_label)
-                    .ok_or(BrokerError::Corrupt("profile key"))?,
-            )?;
-            (serde_json::from_slice(&config)?, key)
-        };
-        Self::validate_background_provider(&config)?;
-        let key =
-            std::str::from_utf8(&key).map_err(|_| BrokerError::Corrupt("provider credential"))?;
-        if config.kind == ProviderKind::ChatGptPlan {
-            let (path, label) = Self::plan_location(id, "credential");
-            let label = format!("blob:{label}");
-            let capability = background::PlanCapability::Direct {
-                path,
-                label: label.clone(),
-                key: self.vault.purpose_key(&label),
-            };
-            Ok(Zeroizing::new(serde_json::to_string(&(
-                config, key, capability,
-            ))?))
-        } else {
-            Ok(Zeroizing::new(serde_json::to_string(&(config, key))?))
-        }
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -210,6 +164,7 @@ impl Broker {
             plan_lock: Default::default(),
             chat_options: Default::default(),
             background_plan,
+            credential_update: Default::default(),
         })
     }
 
@@ -647,8 +602,31 @@ pub async fn setup_named(
         Err(
             BrokerError::PrfMissing(_) | BrokerError::PrfUnsupported | BrokerError::PrfInconsistent,
         ) => None,
+        // No authenticator, the user dismissed the passkey prompt, the origin
+        // is an IP address, or WebAuthn is unavailable in this context: the
+        // passkey path cannot run here at all, so fall back to the existing
+        // recovery-key-only vault instead of failing first-run setup.
+        Err(BrokerError::Web(msg))
+            if msg.starts_with("NotAllowedError")
+                || msg.contains("Passkey 不能在 IP 位址")
+                || msg.contains("WebAuthn is unavailable") =>
+        {
+            None
+        }
         Err(e) => return Err(e),
     };
+
+    // Downgrading to recovery-only is a security-relevant choice (every
+    // future unlock types the bearer recovery key, with no origin-bound
+    // passkey), so it needs an explicit confirmation, not just a status
+    // line after the fact. Nothing is persisted yet, so declining here
+    // leaves no vault behind.
+    if passkey.is_none() && !confirm_recovery_only() {
+        return Err(BrokerError::Web(
+            "已取消建立 Vault：未確認改用僅復原金鑰解鎖 / Vault creation cancelled: recovery-key-only unlock was not confirmed"
+                .into(),
+        ));
+    }
 
     let provision::Provisioned {
         vault,
@@ -668,6 +646,18 @@ pub async fn setup_named(
         recovery_key: recovery.to_display(),
         passkey_enabled: passkey.is_some(),
     })
+}
+
+/// Explicit user confirmation before creating a recovery-key-only vault.
+/// In the browser this is a blocking confirm dialog; declining aborts setup
+/// before anything is persisted.
+fn confirm_recovery_only() -> bool {
+    let message = "Passkey 無法在此裝置/位址使用。將建立只能用復原金鑰解鎖的 Vault：之後每次解鎖都要輸入復原金鑰，且沒有 Passkey 的 origin 綁定防釣魚保護。確定要繼續嗎？\n\nPasskey is unavailable on this device/address. This will create a vault that can only be unlocked with the recovery key: every unlock will require typing it, without the passkey's origin-bound anti-phishing protection. Continue?";
+    match web_sys::window() {
+        Some(window) => window.confirm_with_message(message).unwrap_or(false),
+        // No window (native tests): there is no user to ask and no vault UI.
+        None => true,
+    }
 }
 
 /// Create a passkey and prove a later plain get() returns the same PRF.

@@ -1,4 +1,5 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
+import {unzipSync} from 'fflate';
 
 export function useCompanions() {
   const [available,setAvailable] = useState(globalThis.wasmAgentCompanions || {});
@@ -9,4 +10,114 @@ export function useCompanions() {
     return ()=>removeEventListener('wasm-agent-companions',change);
   },[]);
   return available;
+}
+
+const sha256Hex = async bytes => Array.from(
+  new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
+  byte => byte.toString(16).padStart(2, '0')).join('');
+
+// Keep in sync with MASK_RE in tools/build-companion-manifest.py.
+const MASK_RE = /^([ \t]*const (?:defaultAllowedOrigins|defaultTargetOrigins|allowedOrigins|targetOrigins) = ).*;$/gm;
+export function normalizeUserscript(text) {
+  const origins = [];
+  for (const match of text.matchAll(/^[ \t]*const (?:defaultAllowedOrigins|defaultTargetOrigins|allowedOrigins|targetOrigins) = (\[.*\]);$/gm)) {
+    try { origins.push(...JSON.parse(match[1].replaceAll("'", '"'))); } catch { /* not a literal list */ }
+  }
+  return {normalized: text.replace(MASK_RE, '$1/* masked by verifier */;'), origins};
+}
+
+// Verify a dropped companion file against the manifest built into the app.
+// Extension packages (.xpi/.zip) are checked per shipped file inside the
+// archive (store signature files under META-INF/ are ignored; the signature
+// itself is Firefox/Chrome's job at install time). Userscripts are checked
+// as a whole file, with the transition-period origin-line masking fallback.
+// Returns {kind, native, customOrigins?, mismatches?, detail}.
+export async function verifyCompanionFile(file, manifest = globalThis.wasmAgentCompanionManifest) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const isZip = bytes.length > 4 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+  if (!isZip) {
+    const expected = manifest.userscript;
+    const sha256 = await sha256Hex(bytes);
+    const detail = {file: file.name, size: bytes.length, expectedSize: expected.package.size,
+      sha256, expectedSha256: expected.package.sha256};
+    if (bytes.length === expected.package.size && sha256 === expected.package.sha256)
+      return {kind: 'userscript', native: true, detail};
+    const {normalized, origins} = normalizeUserscript(new TextDecoder().decode(bytes));
+    const normalizedBytes = new TextEncoder().encode(normalized);
+    if (normalizedBytes.length === expected.normalized.size &&
+        await sha256Hex(normalizedBytes) === expected.normalized.sha256)
+      return {kind: 'userscript', native: true, customOrigins: origins, detail};
+    return {kind: 'userscript', native: false, detail};
+  }
+  const expected = manifest.extension;
+  const sha256 = await sha256Hex(bytes);
+  const detail = {file: file.name, size: bytes.length, expectedSize: expected.package.size,
+    sha256, expectedSha256: expected.package.sha256};
+  if (bytes.length === expected.package.size && sha256 === expected.package.sha256)
+    return {kind: 'extension', native: true, detail};
+  let archive;
+  try { archive = unzipSync(bytes); } catch { return {kind: 'extension', native: false, detail}; }
+  const mismatches = [];
+  const expectedPaths = new Set(expected.files.map(entry => entry.path));
+  for (const entry of expected.files) {
+    const data = archive[entry.path];
+    if (!data || data.length !== entry.size || await sha256Hex(data) !== entry.sha256)
+      mismatches.push(entry.path);
+  }
+  for (const path of Object.keys(archive)) {
+    if (path.endsWith('/') || path.startsWith('META-INF/')) continue;
+    // companion-identity.js is generated and excluded from the file list to
+    // avoid a hash cycle; anything else unexpected is a mismatch.
+    if (!expectedPaths.has(path) && path !== 'companion-identity.js') mismatches.push(path);
+  }
+  return {kind: 'extension', native: mismatches.length === 0, mismatches, detail};
+}
+
+export function CompanionSettings({tr}) {
+  const available = useCompanions();
+  const manifest = globalThis.wasmAgentCompanionManifest;
+  const [result, setResult] = useState(null);
+  const input = useRef(null);
+  const verify = async file => { if (file) setResult(await verifyCompanionFile(file)); };
+  const statusIds = {native: 'ui.companion.native', outdated: 'ui.companion.outdated',
+    unknown: 'ui.companion.unknown', unverified: 'ui.companion.unverified'};
+  const statusLabel = kind => !available[kind + 'Detected']
+    ? tr('ui.companion.not_detected')
+    : tr(statusIds[available[kind + 'Status']] || statusIds.unknown);
+  return <section className="settings-block" id="settings-companions">
+    <h3>{tr('ui.companion.title')}</h3>
+    {['extension', 'userscript'].map(kind => {
+      const identity = available[kind + 'Identity'];
+      const expected = manifest?.[kind];
+      return <div key={kind}>
+        <p><strong>{kind === 'extension' ? 'Extension' : 'Userscript'}</strong>: {statusLabel(kind)}
+          {expected && <> · {tr('ui.companion.expected', {version: expected.version, buildHash: expected.buildHash.slice(0, 12)})}</>}
+          {identity && <> · {tr('ui.companion.reported', {version: identity.version ?? '?', buildHash: String(identity.buildHash ?? '?').slice(0, 12)})}</>}
+        </p>
+        {identity?.integrity === false && <p role="alert">{tr('ui.companion.integrity_failed')}</p>}
+      </div>;
+    })}
+    <p>{tr('ui.companion.self_report_note')}</p>
+    <p>{tr('ui.companion.update_hint')}</p>
+    <h4>{tr('ui.companion.verify_title')}</h4>
+    <p>{tr('ui.companion.verify_hint')}</p>
+    <div id="companion-verify-drop"
+      onDragOver={event => event.preventDefault()}
+      onDrop={event => { event.preventDefault(); void verify(event.dataTransfer.files?.[0]); }}
+      style={{border: '1px dashed currentColor', padding: '1em', borderRadius: '.5em'}}>
+      <button type="button" onClick={() => input.current?.click()}>{tr('ui.companion.verify_choose')}</button>
+      <input ref={input} id="companion-verify-file" type="file" accept=".xpi,.zip,.js" hidden
+        onChange={event => void verify(event.target.files?.[0])} />
+    </div>
+    {result && <div role="status" id="companion-verify-result">
+      <p>{result.native
+        ? (result.customOrigins
+          ? tr('ui.companion.verify_custom_origins', {origins: result.customOrigins.join(', ') || '-'})
+          : tr('ui.companion.verify_native'))
+        : tr('ui.companion.verify_mismatch')}</p>
+      <p>{tr('ui.companion.verify_detail', result.detail)}</p>
+      {result.mismatches?.length > 0 &&
+        <p>{tr('ui.companion.verify_file_mismatch', {files: result.mismatches.join(', ')})}</p>}
+    </div>}
+  </section>;
 }

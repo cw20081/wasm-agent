@@ -1,7 +1,7 @@
-import React,{useEffect,useState} from 'react';
+import React,{useEffect,useLayoutEffect,useState} from 'react';
 import {Button,FileButton,Group,Progress,Stack,Switch,Text,Textarea,TextInput} from '@mantine/core';
-import {changePackage,installPackage,installPackageSource,isSupportedPlugin,packages,watchPackages,updateWorkspaceManifest,setPackageSandbox} from './tool-registry.js';
-import {networkGrants,revokeNetworkGrant} from './plugin-network.js';
+import {bindPluginVault,changePackage,installPackage,installPackageSource,isSupportedPlugin,packages,pluginCapabilities,secretReferences,watchPackages,updateWorkspaceManifest,setPackageSandbox} from './tool-registry.js';
+import {clipboardGranted,networkGrants,revokeClipboardGrant,revokeNetworkGrant} from './plugin-network.js';
 const runtimeLabels={core:'ui.tools.core',wasi:'ui.tools.wasi',component:'ui.tools.component'};
 
 export function usePackages() {
@@ -11,6 +11,8 @@ export function usePackages() {
 }
 
 export function ToolPackages({tr,rows,client,onLaunchChange}) {
+  // Flush uninstall tombstones before any launch/state UI can read them.
+  useLayoutEffect(()=>{bindPluginVault(client);},[client]);
   const [url,setUrl]=useState('');
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
@@ -67,6 +69,8 @@ export function ToolPackages({tr,rows,client,onLaunchChange}) {
       </Group>
       {!row.builtin&&<>
         {row.view&&<Text size="xs" c="dimmed">{row.workspaceManifest || new URL(row.view).origin}</Text>}
+        <CapabilitySummary row={row} tr={tr}/>
+        {client&&<SecretGrants row={row} client={client} tr={tr}/>}
         <Group gap="xs">
           <Switch label={tr('ui.tools.enabled')} disabled={busy||!isSupportedPlugin(row)} checked={row.enabled&&isSupportedPlugin(row)} onChange={event=>{
             const checked=event.currentTarget.checked;
@@ -96,10 +100,19 @@ export function ToolPackages({tr,rows,client,onLaunchChange}) {
               if(!key || key.length>1024 || (typeof item!=='string' && (!item || typeof item!=='object')))throw Error('ui.tools.invalid');
               return [key,typeof item==='string'?item:JSON.stringify(item)];
             }));
+            // Importing never grants secrets by itself; ask separately and
+            // record consent only on an explicit OK.
+            const refs=[...secretReferences(state)];
             client.importPluginState(row.id,JSON.stringify(state));
+            if(refs.length && client.grantPluginSecrets &&
+               confirm(tr('ui.tools.secret_import_confirm',{plugin:row.name,secrets:refs.join(', ')})))
+              client.grantPluginSecrets(row.id,JSON.stringify(refs));
             setNotice('ui.tools.settings_imported_reopen');
           });}}>{props=><Button variant="default" disabled={busy} {...props}>{tr('ui.tools.import_settings_json')}</Button>}</FileButton>}
-          <Button variant="subtle" disabled={busy} onClick={()=>perform(()=>changePackage(row.id,null))}>{tr('ui.tools.remove')}</Button>
+          <Button variant="subtle" disabled={busy} onClick={()=>{
+            if(confirm(tr('ui.tools.remove_confirm',{plugin:row.name})))
+              perform(()=>changePackage(row.id,null));
+          }}>{tr('ui.tools.remove')}</Button>
         </Group>
         {row.workspaceManifest&&<Stack gap={2}>
           <Switch label={tr('ui.tools.sandbox')} checked={row.sandbox!==false} disabled={busy}
@@ -130,6 +143,12 @@ function LaunchSettings({pkg,client,tr,busy,perform,onSaved}) {
         const value=JSON.parse(draft);
         if(!value||Array.isArray(value)||typeof value!=='object')throw Error('ui.tools.invalid');
         client.savePluginLaunch(pkg.id,JSON.stringify(value));
+        // Saving a config that references secrets is where the user grants
+        // them; the broker resolves only granted names.
+        const refs=[...secretReferences(value)];
+        if(refs.length && client.grantPluginSecrets &&
+           confirm(tr('ui.tools.secret_launch_confirm',{plugin:pkg.name,secrets:refs.join(', ')})))
+          client.grantPluginSecrets(pkg.id,JSON.stringify(refs));
         onSaved();
         setDraft(null);
       })}>{tr('ui.tools.launch_save')}</Button>
@@ -138,8 +157,31 @@ function LaunchSettings({pkg,client,tr,busy,perform,onSaved}) {
   </Stack>;
 }
 
+function CapabilitySummary({row,tr}) {
+  const {capabilities,secrets}=pluginCapabilities(row);
+  if(!capabilities.length && row.sandbox!==false)return null;
+  const labels=capabilities.map(cap=>tr('ui.tools.capability.'+cap));
+  if(secrets.length)labels.push(secrets.map(name=>'!secret.'+name).join(', '));
+  if(row.sandbox===false)labels.push(tr('ui.tools.capability.sandboxOff'));
+  return <Text size="xs" c="dimmed">{tr('ui.tools.capabilities')}: {labels.join(' · ')}</Text>;
+}
+
+function SecretGrants({row,client,tr}) {
+  const [grants,setGrants]=useState(null);
+  useEffect(()=>{
+    try {setGrants(client.pluginSecretGrants?JSON.parse(client.pluginSecretGrants(row.id)):[]);}
+    catch{setGrants([]);}
+  },[client,row.id,row.revision]);
+  if(!grants?.length)return null;
+  return <Group gap="xs"><Text size="xs">{tr('ui.tools.secret_grants')}: {grants.join(', ')}</Text>
+    <Button size="compact-xs" variant="subtle" onClick={()=>{
+      client.revokePluginSecrets?.(row.id);setGrants([]);
+    }}>{tr('ui.tools.secret_revoke_all')}</Button></Group>;
+}
+
 function NetworkGrants({id,tr}) {
   const [grants,setGrants]=useState(()=>networkGrants(id));
   useEffect(()=>{const update=()=>setGrants(networkGrants(id));addEventListener('wasm-agent-network-grants',update);return()=>removeEventListener('wasm-agent-network-grants',update);},[id]);
-  return <Stack gap={2}><Text size="xs" c="dimmed">{tr('ui.tools.network_help')}</Text>{grants.map(origin=><Group key={origin} gap="xs"><Text size="xs">{origin}</Text><Button size="compact-xs" variant="subtle" onClick={()=>revokeNetworkGrant(id,origin)}>{tr('ui.tools.network_revoke')}</Button></Group>)}</Stack>;
+  return <Stack gap={2}><Text size="xs" c="dimmed">{tr('ui.tools.network_help')}</Text>{grants.map(origin=><Group key={origin} gap="xs"><Text size="xs">{origin}</Text><Button size="compact-xs" variant="subtle" onClick={()=>revokeNetworkGrant(id,origin)}>{tr('ui.tools.network_revoke')}</Button></Group>)}
+    {clipboardGranted(id)&&<Group gap="xs"><Text size="xs">{tr('ui.tools.clipboard_grant')}</Text><Button size="compact-xs" variant="subtle" onClick={()=>revokeClipboardGrant(id)}>{tr('ui.tools.network_revoke')}</Button></Group>}</Stack>;
 }

@@ -37,9 +37,10 @@ export async function downloadWorkspacePlugin(value,source,signal,onProgress) {
       throw Error('Invalid inline workspace asset: '+path);
     const url=inline===undefined ? new URL(typeof entry==='string'?path:entry.url,source ?? document.baseURI) : null;
     const sha256=typeof entry==='string'?undefined:entry.sha256;
-    if(sha256!==undefined && (typeof sha256!=='string' || !/^[a-f0-9]{64}$/.test(sha256)))
-      throw Error('Invalid workspace asset SHA-256: '+path);
-    if(inline!==undefined && !sha256) throw Error('Inline workspace asset requires SHA-256: '+path);
+    // Every downloaded/inline asset is pinned: without a hash the manifest
+    // author (or a redirected download) could swap code after review.
+    if(typeof sha256!=='string' || !/^[a-f0-9]{64}$/.test(sha256))
+      throw Error('Workspace asset requires SHA-256: '+path);
     if(url && (!['http:','https:'].includes(url.protocol) || url.username || url.password || url.hash ||
        (source ? new URL(source).protocol : location.protocol)==='https:' && url.protocol!=='https:')
       ) throw Error('Invalid workspace asset URL');
@@ -107,7 +108,7 @@ export async function downloadWorkspacePlugin(value,source,signal,onProgress) {
       }
       total+=bytes.length;
       if(total>maxPluginBytes) throw Error('Package exceeds 512 MiB');
-      if(sha256) { const actual=await digest(bytes); if(actual!==sha256) throw Error(`Workspace asset SHA-256 mismatch: ${path} (expected ${sha256}, received ${actual}, source ${url?.href ?? 'inline'})`); }
+      { const actual=await digest(bytes); if(actual!==sha256) throw Error(`Workspace asset SHA-256 mismatch: ${path} (expected ${sha256}, received ${actual}, source ${url?.href ?? 'inline'})`); }
       await write(path,bytes);
       completed++;
     }
@@ -127,6 +128,18 @@ export function isWorkspaceManifest(value) {
 export function workspaceFrameUrl(pkg) {
   const view=!globalThis.crossOriginIsolated && pkg.viewFallback ? pkg.viewFallback : pkg.view;
   return new URL('plugin-frame.html'+(view.includes('?') ? '?'+view.split('?')[1] : ''),document.baseURI).href;
+}
+
+// Sandboxed (opaque-origin) frames cannot navigate straight to the
+// same-origin plugin-frame.html under COEP require-corp: Firefox blocks the
+// navigation on its CORP check whatever Cross-Origin-Resource-Policy value
+// the document carries. Fetch the shell and hand the frame a blob URL
+// instead; the frame keeps its opaque origin and the shell's own CSP.
+// Callers own the returned URL and must revoke it when the frame goes away.
+export async function pluginFrameBlobUrl(signal) {
+  const response=await fetch(new URL('plugin-frame.html',document.baseURI),{signal});
+  if(!response.ok) throw Error('Unable to load plugin frame');
+  return URL.createObjectURL(new Blob([await response.text()],{type:'text/html'}));
 }
 
 export async function readWorkspacePlugin(pkg,signal) {
@@ -176,7 +189,7 @@ export async function mountWorkspacePlugin(frame,payload,signal,storage,launchCo
       return url.origin;
     });
     for (const origin of new Set(urls)) {
-      await authorizePluginOrigin(network.pkg.id,network.pkg.name,origin,signal);
+      await authorizePluginOrigin(network.pkg.id,network.pkg.name,origin,signal,'WS');
       socketOrigins.push(origin);
     }
   }
@@ -222,7 +235,7 @@ export async function mountWorkspacePlugin(frame,payload,signal,storage,launchCo
     };
     signal.addEventListener('abort',abort,{once:true});
     channel.port1.onmessage=({data})=>finish(data?.ok ? null : Error(data?.error || 'Workspace plugin could not start'));
-    try {frame.contentWindow.postMessage({type:'wasm-agent-workspace-mount',...payload,launchConfig,...(storage?{storageState:storage.state}:{}),hasStorage:!!stateChannel,hasNetwork:!!networkChannel,hasGuestNet:!!guestNetChannel,socketOrigins},'*',[channel.port2,...(stateChannel?[stateChannel.port2]:[]),...(networkChannel?[networkChannel.port2]:[]),...(guestNetChannel?[guestNetChannel.port2]:[])]);}
+    try {frame.contentWindow.postMessage({type:'wasm-agent-workspace-mount',...payload,launchConfig,...(storage?{storageState:storage.state}:{}),hasStorage:!!stateChannel,hasNetwork:!!networkChannel,hasGuestNet:!!guestNetChannel,socketOrigins,allowRtc:!!network?.pkg.workspaceNativeNetwork},'*',[channel.port2,...(stateChannel?[stateChannel.port2]:[]),...(networkChannel?[networkChannel.port2]:[]),...(guestNetChannel?[guestNetChannel.port2]:[])]);}
     catch(error){channel.port2.close();stateChannel?.port1.close();stateChannel?.port2.close();networkChannel?.port1.close();networkChannel?.port2.close();guestNetChannel?.port2.close();finish(error);}
   });
 }

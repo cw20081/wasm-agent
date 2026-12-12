@@ -318,3 +318,8 @@ html[data-ui="html"] #settings { background:var(--glass); }
 html[data-ui="html"] .mantine-Modal-header { background:transparent; }
 html[data-ui="html"] dialog::backdrop { background:rgba(0,0,0,.22); }
 html[data-ui="html"] .mantine-Modal-overlay { background:rgba(0,0,0,.22); }
+
+/* Approval cards show full URLs and instruction-file previews: wrap, never clip. */
+#permissions h2{white-space:pre-wrap;overflow-wrap:anywhere;font-size:1rem}
+#auth .auth-origin{overflow-wrap:anywhere}
+#auth .auth-warning{border:1px solid #d6ad62;border-radius:7px;padding:.5rem .7rem}

@@ -233,18 +233,18 @@ impl Host {
                             )
                         };
                         let id = field(&p, "id")?;
-                        let provider = broker.background_provider(None).map_err(error)?;
-                        let provider = broker
-                            .prepare_background_provider(
-                                &provider,
-                                Some(due as u64),
-                                repeat.is_some(),
-                            )
-                            .await
-                            .map_err(error)?;
-                        background_command(json!({"action":"schedule-create","schedule":{"id":id,"repeatMs":repeat},
-                            "job":{"task":field(&p,"task")?,"provider":provider.as_str(),"due":due as u64,"source":"schedule",
-                            "read_workspace":matches!(*self.workspace.borrow(), WorkspaceHandle::Sandbox)}})).await
+                        // A reminder is a provider-less ticket (tools=[]); a recipe
+                        // schedule is a signed ticket referencing the custodian-held
+                        // credential. No provider snapshot either way.
+                        let reminder = p["notify_only"] == true;
+                        let (ticket, provision) = background_ticket(
+                            &broker, None, &p["scope"], due as u64, repeat.is_some(), reminder,
+                        ).await?;
+                        background_command(json!({"action":"schedule-create",
+                            "schedule":{"id":id,"repeatMs":repeat},
+                            "ticket":ticket,"provision":provision,"due":due as u64,
+                            "payload":{"task":field(&p,"task")?,"source":"schedule",
+                                       "readWorkspace":matches!(*self.workspace.borrow(), WorkspaceHandle::Sandbox)}})).await
                     }
                     _ => Err(RpcError::invalid("BG_INVALID")),
                 }
@@ -1541,6 +1541,101 @@ fn background_context(session: &Snapshot) -> String {
     context.join("\n")
 }
 
+const BACKGROUND_TOOLS: &[&str] = &[
+    "read_file", "write_file", "str_replace", "list_dir", "delete_file", "grep",
+    "export_document", "todo_write", "todo_read", "glob", "file_info", "delegate", "propose_memory",
+    "run_javascript", "manage_schedule", "browser_capabilities", "browser_open",
+    "browser_snapshot", "browser_action", "remember", "retrieve", "forget",
+    "list_skills", "load_skill",
+];
+
+/// Build a signed background ticket + custodian provision payload.
+/// The credential bundle goes only to the custodian (extension-sealed in
+/// tier A, memory-only in tier B/C); the job row carries the ticket and
+/// an encrypted payload, never a provider snapshot.
+async fn background_ticket(
+    broker: &Broker,
+    provider_id: Option<&str>,
+    scope_override: &Value,
+    due: u64,
+    recurring: bool,
+    reminder: bool,
+) -> Result<(Value, Value), RpcError> {
+    let bundle = if reminder {
+        None
+    } else {
+        Some(broker.background_credential_bundle(provider_id).await.map_err(error)?)
+    };
+    let (mac_key, revoke_epoch) = broker.ticket_key_export().map_err(error)?;
+    let now = js_sys::Date::now() as u64;
+    let expires_at = if recurring { now + 90 * 86_400_000 } else { due + 7 * 86_400_000 };
+    let mut origins: Vec<String> = Vec::new();
+    if let Some(bundle) = &bundle {
+        if let Ok(tuple) =
+            serde_json::from_str::<Value>(bundle["provider"].as_str().unwrap_or_default())
+        {
+            if let Some(base) = tuple[0]["base_url"].as_str() {
+                if let Some((scheme, rest)) = base.split_once("://") {
+                    let authority = rest.split('/').next().unwrap_or_default();
+                    if !authority.is_empty() && !authority.contains('@') {
+                        origins.push(format!("{scheme}://{authority}"));
+                    }
+                }
+            }
+        }
+        if bundle["kind"] == "ChatGptPlan" {
+            origins.push("https://auth.openai.com".into());
+            origins.push("https://chatgpt.com".into());
+            origins.push("https://api.openai.com".into());
+        }
+    }
+    let pick = |key: &str, default: Value| -> Value {
+        if scope_override[key].is_null() { default } else { scope_override[key].clone() }
+    };
+    let scope = if reminder {
+        json!({"tools": [], "writePaths": [], "readPaths": [], "origins": [],
+               "browserOrigins": [], "browserActions": [], "plugins": [],
+               "memory": "none"})
+    } else {
+        json!({
+            "tools": pick("tools", json!(BACKGROUND_TOOLS)),
+            "writePaths": pick("writePaths", json!([""])),
+            "readPaths": pick("readPaths", json!([""])),
+            "origins": pick("origins", json!(origins)),
+            "browserOrigins": pick("browserOrigins", json!([])),
+            "browserActions": pick("browserActions", json!([])),
+            "plugins": pick("plugins", json!([])),
+            "memory": pick("memory", json!("readwrite")),
+        })
+    };
+    let tier = match &bundle {
+        Some(bundle) if bundle["extensionProxy"] == true => "A",
+        _ => "B",
+    };
+    let mut ticket = json!({
+        "v": 2,
+        "ticketId": Broker::new_ticket_id().map_err(error)?,
+        "issuedBy": "app",
+        "parentTicketId": null,
+        "providerRef": bundle.as_ref().map(|b| b["providerRef"].clone()),
+        "secret": bundle.as_ref().map(|b| b["secret"].clone()).unwrap_or(json!(false)),
+        "tier": tier,
+        "scope": scope,
+        "budget": {"maxTurns": 64, "maxWallMs": 1800000, "maxRuns": 32,
+                   "perRunDeadlineMs": 60000},
+        "expiresAt": expires_at,
+        "revokeEpoch": revoke_epoch,
+    });
+    let mac = broker.sign_ticket(&ticket).map_err(error)?;
+    ticket["mac"] = json!(mac);
+    let provision = json!({
+        "macKey": mac_key,
+        "revokeEpoch": revoke_epoch,
+        "credentials": bundle.map(|b| vec![b]).unwrap_or_default(),
+    });
+    Ok((ticket, provision))
+}
+
 async fn background_job(broker: &Broker, p: Value) -> Result<Value, RpcError> {
     if background_command(json!({"action":"policy"})).await?["enabled"] != true {
         return Err(error("BG_DISABLED"));
@@ -1549,17 +1644,13 @@ async fn background_job(broker: &Broker, p: Value) -> Result<Value, RpcError> {
     if task.trim().is_empty() || task.len() > 8192 {
         return Err(RpcError::invalid("BG_INVALID"));
     }
-    let provider = broker
-        .background_provider(p["providerId"].as_str())
-        .map_err(error)?;
-    let provider = broker
-        .prepare_background_provider(&provider, p["due"].as_u64(), false)
-        .await
-        .map_err(error)?;
-    background_command(json!({"action":p["action"],"job":{
-        "task":task,"provider":provider.as_str(),"context":p["context"],
-        "source": p["source"],"sessionId":p["sessionId"],"due":p["due"],"read_workspace":p["readWorkspace"] == true
-    }})).await
+    let due = p["due"].as_u64().unwrap_or_else(|| js_sys::Date::now() as u64);
+    let (ticket, provision) =
+        background_ticket(broker, p["providerId"].as_str(), &Value::Null, due, false, false).await?;
+    background_command(json!({"action":p["action"],"ticket":ticket,"provision":provision,
+        "due":due,
+        "payload":{"task":task,"context":p["context"],"source":p["source"],
+                   "sessionId":p["sessionId"],"readWorkspace":p["readWorkspace"] == true}})).await
 }
 
 async fn background_command(p: Value) -> Result<Value, RpcError> {
@@ -1750,6 +1841,32 @@ impl AcpClient {
         self.ui_broker()?
             .import_plugin_state(&id, &state)
             .map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = pluginSecretGrants)]
+    pub fn plugin_secret_grants(&self, id: String) -> Result<String, JsValue> {
+        let names = self
+            .ui_broker()?
+            .plugin_secret_grants(&id)
+            .map_err(js_error)?;
+        Ok(json!(names).to_string())
+    }
+
+    #[wasm_bindgen(js_name = grantPluginSecrets)]
+    pub fn grant_plugin_secrets(&self, id: String, names: String) -> Result<(), JsValue> {
+        self.ui_broker()?
+            .grant_plugin_secrets(&id, &names)
+            .map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = revokePluginSecrets)]
+    pub fn revoke_plugin_secrets(&self, id: String) -> Result<(), JsValue> {
+        self.ui_broker()?.revoke_plugin_secrets(&id).map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = removePluginData)]
+    pub fn remove_plugin_data(&self, id: String) -> Result<(), JsValue> {
+        self.ui_broker()?.remove_plugin_data(&id).map_err(js_error)
     }
 
     #[wasm_bindgen(js_name = secretNames)]

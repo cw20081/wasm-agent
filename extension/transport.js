@@ -39,7 +39,7 @@ export async function openRequest(payload, signal) {
     if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname))) || url.username || url.password || url.hash)
       throw new Error('auth.provider.insecure_url');
     if (!['GET', 'POST'].includes(payload.method) || !Array.isArray(payload.headers) || typeof payload.body !== 'string') throw new Error('auth.provider.invalid_request');
-    const allowed = new Set(['authorization','content-type','x-api-key','x-goog-api-key','anthropic-version','anthropic-dangerous-direct-browser-access']);
+    const allowed = new Set(['authorization','content-type','accept','x-api-key','x-goog-api-key','anthropic-version','anthropic-dangerous-direct-browser-access']);
     const headers = {};
     for (const pair of payload.headers) {
       if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || typeof pair[1] !== 'string' || !allowed.has(pair[0].toLowerCase()) || /[\r\n]/.test(pair[1])) throw new Error('auth.provider.invalid_header');

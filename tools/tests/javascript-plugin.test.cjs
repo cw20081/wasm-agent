@@ -33,3 +33,18 @@ test('existing declared method still receives its owner and arguments',async()=>
   await plugin.component;
   assert.equal(await plugin.actions['javascript-call']({operation:'js_add',argumentsJson:'{"x":5}'},new AbortController().signal),12);
 });
+
+test('append adds the declared suffix (Enter) to the single string argument',async()=>{
+  const s=setup();
+  const plugin=vm.runInContext(`globalThis.received=[];globalThis.terminal={write(text){received.push(text)}};connect({methods:{js_execute:{path:['terminal','write'],arguments:['text'],append:'\\n'},js_write:{path:['terminal','write'],arguments:['text']}}})`,s);
+  await plugin.component;
+  const signal=new AbortController().signal;
+  // Agent submits a bare command line: the host must append Enter so it runs.
+  assert.equal(await plugin.actions['javascript-call']({operation:'js_execute',argumentsJson:JSON.stringify({text:'echo hi'})},signal),null);
+  // Raw write stays byte-for-byte raw (no implicit Enter).
+  assert.equal(await plugin.actions['javascript-call']({operation:'js_write',argumentsJson:JSON.stringify({text:'echo hi'})},signal),null);
+  assert.deepEqual([...vm.runInContext('received',s)],['echo hi\n','echo hi']);
+  await assert.rejects(
+    plugin.actions['javascript-call']({operation:'js_execute',argumentsJson:JSON.stringify({text:42})},signal),
+    /ui\.tools\.invalid/);
+});

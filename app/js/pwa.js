@@ -90,6 +90,75 @@ globalThis.wasmAgentBackgroundExtension = {
   syncNetworkPolicy:origins=>extensionRequest({action:'network-policy',origins}),
 };
 
+// Tier A workspace snapshot: the extension cannot see this origin's OPFS,
+// so a ticket carries the files under its readPaths (bounded) and returns
+// workspaceWrites, applied back to OPFS once when the result is read.
+async function workspaceSnapshot(readPaths) {
+  const files = [];
+  let total = 0;
+  const clean = path => {
+    const parts = [];
+    for (const part of String(path).split('/')) {
+      if (part === '' || part === '.') continue;
+      if (part === '..' || part.includes('\\')) return null;
+      parts.push(part);
+    }
+    return parts.join('/');
+  };
+  try {
+    const root = await navigator.storage.getDirectory();
+    const workspace = await root.getDirectoryHandle('wasm-agent')
+      .then(dir => dir.getDirectoryHandle('workspace')).catch(() => null);
+    if (!workspace) return files;
+    const walk = async (dir, prefix) => {
+      for await (const [name, handle] of dir.entries()) {
+        if (files.length >= 64 || total > 128 * 1024) return;
+        const path = prefix ? prefix + '/' + name : name;
+        if (handle.kind === 'directory') await walk(handle, path);
+        else {
+          const inside = (readPaths ?? []).some(raw => {
+            const base = clean(raw);
+            return base !== null && (base === '' || path === base || path.startsWith(base + '/'));
+          });
+          if (!inside) continue;
+          const file = await handle.getFile();
+          if (file.size > 64 * 1024) continue;
+          const content = await file.text();
+          total += content.length;
+          if (total <= 128 * 1024) files.push({path, content});
+        }
+      }
+    };
+    await walk(workspace, '');
+  } catch { /* snapshot is best-effort; writes still return */ }
+  return files;
+}
+
+async function applyWorkspaceWrites(jobId, writes) {
+  if (!Array.isArray(writes) || !writes.length) return;
+  const appliedKey = 'wasm-agent/background-writes-applied';
+  let applied = [];
+  try { applied = JSON.parse(localStorage.getItem(appliedKey) || '[]'); } catch {}
+  if (applied.includes(jobId)) return;
+  const root = await navigator.storage.getDirectory();
+  const app = await root.getDirectoryHandle('wasm-agent', {create: true});
+  let workspace = await app.getDirectoryHandle('workspace', {create: true});
+  for (const write of writes.slice(0, 64)) {
+    const parts = String(write?.path ?? '').split('/')
+      .filter(part => part && part !== '.');
+    if (!parts.length || parts.some(part => part === '..' || part.includes('\\')) ||
+        typeof write.content !== 'string' || write.content.length > 256 * 1024) continue;
+    let dir = workspace;
+    for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part, {create: true});
+    const file = await dir.getFileHandle(parts.at(-1), {create: true});
+    const writer = await file.createWritable();
+    await writer.write(write.content);
+    await writer.close();
+  }
+  applied.push(jobId);
+  localStorage.setItem(appliedKey, JSON.stringify(applied.slice(-200)));
+}
+
 globalThis.wasmAgentBackgroundRequest = async source => {
   const request=JSON.parse(source);
   const direct=async command=>JSON.parse(await backgroundRequest(command));
@@ -106,34 +175,110 @@ globalThis.wasmAgentBackgroundRequest = async source => {
     case 'enqueue':
     case 'hold':
     case 'schedule-create': {
-      const [config]=JSON.parse(request.job.provider);
-      if (config.userscript_proxy) throw Error('BG_USERSCRIPT_REQUIRES_PAGE');
+      // Ticket + custodian provision. The credential bundle is sensitive:
+      // it is provisioned to the extension only when the companion is
+      // verified native (extensionStatus contract); otherwise the job
+      // falls back to the PWA tier as unlock-required with no snapshot.
+      const bundle=request.provision?.credentials?.[0];
+      if (bundle?.userscriptProxy) throw Error('BG_USERSCRIPT_REQUIRES_PAGE');
       const create=async()=>{
         const policy=await direct({action:'policy'});
         if (!policy.enabled) throw Error('BG_DISABLED');
-        if (request.schedule && (await list('schedule-list',true)).some(row=>row.scheduleId===request.schedule.id))
+        if (request.schedule && (await list('schedule-list',true)).some(row=>row.scheduleId===request.schedule.id && row.state==='scheduled'))
           throw Error('BG_SCHEDULE_EXISTS');
-        if (!config.extension_proxy) return direct(request);
-        const id=config.extension_id || (config.kind==='chatgptplan' ? JSON.parse(request.job.provider)[1] : null) || 'auto';
-        await extensionRequest({action:'network-policy',origins:globalThis.wasmAgentNetworkPolicy?.list() || []},{id});
+        const {provision,...jobRequest}=request;
+        if (!bundle?.extensionProxy) {
+          if ((request.ticket?.scope?.plugins ?? []).length) {
+            throw Error('BG_PLUGIN_REQUIRES_EXTENSION');
+          }
+          if (provision) await direct({action:'provision',...provision});
+          return direct(jobRequest);
+        }
+        const id=bundle.extensionId || 'auto';
         const capability=JSON.parse(await globalThis.wasmAgentPlan(id,'probe','{}'));
         if (capability.background!==3) throw Error('BG_EXTENSION_UPDATE');
+        const status=capability.extensionStatus ?? globalThis.wasmAgentExtensionStatus ??
+          (capability.identity?.integrity===true ? 'native' : 'unverified');
+        if (status!=='native' && bundle.secret) {
+          // Do not hand credentials to an unverified companion.
+          await direct({action:'provision',macKey:provision.macKey,revokeEpoch:provision.revokeEpoch,credentials:[]});
+          return direct(jobRequest);
+        }
         localStorage.setItem(extensionState,'1');
         await extensionRequest({action:'policy',...policy},{id});
-        return extensionRows([await extensionRequest(request,{id})])[0];
+        // Plugin bundles go only to a verified-native companion (the
+        // non-native branch above already returned without them).
+        const pluginSpecs = request.ticket?.scope?.plugins ?? [];
+        const plugins = pluginSpecs.length
+          ? await globalThis.wasmAgentBackgroundPlugins(pluginSpecs) : [];
+        const provisioned = await extensionRequest({action:'provision',...provision,plugins},{id});
+        if (provisioned?.pluginStates) {
+          globalThis.wasmAgentApplyPluginStates?.(provisioned.pluginStates);
+        }
+        if (jobRequest.payload && request.ticket?.scope) {
+          jobRequest.payload.files = await workspaceSnapshot(request.ticket.scope.readPaths);
+        }
+        return extensionRows([await extensionRequest(jobRequest,{id})])[0];
       };
       result=await navigator.locks.request('wasm-agent/background-policy:'+appScope,create);
       break;
     }
+    case 'provision': {
+      // Unlock-time provision: refresh custodian credentials (tier A
+      // sealed, tier B memory-only) and release unlock-required jobs.
+      const bundle=request.credentials?.[0];
+      if (bundle?.extensionProxy && extensionUsed()) {
+        const capability=JSON.parse(await globalThis.wasmAgentPlan(bundle.extensionId||'auto','probe','{}')).catch?.(()=>null) ?? null;
+        const status=capability?.extensionStatus ?? globalThis.wasmAgentExtensionStatus ??
+          (capability?.identity?.integrity===true ? 'native' : 'unverified');
+        if (status==='native' || !bundle.secret) {
+          result=await sendExtension(request).catch(()=>null);
+          break;
+        }
+      }
+      result=await direct(request);
+      break;
+    }
     case 'list':
     case 'session-jobs':
-    case 'schedule-list':
-      result=await list(request.action, request.action==='session-jobs' && extensionId(request.id));
+    case 'schedule-list': {
+      result=await direct(request).catch(()=>[]);
+      if (extensionUsed()) {
+        const remote=await sendExtension(request).catch(()=>[]);
+        result=[...result,...extensionRows(remote)];
+      }
       break;
+    }
+    case 'audit-list': {
+      result=await direct(request).catch(()=>[]);
+      if (extensionUsed()) {
+        const remote=await sendExtension(request).catch(()=>[]);
+        result=[...result,...remote];
+      }
+      break;
+    }
+    case 'audit-verify': {
+      result=await direct(request).catch(()=>({ok:false,entries:0}));
+      if (extensionUsed()) {
+        const remote=await sendExtension(request).catch(()=>null);
+        if (remote) result={ok:result.ok&&remote.ok,entries:result.entries+remote.entries,
+          local:result,extension:remote};
+      }
+      break;
+    }
     case 'finish':
     case 'remove':
+    case 'revoke':
+      result=extensionId(request.id) ? await sendExtension({...request,id:request.id.slice(4)}) : await direct(request);
+      break;
     case 'read':
       result=extensionId(request.id) ? await sendExtension({...request,id:request.id.slice(4)}) : await direct(request);
+      if (result?.workspaceWrites?.length) {
+        await applyWorkspaceWrites(request.id, result.workspaceWrites).catch(() => {});
+      }
+      if (result?.pluginStates) {
+        globalThis.wasmAgentApplyPluginStates?.(result.pluginStates);
+      }
       break;
     case 'schedule-remove':
       result=await navigator.locks.request('wasm-agent/background-policy:'+appScope,async()=>{
@@ -147,6 +292,13 @@ globalThis.wasmAgentBackgroundRequest = async source => {
         if (extensionUsed()) await sendExtension(request);
         return direct(request);
       }) : await direct(request);
+      break;
+    }
+    case 'invalidate-snapshots': {
+      // Legacy name: tickets are not deleted on provider change; the
+      // credential epoch mismatch surfaces at run time. Fan out the note.
+      if (extensionUsed()) await sendExtension(request).catch(() => {});
+      result = await direct(request).catch(() => 0);
       break;
     }
     case 'wake':

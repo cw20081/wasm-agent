@@ -28,7 +28,7 @@ goose-provider-types.workspace = true
 version = "0.3"
 features = [
   "Window", "Navigator", "Storage", "Location", "Document", "Element",
-  "Headers", "Request", "RequestInit", "RequestMode", "RequestCredentials",
+  "Headers", "Request", "RequestInit", "RequestMode", "RequestCredentials", "RequestRedirect",
   "RequestCache", "Response", "AbortController", "AbortSignal", "Event", "EventTarget",
 ]
 

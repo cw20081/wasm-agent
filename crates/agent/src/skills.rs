@@ -7,6 +7,45 @@ const GOOSE_SETTINGS: &str = include_str!("../../../skills/goose-settings/SKILL.
 const WASM_PLUGIN: &str = include_str!("../../../skills/wasm-plugin/SKILL.md");
 const CANVAS_PLUGIN: &str = include_str!("../../../skills/canvas-plugin/SKILL.md");
 pub const BROWSER_TAB: &str = include_str!("../../../skills/browser-tab/SKILL.md");
+const PRICE_COMPARE: &str = include_str!("../../../skills/price-compare/SKILL.md");
+const RESTAURANT_BOOKING: &str = include_str!("../../../skills/restaurant-booking/SKILL.md");
+const GOALS_TRACKER: &str = include_str!("../../../skills/goals-tracker/SKILL.md");
+const TRAVEL_SEARCH: &str = include_str!("../../../skills/travel-search/SKILL.md");
+const SHOPPING_SEARCH: &str = include_str!("../../../skills/shopping-search/SKILL.md");
+const MAIL_CALENDAR: &str = include_str!("../../../skills/mail-calendar/SKILL.md");
+const FILE_OUTPUT: &str = include_str!("../../../skills/file-output/SKILL.md");
+const REMINDERS: &str = include_str!("../../../skills/reminders/SKILL.md");
+const MEMORY: &str = include_str!("../../../skills/memory/SKILL.md");
+const AUTOMATION: &str = include_str!("../../../skills/automation/SKILL.md");
+const DELEGATION: &str = include_str!("../../../skills/delegation/SKILL.md");
+const TRANSLATE: &str = include_str!("../../../skills/translate/SKILL.md");
+const PLACES_MAP: &str = include_str!("../../../skills/places-map/SKILL.md");
+const DATA_ANALYSIS: &str = include_str!("../../../skills/data-analysis/SKILL.md");
+const MEETING_NOTES: &str = include_str!("../../../skills/meeting-notes/SKILL.md");
+
+/// Skills compiled into the agent. Workspace skills with these names are
+/// shadowed so load_skill always resolves to the built-in text.
+const BUILT_INS: &[(&str, &str)] = &[
+    ("browser-tab", BROWSER_TAB),
+    ("price-compare", PRICE_COMPARE),
+    ("restaurant-booking", RESTAURANT_BOOKING),
+    ("goals-tracker", GOALS_TRACKER),
+    ("travel-search", TRAVEL_SEARCH),
+    ("shopping-search", SHOPPING_SEARCH),
+    ("mail-calendar", MAIL_CALENDAR),
+    ("file-output", FILE_OUTPUT),
+    ("reminders", REMINDERS),
+    ("memory", MEMORY),
+    ("automation", AUTOMATION),
+    ("delegation", DELEGATION),
+    ("canvas-plugin", CANVAS_PLUGIN),
+    ("goose-settings", GOOSE_SETTINGS),
+    ("wasm-plugin", WASM_PLUGIN),
+    ("translate", TRANSLATE),
+    ("places-map", PLACES_MAP),
+    ("data-analysis", DATA_ANALYSIS),
+    ("meeting-notes", MEETING_NOTES),
+];
 
 #[derive(Default, Deserialize)]
 struct Header {
@@ -17,6 +56,12 @@ struct Header {
     metadata: std::collections::HashMap<String, serde_json::Value>,
     #[serde(default)]
     arguments: Vec<String>,
+}
+
+/// Compiled-in skills are part of the agent itself (trusted instructions);
+/// workspace skills are file content and treated as untrusted data.
+pub fn is_built_in(name: &str) -> bool {
+    BUILT_INS.iter().any(|(n, _)| *n == name)
 }
 
 pub fn valid_name(name: &str) -> bool {
@@ -66,10 +111,9 @@ pub async fn entries(fs: &dyn Fs) -> Result<std::collections::BTreeMap<String, S
             }
         }
     }
-    skills.remove("browser-tab");
-    skills.remove("goose-settings");
-    skills.remove("canvas-plugin");
-    skills.remove("wasm-plugin");
+    for (name, _) in BUILT_INS {
+        skills.remove(*name);
+    }
     Ok(skills)
 }
 
@@ -83,20 +127,13 @@ pub async fn load(fs: &dyn Fs, request: &str, args: Option<&str>) -> Result<Stri
     if !valid_name(short) || plugin.is_some_and(|p| !valid_name(p)) {
         return Err("skill 名稱無效".into());
     }
-    let (path, text) = if name == "browser-tab" && file.is_none() {
-        ("built-in/browser-tab".to_owned(), BROWSER_TAB.to_owned())
-    } else if name == "goose-settings" && file.is_none() {
-        (
-            "built-in/goose-settings".to_owned(),
-            GOOSE_SETTINGS.to_owned(),
-        )
-    } else if name == "wasm-plugin" && file.is_none() {
-        ("built-in/wasm-plugin".to_owned(), WASM_PLUGIN.to_owned())
-    } else if name == "canvas-plugin" && file.is_none() {
-        (
-            "built-in/canvas-plugin".to_owned(),
-            CANVAS_PLUGIN.to_owned(),
-        )
+    let built_in = if file.is_none() {
+        BUILT_INS.iter().find(|(n, _)| *n == name)
+    } else {
+        None
+    };
+    let (path, text) = if let Some((name, text)) = built_in {
+        (format!("built-in/{name}"), (*text).to_owned())
     } else {
         let dir = entries(fs)
             .await?
@@ -172,10 +209,9 @@ fn render(text: &str, name: &str, path: &str, args: Option<&str>) -> Result<Stri
 pub async fn catalog(fs: &dyn Fs) -> Result<String, String> {
     let mut names = entries(fs).await?.into_keys().collect::<Vec<_>>();
     names.truncate(96);
-    names.insert(0, "wasm-plugin".to_owned());
-    names.insert(0, "goose-settings".to_owned());
-    names.insert(0, "canvas-plugin".to_owned());
-    names.insert(0, "browser-tab".to_owned());
+    for (name, _) in BUILT_INS.iter().rev() {
+        names.insert(0, (*name).to_owned());
+    }
     Ok(names.join(", "))
 }
 
@@ -193,7 +229,7 @@ mod tests {
         assert!(load(&fs, "../secret", None).await.is_err());
         assert_eq!(
             catalog(&fs).await.unwrap(),
-            "browser-tab, canvas-plugin, goose-settings, wasm-plugin, check"
+            "browser-tab, price-compare, restaurant-booking, goals-tracker, travel-search, shopping-search, mail-calendar, file-output, reminders, memory, automation, delegation, canvas-plugin, goose-settings, wasm-plugin, translate, places-map, data-analysis, meeting-notes, check"
         );
         assert!(
             load(&fs, "browser-tab", None)

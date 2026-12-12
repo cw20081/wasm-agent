@@ -26,6 +26,82 @@ impl MemoryCandidate {
     }
 }
 
+
+/// Lexical relevance for memory/chat search. This is deliberately not
+/// semantic search (no embedding model runs in the browser today); it beats
+/// exact substring matching by being case-insensitive, multi-term, and
+/// CJK-aware: Han/kana/hangul runs are indexed as character bigrams, so a
+/// query like 「無糖咖啡」 still finds 「咖啡喝無糖」.
+pub fn search_tokens(text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut latin = String::new();
+    let mut cjk: Vec<char> = Vec::new();
+    let flush_latin = |latin: &mut String, tokens: &mut Vec<String>| {
+        if latin.chars().count() >= 2 {
+            tokens.push(std::mem::take(latin));
+        } else {
+            latin.clear();
+        }
+    };
+    let flush_cjk = |cjk: &mut Vec<char>, tokens: &mut Vec<String>| {
+        if cjk.len() == 1 {
+            tokens.push(cjk[0].to_string());
+        } else {
+            for pair in cjk.windows(2) {
+                tokens.push(pair.iter().collect());
+            }
+        }
+        cjk.clear();
+    };
+    for c in text.chars() {
+        let c = c.to_lowercase().next().unwrap_or(c);
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            flush_cjk(&mut cjk, &mut tokens);
+            latin.push(c);
+        } else if ('\u{4e00}'..='\u{9fff}').contains(&c)
+            || ('\u{3040}'..='\u{30ff}').contains(&c)
+            || ('\u{ac00}'..='\u{d7af}').contains(&c)
+        {
+            flush_latin(&mut latin, &mut tokens);
+            cjk.push(c);
+        } else {
+            flush_latin(&mut latin, &mut tokens);
+            flush_cjk(&mut cjk, &mut tokens);
+        }
+    }
+    flush_latin(&mut latin, &mut tokens);
+    flush_cjk(&mut cjk, &mut tokens);
+    tokens.sort();
+    tokens.dedup();
+    tokens
+}
+
+/// Score `key`/`value` against `query`; 0 means no match. Exact-phrase hits
+/// dominate, key hits outweigh value hits, repeats count up to a cap.
+pub fn search_score(query: &str, key: &str, value: &str) -> u32 {
+    let phrase = query.trim().to_lowercase();
+    if phrase.is_empty() {
+        return 0;
+    }
+    let key_lower = key.to_lowercase();
+    let value_lower = value.to_lowercase();
+    let mut score = 0u32;
+    if key_lower.contains(&phrase) {
+        score += 40;
+    }
+    if value_lower.contains(&phrase) {
+        score += 24;
+    }
+    for token in search_tokens(query) {
+        if token == phrase {
+            continue; // already counted as the phrase
+        }
+        score += 12 * key_lower.matches(&token).count().min(3) as u32;
+        score += 4 * value_lower.matches(&token).count().min(3) as u32;
+    }
+    score
+}
+
 pub struct Services {
     pub store: Arc<dyn BlobStore>,
     pub cipher: Arc<dyn Cipher>,
@@ -111,12 +187,24 @@ impl Services {
             }).to_string());
         }
         if action == "retrieve" {
-            let filtered: BTreeMap<_, _> = state
+            if key.trim().is_empty() {
+                return serde_json::to_string(&state.entries).map_err(|e| e.to_string());
+            }
+            let mut ranked: Vec<(u32, &String, &String)> = state
                 .entries
                 .iter()
-                .filter(|(k, v)| key.is_empty() || k.contains(key) || v.contains(key))
+                .map(|(k, v)| (search_score(key, k, v), k, v))
+                .filter(|(score, _, _)| *score > 0)
                 .collect();
-            return serde_json::to_string(&filtered).map_err(|e| e.to_string());
+            ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+            let results: Vec<_> = ranked
+                .into_iter()
+                .take(50)
+                .map(|(score, k, v)| {
+                    serde_json::json!({"key": k, "content": v, "score": score})
+                })
+                .collect();
+            return serde_json::to_string(&results).map_err(|e| e.to_string());
         }
         if action == "candidates" {
             return serde_json::to_string(&candidates()).map_err(|e| e.to_string());
@@ -178,8 +266,7 @@ impl Services {
         let index = SessionStore::new(self.store.clone(), self.cipher.clone())
             .load()
             .await?;
-        let mut out = Vec::new();
-        let mut bytes = 0;
+        let mut out: Vec<(u32, serde_json::Value)> = Vec::new();
         for meta in &index.sessions {
             let log = SessionLog::new(self.store.clone(), self.cipher.clone(), &meta.id);
             let messages = event::replay(&log.load().await?).messages().clone();
@@ -189,17 +276,24 @@ impl Services {
                 .enumerate()
             {
                 let text = m.as_concat_text();
-                if text.contains(query) {
+                let score = search_score(query, &meta.title, &text);
+                if score > 0 {
                     let preview: String = text.chars().take(2000).collect();
-                    bytes += preview.len();
-                    out.push(serde_json::json!({"session_id":meta.id,"title":meta.title,"role":m.role,"text":preview,"message_index":message_index}));
-                    if out.len() >= 50 || bytes >= 64 * 1024 {
-                        return serde_json::to_string(&out).map_err(|e| e.to_string());
-                    }
+                    out.push((score, serde_json::json!({"session_id":meta.id,"title":meta.title,"role":m.role,"text":preview,"message_index":message_index,"score":score})));
                 }
             }
         }
-        serde_json::to_string(&out).map_err(|e| e.to_string())
+        out.sort_by(|a, b| b.0.cmp(&a.0));
+        let mut bytes = 0usize;
+        let mut results = Vec::new();
+        for (_, item) in out {
+            bytes += item["text"].as_str().map_or(0, str::len);
+            if results.len() >= 50 || bytes > 64 * 1024 {
+                break;
+            }
+            results.push(item);
+        }
+        serde_json::to_string(&results).map_err(|e| e.to_string())
     }
 }
 
@@ -321,6 +415,41 @@ mod tests {
         assert_eq!(service.memory("candidates", "", None).await.unwrap(), "[]");
     }
 
+    #[test]
+    fn search_is_case_insensitive_multi_term_and_cjk_aware() {
+        assert!(search_score("Coffee", "coffee", "無糖") > 0);
+        // Reordered CJK query still matches via bigrams.
+        assert!(search_score("無糖咖啡", "drink", "咖啡喝無糖") > 0);
+        assert!(search_score("台北 天氣", "trip", "去台北玩") > 0);
+        assert_eq!(search_score("banana", "coffee", "無糖"), 0);
+        // Key/phrase hits outrank incidental value hits.
+        assert!(
+            search_score("coffee", "coffee", "x") > search_score("coffee", "note", "coffee coffee")
+        );
+    }
+    #[tokio::test]
+    async fn retrieve_ranks_results_and_keeps_empty_query_shape() {
+        let service = Services::new(
+            Arc::new(crate::MemoryStore::default()),
+            Arc::new(crate::log::test_support::FakeCipher),
+        );
+        service.memory("remember", "coffee", Some("咖啡喝無糖")).await.unwrap();
+        service.memory("remember", "tea", Some("茶也無糖")).await.unwrap();
+        service.memory("remember", "note", Some("記得買咖啡豆")).await.unwrap();
+        let ranked: serde_json::Value = serde_json::from_str(
+            &service.memory("retrieve", "無糖咖啡", None).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ranked[0]["key"], "coffee");
+        assert!(ranked.as_array().unwrap().len() >= 2);
+        let all: serde_json::Value =
+            serde_json::from_str(&service.memory("retrieve", "", None).await.unwrap()).unwrap();
+        assert_eq!(all["coffee"], "咖啡喝無糖");
+        assert_eq!(
+            service.memory("retrieve", "不存在的東西xyz", None).await.unwrap(),
+            "[]"
+        );
+    }
     #[tokio::test]
     async fn memories_are_authenticated_and_corruption_cannot_be_overwritten() {
         let store = Arc::new(crate::MemoryStore::default());
