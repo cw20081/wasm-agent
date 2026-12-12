@@ -3,10 +3,12 @@
 //   node examples/photocraft/build-plugin.mjs --skip-build [--asset-base …]
 //   node examples/photocraft/adapter.test.mjs
 //
-// Loads the shipped wasm from dist/pkg, regenerates the adapter from its
-// MCP tools/list, compares it with dist/manifest.json, proves drift is
-// rejected, and runs a real document chain through the generic dispatch
-// (the same createAdapter the browser shell uses). Exits nonzero on failure.
+// Loads the shipped live-editor wasm from dist/pkg, regenerates the adapter
+// from its MCP catalog export, compares it with dist/manifest.json, proves
+// drift is rejected, and runs a real document chain through the generic
+// dispatch against the standalone headless host of the same dispatch core
+// (.test-pkg, built by build-plugin.mjs; the shipped UI module needs a
+// browser frame, which the browser E2E covers). Exits nonzero on failure.
 import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
@@ -18,18 +20,16 @@ const dist = join(here, 'dist');
 let passed = 0;
 const ok = (name, fn) => { fn(); passed++; console.log('ok -', name); };
 
-const glue = await import(pathToFileURL(join(dist, 'pkg/photocraft_agent_wasm.js')).href);
-await glue.default({module_or_path: readFileSync(join(dist, 'pkg/photocraft_agent_wasm_bg.wasm'))});
-let nextId = 0;
-const rpc = (method, params) => {
-  const reply = JSON.parse(glue.mcp_call(
-    JSON.stringify({jsonrpc: '2.0', id: ++nextId, method, params})));
-  assert.equal(reply.error, undefined, JSON.stringify(reply.error));
-  return reply.result;
-};
-rpc('initialize', {protocolVersion: '2025-06-18', capabilities: {},
-                   clientInfo: {name: 'adapter-test', version: '0'}});
-const mcpTools = rpc('tools/list', {}).tools;
+const uiGlue = await import(pathToFileURL(join(dist, 'pkg/photocraft_web.js')).href);
+await uiGlue.default({module_or_path: readFileSync(join(dist, 'pkg/photocraft_web_bg.wasm'))});
+const catalog = JSON.parse(uiGlue.mcp_catalog());
+assert.equal(catalog.serverInfo.name, 'photocraft');
+const mcpTools = catalog.tools;
+const testPkg = join(here, '.test-pkg');
+assert.ok(existsSync(join(testPkg, 'photocraft_agent_wasm.js')),
+          'run build-plugin.mjs (without --skip-build) first for .test-pkg');
+const glue = await import(pathToFileURL(join(testPkg, 'photocraft_agent_wasm.js')).href);
+await glue.default({module_or_path: readFileSync(join(testPkg, 'photocraft_agent_wasm_bg.wasm'))});
 const generated = generateAdapter(mcpTools);
 
 // The named surface is frozen for compatibility (E2E mocks call these).
@@ -137,13 +137,15 @@ for (const [name, mutate, pattern] of driftCases) {
 }
 
 // Real chain through generic dispatch: sentinels, JSON-string params,
-// preview, composite file export/open round-trip.
+// preview, composite file export/open round-trip. Methods are async now:
+// in the browser each call queues for the editor's next frame.
 const previews = [];
 const statuses = [];
-const {photocraft, serverInfo, toolNames} = createAdapter({
+const {photocraft, serverInfo, toolNames} = await createAdapter({
   table: generated.table,
   mcpCall: glue.mcp_call,
   mcpReset: glue.mcp_reset,
+  mcpCatalog: uiGlue.mcp_catalog,
   onPreview: png => previews.push(png),
   onStatus: text => statuses.push(text),
 });
@@ -162,15 +164,16 @@ ok('adapter initializes against the live catalog', () => {
     assert.equal(typeof photocraft[method], 'function', method);
 });
 
-photocraft.reset();
-const created = parse(photocraft.doc_new(320, 240, 'white', 'AdapterTest', '', 0));
-ok('doc_new with sentinel defaults', () => {
+await photocraft.reset();
+const created = parse(await photocraft.doc_new(320, 240, 'white', 'AdapterTest', '', 0));
+{
   assert.equal(created.width ?? created.document?.width ?? 320, 320);
-  const list = parse(photocraft.session_list());
+  const list = parse(await photocraft.session_list());
   assert.equal(list.documents?.length ?? list.length ?? 1, 1);
-});
+  passed++; console.log('ok - doc_new with sentinel defaults');
+}
 
-const batch = parse(photocraft.command_batch(JSON.stringify([
+const batch = parse(await photocraft.command_batch(JSON.stringify([
   {id: 'layer.new.layer', params: {name: 'Ink'}},
   {id: 'paint.stroke', params: {points: [[10, 10, 1], [300, 220, 1]], size: 18, color: '#cc2222'}},
 ]), true));
@@ -179,13 +182,14 @@ ok('command_batch parses stepsJson and runs both steps', () => {
   assert.ok(!batch.failed, JSON.stringify(batch));
 });
 
-ok('command_run parses paramsJson; "" means {}', () => {
-  const out = parse(photocraft.command_run('filter.blur.gaussianBlur', '{"radius":2}'));
+{
+  const out = parse(await photocraft.command_run('filter.blur.gaussianBlur', '{"radius":2}'));
   assert.ok(out !== null);
-  assert.throws(() => photocraft.command_run('layer.new.layer', '{not json'), SyntaxError);
-});
+  await assert.rejects(() => photocraft.command_run('layer.new.layer', '{not json'), SyntaxError);
+  passed++; console.log('ok - command_run parses paramsJson; "" means {}');
+}
 
-const preview = photocraft.render_preview(160, -1);
+const preview = await photocraft.render_preview(160, -1);
 ok('render_preview returns PNG and fires the preview callback', () => {
   assert.ok(preview.pngBase64.length > 100);
   assert.ok(preview.byteLength > 0);
@@ -195,41 +199,45 @@ ok('render_preview returns PNG and fires the preview callback', () => {
                    [0x89, 0x50, 0x4e, 0x47]);
 });
 
-ok('doc_inspect sentinel index -1 reads the active document', () => {
-  const state = parse(photocraft.doc_inspect(-1));
+{
+  const state = parse(await photocraft.doc_inspect(-1));
   assert.ok(state.document || state.layers || state.name, JSON.stringify(state).slice(0, 200));
-});
+  passed++; console.log('ok - doc_inspect sentinel index -1 reads the active document');
+}
 
-const exported = photocraft.doc_export_file('adapter-test.png', '', -1);
-ok('composite export stores bytes; file_get reads them back', () => {
+const exported = await photocraft.doc_export_file('adapter-test.png', '', -1);
+{
   assert.equal(exported.name, 'adapter-test.png');
   assert.ok(exported.byteLength > 0);
   let data = '', offset = 0, eof = false;
   while (!eof) {
-    const chunk = photocraft.file_get('adapter-test.png', offset);
+    const chunk = await photocraft.file_get('adapter-test.png', offset);
     data += chunk.data;
     offset += Buffer.from(chunk.data, 'base64').length;
     eof = chunk.eof;
   }
   assert.equal(Buffer.from(data, 'base64').length, exported.byteLength);
-});
+  passed++; console.log('ok - composite export stores bytes; file_get reads them back');
+}
 
-ok('composite open reopens the exported file from the store', () => {
-  const reopened = parse(photocraft.doc_open_file('adapter-test.png'));
+{
+  const reopened = parse(await photocraft.doc_open_file('adapter-test.png'));
   assert.ok(reopened !== null);
-  assert.throws(() => photocraft.doc_open_file('missing.png'), /no such exchanged file/);
-});
+  await assert.rejects(() => photocraft.doc_open_file('missing.png'), /no such exchanged file/);
+  passed++; console.log('ok - composite open reopens the exported file from the store');
+}
 
 ok('status callback fired for dispatched methods, not file chunks', () => {
   assert.ok(statuses.some(s => s.startsWith('doc_new ok')));
   assert.ok(!statuses.some(s => s.startsWith('file_get ok')));
 });
 
-ok('reset clears the session', () => {
-  assert.deepEqual(photocraft.reset(), {reset: true});
-  const list = parse(photocraft.session_list());
+{
+  assert.deepEqual(await photocraft.reset(), {reset: true});
+  const list = parse(await photocraft.session_list());
   assert.equal(list.documents?.length ?? list.length ?? 0, 0);
   assert.equal(previews.at(-1), null);
-});
+  passed++; console.log('ok - reset clears the session');
+}
 
 console.log(`\n${passed} checks passed`);

@@ -73,7 +73,7 @@ export const ADAPTER_SPEC = {
      args: [{name: 'request', type: 'string'}],
      output: obj({response: {type: 'string', maxLength: 4194304}}, ['response'])},
     {tool: 'js_reset', method: 'reset', kind: 'adapter', action: 'reset',
-     description: 'Drop the PhotoCraft session (all documents) and start empty.',
+     description: 'Close all PhotoCraft documents in the live editor and start empty; editor preferences and presets survive.',
      args: [],
      output: obj({reset: {type: 'boolean'}}, ['reset'])},
     {tool: 'js_session_list', method: 'session_list', kind: 'direct', mcp: 'session_list',
@@ -98,7 +98,7 @@ export const ADAPTER_SPEC = {
      note: ' index -1 is the active document. Returns {resultJson}.',
      args: [arg('index', 'integer', 'omit-negative')]},
     {tool: 'js_render_preview', method: 'render_preview', kind: 'direct', mcp: 'render_preview',
-     note: ' max_side 0 / index -1 for defaults. Also shows in the plugin panel; returns {pngBase64, byteLength, note}.',
+     note: ' max_side 0 / index -1 for defaults. The live editor panel shows the same document; returns {pngBase64, byteLength, note}.',
      output: PREVIEW,
      args: [arg('max_side', 'integer', 'omit-falsy'), arg('index', 'integer', 'omit-negative')]},
     {tool: 'js_doc_export_file', method: 'doc_export_file', kind: 'composite', mcp: 'doc_export_bytes',
@@ -351,20 +351,31 @@ function convertArgs(entry, positional) {
   return named;
 }
 
-export function createAdapter({table, mcpCall, mcpReset, onPreview = () => {}, onStatus = () => {}}) {
+export async function createAdapter({table, mcpCall, mcpReset, mcpCatalog, onPreview = () => {}, onStatus = () => {}}) {
   const files = new Map(); // name -> Uint8Array (file-exchange store)
   let nextId = 0;
-  const rpc = (method, params) => {
-    const reply = JSON.parse(mcpCall(JSON.stringify({jsonrpc: '2.0', id: ++nextId, method, params})));
+  const rpc = async (method, params) => {
+    const reply = JSON.parse(await mcpCall(JSON.stringify({jsonrpc: '2.0', id: ++nextId, method, params})));
     if (reply.error) throw new Error(reply.error.message);
     return reply.result;
   };
   // One MCP tools/call; image content becomes the preview shape, everything
   // else returns structuredContent (or the parsed text content).
-  const rawTool = (name, args) => {
+  // initialize is queued for the editor's next frame like every other MCP
+  // message, so it must not block adapter startup: the host validates the
+  // plugin in a hidden frame where eframe may not run frames at all. The
+  // catalog export (no session access) covers the drift check at startup;
+  // initialize runs lazily before the first tool call, in the same frame
+  // batch as that call.
+  let initPromise = null;
+  const ensureInitialized = () => initPromise ??= rpc('initialize', {
+    protocolVersion: '2025-06-18', capabilities: {},
+    clientInfo: {name: 'wasm-agent', version: '0'}});
+  const rawTool = async (name, args) => {
+    await ensureInitialized();
     const clean = {};
     for (const [k, v] of Object.entries(args || {})) if (v !== undefined && v !== null) clean[k] = v;
-    const result = rpc('tools/call', {name, arguments: clean});
+    const result = await rpc('tools/call', {name, arguments: clean});
     const text = result.content?.find(c => c.type === 'text')?.text;
     if (result.isError) throw new Error(text || (name + ' failed'));
     const image = result.content?.find(c => c.type === 'image');
@@ -376,19 +387,19 @@ export function createAdapter({table, mcpCall, mcpReset, onPreview = () => {}, o
   };
   // Generic MCP results cross the bridge as a JSON string in {resultJson};
   // the preview shape already fits the host schema and passes through.
-  const tool = (name, args) => {
-    const value = rawTool(name, args);
+  const tool = async (name, args) => {
+    const value = await rawTool(name, args);
     return value && typeof value === 'object' && 'pngBase64' in value
       ? value
       : {resultJson: JSON.stringify(value)};
   };
 
-  const dispatch = (entry, positional) => {
+  const dispatch = async (entry, positional) => {
     if (entry.kind === 'adapter') {
       switch (entry.action) {
-        case 'mcp_call': return {response: mcpCall(positional[0])};
+        case 'mcp_call': return {response: await mcpCall(positional[0])};
         case 'reset':
-          mcpReset(); files.clear(); onPreview(null);
+          await mcpReset(); files.clear(); onPreview(null);
           return {reset: true};
         case 'file_put': {
           const [name, offset, data, eof] = positional;
@@ -417,18 +428,26 @@ export function createAdapter({table, mcpCall, mcpReset, onPreview = () => {}, o
       return tool(entry.mcp, named);
     }
     if (entry.kind === 'composite' && entry.file?.mode === 'out') {
-      const out = rawTool(entry.mcp, named);
+      const out = await rawTool(entry.mcp, named);
       files.set(named.name, b64decode(out.dataBase64));
       return {name: named.name, byteLength: out.byteLength, warnings: out.warnings};
     }
     return tool(entry.mcp, named);
   };
 
-  const initResult = rpc('initialize', {protocolVersion: '2025-06-18', capabilities: {},
-                                        clientInfo: {name: 'wasm-agent', version: '0'}});
   // The table was generated from this catalog at build time; if the wasm
   // module was swapped afterwards, fail loudly instead of dispatching wrong.
-  const liveTools = rpc('tools/list', {}).tools.map(t => t.name);
+  // Prefer the synchronous catalog export: initialize/tools-list queue for
+  // an editor frame, which a hidden validation frame may never run.
+  let serverInfo, liveTools;
+  if (mcpCatalog) {
+    const catalog = JSON.parse(mcpCatalog());
+    serverInfo = catalog.serverInfo;
+    liveTools = catalog.tools.map(t => t.name);
+  } else {
+    serverInfo = (await ensureInitialized()).serverInfo;
+    liveTools = (await rpc('tools/list', {})).tools.map(t => t.name);
+  }
   const drift = [
     ...table.catalog.filter(n => !liveTools.includes(n)).map(n => n + ' missing'),
     ...liveTools.filter(n => !table.catalog.includes(n)).map(n => n + ' unexpected'),
@@ -439,12 +458,12 @@ export function createAdapter({table, mcpCall, mcpReset, onPreview = () => {}, o
 
   const photocraft = {};
   for (const entry of [...table.entries, ...table.extras]) {
-    photocraft[entry.method] = (...positional) => {
-      const out = dispatch(entry, positional);
+    photocraft[entry.method] = async (...positional) => {
+      const out = await dispatch(entry, positional);
       if (!entry.quiet)
         onStatus(entry.method + ' ok\n' + JSON.stringify(out).slice(0, 600));
       return out;
     };
   }
-  return {photocraft, serverInfo: initResult.serverInfo, toolNames: liveTools, files};
+  return {photocraft, serverInfo, toolNames: liveTools, files};
 }

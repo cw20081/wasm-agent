@@ -1,16 +1,17 @@
-# PhotoCraft plugin — headless engine over MCP, in wasm
+# PhotoCraft plugin — original editor interface + agent tools, one document
 
 PhotoCraft's desktop automation is an MCP server over stdio
-(`photocraft-cli mcp --headless`): an in-process, UI-free engine session
-driven by tools (`doc_new`, `command_list`, `command_run`, `doc_inspect`,
-`render_preview`, …) over the full engine command registry. A browser cannot
-listen on stdio, but the session itself is synchronous Rust, so it compiles
-to wasm unchanged and the transport becomes a function call:
-`mcp_call(jsonRpcMessage) -> jsonRpcReply`.
+(`photocraft-cli mcp --headless`): an in-process engine session driven by
+tools (`doc_new`, `command_list`, `command_run`, `doc_inspect`,
+`render_preview`, …) over the full engine command registry.
 
-This example packages that module (`apps/photocraft-agent-wasm` in a
-PhotoCraft checkout carrying the wasm host) as a v2 workspace plugin. The
-agent calls semantic tools directly — no canvas clicking:
+This example packages the PhotoCraft web editor itself
+(`apps/photocraft-web` in a PhotoCraft checkout carrying the live-editor MCP
+dispatch) as a v2 workspace plugin. The panel is the original egui editor —
+menus, toolbar, layers, canvas, mouse-operable — and the agent calls
+semantic tools directly against the same engine session, so agent edits
+appear in the editor immediately and manual edits are visible to the next
+agent inspect/preview. No canvas clicking, no second document model:
 
 - `js_doc_new`, `js_doc_open_file`, `js_doc_place_file`, `js_doc_inspect`,
   `js_render_preview`, `js_doc_export_file`, `js_doc_select`, `js_doc_close`,
@@ -28,12 +29,20 @@ agent calls semantic tools directly — no canvas clicking:
 - File exchange (`wasm_ui_plugin__send_file` / `receive_file`) moves real
   files between the workspace and the engine.
 
-The panel is only a status line and the last preview; the document session
-persists in the wasm module for the life of the plugin frame. Rendering is
-the CPU compositor (no GPU). Commands run to completion on the calling
-thread, so there are no progress notifications or cancellation. Because the
-plugin declares file exchange, background (tab-closed) execution is refused
-at schedule time by the host, like other file-exchange plugins.
+How it works: JavaScript queues each MCP message into the wasm module; the
+editor's next frame runs it against the live `PhotocraftApp` session (gated
+by the desktop automation policy, so ambient-filesystem commands stay
+refused) and resolves the promise. The editor is forced to its WebGL2
+backend in the plugin shell, so it also runs where WebGPU is unavailable.
+`js_render_preview` still renders through the CPU compositor for the agent.
+Commands run to completion in the frame that takes them, so there are no
+progress notifications or cancellation. The document session lives in the
+plugin frame: closing the panel ends it, and exported files are the
+persistence path. Because the plugin declares file exchange, background
+(tab-closed) execution is refused at schedule time by the host, like other
+file-exchange plugins. The editor's own Save/Export download and file picker
+are constrained by the plugin sandbox; use the file-exchange tools to move
+files between the workspace and the document.
 
 ## The adapter is generated from MCP tools/list
 
@@ -56,14 +65,16 @@ runtime dispatch:
   `js_file_get`): no MCP counterpart; declared in the spec as such.
 
 At build time `build-plugin.mjs` loads the exact wasm being shipped in
-Node, calls `initialize` + `tools/list`, and generates the manifest tools,
+Node, reads its MCP catalog export, and generates the manifest tools,
 `workspaceMethods`, and the shell dispatch table (`dist/adapter.js` =
-`web/adapter.mjs` + the generated `ADAPTER_TABLE`). `web/index.html` is a
-generic shell: `createAdapter()` builds every `globalThis.photocraft`
-method from that table (positional → named arguments, sentinel stripping,
-JSON-string parsing, file composites, preview/status callbacks). At
+`web/adapter.mjs` + the generated `ADAPTER_TABLE`). `web/index.html` is the
+original editor page plus adapter wiring: `createAdapter()` builds every
+`globalThis.photocraft` method from that table (positional → named
+arguments, sentinel stripping, JSON-string parsing, file composites). At
 startup it also re-checks the table against the live `tools/list`, so a
-swapped wasm fails loudly instead of dispatching wrong.
+swapped wasm fails loudly instead of dispatching wrong. The build also
+compiles the standalone headless host of the same dispatch core into
+`.test-pkg/` for the Node adapter tests; it is not part of the package.
 
 Drift is a build failure, never a silent bad manifest. The build stops
 (nonzero exit, manifest not written) when an MCP tool the spec references
@@ -98,7 +109,7 @@ the generator fails if the underlying property changes shape.
 node examples/photocraft/build-plugin.mjs --fork ~/workspace/photocraft-fork
 # writes examples/photocraft/dist/{index.html,adapter.js,pkg/*,manifest.json}
 # (manifest version comes from MCP initialize serverInfo)
-node examples/photocraft/build-plugin.mjs --skip-build   # reuse dist/pkg, regenerate adapter+manifest
+node examples/photocraft/build-plugin.mjs --skip-build   # reuse dist/pkg + .test-pkg, regenerate adapter+manifest
 node examples/photocraft/adapter.test.mjs                # catalog, drift, manifest, live dispatch chain
 ```
 
