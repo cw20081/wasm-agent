@@ -11,7 +11,11 @@ dispatch) as a v2 workspace plugin. The panel is the original egui editor —
 menus, toolbar, layers, canvas, mouse-operable — and the agent calls
 semantic tools directly against the same engine session, so agent edits
 appear in the editor immediately and manual edits are visible to the next
-agent inspect/preview. No canvas clicking, no second document model:
+agent inspect/preview. No second document model. The manifest also
+declares `canvas: true` with `canvasSelector: "#photocraft_canvas"`, so the
+agent additionally gets `canvas_snapshot` / `canvas_click` / `canvas_drag` /
+`canvas_scroll` / `canvas_type` against the same editor surface — the
+screen-operation mode, alongside the semantic tools:
 
 - `js_doc_new`, `js_doc_open_file`, `js_doc_place_file`, `js_doc_inspect`,
   `js_render_preview`, `js_doc_export_file`, `js_doc_select`, `js_doc_close`,

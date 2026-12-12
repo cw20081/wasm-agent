@@ -22,6 +22,7 @@ interface tool {
         canvas-click(point),
         canvas-drag(drag-motion),
         canvas-scroll(point),
+        canvas-type(string),
         javascript-call(javascript-invocation),
     }
 

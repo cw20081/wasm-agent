@@ -48,3 +48,20 @@ test('append adds the declared suffix (Enter) to the single string argument',asy
     plugin.actions['javascript-call']({operation:'js_execute',argumentsJson:JSON.stringify({text:42})},signal),
     /ui\.tools\.invalid/);
 });
+
+test('canvasSelector adds canvas operations alongside js methods',async()=>{
+  const s=setup();
+  const plugin=vm.runInContext(`globalThis.api={add(x){return x+1}};
+    connect({name:'t',version:'1',componentUrl:'x',canvasSelector:'#c',
+      methods:{js_add:{path:['api','add'],arguments:['x']}}})`,s);
+  assert.deepEqual([...plugin.operations],
+    ['js_add','canvas_snapshot','canvas_click','canvas_drag','canvas_scroll','canvas_type']);
+  for(const tag of ['canvas-snapshot','canvas-click','canvas-drag','canvas-scroll','canvas-type'])
+    assert.equal(typeof plugin.actions[tag],'function',tag);
+  assert.throws(()=>vm.runInContext(
+    `connect({canvasSelector:'[',methods:{js_add:{path:['api','add'],arguments:['x']}}})`,s),
+    /ui\.tools\.invalid/);
+  const plain=vm.runInContext(
+    `connect({methods:{js_add:{path:['api','add'],arguments:['x']}}})`,s);
+  assert.deepEqual([...plain.operations],['js_add']);
+});

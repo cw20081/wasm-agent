@@ -9,11 +9,11 @@ globalThis.wasmAgentCompanionManifest = {
     "kind": "extension",
     "version": "0.7.6",
     "protocol": 1,
-    "buildHash": "353fc8c3b363894dd6f115965ccd6ee022ce072bdcbcb705cc3fba19fa33dee7",
+    "buildHash": "9e7c4d94094a78bdc23f5ad4c521c54c8c86d35a4405cd67e38f38737c4fa041",
     "package": {
       "file": "wasm-agent-companion-0.7.6.zip",
-      "size": 9787700,
-      "sha256": "9db1b2deb01eb7927550e052e586352dcb2a405832301f221e31ef417ca61b12"
+      "size": 9787878,
+      "sha256": "4782b68d96ab8a8e224c5b4add2dbe2669be87acc40fed0c286bc96f41a56e10"
     },
     "files": [
       {
@@ -123,8 +123,8 @@ globalThis.wasmAgentCompanionManifest = {
       },
       {
         "path": "plugin-view-host.js",
-        "size": 12384,
-        "sha256": "7ab8861af6c780a0744b5f969b74a2f8c49b596556af23b94a42d68713694de3"
+        "size": 12562,
+        "sha256": "265a311b535dca71e1d1be852411c022c4dacc90e457890c36695cccd26d05cb"
       },
       {
         "path": "runtime/agent_runtime.js",

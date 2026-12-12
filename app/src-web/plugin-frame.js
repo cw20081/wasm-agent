@@ -15,6 +15,20 @@ const mime = {
 };
 
 async function mount({entry,files,resources={},bridge,storageState,launchConfig,validation=false,socketOrigins=[],allowRtc=false},storagePort,networkPort,guestNetPort) {
+  // Canvas-declared plugins: keep the WebGL drawing buffer readable so the
+  // host-injected canvas_snapshot can capture the interface. Installed
+  // before any package code runs, scoped to the declared selector.
+  if (bridge?.canvasSelector) {
+    const selector=bridge.canvasSelector;
+    const original=HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext=function(type,options) {
+      if ((type==='webgl' || type==='webgl2' || type==='experimental-webgl')) {
+        try { if (this.matches(selector))
+          return original.call(this,type,{...options,preserveDrawingBuffer:true}); } catch {}
+      }
+      return original.apply(this,arguments);
+    };
+  }
   // The bootstrap is trusted. Before package code runs, narrow connect-src
   // to the WebSocket origins authorized by the parent for this launch.
   const policy=document.createElement('meta');

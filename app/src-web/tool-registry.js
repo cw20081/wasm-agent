@@ -118,6 +118,7 @@ export function pluginCapabilities(entry){
   if(entry?.workspaceNativeNetwork)capabilities.push('nativeNetwork');
   if(entry?.workspaceFileExchange)capabilities.push('fileExchange');
   if(entry?.headless)capabilities.push('headless');
+  if(entry?.canvas && entry?.bridge==='javascript')capabilities.push('canvasUi');
   if(entry?.workspaceStorage==='vault')capabilities.push('vaultStorage');
   const secrets=[...manifestSecretRefs(entry)];
   if(secrets.length)capabilities.push('secretRefs');
@@ -126,7 +127,8 @@ export function pluginCapabilities(entry){
 const capabilityLabels={guestNetwork:'guest network (brokered HTTP/DNS for the guest)',
   nativeNetwork:'native network (direct WebSocket/WebRTC to authorized origins)',
   fileExchange:'file exchange with the workspace',headless:'headless background mounting',
-  vaultStorage:'encrypted per-plugin storage',secretRefs:'named secret references'};
+  vaultStorage:'encrypted per-plugin storage',secretRefs:'named secret references',
+  canvasUi:'agent canvas snapshot/click/drag/scroll on the plugin interface'};
 function grantedSecrets(id){
   try {
     if(!vaultClient?.pluginSecretGrants)return null;
@@ -171,7 +173,8 @@ function applySecretConsent(id,{grant=[],revoke=false}={}){
 // were consented for the old code, so re-confirm. Declining restores the
 // sandbox / revokes secret grants instead of blocking the update.
 const manifestTrustFields=row=>JSON.stringify([row?.workspaceLaunchDefaults,row?.workspaceStorageDefaults,
-  row?.workspaceGuestNetwork,row?.workspaceNativeNetwork,row?.workspaceFileExchange,row?.headless,row?.tools]);
+  row?.workspaceGuestNetwork,row?.workspaceNativeNetwork,row?.workspaceFileExchange,row?.headless,row?.tools,
+  row?.canvas,row?.canvasSelector]);
 function confirmUpdateTrust(entry,current,changed){
   const result={sandbox:current?.sandbox!==false,revokeSecrets:false};
   if(!current||!changed)return result;
@@ -215,6 +218,8 @@ const canvasTools = [
     inputSchema:record({from:point,to:point}),outputSchema:sent},
   {name:'canvas_scroll',description:'Send horizontal x and vertical y wheel deltas in pixels at the canvas center.',
     inputSchema:point,outputSchema:sent},
+  {name:'canvas_type',description:'Type text into the focused canvas UI. Literal characters are typed; {enter} {tab} {escape} {backspace} and chords like {ctrl+a} send named keys.',
+    inputSchema:record({text:{type:'string',maxLength:512}}),outputSchema:sent},
 ];
 
 function webUrl(value, base, separate = true) {
@@ -301,7 +306,16 @@ function manifest(value, source, allowLegacy = false, workspaceManifest = null) 
   const legacy = allowLegacy && value?.manifestVersion === 1;
   const canvas = !legacy && value?.canvas === true;
   const bridge = value?.bridge;
-  if (bridge !== undefined && (legacy || bridge !== 'javascript' || canvas)) throw invalid();
+  // Canvas tools may coexist with the javascript bridge on a workspace
+  // package: the agent then operates the plugin's own canvas interface by
+  // sight (snapshot/click/drag/scroll) in addition to its named js_* tools.
+  // Remote-view packages keep the old either/or shape.
+  if (bridge !== undefined && (legacy || bridge !== 'javascript' ||
+      (canvas && !workspaceManifest))) throw invalid();
+  const canvasSelector = value?.canvasSelector;
+  if (canvasSelector !== undefined &&
+      (!canvas || bridge !== 'javascript' || !workspaceManifest ||
+       !bounded(canvasSelector,256))) throw invalid();
   const workspaceLaunchDefaults=value?.workspaceLaunchDefaults;
   if(workspaceLaunchDefaults!==undefined && (!workspaceManifest || bridge!=='javascript' ||
       !object(workspaceLaunchDefaults) || JSON.stringify(workspaceLaunchDefaults).length>8192)) throw invalid();
@@ -378,6 +392,7 @@ function manifest(value, source, allowLegacy = false, workspaceManifest = null) 
   if(workspaceFileExchange && !['js_file_put','js_file_get'].every(name=>names.has(name)))throw invalid();
   return {manifestVersion:value.manifestVersion,id:value.id,name:value.name,version:value.version,
     view,tools,canvas,bridge,headless:value.headless,componentWorld:legacy?undefined:componentWorld,
+    ...(canvas && bridge==='javascript' ? {canvasSelector:canvasSelector ?? 'canvas'} : {}),
     ...(workspaceManifest ? {workspaceManifest,workspaceResources,workspaceMethods,workspaceStartupError,workspaceStorage,workspaceStorageDefaults,workspaceLaunchDefaults,workspaceFileExchange,workspaceGuestNetwork,workspaceNativeNetwork,viewFallback} : {})};
 }
 

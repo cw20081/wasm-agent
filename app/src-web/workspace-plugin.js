@@ -162,7 +162,8 @@ export async function readWorkspacePlugin(pkg,signal) {
   let bridge;
   if(pkg.workspaceMethods) {
     if(files.some(({path})=>path.startsWith(bridgeDir+'/'))) throw Error('Reserved bridge directory');
-    const scripts=['javascript-plugin.js','javascript-plugin-start.js','wasm-tool-view.js'];
+    const scripts=['javascript-plugin.js','javascript-plugin-start.js','wasm-tool-view.js',
+      ...(pkg.canvas ? ['canvas-plugin.js'] : [])];
     const component=['browser-ui.js','browser-ui.core.wasm'];
     const bundle=await Promise.all([...scripts.map(name=>[name,name]),
       ...component.map(name=>[name,'runtime/ui-plugin/'+name])].map(async ([name,url])=>{
@@ -170,9 +171,11 @@ export async function readWorkspacePlugin(pkg,signal) {
       if(!response.ok) throw Error('Unable to load built-in plugin bridge: '+name);
       return {path:bridgeDir+'/'+name,file:await response.blob()};
     }));
+    const canvasSelector=pkg.canvas ? (pkg.canvasSelector || 'canvas') : undefined;
     files.push(...bundle,{path:bridgeDir+'/config.json',
-      file:new Blob([JSON.stringify({name:pkg.name,version:pkg.version,methods:pkg.workspaceMethods,startupError:pkg.workspaceStartupError})])});
-    bridge={script:bridgeDir+'/javascript-plugin-start.js',config:'/'+bridgeDir+'/config.json'};
+      file:new Blob([JSON.stringify({name:pkg.name,version:pkg.version,methods:pkg.workspaceMethods,startupError:pkg.workspaceStartupError,canvasSelector})])});
+    bridge={script:bridgeDir+'/javascript-plugin-start.js',config:'/'+bridgeDir+'/config.json',
+      ...(canvasSelector ? {canvasSelector} : {})};
   }
   return {files,entry,integrity,resources,bridge};
 }

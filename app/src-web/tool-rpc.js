@@ -93,8 +93,10 @@ export function connectToolFrame({frame,pkg,locale,onDirty,onReady,onError=()=>{
             negotiated){reply(id,null,'ui.tools.protocol');return;}
         if(pkg.bridge==='javascript'){
           const names=data.params?.appCapabilities?.tools?.names;
-          if(!Array.isArray(names) || names.length!==pkg.tools.length ||
-              !pkg.tools.every(tool=>names.includes(tool.name))){
+          const expected=[...pkg.tools.map(tool=>tool.name),
+            ...(pkg.canvas?['canvas_snapshot','canvas_click','canvas_drag','canvas_scroll','canvas_type']:[])];
+          if(!Array.isArray(names) || names.length!==expected.length ||
+              !expected.every(name=>names.includes(name))){
             reply(id,null,'ui.tools.protocol');
             return;
           }

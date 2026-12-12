@@ -2,7 +2,12 @@ import {connectComponentView, loadComponent} from './wasm-tool-view.js';
 
 // Fixed declarative adapter: it never evaluates code or creates plugin-specific code.
 // Only explicitly declared methods are callable, within the plugin's sandbox.
-export function connectJavascriptPlugin({name, version, componentUrl, methods, startupError}) {
+// A plugin may also declare canvasSelector: the agent then gets the fixed
+// canvas_snapshot/click/drag/scroll tools against that canvas, alongside the
+// declared js_* methods, so it can operate the plugin's own interface by
+// sight as well as by named tools.
+const canvasOperations = ['canvas_snapshot', 'canvas_click', 'canvas_drag', 'canvas_scroll', 'canvas_type'];
+export function connectJavascriptPlugin({name, version, componentUrl, methods, startupError, canvasSelector}) {
   const identifier = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
   const forbidden = new Set(['__proto__', 'prototype', 'constructor', 'eval', 'Function', 'setTimeout', 'setInterval']);
   if (!methods || Object.getPrototypeOf(methods) !== Object.prototype)
@@ -12,6 +17,11 @@ export function connectJavascriptPlugin({name, version, componentUrl, methods, s
   if (startupError !== undefined) {
     if (typeof startupError !== 'string' || !startupError || startupError.length > 512) throw Error('ui.tools.invalid');
     try { document.querySelector(startupError); } catch { throw Error('ui.tools.invalid'); }
+  }
+  if (canvasSelector !== undefined) {
+    if (typeof canvasSelector !== 'string' || !canvasSelector || canvasSelector.length > 256)
+      throw Error('ui.tools.invalid');
+    try { document.querySelector(canvasSelector); } catch { throw Error('ui.tools.invalid'); }
   }
   for (const [operation, spec] of entries) {
     if (!/^js_[a-z][a-z0-9_]{0,20}$/.test(operation) || operation.includes('__') || !spec)
@@ -63,8 +73,24 @@ export function connectJavascriptPlugin({name, version, componentUrl, methods, s
     }
     return tool;
   })();
-  return connectComponentView({name, version, component, operations:entries.map(([key]) => key),
-    actions:{'javascript-call':async ({operation, argumentsJson}, signal) => {
+  // Canvas actions load lazily so bridge-only plugins never fetch them; the
+  // host bundles canvas-plugin.js next to this module when canvas is declared.
+  let canvasActs;
+  const canvasAction = tag => async (value, signal) => {
+    canvasActs ??= (await import('./canvas-plugin.js'))
+      .canvasActions(() => document.querySelector(canvasSelector));
+    return canvasActs[tag](value, signal);
+  };
+  return connectComponentView({name, version, component,
+    operations:[...entries.map(([key]) => key), ...(canvasSelector ? canvasOperations : [])],
+    actions:{...(canvasSelector ? {
+      'canvas-snapshot':canvasAction('canvas-snapshot'),
+      'canvas-click':canvasAction('canvas-click'),
+      'canvas-drag':canvasAction('canvas-drag'),
+      'canvas-scroll':canvasAction('canvas-scroll'),
+      'canvas-type':canvasAction('canvas-type'),
+    } : {}),
+    'javascript-call':async ({operation, argumentsJson}, signal) => {
       const spec = Object.hasOwn(methods, operation) ? methods[operation] : null;
       if (!spec) throw Error('ui.tools.unsupported_method');
       const args = JSON.parse(argumentsJson);
