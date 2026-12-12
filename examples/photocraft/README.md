@@ -48,8 +48,12 @@ files between the workspace and the document.
 
 There is no hand-maintained mirror of the MCP surface. The single source of
 truth is the catalog inside the wasm module; `web/adapter.mjs` holds only
-the adapter *decisions* (`ADAPTER_SPEC`) plus the generator and the generic
-runtime dispatch:
+the adapter *decisions* (`ADAPTER_SPEC`). The generator, drift checks and
+runtime dispatch are the generic MCP adapter in `examples/mcp-adapter/`
+(shipped in the package as `adapter-core.js`), shared by any MCP wasm
+module — a new app normally needs only a small config there (`autoSpec`
+derives the surface from `tools/list`); PhotoCraft pins an explicit spec
+for its frozen 16-tool surface:
 
 - **direct** tools (`js_doc_new`, `js_command_run`, …): description and
   inputSchema are generated from the MCP tool's `tools/list` entry,

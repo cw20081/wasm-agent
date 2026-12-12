@@ -1,0 +1,16 @@
+{
+  "fileExchange": true,
+  "id": "notes_mcp_demo",
+  "name": "Notes MCP Demo",
+  "namespace": "notes",
+  "outDir": "dist",
+  "pkgDir": "pkg",
+  "spec": {
+    "fileTools": {
+      "note_export_bytes": {
+        "mode": "out"
+      }
+    },
+    "mode": "auto"
+  }
+}
