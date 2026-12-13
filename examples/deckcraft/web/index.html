@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+  <title>DeckCraft</title>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #262626; }
+    #deckcraft_canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    #deckcraft_loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      padding: 0 16px; text-align: center; color: #b8b8b8; font: 14px system-ui, sans-serif; pointer-events: none; }
+    #deckcraft_loading p { margin: 0 0 8px; max-width: 420px; line-height: 1.5; }
+    #deckcraft_stalled { color: #8c8c8c; visibility: hidden; animation: deckcraft-stalled 0s 20s forwards; }
+    @keyframes deckcraft-stalled { to { visibility: visible; } }
+    #startup-error { position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 2; padding: 10px 12px;
+      color: #fff; background: rgba(120, 20, 20, 0.94); font: 13px system-ui, sans-serif; }
+    #startup-error[hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <canvas id="deckcraft_canvas"></canvas>
+  <div id="deckcraft_loading">
+    <p>Loading DeckCraft&hellip;</p>
+    <p id="deckcraft_stalled">This is taking longer than usual. If DeckCraft doesn't start, its files may have failed to
+      download or come from a different version of this page.</p>
+  </div>
+  <div id="startup-error" role="alert" hidden></div>
+  <script type="module">
+    // The workspace sandbox mount drops the view query, so force the WebGL2
+    // backend through the shell global the fork reads before starting eframe.
+    // This keeps the original egui interface on the backend that also works
+    // in browsers without WebGPU (and that canvas capture can read).
+    globalThis.__deckcraftForceWebGL = true;
+    const {default: init, mcp_call, mcp_reset, mcp_catalog} = await import('./pkg/deckcraft_web.js');
+    const {createAdapter, ADAPTER_TABLE} = await import('./adapter.js');
+    try {
+      await init();
+      // Startup drift check reads the synchronous mcp_catalog export: the host
+      // validates the plugin in a hidden frame where the editor may never run
+      // a frame, so initialize is deferred to the first tool call. The methods
+      // live on globalThis.deckcraftAgent, not window.deckcraft, which stays
+      // DeckCraft's own page command API.
+      const {methods} = await createAdapter({
+        table: ADAPTER_TABLE,
+        mcpCall: mcp_call,
+        mcpReset: mcp_reset,
+        mcpCatalog: mcp_catalog,
+      });
+      globalThis.deckcraftAgent = methods;
+    } catch (error) {
+      const el = document.getElementById('startup-error');
+      el.hidden = false;
+      el.textContent = 'DeckCraft failed to start: ' + (error?.message || error);
+      throw error;
+    }
+  </script>
+</body>
+</html>

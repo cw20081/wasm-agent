@@ -17,6 +17,8 @@
 //   "shell": {"canvasId": "deckcraft_canvas", "title": "DeckCraft",
 //             "preInit": "globalThis.__forceWebGL = true;"},
 //   "fileExchange": true, "headless": false,
+//   "canvas": true, "canvasSelector": "#deckcraft_canvas",  // also expose
+//                                        // canvas_snapshot/click/drag/scroll/type
 //   "spec": {"mode": "auto",             // derive from tools/list; any
 //             "priority": [...], "exclude": [...],   // autoSpec() config
 //             "fileTools": {...}, "notes": {...}}
@@ -209,6 +211,9 @@ export async function buildPlugin(config, {baseDir, outDir, assetBase = null} = 
     version: config.version || catalog.serverInfo.version,
     componentWorld: 'wasm-agent:ui-plugin/plugin@1.0.0',
     bridge: 'javascript',
+    // Canvas UI operation alongside the named tools (PhotoCraft/DeckCraft):
+    // the agent can also operate the original editor interface by sight.
+    ...(config.canvas ? {canvas: true, canvasSelector: config.canvasSelector} : {}),
     view: 'index.html',
     workspaceStartupError: '#startup-error:not([hidden])',
     ...(config.headless ? {headless: true} : {}),

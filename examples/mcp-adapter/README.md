@@ -32,6 +32,9 @@ That is the per-app Rust glue. Everything else is generated.
 2. Write a small `config.json` (see `demo-notes/config.json` — 8 lines):
    `id` (host rule: `/^[a-z][a-z0-9_]*$/`, ≤24 chars, no `__`), `name`,
    `namespace` (shell global), `pkgDir`, and spec options below.
+   `canvas: true` + `canvasSelector` additionally exposes the host's
+   `canvas_snapshot` / `canvas_click` / `canvas_drag` / `canvas_scroll` /
+   `canvas_type` UI-operation tools against the editor surface.
 3. Provide a shell `index.html`, or omit it and let the builder generate
    one (`shell.canvasId` for egui-style canvas apps, `shell.preInit` for
    flags the app reads before init, e.g. forcing WebGL2). A hand shell
