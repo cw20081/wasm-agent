@@ -107,7 +107,7 @@ screen-operation mode, alongside the semantic tools:
   `-1` for defaults, since the host schema language has no free-form
   object or optional-null type; engine params and generic results cross
   as JSON strings)
-- `js_open_presentation_file` / `js_export_file` — file-exchange
+- `js_open_file` / `js_export_file` — file-exchange
   composites over `open_presentation_bytes` / `export_bytes`
   (`wasm_ui_plugin__send_file` first, `receive_file` after export; export
   format comes from the file name: pptx, deckcraft, png, jpeg, pdf, gif,
@@ -163,8 +163,8 @@ reachable through `js_mcp_call` and as unadvertised shell methods.
 
 Sizes (this build, wasm-release profile, name section stripped):
 `deckcraft_web_bg.wasm` 52,100,755 bytes (gzip 16,595,215), package
-assets 52,327,964 bytes total, MCP catalog 29 tools, 16 named tools,
-command registry 333 commands. The headless test host wasm is
+assets 52,328,732 bytes total, MCP catalog 29 tools, 16 named tools,
+command registry 333 commands in the headless test host (389 in the live editor, which adds UI commands). The headless test host wasm is
 17,172,068 bytes (not shipped).
 
 ## Build

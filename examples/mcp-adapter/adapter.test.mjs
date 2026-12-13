@@ -97,6 +97,28 @@ const str = {type: 'string'}, int = {type: 'integer'}, num = {type: 'number'},
   });
 }
 
+// ---- Host tool-name limit: long MCP names need a short alias ----
+{
+  const catalog = [
+    tool('open_presentation_bytes', {name: str, dataBase64: str}, ['name', 'dataBase64']),
+    tool('inspect_document', {}),
+  ];
+  ok('auto: toolNames alias keeps host names within 24 chars', () => {
+    const generated = generateAdapter(catalog, autoSpec(catalog, {
+      namespace: 'deckcraft', displayName: 'DeckCraft',
+      toolNames: {open_presentation_bytes: 'js_open_file'},
+    }));
+    assert.ok(generated.tools.some(t => t.name === 'js_open_file'));
+    assert.ok(generated.tools.every(t => t.name.length <= 24));
+  });
+  ok('auto: over-long derived tool name fails the build', () => {
+    assert.throws(
+      () => generateAdapter(catalog, autoSpec(catalog, {
+        namespace: 'deckcraft', displayName: 'DeckCraft'})),
+      /host tool names must match/);
+  });
+}
+
 // ---- Second real MCP wasm module: demo-notes, zero hand-written spec ----
 {
   const demo = join(here, 'demo-notes');

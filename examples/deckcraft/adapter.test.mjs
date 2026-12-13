@@ -43,7 +43,7 @@ const EXPECTED_TOOLS = [
   'js_mcp_call', 'js_reset', 'js_new_presentation', 'js_add_slide',
   'js_add_text_box', 'js_add_shape', 'js_inspect_document', 'js_inspect_slide',
   'js_render_slide', 'js_list_commands', 'js_run_command', 'js_batch',
-  'js_open_presentation_file', 'js_export_file', 'js_file_put', 'js_file_get',
+  'js_open_file', 'js_export_file', 'js_file_put', 'js_file_get',
 ];
 check('16 named tools, file composites derived, path tools behind js_mcp_call', () => {
   assert.deepEqual(tools.map(t => t.name), EXPECTED_TOOLS);
@@ -132,8 +132,8 @@ check('export_file stores pptx bytes in the exchange', () => {
 const png = await call('js_export_file', {name: 'slide.png', slide: 1, scale: 1});
 check('export_file stores png bytes', () => assert.ok(png.byteLength > 1000, String(png.byteLength)));
 
-const reopened = await call('js_open_presentation_file', {name: 'chain.pptx'});
-check('open_presentation_file reopens the exported deck', () => {
+const reopened = await call('js_open_file', {name: 'chain.pptx'});
+check('open_file reopens the exported deck', () => {
   assert.ok(reopened && typeof reopened === 'object', JSON.stringify(reopened));
 });
 const doc2 = await call('js_inspect_document');

@@ -25,7 +25,8 @@
 //     generateAdapter() then fails the build on any drift vs tools/list.
 //
 // Host constraints this adapts to (app/src-web/tool-registry.js):
-// at most 16 tools per plugin, descriptions <= 300 chars, input schemas are
+// at most 16 tools per plugin, tool names are identifiers of at most 24
+// chars (js_ prefix included), descriptions <= 300 chars, input schemas are
 // closed objects with every property required and no free-form object type.
 // So MCP-optional arguments cross with sentinels (0 / "" / -1 = default)
 // and object/array arguments cross as JSON strings (params -> paramsJson);
@@ -40,6 +41,7 @@ export class AdapterDriftError extends Error {
 }
 
 export const HOST_TOOL_LIMIT = 16;
+export const HOST_TOOL_NAME_LIMIT = 24;
 export const HOST_DESCRIPTION_LIMIT = 300;
 
 export const obj = (properties, required = []) =>
@@ -129,6 +131,9 @@ const BASE64_PROPS = ['dataBase64', 'data_base64', 'base64', 'data'];
 //                                    //   method?, inject?, keyArg?, out?,
 //                                    //   description?}
 //   notes = {},                      // mcp name -> description suffix
+//   toolNames = {},                  // mcp name -> host js_* name override
+//                                    // (host identifiers are <= 24 chars,
+//                                    // so long MCP names need a short alias)
 //   argOrder = {},                   // mcp name -> pinned argument order
 //   maxTools = HOST_TOOL_LIMIT,
 // }
@@ -137,7 +142,7 @@ export function autoSpec(mcpTools, config = {}) {
     namespace = 'mcp', displayName = namespace,
     fileExchange = true, reset = true,
     priority = [], exclude = [], previewTools = null,
-    fileTools = {}, notes = {}, argOrder = {}, maxTools = HOST_TOOL_LIMIT,
+    fileTools = {}, notes = {}, toolNames = {}, argOrder = {}, maxTools = HOST_TOOL_LIMIT,
   } = config;
   const isPreview = name => previewTools
     ? previewTools.includes(name)
@@ -186,7 +191,7 @@ export function autoSpec(mcpTools, config = {}) {
     if (file) {
       const base = name.replace(/_bytes$/, '');
       tools.push({
-        tool: file.tool || `js_${base}_file`, method: file.method || `${base}_file`,
+        tool: file.tool || toolNames[name] || `js_${base}_file`, method: file.method || `${base}_file`,
         kind: 'composite', mcp: name, truncateDescription: true,
         description: file.description ||
           `${mcpTool.description || name} File bytes move through the file exchange (send_file first). Returns JSON.`,
@@ -199,7 +204,7 @@ export function autoSpec(mcpTools, config = {}) {
       });
     } else {
       tools.push({
-        tool: `js_${name}`, method: name, kind: 'direct', mcp: name,
+        tool: toolNames[name] || `js_${name}`, method: name, kind: 'direct', mcp: name,
         truncateDescription: true,
         note: notes[name] || (isPreview(name)
           ? ' Returns an image preview block with byteLength and note.'
@@ -319,6 +324,11 @@ export function generateAdapter(mcpTools, spec) {
   const seenTools = new Set(), seenMethods = new Set();
 
   for (const entry of spec.tools) {
+    if (!/^js_[a-z][a-z0-9_]*$/.test(entry.tool || '') ||
+        entry.tool.length > HOST_TOOL_NAME_LIMIT || entry.tool.includes('__'))
+      problems.push(`tool "${entry.tool}": host tool names must match /^js_[a-z][a-z0-9_]*$/, ` +
+                    `be <= ${HOST_TOOL_NAME_LIMIT} chars and contain no "__" ` +
+                    '(set spec.toolNames / fileTools tool to a short alias)');
     if (seenTools.has(entry.tool)) problems.push(`duplicate tool "${entry.tool}" in spec`);
     if (seenMethods.has(entry.method)) problems.push(`duplicate method "${entry.method}" in spec`);
     seenTools.add(entry.tool); seenMethods.add(entry.method);

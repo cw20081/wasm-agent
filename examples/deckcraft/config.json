@@ -34,13 +34,21 @@
       "agent_folders"
     ],
     "fileTools": {
+      "open_presentation_bytes": {
+        "mode": "in",
+        "tool": "js_open_file",
+        "method": "open_file",
+        "inject": "dataBase64",
+        "injectRequired": true,
+        "description": "Open a .deckcraft or .pptx presentation from the file exchange (send_file first; name gives the file type). Returns JSON."
+      },
       "export_bytes": {
         "mode": "out",
         "description": "Export one file (pptx, deckcraft, png, jpeg, pdf, gif, outline, txt, rtf by name extension) into the file exchange; then wasm_ui_plugin__receive_file writes it to the workspace. Pass 0/\"\"/slide -1 for defaults, and frame/textLayer/loop true for their defaults."
       }
     },
     "notes": {
-      "run_command": " Path-based file commands are refused in the browser editor; files move as bytes (js_open_presentation_file / js_export_file). Returns JSON.",
+      "run_command": " Path-based file commands are refused in the browser editor; files move as bytes (js_open_file / js_export_file). Returns JSON.",
       "render_slide": " slide -1 / scale 0 for defaults. The live editor panel shows the same deck; returns an image preview block with byteLength and note."
     }
   }

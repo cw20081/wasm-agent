@@ -52,7 +52,9 @@ That is the per-app Rust glue. Everything else is generated.
 
 ## How the named surface is derived (`autoSpec`)
 
-Host limits: ≤16 tools, descriptions ≤300 chars, closed input schemas
+Host limits: ≤16 tools, tool names are identifiers of ≤24 chars (`js_`
+prefix included — long MCP names need a short alias via
+`spec.toolNames` or a file tool's `tool`), descriptions ≤300 chars, closed input schemas
 with every property required, no free-form object type.
 
 - Reserved slots first: `js_mcp_call`, `js_reset`, and (with file
