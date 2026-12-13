@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {autoSpec, createAdapter, generateAdapter} from './adapter.mjs';
+import {autoSpec, createAdapter, generateAdapter, summarizeLargeList} from './adapter.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 let passed = 0;
@@ -219,5 +219,20 @@ const str = {type: 'string'}, int = {type: 'integer'}, num = {type: 'number'},
   });
   await photocraft.reset();
 }
+
+ok('large id lists are summarized; small/filtered lists pass through', () => {
+  const big = Array.from({length: 960}, (_, i) =>
+    ({id: (i % 2 ? 'paint.' : 'layer.') + 'cmd' + i, label: 'Cmd ' + i, enabled: true}));
+  const summary = summarizeLargeList(big);
+  assert.equal(summary.count, 960);
+  assert.equal(summary.truncated, true);
+  assert.equal(summary.groups.paint, 480);
+  assert.equal(summary.sampleIds.length, 50);
+  assert.ok(JSON.stringify(summary).length < JSON.stringify(big).length / 10);
+  const small = big.slice(0, 3);
+  assert.equal(summarizeLargeList(small), small);
+  const noIds = Array.from({length: 500}, (_, i) => ({name: 'n' + i}));
+  assert.equal(summarizeLargeList(noIds), noIds);
+});
 
 console.log(`\n${passed} checks passed`);

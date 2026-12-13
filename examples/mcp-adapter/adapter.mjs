@@ -145,7 +145,7 @@ export function autoSpec(mcpTools, config = {}) {
 
   const tools = [
     {tool: 'js_mcp_call', method: 'mcp_call', kind: 'adapter', action: 'mcp_call',
-     description: `Send one raw MCP JSON-RPC message to the ${displayName} wasm module and return the reply. The semantic js_* tools wrap this; use it for initialize, tools/list, resources/read and tools without a named slot.`,
+     description: `Raw MCP JSON-RPC to the ${displayName} wasm module; reply returned. Prefer the semantic js_* tools; use this for initialize, tools/list, resources/read, unnamed tools.`,
      args: [{name: 'request', type: 'string'}],
      output: obj({response: {type: 'string', maxLength: 4194304}}, ['response'])},
   ];
@@ -189,7 +189,7 @@ export function autoSpec(mcpTools, config = {}) {
         tool: file.tool || `js_${base}_file`, method: file.method || `${base}_file`,
         kind: 'composite', mcp: name, truncateDescription: true,
         description: file.description ||
-          `${mcpTool.description || name} File bytes move through the file exchange (send_file first). Returns {resultJson}.`,
+          `${mcpTool.description || name} File bytes move through the file exchange (send_file first). Returns JSON.`,
         file: {mode: file.mode, inject: file.inject || null,
                injectType: file.injectType || 'string',
                injectRequired: !!file.injectRequired,
@@ -202,8 +202,8 @@ export function autoSpec(mcpTools, config = {}) {
         tool: `js_${name}`, method: name, kind: 'direct', mcp: name,
         truncateDescription: true,
         note: notes[name] || (isPreview(name)
-          ? ' Returns {pngBase64, byteLength, note}.'
-          : ' Returns {resultJson}.'),
+          ? ' Returns an image preview block with byteLength and note.'
+          : ' Returns JSON.'),
         ...(isPreview(name) ? {output: PREVIEW} : {}),
         args: inferArgs(mcpTool, new Set(), argOrder[name]),
       });
@@ -421,6 +421,29 @@ function convertArgs(entry, positional) {
   return named;
 }
 
+// A registry-style result (command_list with no filter: 960 entries,
+// 362k chars full / 70k compact) would be truncated by the host into
+// uselessness while costing tens of thousands of tokens, resent every
+// round. Summarize large id-bearing lists to a count, id-group histogram
+// and a sample; a filtered/id query still returns full entries.
+export function summarizeLargeList(value) {
+  if (!Array.isArray(value) || value.length <= 120) return value;
+  if (!value.every(item => item && typeof item.id === 'string')) return value;
+  const groups = {};
+  for (const item of value) {
+    const group = item.id.split('.')[0];
+    groups[group] = (groups[group] || 0) + 1;
+  }
+  return {
+    count: value.length,
+    truncated: true,
+    note: 'List summarized to save context. Re-query with a filter or a ' +
+      'specific id for full entries (labels, params, enabled state).',
+    groups,
+    sampleIds: value.slice(0, 50).map(item => item.id),
+  };
+}
+
 export async function createAdapter({table, mcpCall, mcpReset, mcpCatalog,
                                      onPreview = () => {}, onStatus = () => {}}) {
   const files = new Map(); // name -> Uint8Array (file-exchange store)
@@ -460,7 +483,7 @@ export async function createAdapter({table, mcpCall, mcpReset, mcpCatalog,
   // Generic MCP results cross the bridge as a JSON string in {resultJson};
   // the preview shape already fits the host schema and passes through.
   const tool = async (name, args) => {
-    const value = await rawTool(name, args);
+    const value = summarizeLargeList(await rawTool(name, args));
     return value && typeof value === 'object' && 'pngBase64' in value
       ? value
       : {resultJson: JSON.stringify(value)};

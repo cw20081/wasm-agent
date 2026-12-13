@@ -62,10 +62,22 @@ with every property required, no free-form object type.
   `page`-like names where 0 is a real value, `false` booleans);
   object/array arguments cross as JSON strings (`params` → `paramsJson`,
   `""` = `{}`/`[]` when optional); `oneOf`/untyped arguments cross as a
-  string that is JSON-parsed when possible. Generic results return as
-  `{resultJson}`; image content returns `{pngBase64, byteLength, note}`
-  (tools matching `/preview|render|screenshot/`, or `spec.previewTools`).
+  string that is JSON-parsed when possible. Generic results cross the
+  bridge as `{resultJson}` and the host unwraps them, so the model reads
+  the JSON once. Image content crosses as `{pngBase64, byteLength, note}`
+  (tools matching `/preview|render|screenshot/`, or `spec.previewTools`)
+  and the host lifts it into an image content block — base64 never enters
+  the text history (a 640px preview as text measured ~32k tokens, resent
+  every round; as an image block it is a few hundred vision tokens). The
+  host does the same for any plugin/MCP result carrying named image
+  fields or MCP image content, and omits other long base64 payloads with
+  a size note (files belong in the file exchange). Older tool images are
+  pruned from inference history, keeping the newest two.
 - Descriptions come from `tools/list`, truncated to the host limit.
+- Registry-style list results (arrays of >120 `{id, …}` entries, e.g. an
+  unfiltered `command_list` with ~960 commands / 362k chars) are
+  summarized to `{count, truncated, groups, sampleIds}`; a filtered or
+  by-id query still returns full entries.
 - File composites: a `*_bytes` tool with a required base64 argument and a
   `name` argument is auto-detected and becomes `js_*_file`, bytes moving
   through the file-exchange store (`send_file` first). Export-style tools

@@ -1,5 +1,38 @@
 # PhotoCraft plugin — original editor interface + agent tools, one document
 
+## Provenance, licence, local changes
+
+- Upstream: [storytold/photocraft](https://github.com/storytold/photocraft),
+  version **0.24.6** (the manifest version comes from the wasm module's MCP
+  `serverInfo`), dual-licensed **MIT OR Apache-2.0**, early alpha. It is a
+  clean-room, pure-Rust Photoshop-style editor (egui/eframe on wgpu; the
+  web build is `apps/photocraft-web`).
+- This example does **not** vendor upstream source. It builds from a local
+  fork checkout (default `~/workspace/photocraft-fork`, `--fork` to
+  override) that is **not pushed upstream**; no upstream issues/PRs were
+  filed for it. The fork's local commits (recorded 2026-12-12; verify with
+  `git -C ~/workspace/photocraft-fork log` — hashes here are as recorded
+  then, and the exact upstream base commit beyond the recorded `9fd1532`
+  prefix is not re-verified in this repo):
+  - based on upstream `9fd1532`, first local commit `e10d400` (MCP dispatch
+    in wasm), later local commit `94e67d0` (live-editor integration);
+  - `crates/automation/src/mcp_dispatch.rs` (new): MCP dispatch core;
+    `Agent::handle_with_session` swaps the live editor session in, applies
+    the desktop authorization gate, restores panic-safely;
+    `reset_session` closes documents, keeps prefs/presets;
+  - `crates/automation/src/headless.rs`: `reset_documents()`;
+    `crates/automation/Cargo.toml`: `base64` no longer native-only;
+  - `apps/photocraft-agent-wasm`: slimmed to a standalone wrapper (Node
+    adapter tests / headless use; not shipped in the package);
+  - `apps/photocraft-web`: depends on automation; agent message queue with
+    `mcp_call` / `mcp_reset` / `mcp_catalog` exports, frame drain,
+    `automation_authorize` gate, global flag forcing WebGL2/CPU.
+- Everything in this directory (`web/adapter.mjs` spec, `web/index.html`
+  shell, `build-plugin.mjs`, tests) is wasm-agent-side code under this
+  repo's licence; `dist/` is generated build output (not committed) and
+  contains the fork-built wasm, so redistributing a built package means
+  redistributing PhotoCraft under MIT OR Apache-2.0 with its notices.
+
 PhotoCraft's desktop automation is an MCP server over stdio
 (`photocraft-cli mcp --headless`): an in-process engine session driven by
 tools (`doc_new`, `command_list`, `command_run`, `doc_inspect`,
@@ -39,6 +72,13 @@ by the desktop automation policy, so ambient-filesystem commands stay
 refused) and resolves the promise. The editor is forced to its WebGL2
 backend in the plugin shell, so it also runs where WebGPU is unavailable.
 `js_render_preview` still renders through the CPU compositor for the agent.
+The host converts the preview into an **image content block** for the
+model (the bridge shape stays `{pngBase64, byteLength, note}`; base64
+never enters the text history, where a 640px preview measured ~32k
+tokens resent every round). Older tool images are pruned from inference
+history, keeping the newest two. An unfiltered `js_command_list`
+(~960 commands) is summarized by the adapter to a count/group/sample
+shape — always pass `filter` or `id` for full entries.
 Commands run to completion in the frame that takes them, so there are no
 progress notifications or cancellation. The document session lives in the
 plugin frame: closing the panel ends it, and exported files are the

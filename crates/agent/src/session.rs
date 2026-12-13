@@ -173,6 +173,16 @@ impl Operation<Session, Effect> for ContextOperation {
         {
             return goose_agent::operation::not_applicable();
         }
+        // Old tool images (snapshots/previews) would otherwise be resent
+        // every round; keep only the newest few in inference history.
+        if let Some(messages) = crate::context::prune_old_tool_images(
+            conversation.messages(),
+            crate::context::KEEP_TOOL_IMAGES,
+        ) {
+            return goose_agent::operation::applied([Effect::Conversation(
+                ConversationEffect::ReplaceConversation(Conversation::new_unvalidated(messages)),
+            )]);
+        }
         let config = self.provider.effective_model_config(&self.model);
         if crate::context::estimate(conversation.messages())
             < (config.context_limit() as f64
