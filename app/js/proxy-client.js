@@ -29,7 +29,9 @@ globalThis.wasmAgentClassifyCompanion = (kind, value, legacy = false) => {
   if (!identity) return 'outdated';
   if (!expected || identity.kind !== kind || identity.protocol !== expected.protocol ||
       identity.integrity === false) return 'unknown';
-  if (identity.version === expected.version && identity.buildHash === expected.buildHash)
+  const expectedHashes = [expected.buildHash,
+    ...Object.values(expected.variants || {}).map(variant => variant.buildHash)];
+  if (identity.version === expected.version && expectedHashes.includes(identity.buildHash))
     return 'native';
   return compareVersion(identity.version, expected.version) < 0 ? 'outdated' : 'unknown';
 };

@@ -39,13 +39,22 @@ test('hand-edited origin line verifies via normalization and reports custom orig
   assert.deepEqual(result.customOrigins, ['https://agent.example.com']);
 });
 
-test('deterministic extension zip verifies native; tampered copy does not', async () => {
+test('deterministic extension packages verify native; tampered copy does not', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'companion-pkg-'));
   execFileSync('python3', [path.join(root, 'tools/build-companion-manifest.py'),
     '--package-dir', dir], {stdio: 'pipe'});
+  const packages = [
+    manifest.extension.package,
+    manifest.extension.variants.firefox.package,
+    manifest.extension.variants.chrome.package,
+  ];
+  for (const pkg of packages) {
+    const bytes = fs.readFileSync(path.join(dir, pkg.file));
+    assert.equal(bytes.length, pkg.size, pkg.file);
+    assert.equal((await verifyCompanionFile(asFile(pkg.file, bytes), manifest)).native,
+      true, pkg.file);
+  }
   const zip = fs.readFileSync(path.join(dir, manifest.extension.package.file));
-  assert.equal(zip.length, manifest.extension.package.size);
-  assert.equal((await verifyCompanionFile(asFile('pkg.zip', zip), manifest)).native, true);
   const tampered = Buffer.from(zip);
   tampered[1000] ^= 1; // inside the first stored file's data
   const result = await verifyCompanionFile(asFile('pkg.zip', tampered), manifest);
