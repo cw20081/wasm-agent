@@ -28,11 +28,15 @@
     `mcp_call` / `mcp_reset` / `mcp_catalog` exports, frame drain,
     `automation_authorize` gate, global flag forcing WebGL2/CPU.
 - This directory holds only the standard installable plugin shape:
-  `manifest.json` + this README. The manifest references
-  `photocraft-plugin-0.24.6.tar.gz` by relative URL (`workspaceArchives`,
-  SHA-256 pinned); the archive itself (32,952,257 bytes, SHA-256
-  `0074d933ff268affac3380d61d5abf58dbd1fb3cc84834de0a172c6fdf2f0aec`) is
-  not committed to the repo — see Install below. The development source
+  `manifest.json`, `photocraft-plugin-0.24.6.tar.gz`, and this README.
+  The manifest references the archive by relative URL
+  (`workspaceArchives`, SHA-256 pinned); the archive (32,952,257 bytes,
+  SHA-256
+  `0074d933ff268affac3380d61d5abf58dbd1fb3cc84834de0a172c6fdf2f0aec`)
+  is committed next to the manifest at the fixed repo path
+  `examples/photocraft/photocraft-plugin-0.24.6.tar.gz`, so the host
+  downloads it from the same directory as the manifest — see Install
+  below. The development source
   (adapter spec, shell, build script, tests) lives in
   `tools/mcp-adapter/apps/photocraft/` and is wasm-agent-side code under
   this repo's licence; the archive contains the fork-built wasm, so
@@ -162,16 +166,25 @@ the generator fails if the underlying property changes shape.
 
 ## Install
 
-Standard plugin import: Settings → WASM Plugin → import by manifest URL.
-The host downloads `manifest.json`, resolves the archive URL relative to
-it, verifies the pinned SHA-256, and installs.
+Standard plugin import: Settings → WASM Plugin → import by manifest URL:
 
-Hosting status, honestly: the archive is **not yet uploaded**. The
-intended hosting is a GitHub release carrying `manifest.json` and
-`photocraft-plugin-0.24.6.tar.gz` side by side; once that release exists,
-import the release's `manifest.json` URL. Until then the manifest in this
-repo cannot be installed directly — its relative archive is not hosted
-anywhere yet. Do not treat the repo copy as installable today.
+```text
+https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/photocraft/manifest.json
+```
+
+The host downloads `manifest.json`, resolves the archive URL relative to
+it (the archive sits next to the manifest in the repo at
+`examples/photocraft/photocraft-plugin-0.24.6.tar.gz`, so on `main` it is
+fetched from `https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/photocraft/photocraft-plugin-0.24.6.tar.gz`),
+verifies the pinned SHA-256, and installs. No release hosting involved —
+the repo path is the fixed asset path.
+
+Before the PR that added this example is merged, the same shape works
+from the PR branch for preview installs:
+
+```text
+https://raw.githubusercontent.com/cw20081/wasm-agent/feature/background-tickets-security/examples/photocraft/manifest.json
+```
 
 ## Developer rebuild
 

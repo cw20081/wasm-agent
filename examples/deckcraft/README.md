@@ -77,11 +77,15 @@
   - Tests: MCP bytes round-trip (`crates/mcp/src/tests.rs`), gate unit
     tests (`apps/deckcraft-web/src/mcp.rs`).
 - This directory holds only the standard installable plugin shape:
-  `manifest.json` + this README. The manifest references
-  `deckcraft-plugin-0.20.0.tar.gz` by relative URL (`workspaceArchives`,
-  SHA-256 pinned); the archive itself (16,664,287 bytes, SHA-256
-  `f0525b382385f722df5c61c30623a200b4f05861f07f5671c5b301c17c2eff07`) is
-  not committed to the repo — see Install below. The development source
+  `manifest.json`, `deckcraft-plugin-0.20.0.tar.gz`, and this README.
+  The manifest references the archive by relative URL
+  (`workspaceArchives`, SHA-256 pinned); the archive (16,664,287 bytes,
+  SHA-256
+  `f0525b382385f722df5c61c30623a200b4f05861f07f5671c5b301c17c2eff07`)
+  is committed next to the manifest at the fixed repo path
+  `examples/deckcraft/deckcraft-plugin-0.20.0.tar.gz`, so the host
+  downloads it from the same directory as the manifest — see Install
+  below. The development source
   (`config.json`, shell, build script, tests) lives in
   `tools/mcp-adapter/apps/deckcraft/` and is wasm-agent-side code under
   this repo's licence; the archive contains the fork-built wasm, so
@@ -175,16 +179,25 @@ command registry 333 commands in the headless test host (389 in the live editor,
 
 ## Install
 
-Standard plugin import: Settings → WASM Plugin → import by manifest URL.
-The host downloads `manifest.json`, resolves the archive URL relative to
-it, verifies the pinned SHA-256, and installs.
+Standard plugin import: Settings → WASM Plugin → import by manifest URL:
 
-Hosting status, honestly: the archive is **not yet uploaded**. The
-intended hosting is a GitHub release carrying `manifest.json` and
-`deckcraft-plugin-0.20.0.tar.gz` side by side; once that release exists,
-import the release's `manifest.json` URL. Until then the manifest in this
-repo cannot be installed directly — its relative archive is not hosted
-anywhere yet. Do not treat the repo copy as installable today.
+```text
+https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/deckcraft/manifest.json
+```
+
+The host downloads `manifest.json`, resolves the archive URL relative to
+it (the archive sits next to the manifest in the repo at
+`examples/deckcraft/deckcraft-plugin-0.20.0.tar.gz`, so on `main` it is
+fetched from `https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/deckcraft/deckcraft-plugin-0.20.0.tar.gz`),
+verifies the pinned SHA-256, and installs. No release hosting involved —
+the repo path is the fixed asset path.
+
+Before the PR that added this example is merged, the same shape works
+from the PR branch for preview installs:
+
+```text
+https://raw.githubusercontent.com/cw20081/wasm-agent/feature/background-tickets-security/examples/deckcraft/manifest.json
+```
 
 ## Developer rebuild
 
