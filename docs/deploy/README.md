@@ -194,3 +194,35 @@ version/buildHash 只能分辨原生（native）/過舊（outdated）/未知（u
   externally_connectable，需雙軌維護；等 CWS 固定 ID 定案後再評估。
 - userscript `@downloadURL`/`@updateURL` 已釘官方 repo raw HTTPS，push 後才
   生效；origin 設定改走 GM 儲存（選單指令），官方檔內容固定可驗證。
+
+### GitHub Actions 自動 AMO 簽章（unlisted）
+
+`pages.yml` 在 push main 的 release 流程中，於打包後多跑一步
+`web-ext sign --channel=unlisted`，把打包好的 Firefox `.xpi` 送 AMO
+簽章，簽好的檔案以 `wasm-agent-companion-<version>-signed.xpi` 附在
+GitHub Release，release 版 Firefox 可直接安裝。`unlisted` 是自架分發
+channel：不在 AMO 公開上架，只取得 Mozilla 簽章，安裝與自架更新都走
+自己的 release 頁面。
+
+啟用方式（一次性）：
+
+1. 登入 AMO Developer Hub → **Manage API Keys**
+   （https://addons.mozilla.org/developers/addon/api/key/），產生一組
+   JWT issuer 與 JWT secret。
+2. 在 GitHub repo **Settings → Secrets and variables → Actions →
+   New repository secret** 新增兩個 secret：
+   - `AMO_JWT_ISSUER`：JWT issuer（web-ext `--api-key`）
+   - `AMO_JWT_SECRET`：JWT secret（web-ext `--api-secret`）
+3. 之後每次 push main，workflow 自動簽章。金鑰只存在 GitHub Actions
+   secrets，不進 repo、不印在 log。
+
+注意：
+
+- Secrets 未設定時簽章步驟跳過並發 warning，release 照常產出未簽章
+  `.xpi`，不會整包失敗。
+- AMO 的版本號永久消耗：同一個 extension 版本只能簽一次。每次 push
+  main 都會跑 release，但只有 bump 過 extension `manifest.json` 版本的
+  那次能簽成功；重簽同版本會被 AMO 拒絕，workflow 只發 warning 並
+  照常出未簽章版。要拿新的簽章版，先 bump 版本再 push。
+- 簽的是打包產出的 `.xpi` 內容（含 companion identity），不是
+  `extension/` 原始目錄，確保簽章包與 app 釘選清單同一包。
