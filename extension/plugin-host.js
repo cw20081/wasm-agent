@@ -62,7 +62,7 @@ function runInWorker(bundle, bytes, args) {
 }
 
 let offscreenReady = null;
-async function runInOffscreen(bundle, tool, args, ticketId) {
+async function runInOffscreen(request) {
   if (!api.offscreen?.createDocument) throw Error('BG_NEEDS_ATTENTION');
   offscreenReady ??= api.offscreen.createDocument({
     url: 'plugin-offscreen.html',
@@ -70,11 +70,14 @@ async function runInOffscreen(bundle, tool, args, ticketId) {
     justification: 'Run a ticket-scoped headless WASM plugin for a background job',
   }).catch(error => {
     // Already-created is fine; anything else is a hard failure.
-    if (!String(error?.message ?? error).includes('single offscreen')) throw error;
+    if (!String(error?.message ?? error).includes('single offscreen')) {
+      offscreenReady = null;
+      throw error;
+    }
   });
   await offscreenReady;
   const response = await api.runtime.sendMessage({
-    type: 'wasm-agent-plugin-run-v1', bundle, tool, args, ticketId,
+    type: 'wasm-agent-plugin-run-v1', request,
   });
   if (!response || response.error) {
     throw Error(response?.error ?? 'BG_NEEDS_ATTENTION');
@@ -85,6 +88,7 @@ async function runInOffscreen(bundle, tool, args, ticketId) {
 export async function custodianPluginCall({bundle, tool, args, ticketId, op}) {
   if (op === 'end') {
     endViewPlugins(ticketId);
+    if (offscreenReady && typeof document === 'undefined') await runInOffscreen({op,ticketId});
     return null;
   }
   if (JSON.stringify(args ?? {}).length > 256 * 1024) throw Error('BG_NEEDS_ATTENTION');
@@ -93,11 +97,11 @@ export async function custodianPluginCall({bundle, tool, args, ticketId, op}) {
     if (typeof document !== 'undefined') {
       return runViewPlugin({bundle, tool, args, ticketId});
     }
-    return runInOffscreen(bundle, tool, args, ticketId);
+    return runInOffscreen({bundle,tool,args,ticketId});
   }
   const toolDef = bundle?.pkg?.tools?.find(item => item.name === tool);
   if (!toolDef || !bundle.pkg?.interface) throw Error('BG_NEEDS_ATTENTION');
   const bytes = await verifiedBytes(bundle);
   if (typeof Worker !== 'undefined') return runInWorker(bundle, bytes, args);
-  return runInOffscreen(bundle, tool, args, ticketId);
+  return runInOffscreen({bundle,tool,args,ticketId});
 }

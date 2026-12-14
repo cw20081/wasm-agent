@@ -147,18 +147,22 @@ impl SessionStore {
         title: &str,
         task: &str,
         result: &str,
+        mut messages: Vec<goose_provider_types::conversation::message::Message>,
     ) -> Result<(), String> {
         if index.get(id).is_some() {
             return Ok(());
         }
         use goose_provider_types::conversation::message::Message;
         let log = SessionLog::new(self.store.clone(), self.cipher.clone(), id);
-        log.reset(&[crate::Event::Replace {
-            messages: vec![
+        if messages.is_empty() {
+            messages = vec![
                 Message::user().with_text(task),
                 Message::assistant().with_text(result),
-            ],
-        }])
+            ];
+        } else {
+            messages[0] = Message::user().with_text(task);
+        }
+        log.reset(&[crate::Event::Replace { messages }])
         .await?;
         let now = now_ms();
         index.sessions.push(SessionMeta {

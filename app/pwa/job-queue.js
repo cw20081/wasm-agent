@@ -327,6 +327,7 @@ export function createJobQueue({
 
   async function verifyTicket(ticket, internal = false) {
     if (!ticket || ticket.v !== 2 || typeof ticket.ticketId !== 'string') throw Error('BG_TICKET_INVALID');
+    if (ticket.tier !== tier) throw Error('BG_TICKET_INVALID');
     validateScope(ticket.scope);
     validateBudget(ticket.budget);
     if (!Number.isSafeInteger(ticket.expiresAt) || !Number.isSafeInteger(ticket.revokeEpoch ?? 0)) {
@@ -948,7 +949,8 @@ export function createJobQueue({
           throw Error('BG_NEEDS_ATTENTION');
         }
         host.browserUsed = true;
-        return browserCall({...request, ticketId: ticket.ticketId});
+        return browserCall({...request, ticketId: ticket.ticketId,
+          allowedOrigins: ticket.scope.browserOrigins, windowOptions:payload.browserWindow});
       },
       async plugin(request) {
         const spec = `${request?.pluginId}:${request?.tool}`;
@@ -989,7 +991,7 @@ export function createJobQueue({
         return outcome;
       },
       async createSubticket(request) {
-        return createSubticket(job, request);
+        return createSubticket(job, request, payload.browserWindow);
       },
       async javascript(request) {
         // Extension CSP forbids blob workers; the custodian supplies a
@@ -1004,7 +1006,7 @@ export function createJobQueue({
     return host;
   }
 
-  async function createSubticket(parentJob, request) {
+  async function createSubticket(parentJob, request, browserWindow) {
     const parent = parentJob.ticket;
     const scope = validateScope(request.scope);
     const budget = validateBudget(request.budget);
@@ -1031,7 +1033,7 @@ export function createJobQueue({
     };
     const child = await enqueue({
       ticket, due: request.due, schedule: request.schedule ?? null,
-      payload: {task: request.task, context: request.context ?? null},
+      payload: {task: request.task, context: request.context ?? null, browserWindow},
     }, null, true);
     await audit('subticket-issued', ticket.ticketId, {parentTicketId: parent.ticketId});
     return child;

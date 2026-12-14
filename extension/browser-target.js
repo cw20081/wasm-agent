@@ -17,7 +17,8 @@
         return;
       }
       if (['inspect', 'action'].includes(op) && !owns(message.owner)) throw Error('STALE_SNAPSHOT');
-      const value = page(tabId, op, request);
+      const scoped = String(message.owner).startsWith('background-ticket:');
+      const value = page(tabId, op, request, scoped ? (message.allowedOrigins || []) : undefined);
       if (op === 'snapshot' || op === 'action') mark(message.owner);
       respond({value});
     } catch (error) { respond({error: error.message}); }

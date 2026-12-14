@@ -106,7 +106,7 @@
   const clear = message => { throw new Error(message); };
   globalThis.createWasmAgentBrowserPage = ({crossOrigin = false, validateNavigation, handoff, describeNavigation = false} = {}) => {
     let lease;
-    const page = (tabId, op, request) => {
+    const page = (tabId, op, request, scopedOrigins) => {
       if (op === 'capabilities') return {version: 1, available: true, actions, reason: null};
       if (op === 'end') { lease = undefined; return null; }
       if (op === 'snapshot') {
@@ -167,7 +167,11 @@
       const el = ['navigate', 'scroll'].includes(action.type) ? null : node();
       const destination = action.type === 'navigate' ? new URL(action.url) :
         action.type === 'click' && el instanceof HTMLAnchorElement ? new URL(el.href) : null;
-      if (destination) validateNavigation?.(destination);
+      if (destination) {
+        validateNavigation?.(destination);
+        if (scopedOrigins && !scopedOrigins.includes(destination.origin))
+          return clear('BG_NETWORK_AUTHORIZATION_REQUIRED');
+      }
       const risk = actionRisk(action, el);
       if (op === 'inspect') return describeNavigation ? {risk, destination:destination?.href} : {risk};
       if (risk !== null && approvedRisk !== risk) return clear('BROWSER_CONFIRMATION_REQUIRED');

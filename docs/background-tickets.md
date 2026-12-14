@@ -71,6 +71,11 @@ credential provision/rotation, sub-ticket issue/deny, usage. Readable via
 
 ## Platform ceilings (honest limits)
 
+- The app service worker runs reminders and jobs that only need its own
+  worker capabilities. A scheduled job with explicit browser or plugin
+  grants uses the extension runtime even when its provider is set to
+  Direct. The provider connection setting remains independent from the
+  background executor. The extension companion must match the app build.
 - Browser fully closed: nothing runs. Extension alarms / PWA periodic
   sync wake work only while the browser is alive; timing is best-effort.
 - Service workers can be killed mid-segment; lease expiry + checkpoint
@@ -102,14 +107,33 @@ credential provision/rotation, sub-ticket issue/deny, usage. Readable via
   needing host channels the extension cannot provide (guest network,
   native network/WebSocket origins, file exchange), sandbox-off
   same-origin packages, the builtin editor, and bundles over the size
-  caps (binary 8 MiB, workspace files 24 MiB). Tier B has no plugin
-  host; scheduling a plugin ticket without the extension fails closed
-  (`BG_PLUGIN_REQUIRES_EXTENSION`).
+  caps (binary 8 MiB, workspace files 24 MiB). The browser service worker
+  cannot mount a view or start an interruptible plugin worker in Chromium.
 - Browser control in tier A: `browser_open`/`browser_snapshot`/
   `browser_action` forward through the custodian to a popup-window tab
   owned by the ticket. `browserOrigins` and `browserActions` are both
   explicit allowlists (empty `browserActions` denies every action) and
-  are re-checked custodian-side on inspect and action.
+  are re-checked by the custodian and controlled page. Redirected pages
+  outside the allowlist cannot be read or acted on, and sensitive actions
+  require the foreground approval UI.
 - Tier A workspace: the app snapshots files under `readPaths` into the
   ticket payload (bounded) and applies returned `workspaceWrites` to
   OPFS once when the result is read.
+
+## End-to-end check
+
+Build the extension ZIP and app from the same checkout. With Playwright,
+Chromium, ffmpeg and unzip available, run:
+
+```sh
+sh tools/build-extension.sh
+python3 tools/build-companion-manifest.py --package-dir app/verification
+(cd app && trunk build --release --public-url /local/wasm-agent/ --dist ./dist-background-e2e)
+node tools/background-tools-browser-e2e.cjs
+```
+
+The test installs the generated ZIP, uses a local deterministic provider
+fixture, schedules through the UI, closes the app tab, and checks the
+actual WASM results, canvas operations, browser click, notification and
+reopened session. It writes the recording to
+`app/verification/background-tools-e2e.mp4`.

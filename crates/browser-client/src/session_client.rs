@@ -932,7 +932,8 @@ impl SessionClient {
             params["toolFailure"].as_str().unwrap_or("The model returned unexecuted tool calls; the background run did not complete.")
         } else { raw };
         self.local.request("_wasm_agent/session/save_background_run", json!({
-            "sessionId":native, "title":title, "task":task, "result":text
+            "sessionId":native, "title":title, "task":task, "result":text,
+            "messages":response["messages"]
         })).await?;
         Ok(self.logical("local", &native))
     }

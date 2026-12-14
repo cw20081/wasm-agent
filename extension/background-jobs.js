@@ -1,6 +1,6 @@
 import init, {runBackgroundLocal} from './runtime/agent_runtime.js';
 import {createJobQueue} from './runtime/job-queue.js';
-import {allowedAppOrigin} from './origins.js';
+import {allowedAppOrigin, DEFAULT_APP_ORIGINS} from './origins.js';
 import {openRequest} from './transport.js';
 import {custodianBrowserCall, custodianJavascriptCall, installHostGlobals, clearHostGlobals} from './custodian.js';
 import {custodianPluginCall} from './plugin-host.js';
@@ -50,7 +50,13 @@ async function queueFor(scope) {
       tier:'A',
       database:prefix+scope,
       custodianDatabase:prefix+'custodian:'+scope,
-      browserCall:custodianBrowserCall,
+      async browserCall(request) {
+        if (request.op==='end') return custodianBrowserCall(request);
+        const {appOrigins=[]}=await api.storage.local.get('appOrigins');
+        const reserved=new Set([...DEFAULT_APP_ORIGINS,...appOrigins,new URL(scope).origin]);
+        const allowedOrigins=(request.allowedOrigins ?? []).filter(origin=>!reserved.has(origin));
+        return custodianBrowserCall({...request,allowedOrigins});
+      },
       pluginCall:custodianPluginCall,
       javascriptCall:custodianJavascriptCall,
       owners:async()=>new Set((await api.tabs.query({})).filter(tab=>tab.url?.startsWith(scope)).map(tab=>tab.id)),

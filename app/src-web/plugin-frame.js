@@ -14,7 +14,7 @@ const mime = {
   woff:'font/woff', woff2:'font/woff2', ttf:'font/ttf',
 };
 
-async function mount({entry,files,resources={},bridge,storageState,launchConfig,validation=false,socketOrigins=[],allowRtc=false},storagePort,networkPort,guestNetPort) {
+async function mount({entry,files,resources={},bridge,storageState,launchConfig,validation=false,socketOrigins=[],allowRtc=false,offscreen=false},storagePort,networkPort,guestNetPort) {
   // Canvas-declared plugins: keep the WebGL drawing buffer readable so the
   // host-injected canvas_snapshot can capture the interface. Installed
   // before any package code runs, scoped to the declared selector.
@@ -346,6 +346,7 @@ async function mount({entry,files,resources={},bridge,storageState,launchConfig,
     script.type='module';
     script.dataset.wasmAgentJavascript='';
     script.dataset.config=bridge.config;
+    if (offscreen) script.dataset.offscreen='';
     script.src=modules.get(virtualUrl(bridge.script));
     bridgeLoaded=new Promise((resolve,reject)=>{
       script.onload=resolve;

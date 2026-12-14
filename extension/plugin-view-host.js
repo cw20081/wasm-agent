@@ -51,7 +51,9 @@ export async function verifiedViewPkg(bundle) {
 
 function hostInstance(bundle, pkg) {
   const frame = document.createElement('iframe');
-  frame.hidden = true;
+  // The document itself is offscreen. A display:none iframe has no
+  // measurable layout, so the shared canvas tools cannot find its canvas.
+  frame.style.cssText = 'width:960px;height:720px;border:0';
   frame.sandbox = 'allow-scripts';
   frame.referrerPolicy = 'no-referrer';
   frame.allow = "cross-origin-isolated; camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'";
@@ -80,7 +82,6 @@ function hostInstance(bundle, pkg) {
     removeEventListener('message', connect);
     try { port?.close(); } catch { /* already closed */ }
     frame.remove();
-    if (frame.dataset.blobUrl) URL.revokeObjectURL(frame.dataset.blobUrl);
   }
   const reply = (id, value, error) => port?.postMessage(error
     ? {jsonrpc: '2.0', id, error: {code: -32000, message: error}}
@@ -112,8 +113,7 @@ function hostInstance(bundle, pkg) {
         }
         if (pkg.bridge === 'javascript') {
           const names = data.params?.appCapabilities?.tools?.names;
-          const expected = [...pkg.tools.map(tool => tool.name),
-            ...(pkg.canvas ? ['canvas_snapshot', 'canvas_click', 'canvas_drag', 'canvas_scroll', 'canvas_type'] : [])];
+          const expected = pkg.tools.map(tool => tool.name);
           if (!Array.isArray(names) || names.length !== expected.length ||
               !expected.every(name => names.includes(name))) {
             reply(id, null, 'ui.tools.protocol');
@@ -172,7 +172,7 @@ function hostInstance(bundle, pkg) {
         bridge: ws.bridge ?? undefined,
         launchConfig: ws.launchConfig ?? undefined,
         storageState: ws.storageState ?? undefined,
-        hasStorage: !!stateChannel, hasNetwork: false, hasGuestNet: false,
+        hasStorage: !!stateChannel, hasNetwork: false, hasGuestNet: false, offscreen:true,
         socketOrigins: [], allowRtc: false,
       }, '*', [channel.port2, ...(stateChannel ? [stateChannel.port2] : [])]);
       await mounted;
@@ -185,30 +185,14 @@ function hostInstance(bundle, pkg) {
   (async () => {
     try {
       if (pkg.workspace) {
-        // Blob shell + blob bootstrap, mirroring the foreground app.
-        // A moz-extension document (even a manifest sandbox page) keeps
-        // an extension principal, which Firefox forbids from loading
-        // the opaque-origin blob scripts package code runs as; and
-        // extension-page CSP rejects the inline bootstrap. Blob URLs
-        // created here satisfy script-src blob: on both layers.
+        // Use the app's shipped shell in an opaque sandbox. Privileged
+        // extension documents cannot execute blob scripts under MV3 CSP.
         const shellUrl = pkg.workspace.shell;
         const parsed = shellUrl ? new URL(shellUrl) : null;
         if (parsed && ['http:', 'https:'].includes(parsed.protocol) &&
             !parsed.username && !parsed.password) {
           frame.src = parsed.href;
-        } else {
-          const [shell, bootstrap] = await Promise.all([
-            fetch(api.runtime.getURL('plugin-shell.html')).then(r => r.text()),
-            fetch(api.runtime.getURL('runtime/plugin-frame.js')).then(r => r.text()),
-          ]);
-          const bootstrapUrl = URL.createObjectURL(
-            new Blob([bootstrap], {type: 'text/javascript'}));
-          const blobUrl = URL.createObjectURL(new Blob(
-            [shell.replace('__PLUGIN_FRAME_BOOTSTRAP__', bootstrapUrl)],
-            {type: 'text/html'}));
-          frame.dataset.blobUrl = blobUrl;
-          frame.src = blobUrl;
-        }
+        } else throw Error('BG_NEEDS_ATTENTION');
       } else {
         const url = new URL(pkg.view);
         if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
@@ -217,7 +201,7 @@ function hostInstance(bundle, pkg) {
         url.searchParams.set('wasm-agent-revision', bundle.revision ?? '');
         frame.src = url.href;
       }
-      document.documentElement.append(frame);
+      document.body.append(frame);
     } catch (error) {
       fail(String(error?.message ?? error).startsWith('BG_')
         ? error.message : 'BG_PLUGIN_FAILED');

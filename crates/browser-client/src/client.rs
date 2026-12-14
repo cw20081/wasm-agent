@@ -1608,9 +1608,13 @@ async fn background_ticket(
             "memory": pick("memory", json!("readwrite")),
         })
     };
-    let tier = match &bundle {
-        Some(bundle) if bundle["extensionProxy"] == true => "A",
-        _ => "B",
+    let delegated_tools = ["browserOrigins", "browserActions", "plugins"]
+        .iter()
+        .any(|key| scope[*key].as_array().is_some_and(|items| !items.is_empty()));
+    let tier = if delegated_tools || bundle.as_ref().is_some_and(|bundle| bundle["extensionProxy"] == true) {
+        "A"
+    } else {
+        "B"
     };
     let mut ticket = json!({
         "v": 2,

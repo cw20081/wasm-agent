@@ -7,7 +7,7 @@ import {connectComponentView, loadComponent} from './wasm-tool-view.js';
 // declared js_* methods, so it can operate the plugin's own interface by
 // sight as well as by named tools.
 const canvasOperations = ['canvas_snapshot', 'canvas_click', 'canvas_drag', 'canvas_scroll', 'canvas_type'];
-export function connectJavascriptPlugin({name, version, componentUrl, methods, startupError, canvasSelector}) {
+export function connectJavascriptPlugin({name, version, componentUrl, methods, startupError, canvasSelector, offscreen}) {
   const identifier = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
   const forbidden = new Set(['__proto__', 'prototype', 'constructor', 'eval', 'Function', 'setTimeout', 'setInterval']);
   if (!methods || Object.getPrototypeOf(methods) !== Object.prototype)
@@ -78,7 +78,7 @@ export function connectJavascriptPlugin({name, version, componentUrl, methods, s
   let canvasActs;
   const canvasAction = tag => async (value, signal) => {
     canvasActs ??= (await import('./canvas-plugin.js'))
-      .canvasActions(() => document.querySelector(canvasSelector));
+      .canvasActions(() => document.querySelector(canvasSelector), {offscreen});
     return canvasActs[tag](value, signal);
   };
   return connectComponentView({name, version, component,

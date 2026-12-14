@@ -106,7 +106,7 @@
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = '5569b40682b7f315c7a160f7036e16f637d6275e8d576e2fe9be55f5971cc800';
+  const companionBuildHash = 'c9b88a9fac29f6878232a7a89d045b85183907e3bb87a3258e241b1ceb3d7845';
   const companionIdentity = () => ({kind: 'userscript',
     version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.4.0',
     buildHash: companionBuildHash, protocol: 1, integrity: null});

@@ -5,13 +5,13 @@ export const canvasOperations = ['canvas_snapshot', 'canvas_click', 'canvas_drag
 // The browser-action handlers behind the canvas_* tools, shared by the
 // standalone canvas plugin and by javascript-bridge plugins that also
 // declare canvas access to their own interface.
-export function canvasActions(canvas) {
+export function canvasActions(canvas, {offscreen=false} = {}) {
   return {
-    'canvas-snapshot': (_, signal) => waitForSnapshot(canvas, signal),
-    'canvas-click': point => click(canvas(), point),
-    'canvas-drag': (motion, signal) => drag(canvas(), motion, signal),
-    'canvas-scroll': delta => scroll(canvas(), delta),
-    'canvas-type': text => typeText(canvas(), text),
+    'canvas-snapshot': (_, signal) => waitForSnapshot(canvas, signal, offscreen),
+    'canvas-click': point => click(canvas(), point, offscreen),
+    'canvas-drag': (motion, signal) => drag(canvas(), motion, signal, offscreen),
+    'canvas-scroll': delta => scroll(canvas(), delta, offscreen),
+    'canvas-type': text => typeText(canvas(), text, offscreen),
   };
 }
 
@@ -29,12 +29,12 @@ export function connectCanvasPlugin({name, version, componentUrl, canvas, toolsC
   });
 }
 
-async function waitForSnapshot(canvas, signal) {
+async function waitForSnapshot(canvas, signal, offscreen) {
   const deadline = performance.now() + 12000;
   for (;;) {
     signal.throwIfAborted();
     try {
-      return snapshot(canvas());
+      return snapshot(canvas(), offscreen);
     } catch (error) {
       if (error.message !== 'ui.tools.canvas_unavailable' || performance.now() >= deadline) throw error;
       await new Promise(resolve=>setTimeout(resolve,250));
@@ -42,27 +42,31 @@ async function waitForSnapshot(canvas, signal) {
   }
 }
 
-function geometry(canvas) {
+function geometry(canvas, offscreen) {
   if (!(canvas instanceof HTMLCanvasElement) || !canvas.isConnected) {
     throw Error('ui.tools.canvas_unavailable');
   }
   const rect = canvas.getBoundingClientRect();
+  if (offscreen && (!rect.width || !rect.height) && canvas.width && canvas.height) {
+    return {left:0,top:0,width:canvas.width,height:canvas.height};
+  }
   if (!rect.width || !rect.height) throw Error('ui.tools.canvas_unavailable');
   return rect;
 }
 
-function viewportPoint(canvas, point) {
-  const rect = geometry(canvas);
+function viewportPoint(canvas, point, offscreen) {
+  const rect = geometry(canvas, offscreen);
   const clientX = rect.left + Math.min(rect.width * point.x, rect.width - 0.01);
   const clientY = rect.top + Math.min(rect.height * point.y, rect.height - 0.01);
-  if (document.elementFromPoint(clientX, clientY) !== canvas) {
+  const hit=document.elementFromPoint(clientX, clientY);
+  if (hit !== canvas && !(offscreen && !hit)) {
     throw Error('ui.tools.canvas_unavailable');
   }
   return {clientX, clientY};
 }
 
-function snapshot(canvas) {
-  const rect = geometry(canvas);
+function snapshot(canvas, offscreen) {
+  const rect = geometry(canvas, offscreen);
   if (!canvas.width || !canvas.height) throw Error('ui.tools.canvas_unavailable');
   const preview = document.createElement('canvas');
   const scale = Math.min(1, 640 / Math.max(rect.width, rect.height));
@@ -99,8 +103,8 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Pointer events are paced across frames: canvas UIs that sample input once
 // per animation frame (egui and friends) coalesce a synchronous
 // down/move/up burst into a single frame and can miss the gesture.
-async function click(canvas, point) {
-  const position = viewportPoint(canvas, point);
+async function click(canvas, point, offscreen) {
+  const position = viewportPoint(canvas, point, offscreen);
   canvas.focus({preventScroll:true});
   pointer(canvas, 'move', position, 0);
   await pause(50);
@@ -111,9 +115,9 @@ async function click(canvas, point) {
   return {sent:true};
 }
 
-async function drag(canvas, {start, end}, signal) {
-  const first = viewportPoint(canvas, start);
-  const last = viewportPoint(canvas, end);
+async function drag(canvas, {start, end}, signal, offscreen) {
+  const first = viewportPoint(canvas, start, offscreen);
+  const last = viewportPoint(canvas, end, offscreen);
   canvas.focus({preventScroll:true});
   let current = first;
   pointer(canvas, 'move', first, 0);
@@ -135,8 +139,8 @@ async function drag(canvas, {start, end}, signal) {
   return {sent:true};
 }
 
-function scroll(canvas, {x, y}) {
-  const position = viewportPoint(canvas, {x:0.5,y:0.5});
+function scroll(canvas, {x, y}, offscreen) {
+  const position = viewportPoint(canvas, {x:0.5,y:0.5}, offscreen);
   canvas.dispatchEvent(new WheelEvent('wheel', {
     bubbles:true, cancelable:true, ...position,
     deltaX:Math.max(-1000, Math.min(1000, x)),
@@ -173,8 +177,8 @@ function sendKey(target, key, modifiers = {}) {
     target.dispatchEvent(new KeyboardEvent('keypress', {...options, charCode:key.charCodeAt(0)}));
   target.dispatchEvent(new KeyboardEvent('keyup', options));
 }
-async function typeText(canvas, text) {
-  geometry(canvas);
+async function typeText(canvas, text, offscreen) {
+  geometry(canvas, offscreen);
   // Canvas UIs that edit text often park DOM focus in a hidden input (egui's
   // text agent). Stealing focus back to the canvas would blur it and the
   // keystrokes would be dropped, so type into whatever is focused; only

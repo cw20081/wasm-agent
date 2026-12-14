@@ -35,7 +35,7 @@ struct Scope {
     browser_origins: Vec<String>,
     #[serde(default, rename = "browserActions")]
     browser_actions: Vec<String>,
-    /// Explicit "pluginId:tool" grants for headless binary plugins.
+    /// Explicit "pluginId:tool" grants for binary and view plugins.
     #[serde(default)]
     plugins: Vec<String>,
     #[serde(default)]
@@ -131,10 +131,7 @@ impl TicketApprover {
             return deny("BG_NEEDS_ATTENTION mcp host unavailable in background");
         }
         if let Some(rest) = tool.strip_prefix("wasm_ui_") {
-            // Headless binary plugins run in the extension custodian, but
-            // only the exact "pluginId:tool" pairs this ticket grants.
-            // UI/view plugins (panel state, canvas, DOM) are never
-            // provisioned, so they cannot appear here.
+            // Binary and view tools share the exact pluginId:tool grant.
             let granted = rest
                 .split_once("__")
                 .is_some_and(|(plugin, name)| {
@@ -143,9 +140,9 @@ impl TicketApprover {
                         .iter()
                         .any(|spec| spec == &format!("{plugin}:{name}"))
                 });
-            if !granted {
-                return deny("BG_NEEDS_ATTENTION plugin tool not in ticket scope");
-            }
+            return if granted { Ok(()) } else {
+                deny("BG_NEEDS_ATTENTION plugin tool not in ticket scope")
+            };
         }
         if !self.scope.tools.iter().any(|allowed| allowed == tool) {
             return deny(&format!("tool {tool} not in ticket scope"));
@@ -301,7 +298,10 @@ impl agent::browser::Browser for BackgroundHost {
     async fn selected_transport(&self) -> Result<Option<String>, String> {
         Ok(Some("extension".into()))
     }
-    async fn call(&self, _transport: &str, operation: &str, request: Value) -> Result<Value, String> {
+    async fn call(&self, transport: &str, operation: &str, request: Value) -> Result<Value, String> {
+        if transport != "extension" {
+            return Err("BG_USERSCRIPT_REQUIRES_PAGE".into());
+        }
         host_call(
             "browser",
             json!({"op": operation, "request": request, "ticketId": self.ticket_id}),
@@ -311,7 +311,7 @@ impl agent::browser::Browser for BackgroundHost {
 }
 
 /// Plugin tools for the background agent: only the ticket-scoped
-/// headless binary-plugin tools the custodian provisioned. Calls go
+/// tools the custodian provisioned. Calls go
 /// through the custodian host, which re-checks scope and audit-logs.
 struct BackgroundUiTools {
     tools: Vec<agent::UiTool>,
@@ -403,6 +403,9 @@ pub async fn run_background_local(source: String) -> Result<String, JsValue> {
     let source = Zeroizing::new(source);
     let job: Job = serde_json::from_str(&source).map_err(problem)?;
     drop(source);
+    if job.ticket.tier != job.tier {
+        return Err(problem("BG_TICKET_INVALID"));
+    }
     if job.task.trim().is_empty()
         || job.task.len() > 8192
         || job
@@ -563,6 +566,7 @@ pub async fn run_background_local(source: String) -> Result<String, JsValue> {
             // reads. No 16K truncation here.
             Ok(json!({
                 "text": text,
+                "messages": agent.conversation_messages(),
                 "turns": 1,
                 "audit": approver.denied.lock().unwrap().clone(),
                 "credentialUpdate": broker.take_credential_update(),

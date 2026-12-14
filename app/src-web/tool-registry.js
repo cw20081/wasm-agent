@@ -949,24 +949,22 @@ globalThis.wasmAgentBackgroundPlugins = async specs => {
   }
   return bundles;
 };
-// Apply plugin vault-storage state a background run flushed (handed back
-// at provision time or in a job result). Without a bound vault client the
-// state is stashed and applied on the next bind, before any panel reads it.
-const pendingPluginStatesKey = 'wasm-agent-plugin-bg-states-v1';
+// The extension retains its sealed copy for the next unlock. Never persist
+// the decoded handoff in page storage: plugin state can contain secrets.
+const pendingPluginStates = new Map();
+localStorage.removeItem('wasm-agent-plugin-bg-states-v1');
 globalThis.wasmAgentApplyPluginStates = states => {
   if (!states || typeof states !== 'object') return;
-  const pending = {...JSON.parse(localStorage.getItem(pendingPluginStatesKey) || '{}'),
-    ...states};
-  for (const [id, state] of Object.entries(pending)) {
-    if (vaultClient?.savePluginState &&
-        packages().some(row => row.id === id && !row.builtin)) {
+  for (const [id,state] of Object.entries(states)) pendingPluginStates.set(id,state);
+  const installed = new Set(packages().filter(row=>!row.builtin).map(row=>row.id));
+  for (const [id, state] of pendingPluginStates) {
+    if (!installed.has(id) || readRemoved().includes(id)) {
+      pendingPluginStates.delete(id);
+    } else if (vaultClient?.savePluginState) {
       try {
         vaultClient.savePluginState(id, JSON.stringify(state));
-        delete pending[id];
+        pendingPluginStates.delete(id);
       } catch { /* locked vault: keep pending */ }
     }
   }
-  if (Object.keys(pending).length) {
-    localStorage.setItem(pendingPluginStatesKey, JSON.stringify(pending));
-  } else localStorage.removeItem(pendingPluginStatesKey);
 };

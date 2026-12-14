@@ -5,6 +5,7 @@
 // module only provides the executor host surface: per-job network
 // authorization, browser forwarding with custodian-side origin
 // re-validation, sub-ticket creation and the JS sandbox (via the queue).
+import './browser-page.js';
 const api = globalThis.browser ?? globalThis.chrome;
 
 // Browser targets owned by background tickets, keyed by ticketId. The
@@ -14,7 +15,7 @@ const api = globalThis.browser ?? globalThis.chrome;
 // and the observed tab origin is checked again below.
 const targets = new Map();
 
-async function sendToTab(tabId, owner, op, request) {
+async function sendToTab(tabId, owner, op, request, allowedOrigins) {
   const deadline = Date.now() + 8000;
   while (true) {
     const tab = await api.tabs.get(tabId).catch(() => null);
@@ -26,6 +27,7 @@ async function sendToTab(tabId, owner, op, request) {
       continue;
     }
     const origin = new URL(tab.url).origin;
+    if (!allowedOrigins?.includes(origin)) throw Error('BG_NETWORK_AUTHORIZATION_REQUIRED');
     if (['inspect', 'action'].includes(op)) {
       const {binding} = request?.request ?? {};
       if (binding?.tab_id !== tabId || binding.origin !== origin) throw Error('STALE_SNAPSHOT');
@@ -33,7 +35,7 @@ async function sendToTab(tabId, owner, op, request) {
     let response;
     try {
       response = await api.tabs.sendMessage(tabId, {
-        type: 'wasm-agent-browser-target-v1', tabId, origin, owner, op, request,
+        type: 'wasm-agent-browser-target-v1', tabId, origin, owner, op, request, allowedOrigins,
       }, {frameId: 0});
     } catch (error) {
       // Fresh tab: content script may not be injected yet. Retry until
@@ -52,7 +54,7 @@ async function sendToTab(tabId, owner, op, request) {
 }
 
 export async function custodianBrowserCall(request) {
-  const {op, ticketId} = request ?? {};
+  const {op, ticketId, allowedOrigins, windowOptions} = request ?? {};
   const owner = 'background-ticket:' + ticketId;
   if (op === 'capabilities') {
     return {version: 1, available: true,
@@ -61,14 +63,23 @@ export async function custodianBrowserCall(request) {
   if (op === 'open' || op === 'inspect_open') {
     const url = new URL(request.request?.url);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+        !allowedOrigins?.includes(url.origin) ||
         ['auth.openai.com', 'chatgpt.com'].includes(url.hostname)) {
       throw Error('BG_NEEDS_ATTENTION');
     }
-    if (op === 'inspect_open') return {risk: null};
+    const risk=globalThis.wasmAgentBrowserNavigationRisk(url);
+    if (risk) throw Error('BROWSER_CONFIRMATION_REQUIRED');
+    if (op === 'inspect_open') return {risk};
+    const incognito=windowOptions?.private===true;
+    const focused=windowOptions?.foreground===true;
+    if (incognito && !await api.extension.isAllowedIncognitoAccess()) {
+      throw Error('PRIVATE_WINDOW_PERMISSION_REQUIRED');
+    }
     let tabId = targets.get(ticketId);
     const existing = tabId ? await api.tabs.get(tabId).catch(() => null) : null;
     if (existing) {
       await api.tabs.update(tabId, {url: url.href});
+      if (focused) await api.windows.update(existing.windowId,{focused:true});
     } else {
       // Popup window (like the foreground companion) so the page has a
       // real layout viewport while the app tab stays in front; an
@@ -76,22 +87,25 @@ export async function custodianBrowserCall(request) {
       let tab = null;
       try {
         const win = await api.windows.create(
-          {url: url.href, type: 'popup', width: 900, height: 720, focused: false});
+          {url: url.href, type: 'popup', width: 900, height: 720, focused, incognito});
         tab = win?.tabs?.[0] ?? null;
       } catch { /* fall through to a plain tab */ }
-      if (!tab) tab = await api.tabs.create({url: url.href, active: false});
+      if (!tab && incognito) throw Error('PRIVATE_WINDOW_UNAVAILABLE');
+      if (!tab) tab = await api.tabs.create({url: url.href, active: focused});
       tabId = tab.id;
       targets.set(ticketId, tabId);
     }
-    return sendToTab(tabId, owner, 'snapshot', null);
+    return sendToTab(tabId, owner, 'snapshot', null, allowedOrigins);
   }
   const tabId = targets.get(ticketId);
   if (!tabId) throw Error('BG_NEEDS_ATTENTION');
-  if (op === 'snapshot') return sendToTab(tabId, owner, 'snapshot', null);
+  if (op === 'snapshot') return sendToTab(tabId, owner, 'snapshot', null, allowedOrigins);
   if (op === 'action' || op === 'inspect') {
     // Tools layer wraps as {request:{version,binding,action}}; the
     // content script expects that inner object as message.request.
-    return sendToTab(tabId, owner, op, request.request);
+    const inspection = await sendToTab(tabId, owner, 'inspect', request.request, allowedOrigins);
+    if (inspection.risk) throw Error('BROWSER_CONFIRMATION_REQUIRED');
+    return op === 'inspect' ? inspection : sendToTab(tabId, owner, op, request.request, allowedOrigins);
   }
   if (op === 'end') {
     targets.delete(ticketId);

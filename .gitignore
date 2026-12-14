@@ -12,6 +12,8 @@ node_modules/
 
 /extension/runtime/
 /extension/web-ext-artifacts/
+/app/dist-background-e2e/
+/app/verification/
 /examples/unkernel-workspace/upstream/
 
 # Local experiments and historical fixtures

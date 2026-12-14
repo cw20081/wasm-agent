@@ -579,6 +579,11 @@ impl Agent {
             .collect()
     }
 
+    /// Preserve the complete conversation when transferring a background run.
+    pub fn conversation_messages(&self) -> Vec<Message> {
+        self.conversation.lock().unwrap().messages().clone()
+    }
+
     /// Plain-text transcript so far, oldest first. `true` = user message.
     pub fn transcript(&self) -> Vec<(bool, String)> {
         self.conversation

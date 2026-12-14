@@ -187,23 +187,15 @@ globalThis.wasmAgentBackgroundRequest = async source => {
         if (request.schedule && (await list('schedule-list',true)).some(row=>row.scheduleId===request.schedule.id && row.state==='scheduled'))
           throw Error('BG_SCHEDULE_EXISTS');
         const {provision,...jobRequest}=request;
-        if (!bundle?.extensionProxy) {
-          if ((request.ticket?.scope?.plugins ?? []).length) {
-            throw Error('BG_PLUGIN_REQUIRES_EXTENSION');
-          }
+        if (request.ticket?.tier !== 'A') {
           if (provision) await direct({action:'provision',...provision});
           return direct(jobRequest);
         }
         const id=bundle.extensionId || 'auto';
         const capability=JSON.parse(await globalThis.wasmAgentPlan(id,'probe','{}'));
         if (capability.background!==3) throw Error('BG_EXTENSION_UPDATE');
-        const status=capability.extensionStatus ?? globalThis.wasmAgentExtensionStatus ??
-          (capability.identity?.integrity===true ? 'native' : 'unverified');
-        if (status!=='native' && bundle.secret) {
-          // Do not hand credentials to an unverified companion.
-          await direct({action:'provision',macKey:provision.macKey,revokeEpoch:provision.revokeEpoch,credentials:[]});
-          return direct(jobRequest);
-        }
+        const status=globalThis.wasmAgentClassifyCompanion?.('extension',capability);
+        if (status!=='native') throw Error('BG_EXTENSION_UPDATE');
         localStorage.setItem(extensionState,'1');
         await extensionRequest({action:'policy',...policy},{id});
         // Plugin bundles go only to a verified-native companion (the
@@ -217,6 +209,14 @@ globalThis.wasmAgentBackgroundRequest = async source => {
         }
         if (jobRequest.payload && request.ticket?.scope) {
           jobRequest.payload.files = await workspaceSnapshot(request.ticket.scope.readPaths);
+          if (request.ticket.scope.browserOrigins?.length) {
+            let options;
+            try {options=JSON.parse(localStorage.getItem('wasm-agent-browser-controller'));} catch {}
+            jobRequest.payload.browserWindow = {
+              private:options?.private === true,
+              foreground:options?.foreground === true,
+            };
+          }
         }
         return extensionRows([await extensionRequest(jobRequest,{id})])[0];
       };
@@ -227,16 +227,20 @@ globalThis.wasmAgentBackgroundRequest = async source => {
       // Unlock-time provision: refresh custodian credentials (tier A
       // sealed, tier B memory-only) and release unlock-required jobs.
       const bundle=request.credentials?.[0];
-      if (bundle?.extensionProxy && extensionUsed()) {
-        const capability=JSON.parse(await globalThis.wasmAgentPlan(bundle.extensionId||'auto','probe','{}')).catch?.(()=>null) ?? null;
-        const status=capability?.extensionStatus ?? globalThis.wasmAgentExtensionStatus ??
-          (capability?.identity?.integrity===true ? 'native' : 'unverified');
-        if (status==='native' || !bundle.secret) {
-          result=await sendExtension(request).catch(()=>null);
-          break;
+      result=await direct(request);
+      if (bundle && extensionUsed()) {
+        const id=bundle.extensionId || 'auto';
+        try {
+          const capability=JSON.parse(await globalThis.wasmAgentPlan(id,'probe','{}'));
+          if (capability.background===3 &&
+              globalThis.wasmAgentClassifyCompanion?.('extension',capability)==='native') {
+            const provisioned=await extensionRequest(request,{id});
+            globalThis.wasmAgentApplyPluginStates?.(provisioned?.pluginStates);
+          }
+        } catch (error) {
+          console.warn('[WASM Agent] Background extension provisioning failed:',error?.message);
         }
       }
-      result=await direct(request);
       break;
     }
     case 'list':

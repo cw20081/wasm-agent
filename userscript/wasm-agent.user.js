@@ -106,7 +106,7 @@
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = '5569b40682b7f315c7a160f7036e16f637d6275e8d576e2fe9be55f5971cc800';
+  const companionBuildHash = 'c9b88a9fac29f6878232a7a89d045b85183907e3bb87a3258e241b1ceb3d7845';
   const companionIdentity = () => ({kind: 'userscript',
     version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.4.0',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
@@ -218,7 +218,7 @@
   const clear = message => { throw new Error(message); };
   globalThis.createWasmAgentBrowserPage = ({crossOrigin = false, validateNavigation, handoff, describeNavigation = false} = {}) => {
     let lease;
-    const page = (tabId, op, request) => {
+    const page = (tabId, op, request, scopedOrigins) => {
       if (op === 'capabilities') return {version: 1, available: true, actions, reason: null};
       if (op === 'end') { lease = undefined; return null; }
       if (op === 'snapshot') {
@@ -279,7 +279,11 @@
       const el = ['navigate', 'scroll'].includes(action.type) ? null : node();
       const destination = action.type === 'navigate' ? new URL(action.url) :
         action.type === 'click' && el instanceof HTMLAnchorElement ? new URL(el.href) : null;
-      if (destination) validateNavigation?.(destination);
+      if (destination) {
+        validateNavigation?.(destination);
+        if (scopedOrigins && !scopedOrigins.includes(destination.origin))
+          return clear('BG_NETWORK_AUTHORIZATION_REQUIRED');
+      }
       const risk = actionRisk(action, el);
       if (op === 'inspect') return describeNavigation ? {risk, destination:destination?.href} : {risk};
       if (risk !== null && approvedRisk !== risk) return clear('BROWSER_CONFIRMATION_REQUIRED');
