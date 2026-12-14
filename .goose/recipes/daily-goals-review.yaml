@@ -1,0 +1,17 @@
+title: Daily goals review
+description: Read workspace goals.json and report goals due soon or overdue, with progress.
+prompt: |-
+  Read the file {{ goals_file }} with read_file. It holds {"goals": [{"id", "title", "due", "progress", "done"}]}.
+  Use run_javascript with the file content as JSON input to list goals that are not done and whose due date is within {{ days_ahead }} days (counting today), plus any overdue, sorted by due date earliest first, no due date last.
+  Present a short table (title, due, progress, status: due-soon / overdue / no-date) and name the single most urgent goal. Do not create reminders; only report.
+parameters:
+  - key: goals_file
+    input_type: string
+    requirement: optional
+    default: goals.json
+    description: Workspace path of the goals file
+  - key: days_ahead
+    input_type: number
+    requirement: optional
+    default: '7'
+    description: How many days ahead counts as due soon

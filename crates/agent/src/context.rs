@@ -7,11 +7,42 @@ use goose_provider_types::{
 use std::sync::Arc;
 
 /// Conservative byte upper bound; does not claim an exact tokenizer count.
+/// Image blocks count as a fixed vision cost, not their base64 length:
+/// serialized, a 640px preview is ~87k chars but only a few hundred
+/// vision tokens, and counting bytes triggered premature compaction
+/// (which then failed the turn) after two previews in one task.
 pub fn estimate(messages: &[Message]) -> usize {
+    use goose_provider_types::conversation::message::MessageContentBlock;
+    use rmcp::model::ContentBlock;
+    const IMAGE_ESTIMATE_BYTES: usize = 1600;
     messages
         .iter()
         .filter(|m| m.is_agent_visible())
-        .map(|m| serde_json::to_vec(m).map_or(0, |v| v.len()))
+        .map(|m| {
+            let mut message = m.clone();
+            let mut images = 0usize;
+            for block in &mut message.content {
+                match block {
+                    MessageContentBlock::Image(image) => {
+                        images += 1;
+                        image.data.clear();
+                    }
+                    MessageContentBlock::ToolResponse(response) => {
+                        if let Ok(result) = &mut response.tool_result {
+                            for content in &mut result.content {
+                                if let ContentBlock::Image(image) = content {
+                                    images += 1;
+                                    image.data.clear();
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            serde_json::to_vec(&message).map_or(0, |v| v.len())
+                + images * IMAGE_ESTIMATE_BYTES
+        })
         .sum()
 }
 
@@ -84,4 +115,146 @@ pub async fn compact(
         anyhow::bail!("摘要未縮小上下文，原紀錄保留");
     }
     Ok(Some((output, summary.usage)))
+}
+
+/// Tool-result images (canvas snapshots, previews) are resent to the model
+/// on every later round. In a 56-step UI-operation run that accumulation
+/// measured ~300k pipeline tokens. Only the newest `keep` tool images stay
+/// agent-visible; older ones are replaced by a text placeholder in an
+/// agent-only clone, while the original message stays user-visible (UI and
+/// audit keep the picture) but leaves the inference history — the same
+/// visibility split compaction uses. User-attached images are never pruned:
+/// only images inside tool responses count.
+pub const KEEP_TOOL_IMAGES: usize = 2;
+
+pub fn prune_old_tool_images(messages: &[Message], keep: usize) -> Option<Vec<Message>> {
+    use goose_provider_types::conversation::message::MessageContentBlock;
+    use rmcp::model::ContentBlock;
+    // Positions of agent-visible tool images, oldest first.
+    let mut positions: Vec<(usize, usize, usize)> = Vec::new();
+    for (mi, message) in messages.iter().enumerate() {
+        if !message.is_agent_visible() {
+            continue;
+        }
+        for (bi, block) in message.content.iter().enumerate() {
+            if let MessageContentBlock::ToolResponse(response) = block {
+                if let Ok(result) = &response.tool_result {
+                    for (ci, content) in result.content.iter().enumerate() {
+                        if matches!(content, ContentBlock::Image(_)) {
+                            positions.push((mi, bi, ci));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if positions.len() <= keep {
+        return None;
+    }
+    let prune: std::collections::HashSet<(usize, usize, usize)> = positions
+        [..positions.len() - keep]
+        .iter()
+        .copied()
+        .collect();
+    let mut output = Vec::with_capacity(messages.len() + prune.len());
+    for (mi, message) in messages.iter().enumerate() {
+        if !prune.iter().any(|(m, _, _)| *m == mi) {
+            output.push(message.clone());
+            continue;
+        }
+        // Original: kept for the user/audit, out of inference.
+        let mut original = message.clone();
+        original.metadata.agent_visible = false;
+        output.push(original);
+        // Agent-only clone with pruned images as placeholders.
+        let mut clone = message.clone();
+        clone.id = Some(uuid::Uuid::new_v4().to_string());
+        clone.metadata.user_visible = false;
+        clone.metadata.agent_visible = true;
+        for (bi, block) in clone.content.iter_mut().enumerate() {
+            if let MessageContentBlock::ToolResponse(response) = block {
+                if let Ok(result) = &mut response.tool_result {
+                    for (ci, content) in result.content.iter_mut().enumerate() {
+                        if prune.contains(&(mi, bi, ci)) {
+                            if let ContentBlock::Image(image) = content {
+                                *content = ContentBlock::text(format!(
+                                    "[older {} tool image omitted to save context; take a fresh snapshot/preview if needed]",
+                                    image.mime_type
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        output.push(clone);
+    }
+    Some(output)
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use super::*;
+    use goose_provider_types::conversation::message::MessageContentBlock;
+    use rmcp::model::{CallToolResult, ContentBlock};
+
+    fn tool_image(id: &str, data: &str) -> Message {
+        let mut message = Message::user();
+        message.content = vec![MessageContentBlock::ToolResponse(
+            goose_provider_types::conversation::message::ToolResponse {
+                id: id.into(),
+                tool_result: Ok(CallToolResult::success(vec![
+                    ContentBlock::text("preview"),
+                    ContentBlock::image(data, "image/png"),
+                ])),
+                metadata: None,
+            },
+        )];
+        message
+    }
+
+    fn agent_images(messages: &[Message]) -> Vec<String> {
+        let mut out = Vec::new();
+        for message in messages.iter().filter(|m| m.is_agent_visible()) {
+            for block in &message.content {
+                if let MessageContentBlock::ToolResponse(r) = block {
+                    if let Ok(result) = &r.tool_result {
+                        for content in &result.content {
+                            if let ContentBlock::Image(image) = content {
+                                out.push(image.data.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn estimate_counts_images_as_vision_not_base64_bytes() {
+        let big = tool_image("a", &"A".repeat(200_000));
+        let est = estimate(&[big]);
+        assert!(est < 10_000, "estimate {est} must not scale with base64");
+    }
+
+    #[test]
+    fn keeps_newest_tool_images_and_preserves_originals_for_the_user() {
+        let messages = vec![
+            Message::user().with_text("go"),
+            tool_image("a", "AAAA"),
+            tool_image("b", "BBBB"),
+            tool_image("c", "CCCC"),
+            tool_image("d", "DDDD"),
+        ];
+        let pruned = prune_old_tool_images(&messages, 2).expect("prunes");
+        assert_eq!(agent_images(&pruned), ["CCCC", "DDDD"]);
+        // Originals remain user-visible; placeholders tell the model why.
+        let user_text = serde_json::to_string(&pruned).unwrap();
+        assert!(user_text.contains("AAAA") && user_text.contains("omitted to save context"));
+        // Idempotent: a second pass finds nothing to do.
+        assert!(prune_old_tool_images(&pruned, 2).is_none());
+        // Under the limit: untouched.
+        assert!(prune_old_tool_images(&messages[..3], 2).is_none());
+    }
 }

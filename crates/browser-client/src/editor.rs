@@ -1,6 +1,7 @@
 // The GPUI frame receives file data only. Workspace I/O and capability checks
 // stay with the authenticated client; no broker/key is transferred to GPUI.
 const EDITOR_LIMIT: usize = 2 * 1024 * 1024;
+const DOWNLOAD_LIMIT: usize = 16 * 1024 * 1024;
 fn editor_error(id: &str) -> JsValue { JsValue::from_str(id) }
 fn editor_version(text: &broker::text_file::TextFile) -> String {
     use sha2::{Digest,Sha256};
@@ -14,6 +15,14 @@ impl Host {
             WorkspaceHandle::Folder(handle) => broker::dirfs::text_file(handle.as_js(),path,EDITOR_LIMIT).await,
         }.map_err(js_error)?;
         text.ok_or_else(||editor_error("ui.editor.not_found"))
+    }
+    async fn editor_bytes(&self,path:&str) -> Result<Vec<u8>,JsValue> {
+        let handle=self.workspace.borrow().clone();
+        let bytes = match handle {
+            WorkspaceHandle::Sandbox => broker::opfs::get_bytes(&format!("wasm-agent/workspace/{path}"),DOWNLOAD_LIMIT).await,
+            WorkspaceHandle::Folder(handle) => broker::dirfs::get_bytes(handle.as_js(),path,DOWNLOAD_LIMIT).await,
+        }.map_err(js_error)?;
+        bytes.ok_or_else(||editor_error("ui.editor.not_found"))
     }
 }
 #[wasm_bindgen]
@@ -49,6 +58,28 @@ impl AcpClient {
                 let text=host.editor_text(path).await?;
                 check()?;
                 json!({"context":context,"path":path,"version":editor_version(&text),"content":text.content,"encoding":text.encoding,"readOnly":runtime.snapshot().read_only})
+            }
+            Some("download")=>{
+                // Binary-safe download (generated xlsx/pptx/docx/pdf, uploads):
+                // the editor cannot display these, but the user must still be
+                // able to get the file out of the workspace.
+                use base64::{Engine as _,engine::general_purpose::STANDARD};
+                let bytes=host.editor_bytes(path).await?;
+                check()?;
+                let mime=match path.rsplit('.').next().unwrap_or_default().to_lowercase().as_str() {
+                    "xlsx"=>"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    "pptx"=>"application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                    "docx"=>"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    "pdf"=>"application/pdf",
+                    "html"|"htm"=>"text/html;charset=utf-8",
+                    "csv"=>"text/csv;charset=utf-8",
+                    "json"=>"application/json",
+                    "md"|"txt"=>"text/plain;charset=utf-8",
+                    "png"=>"image/png","jpg"|"jpeg"=>"image/jpeg","gif"=>"image/gif",
+                    "svg"=>"image/svg+xml","zip"=>"application/zip",
+                    _=>"application/octet-stream",
+                };
+                json!({"context":context,"path":path,"mime":mime,"base64":STANDARD.encode(&bytes)})
             }
             Some("save")=>{
                 if p["context"].as_str()!=Some(context.as_str()) { return Err(editor_error("ui.editor.workspace_changed")); }

@@ -1,6 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-+uSA8fbkG3nj5NYzOMnJhebT2zeWKoZQFJzYNszIEQ0=' 'unsafe-eval'; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-w0WmC1X07ytJaCWYi7qbG13HSzBmDxIg0jzPC4Sg9l8=' blob:; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <!-- Recompute the CSP hash after changing the script. -->
 <script>
 // This document is loaded in an iframe with only allow-scripts (opaque origin).
@@ -10,7 +10,6 @@ addEventListener('message', event => {
   const port = event.ports[0];
   const {code, input} = event.data;
   const bootstrap = String.raw`
-    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     const stringify = JSON.stringify.bind(JSON);
     const encoder = new TextEncoder();
     const encode = encoder.encode.bind(encoder);
@@ -23,8 +22,15 @@ addEventListener('message', event => {
       const send = event.ports[0].postMessage.bind(event.ports[0]);
       const {code, input} = event.data;
       try {
-        const run = new AsyncFunction('input', '"use strict";\n' + code);
-        const result = await run(input);
+        // No eval: the blob document inherits the app CSP, which forbids
+        // it. Run the code as a blob module instead.
+        const moduleUrl = URL.createObjectURL(new Blob(
+          ['export default async (input) => {\n"use strict";\n' + code + '\n};'],
+          {type:'text/javascript'}));
+        try {
+          const run = (await import(moduleUrl)).default;
+          var result = await run(input);
+        } finally { URL.revokeObjectURL(moduleUrl); }
         const output = stringify(result === undefined ? null : result);
         if (encode(output).length > 65536) throw Error('JS_OUTPUT_LIMIT');
         send({output});

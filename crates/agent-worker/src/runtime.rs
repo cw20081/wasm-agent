@@ -781,6 +781,7 @@ impl Runtime {
                         &text(&p, "title")?,
                         &text(&p, "task")?,
                         &text(&p, "result")?,
+                        serde_json::from_value(p["messages"].clone()).unwrap_or_default(),
                     )
                     .await
                     .map_err(err)?;

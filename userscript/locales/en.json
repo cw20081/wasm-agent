@@ -1,0 +1,6 @@
+{
+  "userscript.callback.prompt": "After authorizing, paste the full callback URL from the address bar here.",
+  "userscript.callback.open": "Open authorization page",
+  "userscript.callback.verify": "Verify callback",
+  "userscript.callback.cancel": "Cancel"
+}

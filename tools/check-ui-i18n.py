@@ -16,7 +16,8 @@ if zh.keys() != en.keys():
 for key in zh.keys() & en.keys():
     fields=lambda text: sorted(re.findall(r'\{[^{}]*\}', text))
     if fields(zh[key])!=fields(en[key]) or (not key.startswith(('ui.', 'auth.')) and fields(key)!=fields(zh[key])): issues.append(f'placeholder mismatch: {key}')
-files=list((root/'app/src-web').glob('*.jsx'))+list((root/'app/src').glob('*.rs'))+list((root/'app/js').glob('*.js'))+[root/'app/i18n.js']
+# companion-manifest.js is generated data (file paths, not message IDs).
+files=list((root/'app/src-web').glob('*.jsx'))+list((root/'app/src').glob('*.rs'))+[p for p in (root/'app/js').glob('*.js') if p.name!='companion-manifest.js']+[root/'app/i18n.js']
 for path in files:
     text=path.read_text()
     for match in re.finditer(r'''\b(?:tr|tf)\(\s*(["'])([^"'\n]*?)\1''',text):

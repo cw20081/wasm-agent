@@ -1,0 +1,17 @@
+title: Deterministic report
+description: Read a workspace JSON file, transform it deterministically with run_javascript, and write a Markdown report.
+instructions: |-
+  Do the transformation only with run_javascript (explicit JSON input, JSON-serializable return) and verify its output before writing anything. Do not compute totals, sorts or averages by reasoning.
+prompt: |-
+  Read the file {{ input_file }} with read_file and pass its parsed content as JSON input to run_javascript, which must return {"title": string, "rows": [{"label": string, "value": number}], "total": number} sorted by value descending.
+  Then write the result with write_file to {{ output_file }} as a Markdown report: a level-1 heading with the title, a table of label and value, and a total line. Read the file back with read_file to confirm what was written, and report the output path and total.
+parameters:
+  - key: input_file
+    input_type: string
+    requirement: required
+    description: Workspace JSON file to transform
+  - key: output_file
+    input_type: string
+    requirement: optional
+    default: report.md
+    description: Workspace Markdown file to write

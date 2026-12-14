@@ -1,0 +1,8 @@
+demo-notes/dist/
+demo-notes/pkg/
+demo-notes/target/
+apps/photocraft/dist/
+apps/photocraft/.test-pkg/
+apps/deckcraft/dist/
+apps/deckcraft/.pkg/
+apps/deckcraft/.test-pkg/

@@ -33,6 +33,12 @@ jobs:
       - name: Install frontend dependencies
         working-directory: app
         run: npm ci
+      - name: Build and pin companion
+        run: |
+          sh tools/build-extension.sh
+          python3 tools/build-companion-manifest.py --package-dir "$RUNNER_TEMP"
+          python3 tools/build-companion-manifest.py --check
+          node --test extension/tests/bridge-auth.test.js extension/tests/companion-identity.test.js
       - name: Configure Pages
         id: pages
         uses: actions/configure-pages@v5
@@ -58,7 +64,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-build
-          path: ${{ runner.temp }}/wasm-agent.zip
+          path: |
+            ${{ runner.temp }}/wasm-agent.zip
+            ${{ runner.temp }}/wasm-agent-companion-*.zip
           retention-days: 1
   release:
     if: github.event_name == 'push'
@@ -85,9 +93,9 @@ jobs:
             test "$(git rev-list -n 1 "$tag")" = "$COMMIT_SHA" || { echo "Tag $tag points to another commit" >&2; exit 1; }
           fi
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" wasm-agent.zip --clobber
+            gh release upload "$tag" wasm-agent.zip wasm-agent-companion-*.zip --clobber
           else
-            gh release create "$tag" wasm-agent.zip --target "$COMMIT_SHA" --prerelease --title "$tag" --generate-notes
+            gh release create "$tag" wasm-agent.zip wasm-agent-companion-*.zip --target "$COMMIT_SHA" --prerelease --title "$tag" --generate-notes
           fi
   deploy:
     needs: build

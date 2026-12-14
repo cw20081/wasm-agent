@@ -1,3 +1,5 @@
+import {normalizeAppOrigin} from './origins.js';
+
 const api = globalThis.browser ?? globalThis.chrome;
 document.documentElement.lang = api.i18n.getUILanguage();
 for (const element of document.querySelectorAll('[data-i18n]')) element.textContent = api.i18n.getMessage(element.dataset.i18n);
@@ -7,9 +9,9 @@ void api.storage.local.get('appOrigins').then(({appOrigins = []}) => { field.val
 document.getElementById('save').addEventListener('click', async () => {
   try {
     const origins = [...new Set(field.value.split(/\s+/).filter(Boolean).map(text => {
-      const url = new URL(text);
-      if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error(api.i18n.getMessage('ext_invalid_origin'));
-      return url.origin;
+      const origin = normalizeAppOrigin(text);
+      if (!origin) throw new Error(api.i18n.getMessage('ext_invalid_origin'));
+      return origin;
     }))];
     await api.storage.local.set({appOrigins: origins});
     field.value = origins.join('\n'); status.textContent = api.i18n.getMessage('ext_saved');

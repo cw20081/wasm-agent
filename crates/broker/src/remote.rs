@@ -442,9 +442,10 @@ impl Broker {
         };
         let mut value: serde_json::Value = serde_json::from_slice(&self.vault.open(&label, blob)?)?;
         if resolve {
-            let mut references = std::collections::BTreeSet::new();
-            collect_plugin_references(&value, &mut references, 0)?;
-            resolve_plugin_references(&mut value, &self.secrets(&file)?, &references, 0)?;
+            // References never authorize themselves: only names the user
+            // explicitly granted to this plugin (plugin_grants:{id}) resolve.
+            let grants = self.plugin_grants(&file, id)?;
+            resolve_authorized_references(&mut value, &self.secrets(&file)?, &grants)?;
         }
         Ok(serde_json::to_string(&value)?)
     }
@@ -472,10 +473,12 @@ impl Broker {
 
     // Resolve `!secret.<name>` references in an already-merged launch config
     // (manifest workspaceLaunchDefaults overlaid with the saved launch blob).
-    // plugin_launch only resolves the saved blob, so defaults shipped by the
-    // manifest were passed to the frame unresolved. Missing credentials fail
-    // here with `ui.secrets.missing: <name>` instead of reaching the plugin
-    // as a literal "!secret.…" string.
+    // A reference in the manifest (or in the saved config) does not authorize
+    // itself: only names in the user-granted plugin_grants:{id} set resolve.
+    // An ungranted reference fails closed with
+    // `ui.secrets.unauthorized: <name>`; a granted but absent credential
+    // fails with `ui.secrets.missing: <name>`. Neither reaches the plugin as
+    // a literal "!secret.…" string or as plaintext.
     pub fn resolve_plugin_launch(&self, id: &str, settings: &str) -> Result<String, BrokerError> {
         if !secret_name(id) || settings.len() > 64 * 1024 {
             return Err(BrokerError::Agent("ui.tools.invalid".into()));
@@ -485,13 +488,8 @@ impl Broker {
             return Err(BrokerError::Agent("ui.tools.invalid".into()));
         }
         let (file, _) = self.profile_file()?;
-        let mut references = std::collections::BTreeSet::new();
-        collect_plugin_references(&value, &mut references, 0)?;
-        let secrets = self.secrets(&file)?;
-        if let Some(name) = references.iter().find(|name| !secrets.contains_key(*name)) {
-            return Err(BrokerError::Agent(format!("ui.secrets.missing: {name}")));
-        }
-        resolve_plugin_references(&mut value, &secrets, &references, 0)?;
+        let grants = self.plugin_grants(&file, id)?;
+        resolve_authorized_references(&mut value, &self.secrets(&file)?, &grants)?;
         Ok(serde_json::to_string(&value)?)
     }
 
@@ -506,12 +504,7 @@ impl Broker {
                 let mut value: serde_json::Value =
                     serde_json::from_slice(&self.vault.open(&label, blob)?)?;
                 let secrets = self.secrets(&file)?;
-                let grants_label = format!("plugin_grants:{id}");
-                let grants: std::collections::BTreeSet<String> = match file.blobs.get(&grants_label)
-                {
-                    Some(blob) => serde_json::from_slice(&self.vault.open(&grants_label, blob)?)?,
-                    None => Default::default(),
-                };
+                let grants = self.plugin_grants(&file, id)?;
                 resolve_plugin_references(&mut value, &secrets, &grants, 0)?;
                 Ok(serde_json::to_string(&value)?)
             }
@@ -541,13 +534,11 @@ impl Broker {
         if !value.is_object() {
             return Err(BrokerError::Agent("ui.tools.invalid".into()));
         }
-        let mut grants = std::collections::BTreeSet::new();
-        collect_plugin_references(&value, &mut grants, 0)?;
+        // Imported references are data from the file's author, not user
+        // consent: importing never writes plugin_grants. The settings UI may
+        // separately ask the user and call grant_plugin_secrets; until then
+        // references stay unresolved in plugin_state.
         let (mut file, _) = self.profile_file()?;
-        let secrets = self.secrets(&file)?;
-        if let Some(name) = grants.iter().find(|name| !secrets.contains_key(*name)) {
-            return Err(BrokerError::Agent(format!("ui.secrets.missing: {name}")));
-        }
         let label = format!("plugin_state:{id}");
         let mut merged: serde_json::Value = match file.blobs.get(&label) {
             Some(blob) => serde_json::from_slice(&self.vault.open(&label, blob)?)?,
@@ -555,18 +546,78 @@ impl Broker {
         };
         let existing = merged.as_object_mut().ok_or(BrokerError::Agent("ui.tools.invalid".into()))?;
         existing.extend(value.as_object().unwrap().clone());
-        let grants_label = format!("plugin_grants:{id}");
-        if let Some(blob) = file.blobs.get(&grants_label) {
-            let prior: std::collections::BTreeSet<String> = serde_json::from_slice(&self.vault.open(&grants_label, blob)?)?;
-            grants.extend(prior);
-        }
         file.blobs
             .insert(label.clone(), self.vault.seal(&label, &serde_json::to_vec(&merged)?)?);
+        storage::set(STORAGE_KEY, &file.to_json()?)
+    }
+
+    fn plugin_grants(
+        &self,
+        file: &vault::VaultFile,
+        id: &str,
+    ) -> Result<std::collections::BTreeSet<String>, BrokerError> {
+        let label = format!("plugin_grants:{id}");
+        match file.blobs.get(&label) {
+            Some(blob) => Ok(serde_json::from_slice(&self.vault.open(&label, blob)?)?),
+            None => Ok(Default::default()),
+        }
+    }
+
+    /// Names of secrets the user has granted to this plugin (never values).
+    pub fn plugin_secret_grants(&self, id: &str) -> Result<Vec<String>, BrokerError> {
+        if !secret_name(id) {
+            return Err(BrokerError::Agent("ui.tools.invalid".into()));
+        }
+        let (file, _) = self.profile_file()?;
+        Ok(self.plugin_grants(&file, id)?.into_iter().collect())
+    }
+
+    /// Record explicit user consent for a plugin to resolve named secrets.
+    /// Called only from consent UI; names must already exist in the
+    /// credential store so a plugin cannot pre-claim a future secret name.
+    pub fn grant_plugin_secrets(&self, id: &str, names: &str) -> Result<(), BrokerError> {
+        if !secret_name(id) || names.len() > 8192 {
+            return Err(BrokerError::Agent("ui.tools.invalid".into()));
+        }
+        let names: Vec<String> = serde_json::from_str(names)?;
+        if names.len() > 64 || names.iter().any(|name| !secret_name(name)) {
+            return Err(BrokerError::Agent("ui.tools.invalid".into()));
+        }
+        let (mut file, _) = self.profile_file()?;
+        let secrets = self.secrets(&file)?;
+        if let Some(name) = names.iter().find(|name| !secrets.contains_key(*name)) {
+            return Err(BrokerError::Agent(format!("ui.secrets.missing: {name}")));
+        }
+        let mut grants = self.plugin_grants(&file, id)?;
+        grants.extend(names);
+        let label = format!("plugin_grants:{id}");
         file.blobs.insert(
-            grants_label.clone(),
-            self.vault
-                .seal(&grants_label, &serde_json::to_vec(&grants)?)?,
+            label.clone(),
+            self.vault.seal(&label, &serde_json::to_vec(&grants)?)?,
         );
+        storage::set(STORAGE_KEY, &file.to_json()?)
+    }
+
+    pub fn revoke_plugin_secrets(&self, id: &str) -> Result<(), BrokerError> {
+        if !secret_name(id) {
+            return Err(BrokerError::Agent("ui.tools.invalid".into()));
+        }
+        let (mut file, _) = self.profile_file()?;
+        file.blobs.remove(&format!("plugin_grants:{id}"));
+        storage::set(STORAGE_KEY, &file.to_json()?)
+    }
+
+    /// Uninstall cleanup: drop the plugin's vault state, saved launch
+    /// config and secret grants so a later plugin reusing the id inherits
+    /// nothing.
+    pub fn remove_plugin_data(&self, id: &str) -> Result<(), BrokerError> {
+        if !secret_name(id) {
+            return Err(BrokerError::Agent("ui.tools.invalid".into()));
+        }
+        let (mut file, _) = self.profile_file()?;
+        for kind in ["plugin_state", "plugin_launch", "plugin_grants"] {
+            file.blobs.remove(&format!("{kind}:{id}"));
+        }
         storage::set(STORAGE_KEY, &file.to_json()?)
     }
 
@@ -639,6 +690,28 @@ impl Broker {
             })
             .collect()
     }
+}
+
+/// Resolve every `!secret.` reference in `value`, failing closed when a
+/// reference is not in the user-granted set. Used for launch configs, where
+/// silently leaving a literal reference (or resolving it) would both be
+/// wrong; plugin_state keeps the lenient literal-preserving behaviour.
+fn resolve_authorized_references(
+    value: &mut serde_json::Value,
+    secrets: &std::collections::BTreeMap<String, Zeroizing<String>>,
+    grants: &std::collections::BTreeSet<String>,
+) -> Result<(), BrokerError> {
+    let mut references = std::collections::BTreeSet::new();
+    collect_plugin_references(value, &mut references, 0)?;
+    if let Some(name) = references.iter().find(|name| !grants.contains(*name)) {
+        return Err(BrokerError::Agent(format!(
+            "ui.secrets.unauthorized: {name}"
+        )));
+    }
+    if let Some(name) = references.iter().find(|name| !secrets.contains_key(*name)) {
+        return Err(BrokerError::Agent(format!("ui.secrets.missing: {name}")));
+    }
+    resolve_plugin_references(value, secrets, grants, 0)
 }
 
 fn resolve_plugin_references(
@@ -719,4 +792,56 @@ fn collect_plugin_references(
 pub struct McpHeader {
     pub name: String,
     pub value: String,
+}
+
+#[cfg(test)]
+mod plugin_secret_tests {
+    use super::*;
+
+    fn secrets() -> std::collections::BTreeMap<String, Zeroizing<String>> {
+        [("github_token".to_owned(), Zeroizing::new("s3cret".to_owned()))]
+            .into_iter()
+            .collect()
+    }
+
+    #[test]
+    fn ungranted_reference_never_resolves() {
+        // A manifest workspaceLaunchDefaults reference authorizes nothing.
+        let mut value = serde_json::json!({"authKey": "!secret.github_token"});
+        let error =
+            resolve_authorized_references(&mut value, &secrets(), &Default::default()).unwrap_err();
+        assert!(error.to_string().contains("ui.secrets.unauthorized: github_token"));
+        assert_eq!(value["authKey"], "!secret.github_token");
+    }
+
+    #[test]
+    fn granted_reference_resolves() {
+        let mut value = serde_json::json!({
+            "authKey": "!secret.github_token",
+            "header": "Bearer !secret.github_token",
+            "nested": "{\"key\":\"!secret.github_token\"}",
+        });
+        let grants: std::collections::BTreeSet<String> =
+            ["github_token".to_owned()].into_iter().collect();
+        resolve_authorized_references(&mut value, &secrets(), &grants).unwrap();
+        assert_eq!(value["authKey"], "s3cret");
+        assert_eq!(value["header"], "Bearer s3cret");
+        assert!(value["nested"].as_str().unwrap().contains("s3cret"));
+    }
+
+    #[test]
+    fn granted_but_missing_secret_fails_closed() {
+        let mut value = serde_json::json!({"authKey": "!secret.absent"});
+        let grants: std::collections::BTreeSet<String> =
+            ["absent".to_owned()].into_iter().collect();
+        let error = resolve_authorized_references(&mut value, &secrets(), &grants).unwrap_err();
+        assert!(error.to_string().contains("ui.secrets.missing: absent"));
+    }
+
+    #[test]
+    fn state_resolution_leaves_ungranted_reference_literal() {
+        let mut value = serde_json::json!({"try": "!secret.github_token"});
+        resolve_plugin_references(&mut value, &secrets(), &Default::default(), 0).unwrap();
+        assert_eq!(value["try"], "!secret.github_token");
+    }
 }

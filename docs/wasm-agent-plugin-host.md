@@ -139,7 +139,7 @@ Component 清單的 `runtime.type` 改用 `component`，把 `interface.profile` 
 
 ### 工作區 Web 套件
 
-將既有檔案與 manifest 放入專用工作區目錄，再輸入 `/workspace/套件目錄/manifest.json`。單獨匯入 JSON 時，下載資源須使用絕對網址。可用 `workspaceAssets` 宣告路徑、URL 或小型 Base64 資源（Base64 須附 SHA-256），並用 `workspaceResources` 將上游絕對網址映射至套件內檔案。宿主驗證安裝內容，重新掛載時比對完整性。解除安裝會清除程式下載的副本。工作區套件最多 512 MiB、4096 個檔案。較大的套件仍受瀏覽器記憶體、儲存空間和下載代理的個別限制。
+將既有檔案與 manifest 放入專用工作區目錄，再輸入 `/workspace/套件目錄/manifest.json`。單獨匯入 JSON 時，下載資源須使用絕對網址。可用 `workspaceAssets` 宣告路徑、URL 或小型 Base64 資源（每一筆都必須附 SHA-256，字串簡寫形式不再接受），並用 `workspaceResources` 將上游絕對網址映射至套件內檔案。宿主驗證安裝內容，重新掛載時比對完整性。解除安裝會清除程式下載的副本，並撤銷該插件的網路/剪貼簿授權、刪除密碼庫中的插件狀態、啟動設定與密碼授權，同 id 的後續插件不會繼承。工作區套件最多 512 MiB、4096 個檔案。較大的套件仍受瀏覽器記憶體、儲存空間和下載代理的個別限制。
 
 Agent 可用 `wasm_ui_plugin__inspect` 掃描工作區套件的靜態相依，用 `wasm_ui_plugin__catalog` 查詢已安裝插件。靜態檢查無法證明執行期動態依賴可用。跨來源下載優先經可用的 extension／userscript broker。部署的 CSP 及 iframe 標頭見 [部署指南](deploy/README.md#csp-與外部連線)。
 
@@ -147,7 +147,7 @@ Agent 可用 `wasm_ui_plugin__inspect` 掃描工作區套件的靜態相依，�
 
 JavaScript bridge 的 workspace manifest 可選擇宣告 `workspaceStartupError` CSS selector。當宣告的元素出現時，host 將其文字作為啟動錯誤回傳，不再只等待操作逾時。獨立示例清單可宣告上游的 `#boot-error:not([hidden])`；只有上游應用實際呈現錯誤時才能取得原因，沒有呈現錯誤時仍會回報逾時。安裝驗證失敗不會將插件註冊為可用。
 
-JavaScript 方法可宣告 `append`，在單一字串參數後加上固定字串。unkernel 的 `js_execute` 用此功能送出換行；`js_write` 維持原始輸入。`js_read` 是畫面文字，不是完整終端輸出或退出狀態；輸入成功也不代表命令完成。更新已安裝的工作區插件時可呼叫 `wasm_ui_plugin__update`，提供插件 id 與新 manifest 來源；宿主重新核驗現有檔案和宣告的 SHA-256，驗證成功後更新 manifest 和註冊資訊，不需重新下載資源。重新掛載會使運行中的記憶體狀態重置。設定中的已下載套件也能透過更新按鈕選取新 manifest。
+JavaScript 方法可宣告 `append`，在單一字串參數後加上固定字串。unkernel 五份 manifest 的 `js_execute` 用此功能在指令後送出換行（Enter），Agent 在互動終端機執行指令應使用 `js_execute`（不需自帶換行），或用 `js_exec` 在獨立 shell 取得 stdout/stderr/exit status；`js_write` 維持原始輸入、不會按 Enter，沒有結尾換行的指令只會停在提示行不執行，僅供 Ctrl+C、回答提示等原始輸入。`js_read` 是畫面文字，不是完整終端輸出或退出狀態；輸入成功也不代表命令完成。更新已安裝的工作區插件時可呼叫 `wasm_ui_plugin__update`，提供插件 id 與新 manifest 來源；宿主重新核驗現有檔案和宣告的 SHA-256，驗證成功後更新 manifest 和註冊資訊，不需重新下載資源。重新掛載會使運行中的記憶體狀態重置。設定中的已下載套件也能透過更新按鈕選取新 manifest。
 
 
 
@@ -158,7 +158,7 @@ JavaScript 方法可宣告 `append`，在單一字串參數後加上固定字串
 
 終端機範例匯入 [manifest.json](../examples/unkernel-workspace/manifest.json)。它下載固定 release 的官方 SDK、SMP 核心、Alpine／Debian 映像，以及固定版的 xterm.js 與 FitAddon。所有下載均驗證 SHA-256。套件入口可在 `examples/unkernel-workspace/terminal.html` 檢閱。工作區 JavaScript 套件可宣告 `headless: true`。Agent 呼叫時不會展開側欄。手動從右側面板選擇插件時，顯示的是同一個 iframe 及執行個體。
 
-`workspaceLaunchDefaults` 可宣告 JSON 預設值。使用者能在「設定 → WASM Plugin」逐一編輯啟動參數。密碼庫保存原始設定，插件啟動時才解析使用者指定的 `!secret.name`，並在隔離框內透過 `globalThis.wasmAgentLaunchConfig` 提供合併後的設定。儲存會重新掛載該插件並重置執行期狀態。終端機範例使用上游 SDK 的參數名稱，例如 `cpus`、`memoryMiB`、`disks`、`distro`、`jit`、`worker` 和 `cmdline`。多核心需要跨來源隔離與瀏覽器支援。磁碟可使用 `{"kind":"data","template":"bundled","mode":"snapshot","size":33554432}` 加入暫存資料碟。隔離執行環境目前供離線套件資源使用，瀏覽器持久磁碟、遠端磁碟及網路功能須有對應能力才可使用。
+`workspaceLaunchDefaults` 可宣告 JSON 預設值。使用者能在「設定 → WASM Plugin」逐一編輯啟動參數。密碼庫保存原始設定，插件啟動時只解析使用者已明確授權給該插件的 `!secret.name`（manifest 或匯入檔案中的引用本身不構成授權；安裝/更新/匯入/儲存啟動設定時會列出引用並要求確認，取消則不授權且引用在掛載時 fail-closed），並在隔離框內透過 `globalThis.wasmAgentLaunchConfig` 提供合併後的設定。儲存會重新掛載該插件並重置執行期狀態。終端機範例使用上游 SDK 的參數名稱，例如 `cpus`、`memoryMiB`、`disks`、`distro`、`jit`、`worker` 和 `cmdline`。多核心需要跨來源隔離與瀏覽器支援。磁碟可使用 `{"kind":"data","template":"bundled","mode":"snapshot","size":33554432}` 加入暫存資料碟。隔離執行環境目前供離線套件資源使用，瀏覽器持久磁碟、遠端磁碟及網路功能須有對應能力才可使用。
 
 Opaque sandbox 沒有原生 IndexedDB 權限，因此沙箱內使用 IndexedDB 的持久資料磁碟或快照仍會失敗；現有的加密 localStorage 橋接不包含 IndexedDB。使用者可依插件停用沙箱以直接存取同源 IndexedDB，但這會失去同源隔離；若需要同時隔離及持久儲存，仍需有權限控管的通用儲存橋接並驗證完整磁碟生命週期。CSP 封鎖第三方注入程式或外部連線的訊息，應分別判斷來源與實際功能影響；現有 HTTP broker 不代表沙箱插件可使用任意網路。
 
@@ -168,9 +168,11 @@ Opaque sandbox 沒有原生 IndexedDB 權限，因此沙箱內使用 IndexedDB �
 
 所有受宿主管理的網路請求，不論最終由瀏覽器直連、extension 或 userscript 發送，均須先經過同一套 broker 授權。授權應綁定發起者、用途、協定、主機與連接埠，支援單次及可撤銷的持續授權；未授權時先暫停並詢問，背景執行無法詢問時應等待授權而非放行。重新導向的每一個目標均需重新檢查，避免以受信任網址跳轉到未授權主機。記錄目的地與結果，但不得記錄金鑰、URL 查詢中的憑證或請求內容。
 
-插件與 worker 的 `fetch`、XHR、WebSocket、EventSource，以及圖片、媒體、表單、導航等旁路必須有瀏覽器可強制執行的限制；單純覆寫 JavaScript API 不是防火牆。同源且可執行腳本的插件可以存取父頁，不能保證它的所有網路均經過 broker。若允許這類插件直接用同源 IndexedDB，應明確顯示它屬於受信任模式，不能聲稱網域防火牆具有強制性。要同時提供持久儲存與隔離，需使用受限儲存橋接或具獨立 origin 的插件執行環境。目前工作區 Web 插件的主執行緒及使用固定 bootstrap 的 module worker，其跨網域 GET 會經主程式 broker：首次依插件與 origin 詢問並保存授權，可在插件設定撤銷；不記錄 URL 路徑、查詢或內容。跨網域 HEAD 可使用已授權的 HTTP origin，或本次掛載已授權的對應 WebSocket origin。未授權的 HEAD 直接拒絕，避免並行探測彈出多個視窗。支援 guest HTTP 的 extension 會保留 HEAD 的真實狀態和允許的回應標頭，未連上相容 extension 時由頁面依 CORS 規則直連。GET 的直連和 extension provider 路由均禁止重新導向，extension provider 只回傳成功狀態與內容。Agent 模型直連及 extension／userscript provider 橋接、MCP、ACP 和 browser controller 的明確 open／navigate 目的地，會使用另一份 agent 白名單；plugin 下載的初始網域也受控。設定 → 應用程式 → 網路權限可新增、撤銷 agent 網域並查看、撤銷各插件授權。直接背景工作從同源 IndexedDB 讀取 agent 白名單；extension 背景工作以 app scope 存放同步後的白名單，無法取得授權時拒絕請求。仍有未涵蓋處：下載跟隨的重新導向（artifact 路由）、受控頁面的連結／重新導向及子資源、userscript 插件網路、XHR、WebSocket、經典 worker；不能聲稱已有全域防火牆。沙箱內這些未支援的直接外連由 CSP 阻擋，停用沙箱則不能保證。
+插件與 worker 的 `fetch`、XHR、WebSocket、EventSource，以及圖片、媒體、表單、導航等旁路必須有瀏覽器可強制執行的限制；單純覆寫 JavaScript API 不是防火牆。同源且可執行腳本的插件可以存取父頁，不能保證它的所有網路均經過 broker。若允許這類插件直接用同源 IndexedDB，應明確顯示它屬於受信任模式，不能聲稱網域防火牆具有強制性。要同時提供持久儲存與隔離，需使用受限儲存橋接或具獨立 origin 的插件執行環境。目前工作區 Web 插件的主執行緒及使用固定 bootstrap 的 module worker，其跨網域 GET／POST／HEAD 會經主程式 broker：GET／POST 首次依插件、origin 與 method 詢問並保存授權（GET 與 POST 分開授權），可在插件設定撤銷；不記錄 URL 路徑、查詢或內容。POST 僅支援文字 body（上限 1 MiB），GET／POST 只轉發 allowlist 內的標頭（`authorization`、`content-type`、`accept`、`x-api-key`、`x-goog-api-key`、`anthropic-version`、`anthropic-dangerous-direct-browser-access`）；HEAD 不帶自訂標頭，可使用已授權的 HTTP origin，或本次掛載已授權的對應 WebSocket origin，未授權的 HEAD 直接拒絕，避免並行探測彈出多個視窗；其餘方法仍拒絕。支援 guest HTTP 的 extension 會保留 HEAD 的真實狀態和允許的回應標頭，未連上相容 extension 時由頁面依 CORS 規則直連。GET／POST 的直連和 extension provider route 均禁止重新導向，extension provider 路徑目前只回傳成功狀態與內容，沒有原始 HTTP 標頭。Agent 模型直連及 extension／userscript provider 橋接、MCP、ACP 和 browser controller 的明確 open／navigate 目的地，會使用另一份 agent 白名單；plugin 下載的初始網域也受控。設定 → 應用程式 → 網路權限可新增、撤銷 agent 網域並查看、撤銷各插件授權。直接背景工作從同源 IndexedDB 讀取 agent 白名單；extension 背景工作以 app scope 存放同步後的白名單，無法取得授權時拒絕請求。仍有未涵蓋處：下載跟隨的重新導向（artifact 路由）、受控頁面的連結／重新導向及子資源、userscript 插件網路、XHR、WebSocket、經典 worker；不能聲稱已有全域防火牆。沙箱內這些未支援的直接外連由 CSP 阻擋，停用沙箱則不能保證。
 
-每個工作區 Web plugin 個別提供沙箱開關，預設啟用並在設定下方解釋兩種狀態。啟用時維持 opaque origin 及 CSP，限制插件直接對外連線，原生 IndexedDB 不可用；停用時允許同源 IndexedDB 並明示插件可存取應用同源資料與繞過宿主網域管制。切換後重新掛載，並保留選擇於插件更新；選項只由使用者控制，不由 manifest 決定。遠端非工作區 iframe 與二進位插件不套用這個同源選項。
+每個工作區 Web plugin 個別提供沙箱開關，預設啟用並在設定下方解釋兩種狀態。啟用時維持 opaque origin 及 CSP，限制插件直接對外連線，原生 IndexedDB 不可用；停用時允許同源 IndexedDB 並明示插件可存取應用同源資料與繞過宿主網域管制。切換後重新掛載；更新若來源/完整性變更且沙箱為關閉或插件持有密碼授權，會要求重新確認，取消則恢復沙箱/撤銷密碼授權。選項只由使用者控制，不由 manifest 決定。遠端非工作區 iframe 與二進位插件不套用這個同源選項。
+
+Guest-net（`workspaceGuestNetwork`）的每個請求以實際 method 授權（GET/HEAD 共用唯讀 scope，其餘 method 逐一授權），授權對話框顯示 method，loopback/私有位址會額外警告且 guest 寫入 method 一律拒絕。剪貼簿讀取需逐插件同意並記錄授權（可在插件設定撤銷），寫入維持 user activation 與長度限制。插件框 bootstrap 會移除 CSP 管不到的外連 API（`RTCPeerConnection`、`WebTransport`、`EventSource`、`BroadcastChannel`、`SharedWorker`、`navigator.sendBeacon`；宣告原生網路的插件保留 RTC）；CSP `navigate-to` 已廢棄且 Firefox 不支援，宿主改以 load 事件偵測框自我導航並終止該框。安裝/更新時若 manifest 含 `!secret.` 引用，會在執行套件程式碼前列出插件名、密碼名與宣告權限並要求確認才寫入授權；插件設定清單亦常駐顯示權限摘要與已授權密碼。
 
 JavaScript 工作區插件宣告 `workspaceFileExchange: true` 後，可在側欄傳入或下載檔案。Agent 可用 `wasm_ui_plugin__send_file` 和 `wasm_ui_plugin__receive_file`，提供 `id`、工作區路徑 `path` 及插件端檔名 `name`。`/workspace/example.txt` 和 `example.txt` 指向同一檔案，可直接傳入 `file_info` 回傳的相對路徑。舊版以 `/workspace/example.txt` 寫入的檔案可能仍位於子目錄，這類檔案可用 `workspace/example.txt` 傳送。固定 bridge 使用 `js_file_put({name,offset,data,eof})` 傳入分段檔案，使用 `js_file_get({name,offset})` 讀取分段回傳 `{data,eof}`。`offset` 以位元組計，`data` 使用 Base64，每段至多 12 KiB，每檔至多 16 MiB。插件只能讀取使用者或 agent 透過此介面傳入的檔案。終端機範例的交換目錄為 `/mnt/exchange`。
 

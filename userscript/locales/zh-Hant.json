@@ -1,0 +1,6 @@
+{
+  "userscript.callback.prompt": "完成授權後，將網址列的完整 callback 網址貼在此處。",
+  "userscript.callback.open": "開啟授權頁",
+  "userscript.callback.verify": "驗證 callback",
+  "userscript.callback.cancel": "取消"
+}

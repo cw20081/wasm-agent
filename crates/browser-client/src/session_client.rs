@@ -590,7 +590,7 @@ impl SessionClient {
                 return Ok(result);
             }
             "_wasm_agent/settings/background" => {
-                if !matches!(params["action"].as_str(), Some("policy" | "list" | "read" | "remove")) {
+                if !matches!(params["action"].as_str(), Some("policy" | "list" | "read" | "remove" | "audit-list" | "audit-verify" | "revoke" | "schedule-remove" | "schedule-list")) {
                     return Err(BrokerError::Agent("BG_INVALID".into()));
                 }
                 return background_command(params).await.map_err(|e| BrokerError::Agent(e.to_string()));
@@ -932,7 +932,8 @@ impl SessionClient {
             params["toolFailure"].as_str().unwrap_or("The model returned unexecuted tool calls; the background run did not complete.")
         } else { raw };
         self.local.request("_wasm_agent/session/save_background_run", json!({
-            "sessionId":native, "title":title, "task":task, "result":text
+            "sessionId":native, "title":title, "task":task, "result":text,
+            "messages":response["messages"]
         })).await?;
         Ok(self.logical("local", &native))
     }

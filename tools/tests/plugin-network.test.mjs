@@ -1,0 +1,117 @@
+// Exercises app/src-web/plugin-network.js pluginNetworkFetch against a local
+// echo server: GET/POST forwarding, header allowlist, body limits, grants.
+// No browser needed: run with `node --test tools/tests/plugin-network.test.mjs`.
+import http from 'node:http';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {authorizeClipboardRead,authorizePluginOrigin,clearPluginGrants,clipboardGranted,isPrivateOrigin,networkGrants,pluginNetworkFetch} from '../../app/src-web/plugin-network.js';
+
+const store = new Map();
+globalThis.localStorage = {
+  getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => store.set(k, v),
+  removeItem: (k) => store.delete(k),
+};
+globalThis.confirm = () => true;
+globalThis.dispatchEvent = () => true;
+
+test('plugin network broker forwards GET and POST', async () => {
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      res.writeHead(200, {'Content-Type': 'application/json', 'X-Echo': 'yes'});
+      res.end(JSON.stringify({method: req.method, headers: req.headers, body}));
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const pkg = {id: 'test_plugin', name: 'Test'};
+  try {
+    const get = await pluginNetworkFetch(pkg, {url: base + '/echo', method: 'GET'}, undefined);
+    const getBody = JSON.parse(Buffer.from(get.data).toString());
+    assert.equal(get.status, 200);
+    assert.equal(getBody.method, 'GET');
+    assert.ok(get.headers.some(([k]) => k.toLowerCase() === 'x-echo'));
+
+    const post = await pluginNetworkFetch(pkg, {
+      url: base + '/echo', method: 'POST',
+      headers: [['Content-Type', 'application/json'], ['X-Api-Key', 'secret-key'], ['Accept', 'application/json']],
+      body: JSON.stringify({q: 'dune'}),
+    }, undefined);
+    const postBody = JSON.parse(Buffer.from(post.data).toString());
+    assert.equal(post.status, 200);
+    assert.equal(postBody.method, 'POST');
+    assert.equal(postBody.headers['x-api-key'], 'secret-key');
+    assert.equal(postBody.headers['content-type'], 'application/json');
+    assert.equal(postBody.body, JSON.stringify({q: 'dune'}));
+
+    for (const [label, req, want] of [
+      ['PUT rejected', {url: base + '/echo', method: 'PUT'}, 'GET, HEAD and POST only'],
+      ['disallowed header rejected', {url: base + '/echo', method: 'POST', headers: [['X-Custom', 'x']], body: '{}'}, 'header not allowed'],
+      ['non-string body rejected', {url: base + '/echo', method: 'POST', headers: [], body: 42}, 'must be text'],
+      ['oversized body rejected', {url: base + '/echo', method: 'POST', headers: [], body: 'x'.repeat(1024 * 1024 + 1)}, 'exceeds 1 MiB'],
+    ]) {
+      await assert.rejects(pluginNetworkFetch(pkg, req, undefined), (e) => {
+        assert.match(String(e.message), new RegExp(want.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), label);
+        return true;
+      });
+    }
+    const grants = JSON.parse(store.get('wasm-agent-plugin-network-grants-v1'));
+    assert.ok(grants.test_plugin.includes(base), 'GET grant stored');
+    assert.ok(grants.test_plugin.includes(base + ' POST'), 'POST grant stored separately');
+  } finally {
+    server.close();
+  }
+});
+
+test('grant scopes separate methods and warn on private origins', async () => {
+  const prompts = [];
+  globalThis.confirm = (text) => { prompts.push(text); return true; };
+  await authorizePluginOrigin('scoped','Scoped','https://api.example.test',undefined,'GET');
+  await authorizePluginOrigin('scoped','Scoped','https://api.example.test',undefined,'HEAD');
+  assert.equal(prompts.length,1,'HEAD shares the GET read grant');
+  await authorizePluginOrigin('scoped','Scoped','https://api.example.test',undefined,'DELETE');
+  assert.equal(prompts.length,2,'DELETE needs its own grant');
+  assert.match(prompts[1],/DELETE/);
+  assert.deepEqual(networkGrants('scoped').sort(),
+    ['https://api.example.test','https://api.example.test DELETE']);
+  await authorizePluginOrigin('scoped','Scoped','http://127.0.0.1:9000',undefined,'POST');
+  assert.match(prompts[2],/loopback\/private/);
+  for (const origin of ['http://localhost:1','http://127.5.0.1','http://10.0.0.2',
+    'http://172.16.0.1','http://192.168.1.1','http://[::1]:8080','http://[fd00::1]'])
+    assert.equal(isPrivateOrigin(origin),true,origin);
+  for (const origin of ['https://example.com','http://172.32.0.1','http://8.8.8.8'])
+    assert.equal(isPrivateOrigin(origin),false,origin);
+});
+
+test('clipboard read grant is per-plugin and cleared on uninstall', () => {
+  let prompts = 0;
+  globalThis.confirm = () => { prompts++; return true; };
+  authorizeClipboardRead('clip','Clip');
+  authorizeClipboardRead('clip','Clip');
+  assert.equal(prompts,1,'second read reuses the recorded grant');
+  assert.equal(clipboardGranted('clip'),true);
+  clearPluginGrants('clip');
+  assert.equal(clipboardGranted('clip'),false);
+  assert.deepEqual(networkGrants('clip'),[]);
+});
+
+test('clearing grants on uninstall preserves other plugins', () => {
+  store.set('wasm-agent-plugin-network-grants-v1',JSON.stringify({
+    gone:['https://a.example'],kept:['https://b.example']}));
+  store.set('wasm-agent-plugin-clipboard-grants-v1',JSON.stringify({gone:true,kept:true}));
+  clearPluginGrants('gone');
+  assert.deepEqual(networkGrants('gone'),[]);
+  assert.deepEqual(networkGrants('kept'),['https://b.example']);
+  assert.equal(clipboardGranted('gone'),false);
+  assert.equal(clipboardGranted('kept'),true);
+});
+
+test('corrupt grants storage fails visibly instead of wiping other plugins', () => {
+  store.set('wasm-agent-plugin-network-grants-v1','{corrupt');
+  store.set('wasm-agent-plugin-clipboard-grants-v1',JSON.stringify({kept:true}));
+  assert.throws(()=>clearPluginGrants('gone'));
+  assert.equal(store.get('wasm-agent-plugin-network-grants-v1'),'{corrupt');
+  assert.equal(clipboardGranted('kept'),true);
+});

@@ -14,7 +14,21 @@ const mime = {
   woff:'font/woff', woff2:'font/woff2', ttf:'font/ttf',
 };
 
-async function mount({entry,files,resources={},bridge,storageState,launchConfig,validation=false,socketOrigins=[]},storagePort,networkPort,guestNetPort) {
+async function mount({entry,files,resources={},bridge,storageState,launchConfig,validation=false,socketOrigins=[],allowRtc=false,offscreen=false},storagePort,networkPort,guestNetPort) {
+  // Canvas-declared plugins: keep the WebGL drawing buffer readable so the
+  // host-injected canvas_snapshot can capture the interface. Installed
+  // before any package code runs, scoped to the declared selector.
+  if (bridge?.canvasSelector) {
+    const selector=bridge.canvasSelector;
+    const original=HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext=function(type,options) {
+      if ((type==='webgl' || type==='webgl2' || type==='experimental-webgl')) {
+        try { if (this.matches(selector))
+          return original.call(this,type,{...options,preserveDrawingBuffer:true}); } catch {}
+      }
+      return original.apply(this,arguments);
+    };
+  }
   // The bootstrap is trusted. Before package code runs, narrow connect-src
   // to the WebSocket origins authorized by the parent for this launch.
   const policy=document.createElement('meta');
@@ -25,6 +39,17 @@ async function mount({entry,files,resources={},bridge,storageState,launchConfig,
   });
   policy.content=['connect-src','blob:','data:',...allowedSockets].join(' ');
   document.head.append(policy);
+  // Remove direct-egress APIs the CSP cannot govern (RTC is not covered by
+  // connect-src; navigate-to is deprecated and unsupported in Firefox).
+  // Package code only runs through this mount, so deleting here is before
+  // any plugin code. RTC stays only for plugins that declared native
+  // network (e.g. Tailscale WebRTC) and passed the install disclosure.
+  const egressApis=['WebTransport','EventSource','BroadcastChannel','SharedWorker',
+    ...(allowRtc?[]:['RTCPeerConnection','webkitRTCPeerConnection'])];
+  for(const capability of egressApis) {
+    try {Object.defineProperty(globalThis,capability,{value:undefined,configurable:true});}catch{}
+  }
+  try {Object.defineProperty(navigator,'sendBeacon',{value:undefined,configurable:true});}catch{}
   await init;
   // guest-net — host-provided RPC port for the guest's HTTP/DNS egress.
   // doh(name) -> {answers:[ip...], via}; fetchStream(url, cb) streams the body
@@ -103,10 +128,25 @@ async function mount({entry,files,resources={},bridge,storageState,launchConfig,
   const networkFetch=(input,options)=>{
     if(!networkPort)return Promise.reject(Error('Plugin network broker unavailable'));
     const request=new Request(input,options);
-    if(!['GET','HEAD'].includes(request.method)||[...request.headers].length)return Promise.reject(Error('Plugin network broker supports GET and HEAD without custom headers'));
+    const method=request.method.toUpperCase();
+    if(!['GET','HEAD','POST'].includes(method))return Promise.reject(Error('Plugin network broker supports GET, HEAD and POST only'));
+    if(method==='HEAD'&&[...request.headers].length)return Promise.reject(Error('Plugin network broker supports HEAD without custom headers'));
     if(request.signal.aborted)return Promise.reject(request.signal.reason);
+    // The host re-validates method, headers and body; filter here so a
+    // rejected header fails fast instead of travelling over the port.
+    const allowed=new Set(['authorization','content-type','accept','x-api-key','x-goog-api-key','anthropic-version','anthropic-dangerous-direct-browser-access']);
+    const headers=[];
+    request.headers.forEach((value,key)=>{if(allowed.has(key.toLowerCase()))headers.push([key,value]);});
     const id=++networkSequence;
-    return new Promise((resolve,reject)=>{networkWaiting.set(id,{resolve,reject,method:request.method});networkPort.postMessage({id,request:{url:request.url,method:request.method}});});
+    const send=async ()=>{
+      let body=null;
+      if(method==='POST'){
+        body=await request.text();
+        if(new TextEncoder().encode(body).length>1024*1024)throw Error('Plugin network request body exceeds 1 MiB');
+      }
+      return new Promise((resolve,reject)=>{networkWaiting.set(id,{resolve,reject,method});networkPort.postMessage({id,request:{url:request.url,method,headers:method==='HEAD'?[]:headers,body}});});
+    };
+    return send();
   };
   const resourceResponse=(file,input,options)=>{
     const method=(options?.method ?? input?.method ?? 'GET').toUpperCase();
@@ -218,7 +258,7 @@ async function mount({entry,files,resources={},bridge,storageState,launchConfig,
       if(blobModule && options?.type!=='module') {super(value,options);return;}
       const path=blobModule ? value : resolve(entry,value);
       if(options?.type!=='module') {super(asset(path),options);return;}
-      const config={origin:virtualOrigin,resources,assets:Object.fromEntries([...byPath.keys()].map(key=>[key,asset(key)])),
+      const config={origin:virtualOrigin,allowRtc,resources,assets:Object.fromEntries([...byPath.keys()].map(key=>[key,asset(key)])),
         modules:Object.fromEntries([...modules].map(([url,blob])=>[decodeURIComponent(new URL(url).pathname.slice(1)),blob]))};
       const bootstrap=blob(workerBootstrap,'text/javascript');
       super(bootstrap,{...options,type:'classic'});
@@ -306,6 +346,7 @@ async function mount({entry,files,resources={},bridge,storageState,launchConfig,
     script.type='module';
     script.dataset.wasmAgentJavascript='';
     script.dataset.config=bridge.config;
+    if (offscreen) script.dataset.offscreen='';
     script.src=modules.get(virtualUrl(bridge.script));
     bridgeLoaded=new Promise((resolve,reject)=>{
       script.onload=resolve;

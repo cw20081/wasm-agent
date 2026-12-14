@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>wasm-agent JS sandbox</title>
+<script>
+// Manifest sandbox page for background run_javascript: unique origin, no
+// extension API access. Spawns a disposable blob Worker (network surfaces
+// removed) per call, mirroring app/pwa/js-sandbox.html.
+addEventListener('message', event => {
+  if (event.data?.type !== 'wasm-agent-js' || event.ports.length !== 1) return;
+  const port = event.ports[0];
+  const {code, input} = event.data;
+  const bootstrap = `
+    const stringify = JSON.stringify.bind(JSON);
+    for (const capability of ['Worker','SharedWorker','BroadcastChannel','WebSocket',
+      'WebTransport','fetch','XMLHttpRequest','EventSource','indexedDB','caches',
+      'importScripts','postMessage']) {
+      Object.defineProperty(self, capability, {value: undefined});
+    }
+    self.onmessage = async event => {
+      self.onmessage = null;
+      const send = event.ports[0].postMessage.bind(event.ports[0]);
+      const {code, input} = event.data;
+      try {
+        const moduleUrl = URL.createObjectURL(new Blob(
+          ['export default async (input) => {\\n"use strict";\\n' + code + '\\n};'],
+          {type:'text/javascript'}));
+        let result;
+        try { result = await (await import(moduleUrl)).default(input); }
+        finally { URL.revokeObjectURL(moduleUrl); }
+        const output = stringify(result === undefined ? null : result);
+        if (output.length > 65536) throw Error('JS_OUTPUT_LIMIT');
+        send({output});
+      } catch (error) {
+        send({error: String(error?.message ?? error).slice(0, 512)});
+      }
+    };
+  `;
+  const channel = new MessageChannel();
+  const url = URL.createObjectURL(new Blob([bootstrap], {type:'text/javascript'}));
+  let worker, timer;
+  const finish = result => {
+    clearTimeout(timer);
+    worker?.terminate();
+    URL.revokeObjectURL(url);
+    port.postMessage(result);
+    port.close();
+    channel.port1.close();
+  };
+  try {
+    worker = new Worker(url);
+    channel.port1.onmessage = ({data}) => finish(data);
+    worker.onerror = () => finish({error:'JS_SYNTAX_OR_RUNTIME_ERROR'});
+    timer = setTimeout(() => finish({error:'JS_TIMEOUT'}), 4000);
+    worker.postMessage({code, input}, [channel.port2]);
+  } catch { finish({error:'JS_SANDBOX_UNAVAILABLE'}); }
+});
+</script>

@@ -34,7 +34,7 @@ def origin(raw):
     _ = u.port
     return u.scheme + '://' + u.netloc.lower()
 
-def policy(index, origins, tool_origins=()):
+def policy(index, origins, tool_origins=(), script_hashes=()):
     parser = Scripts()
     parser.feed(index)
     hashes = ["'sha256-" + base64.b64encode(hashlib.sha256(s.encode()).digest()).decode() + "'" for s in parser.scripts]
@@ -44,7 +44,10 @@ def policy(index, origins, tool_origins=()):
     connect = list(dict.fromkeys([*(origin(value) for value in origins), *tools]))
     return '; '.join([
         "default-src 'self'",
-        'script-src ' + ' '.join(["'self'", "'wasm-unsafe-eval'", *hashes]),
+        # blob: + 'unsafe-inline': sandboxed plugin/sandbox blob documents
+        # inherit this policy and need inline bootstraps + dynamic importmap.
+        'script-src ' + ' '.join(["'self'", "'wasm-unsafe-eval'", 'blob:', "'unsafe-inline'", *hashes,
+            *["'sha256-" + h.removeprefix('sha256-') + "'" for h in script_hashes]]),
         "style-src 'self' 'unsafe-inline'",
         'connect-src ' + ' '.join(["'self'", *connect]),
         'frame-src ' + ' '.join(["'self'", *tools]),
@@ -64,7 +67,7 @@ def main():
                    help='allow this independent WASM tool origin to serve manifests and frames')
     a = p.parse_args()
     try:
-        print(policy(a.index.read_text(encoding='utf-8'), a.connect, a.tool_origin))
+        print(policy(a.index.read_text(encoding='utf-8'), a.connect, a.tool_origin, a.script_hash))
     except (OSError, ValueError) as error:
         p.error(str(error))
 

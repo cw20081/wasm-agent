@@ -7,6 +7,7 @@ const endpoint = '_wasm_agent/settings/background';
 const stateLabels = {
   queued:'ui.background.queued', running:'ui.background.running', completed:'ui.background.completed',
   scheduled:'ui.background.scheduled', failed:'ui.background.failed', expired:'ui.background.expired', interrupted:'ui.background.interrupted',
+  needs_attention:'ui.background.failed', unlock_required:'ui.background.queued', cancelled:'ui.background.expired', held:'ui.background.queued',
 };
 
 export function BackgroundJobs({request,tr,openSession}) {
@@ -65,7 +66,12 @@ export function BackgroundJobs({request,tr,openSession}) {
       }}/>}
     <Text size="sm">{tr('ui.background.transport_details')}</Text>
     {rows.map(row=><Group key={row.id} justify="space-between">
-      <Text size="sm">{row.scheduleId && <>{row.scheduleId} · </>}{tr(stateLabels[row.state])} · {new Date(row.due ?? row.created).toLocaleString()}</Text>
+      <Text size="sm">{row.scheduleId && <>{row.scheduleId} · </>}{tr(stateLabels[row.state] || row.state)} · {new Date(row.due ?? row.created).toLocaleString()}
+        {row.tier && <> · tier {row.tier}</>}
+        {row.error && <> · {row.error}</>}
+        {row.renewalDue && <> · renewal due before {new Date(row.expiresAt).toLocaleDateString()}</>}
+        {row.state==='unlock_required' && <> · waiting for unlock</>}
+      </Text>
       <Group gap="xs">
         {['completed','failed'].includes(row.state) && <Button variant="default" disabled={busy} onClick={()=>perform(()=>openSession(row.id))}>{tr('ui.background.open_session')}</Button>}
       </Group>

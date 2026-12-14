@@ -11,6 +11,9 @@ agent-wire={path="../agent-wire"}
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 agent={path="../agent"}
 broker={path="../broker"}
+vault={path="../vault"}
+sha2="0.10"
+url="2"
 gloo-timers={version="0.3",features=["futures"]}
 zeroize="1"
 llm={path="../llm"}

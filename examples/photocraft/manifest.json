@@ -1,0 +1,744 @@
+{
+  "manifestVersion": 2,
+  "id": "photocraft",
+  "name": "PhotoCraft",
+  "version": "0.24.6",
+  "componentWorld": "wasm-agent:ui-plugin/plugin@1.0.0",
+  "bridge": "javascript",
+  "canvas": true,
+  "canvasSelector": "#photocraft_canvas",
+  "view": "index.html",
+  "workspaceStartupError": "#startup-error:not([hidden])",
+  "workspaceFileExchange": true,
+  "workspaceMethods": {
+    "js_mcp_call": {
+      "path": [
+        "photocraft",
+        "mcp_call"
+      ],
+      "arguments": [
+        "request"
+      ]
+    },
+    "js_reset": {
+      "path": [
+        "photocraft",
+        "reset"
+      ],
+      "arguments": []
+    },
+    "js_session_list": {
+      "path": [
+        "photocraft",
+        "session_list"
+      ],
+      "arguments": []
+    },
+    "js_doc_new": {
+      "path": [
+        "photocraft",
+        "doc_new"
+      ],
+      "arguments": [
+        "width",
+        "height",
+        "background",
+        "name",
+        "mode",
+        "depth"
+      ]
+    },
+    "js_doc_open_file": {
+      "path": [
+        "photocraft",
+        "doc_open_file"
+      ],
+      "arguments": [
+        "name"
+      ]
+    },
+    "js_doc_place_file": {
+      "path": [
+        "photocraft",
+        "doc_place_file"
+      ],
+      "arguments": [
+        "name",
+        "index",
+        "scale",
+        "fit"
+      ]
+    },
+    "js_doc_inspect": {
+      "path": [
+        "photocraft",
+        "doc_inspect"
+      ],
+      "arguments": [
+        "index"
+      ]
+    },
+    "js_render_preview": {
+      "path": [
+        "photocraft",
+        "render_preview"
+      ],
+      "arguments": [
+        "max_side",
+        "index"
+      ]
+    },
+    "js_doc_export_file": {
+      "path": [
+        "photocraft",
+        "doc_export_file"
+      ],
+      "arguments": [
+        "name",
+        "format",
+        "index"
+      ]
+    },
+    "js_doc_select": {
+      "path": [
+        "photocraft",
+        "doc_select"
+      ],
+      "arguments": [
+        "index"
+      ]
+    },
+    "js_doc_close": {
+      "path": [
+        "photocraft",
+        "doc_close"
+      ],
+      "arguments": [
+        "index"
+      ]
+    },
+    "js_command_list": {
+      "path": [
+        "photocraft",
+        "command_list"
+      ],
+      "arguments": [
+        "compact",
+        "filter",
+        "id",
+        "enabled_only"
+      ]
+    },
+    "js_command_run": {
+      "path": [
+        "photocraft",
+        "command_run"
+      ],
+      "arguments": [
+        "id",
+        "paramsJson"
+      ]
+    },
+    "js_command_batch": {
+      "path": [
+        "photocraft",
+        "command_batch"
+      ],
+      "arguments": [
+        "stepsJson",
+        "stop_on_error"
+      ]
+    },
+    "js_file_put": {
+      "path": [
+        "photocraft",
+        "file_put"
+      ],
+      "arguments": [
+        "name",
+        "offset",
+        "data",
+        "eof"
+      ]
+    },
+    "js_file_get": {
+      "path": [
+        "photocraft",
+        "file_get"
+      ],
+      "arguments": [
+        "name",
+        "offset"
+      ]
+    }
+  },
+  "tools": [
+    {
+      "name": "js_mcp_call",
+      "description": "Raw MCP JSON-RPC to the PhotoCraft wasm module; reply returned. Prefer the semantic js_* tools; use this for initialize, tools/list, resources/read, byte-level tools.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "request"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "response": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "response"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_reset",
+      "description": "Close all PhotoCraft documents in the live editor and start empty; editor preferences and presets survive.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "reset": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "reset"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_session_list",
+      "description": "List open documents (index, name, size, dirty) and the active index. Returns JSON.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "resultJson": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "resultJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_doc_new",
+      "description": "Create a new document (defaults: 1920x1080 RGB 8-bit white). background is a color like \"white\", \"transparent\" or \"#3366cc\". Pass 0 or \"\" for defaults. Returns JSON.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "width": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "background": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "depth": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "width",
+          "height",
+          "background",
+          "name",
+          "mode",
+          "depth"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "resultJson": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "resultJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_doc_open_file",
+      "description": "Open a document file previously sent with wasm_ui_plugin__send_file (png, jpg, psd, pcraft, … by extension) and make it active. Returns JSON.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "resultJson": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "resultJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_doc_place_file",
+      "description": "Place an exchanged image file into the document as a Smart Object layer. index -1 / scale 0 for defaults. Returns JSON.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "scale": {
+            "type": "number"
+          },
+          "fit": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "index",
+          "scale",
+          "fit"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "resultJson": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "resultJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_doc_inspect",
+      "description": "Document state as JSON: layer tree (top to bottom), history, selection, active layer. An empty session returns document:null. index -1 is the active document. Returns JSON.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "index"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "resultJson": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "resultJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_render_preview",
+      "description": "Render the flattened document and return it as a PNG image. max_side 0 / index -1 for defaults. The live editor panel shows the same document; returns an image preview block with byteLength and note.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "max_side": {
+            "type": "integer"
+          },
+          "index": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "max_side",
+          "index"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "pngBase64": {
+            "type": "string",
+            "maxLength": 8388608
+          },
+          "byteLength": {
+            "type": "integer"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pngBase64",
+          "byteLength"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_doc_export_file",
+      "description": "Encode the document (png, jpg, psd, pcraft, … by name extension) into the file exchange; then wasm_ui_plugin__receive_file writes it to the workspace. format \"\" / index -1 for defaults.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "format",
+          "index"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "byteLength": {
+            "type": "integer"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "name",
+          "byteLength"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_doc_select",
+      "description": "Make the document at `index` active. Returns JSON.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "index"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "resultJson": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "resultJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_doc_close",
+      "description": "Close a document (default: the active one) without saving. index -1 closes the active document. Returns JSON.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "index"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "resultJson": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "resultJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_command_list",
+      "description": "Discover engine commands with {\"compact\": true} for rows with id, label and enabled. Pass {\"id\": \"command.id\"} for one exact command's full row, including its params doc and disabled reason. All modes return a bare JSON array. Always pass filter/id; unfiltered (~960) is summarized.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "compact": {
+            "type": "boolean"
+          },
+          "filter": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "enabled_only": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "compact",
+          "filter",
+          "id",
+          "enabled_only"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "resultJson": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "resultJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_command_run",
+      "description": "Run an engine command by id with JSON params (see command_list). Returns the command's JSON result. Commands run to completion before returning. params crosses as paramsJson, a JSON string (\"\" = {}), e.g. layer.new.layer {\"name\":\"Ink\"}. Returns JSON.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "paramsJson": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "paramsJson"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "resultJson": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "resultJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_command_batch",
+      "description": "Run several engine commands in one call, in order. Returns {completed, failed, results:[{ok, result|error}]}; stops at the first error unless stop_on_error is false. Not an atomic transaction. steps crosses as stepsJson, a JSON array string of {\"id\":…,\"params\":{…}}. Returns JSON.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "stepsJson": {
+            "type": "string"
+          },
+          "stop_on_error": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stepsJson",
+          "stop_on_error"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "resultJson": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "resultJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_file_put",
+      "description": "File exchange protocol. Prefer the plugin management send_file and receive_file tools for workspace paths.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "data": {
+            "type": "string",
+            "maxLength": 16384
+          },
+          "eof": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "offset",
+          "data",
+          "eof"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "stored": {
+            "type": "integer"
+          },
+          "eof": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "stored"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_file_get",
+      "description": "File exchange protocol. Prefer the plugin management send_file and receive_file tools for workspace paths.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "offset": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "offset"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "string",
+            "maxLength": 16384
+          },
+          "eof": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "eof"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "workspaceArchives": [
+    {
+      "url": "photocraft-plugin-0.24.6.tar.gz",
+      "format": "tar.gz",
+      "sha256": "0074d933ff268affac3380d61d5abf58dbd1fb3cc84834de0a172c6fdf2f0aec"
+    }
+  ]
+}

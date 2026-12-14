@@ -32,6 +32,13 @@ impl Guest for BrowserUi {
                 end: point(&arguments["to"])?,
             }),
             "canvas_scroll" => BrowserAction::CanvasScroll(coordinates(&arguments)?),
+            "canvas_type" => {
+                let text = arguments["text"].as_str().ok_or("ui.tools.invalid")?;
+                if text.is_empty() || text.len() > 512 {
+                    return Err("ui.tools.invalid".into());
+                }
+                BrowserAction::CanvasType(text.into())
+            }
             _ if operation.starts_with("js_") && operation.len() <= 64 => {
                 BrowserAction::JavascriptCall(JavascriptInvocation {
                     operation,

@@ -1,0 +1,148 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import vm from 'node:vm';
+
+// Load the app-side manifest + proxy-client in a sandbox with a fake bridge.
+async function loadApp(probeValue) {
+  const manifest = await readFile(new URL('../../app/js/companion-manifest.js', import.meta.url), 'utf8');
+  const proxy = await readFile(new URL('../../app/js/proxy-client.js', import.meta.url), 'utf8');
+  const calls = [];
+  const context = {
+    console, setInterval: () => {}, dispatchEvent: () => {}, CustomEvent: class {},
+    addEventListener: () => {}, crypto: globalThis.crypto,
+  };
+  context.globalThis = context;
+  context.wasmAgentPlan = (id, operation, json) => {
+    calls.push({id, operation, json});
+    const promise = Promise.resolve(JSON.stringify(probeValue));
+    promise.cancel = () => {};
+    return promise;
+  };
+  vm.runInNewContext(manifest, context);
+  vm.runInNewContext(proxy, context);
+  return {context, calls, manifest: context.wasmAgentCompanionManifest};
+}
+
+test('classification: native / outdated / unknown / unverified', async () => {
+  const {context, manifest} = await loadApp({});
+  const classify = context.wasmAgentClassifyCompanion;
+  const ext = manifest.extension;
+  const native = {http: true, identity: {kind: 'extension', version: ext.version,
+    buildHash: ext.buildHash, protocol: 1, integrity: true}};
+  assert.equal(classify('extension', native), 'native');
+  // Signed 0.7.4 (and any probe-capable pre-identity build): outdated.
+  assert.equal(classify('extension', {http: true, guestHttp: true}), 'outdated');
+  assert.equal(classify('userscript', {http: true}), 'outdated');
+  // Older version with an identity: outdated.
+  assert.equal(classify('extension', {identity: {...native.identity, version: '0.7.4'}}), 'outdated');
+  // Tampered file: integrity false even though version/hash strings match.
+  assert.equal(classify('extension', {identity: {...native.identity, integrity: false}}), 'unknown');
+  // Same version, different build: unknown. Newer than the app knows: unknown.
+  assert.equal(classify('extension', {identity: {...native.identity, buildHash: 'f'.repeat(64)}}), 'unknown');
+  assert.equal(classify('extension', {identity: {...native.identity, version: '99.0.0'}}), 'unknown');
+  // Pre-probe 0.5.2 legacy fallback: unverified, degraded but not refused.
+  assert.equal(classify('extension', {http: true, browser: true}, true), 'unverified');
+  assert.equal(classify('extension', null), 'unknown');
+});
+
+test('honest ceiling: a fake companion copying the identity strings passes classification', async () => {
+  // This is a documented limitation, not a bug: runtime self-report cannot
+  // prove authenticity. Damage is bounded by exact-origin bridge binding and
+  // capability gating for non-native companions; real verification is the
+  // pre-install file verifier / store signature.
+  const {context, manifest} = await loadApp({});
+  const ext = manifest.extension;
+  const fake = {http: true, identity: {kind: 'extension', version: ext.version,
+    buildHash: ext.buildHash, protocol: 1, integrity: true}};
+  assert.equal(context.wasmAgentClassifyCompanion('extension', fake), 'native');
+});
+
+test('sensitive capabilities are gated for non-native companions', async () => {
+  const {context, calls} = await loadApp({http: true}); // outdated: no identity
+  await context.wasmAgentProbeCompanions();
+  assert.equal(context.wasmAgentCompanions.extensionStatus, 'outdated');
+  assert.equal(context.wasmAgentCompanions.extensionGuestHttp, false);
+  const plan = context.wasmAgentPlan;
+  await assert.rejects(plan('auto', 'background-job',
+    JSON.stringify({request: {action: 'enqueue'}})), /native/);
+  await assert.rejects(plan('auto', 'http',
+    JSON.stringify({route: 'guest-http', url: 'https://example.com/'})), /native/);
+  await assert.rejects(plan('auto', 'browser',
+    JSON.stringify({request: {action: {type: 'submit'}}})), /native/);
+  // http/login and read-only background actions still go through (with warning).
+  await plan('auto', 'http', JSON.stringify({route: 'provider'}));
+  await plan('auto', 'background-job', JSON.stringify({request: {action: 'list'}}));
+  assert.ok(calls.some(call => call.operation === 'http'));
+});
+
+test('native companion passes the gate', async () => {
+  const probe = {};
+  const {context, manifest} = await loadApp(probe);
+  Object.assign(probe, {http: true, guestHttp: true, identity: {kind: 'extension',
+    version: manifest.extension.version, buildHash: manifest.extension.buildHash,
+    protocol: 1, integrity: true}});
+  await context.wasmAgentProbeCompanions();
+  assert.equal(context.wasmAgentCompanions.extensionStatus, 'native');
+  assert.equal(context.wasmAgentCompanions.extensionGuestHttp, true);
+  await context.wasmAgentPlan('auto', 'background-job',
+    JSON.stringify({request: {action: 'enqueue'}}));
+});
+
+// Exercise the real extension background probe + self-integrity check with a
+// mocked extension API and fetch backed by the shipped files.
+async function probeExtension(tamperPath) {
+  const listeners = {};
+  const event = {addListener() {}};
+  globalThis.chrome = new Proxy({}, {get: (_target, key) => {
+    if (key === 'runtime') return {id: 'test', getURL: path => 'ext://' + path,
+      onConnect: {addListener: fn => { listeners.connect = fn; }},
+      onInstalled: event, onStartup: event,
+      getManifest: () => ({content_security_policy: {extension_pages: "script-src 'self'"}})};
+    if (key === 'storage') return {local: {get: async () => ({}), set: async () => {}},
+      session: {get: async () => ({}), set: async () => {}, remove: async () => {}}};
+    return new Proxy({}, {get: () => event});
+  }});
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async url => {
+    const path = String(url).replace('ext://', '');
+    let bytes = await readFile(new URL('../' + path, import.meta.url));
+    if (path === tamperPath) { bytes = Buffer.from(bytes); bytes[0] ^= 1; }
+    return {ok: true, arrayBuffer: async () =>
+      bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)};
+  };
+  try {
+    await import('../background.js?probe=' + Math.random());
+    const sent = [];
+    let onMessage;
+    const port = {name: 'wasm-agent-plan-v1',
+      sender: {id: 'test', frameId: 0, tab: {id: 1}, url: 'http://localhost:8080/'},
+      onMessage: {addListener: fn => { onMessage = fn; }},
+      onDisconnect: event, postMessage: message => sent.push(message), disconnect() {}};
+    listeners.connect(port);
+    await new Promise(resolve => setTimeout(resolve, 50)); // authorized -> connected
+    onMessage({type: 'probe'});
+    for (let i = 0; i < 100 && !sent.some(m => m.type === 'result'); i++)
+      await new Promise(resolve => setTimeout(resolve, 100));
+    return sent.find(m => m.type === 'result')?.value;
+  } finally {
+    globalThis.fetch = realFetch;
+    delete globalThis.chrome;
+  }
+}
+
+test('extension probe reports native identity with integrity true', async () => {
+  const value = await probeExtension(null);
+  assert.equal(value.identity.kind, 'extension');
+  assert.equal(value.identity.protocol, 1);
+  assert.equal(value.identity.integrity, true);
+  const {context} = await loadApp({});
+  assert.equal(context.wasmAgentClassifyCompanion('extension', value), 'native');
+});
+
+test('one tampered byte in a shipped file flips integrity to false -> unknown', async () => {
+  const value = await probeExtension('transport.js');
+  assert.equal(value.identity.integrity, false);
+  const {context} = await loadApp({});
+  assert.equal(context.wasmAgentClassifyCompanion('extension', value), 'unknown');
+});

@@ -6,7 +6,7 @@
     "message": "允許使用代理的網站"
   },
   "ext_allowed_description": {
-    "message": "每行輸入一個 HTTPS 網站來源，例如 https://agent.example.com。localhost 自動允許任何埠。"
+    "message": "每行輸入一個確切的 app origin，例如 https://agent.example.com 或 http://localhost:3000。預設只允許 http://localhost:8080 與 http://127.0.0.1:8080；其他埠必須在此明確加入。切勿加入你無法控制的 origin：該 origin 上的任何頁面都能使用代理與分頁控制。"
   },
   "ext_save": {
     "message": "儲存"
@@ -15,7 +15,7 @@
     "message": "已儲存，請重新整理 app。"
   },
   "ext_invalid_origin": {
-    "message": "請只輸入 HTTPS 網站來源，不含路徑。"
+    "message": "請輸入不含路徑的確切 origin：HTTPS 任意網域，或僅限 localhost/127.0.0.1/[::1] 的 HTTP。"
   },
   "ext_browser_title": {
     "message": "分頁控制"

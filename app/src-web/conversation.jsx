@@ -42,7 +42,7 @@ function Activity({details, labels}) {
 }
 function Permission({frame, labels, onSelect}) {
   if (!frame) return null;
-  return <><h2>{frame.params.backend === 'goose' ? 'ACP · ' : 'Local · '}{frame.params.toolCall.title}</h2>{frame.params.options.map(option => <button key={option.optionId} onClick={() => onSelect(option)}>{labels[option.kind] || option.name}</button>)}</>;
+  return <><h2>{frame.params.backend === 'goose' ? 'ACP · ' : 'Local · '}{frame.params.toolCall.title}</h2>{frame.params.options.map(option => <button key={option.optionId} data-kind={option.kind} onClick={() => onSelect(option)}>{labels[option.kind] || option.name}</button>)}</>;
 }
 
 export {Sessions, Transcript, Activity, Permission};

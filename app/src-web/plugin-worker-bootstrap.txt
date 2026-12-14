@@ -48,6 +48,12 @@ addEventListener('message', function initialize(event) {
       this.postMessage({config, entry: path, bootstrap},[link.port2]);
     }
   };
+  // Same egress removal as the frame bootstrap, before package code imports.
+  for (const capability of ['WebTransport','EventSource','BroadcastChannel','SharedWorker',
+    ...(config.allowRtc?[]:['RTCPeerConnection','webkitRTCPeerConnection'])]) {
+    try {Object.defineProperty(globalThis,capability,{value:undefined,configurable:true});}catch{}
+  }
+  try {Object.defineProperty(navigator,'sendBeacon',{value:undefined,configurable:true});}catch{}
   const pending = [];
   const buffer = e => { e.stopImmediatePropagation(); pending.push(e); };
   addEventListener('message', buffer, true);

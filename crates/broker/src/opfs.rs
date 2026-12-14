@@ -24,6 +24,11 @@ pub async fn text_file(
     dirfs::text_file(&root().await?, path, limit).await
 }
 
+/// Read a whole file as raw bytes, bounded by `limit`.
+pub async fn get_bytes(path: &str, limit: usize) -> Result<Option<Vec<u8>>, BrokerError> {
+    dirfs::get_bytes(&root().await?, path, limit).await
+}
+
 /// Create or atomically replace a file.
 pub async fn put(path: &str, contents: &str) -> Result<(), BrokerError> {
     dirfs::put(&root().await?, path, contents).await
