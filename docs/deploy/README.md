@@ -152,7 +152,10 @@ version/buildHash 只能分辨原生（native）/過舊（outdated）/未知（u
    常數。buildHash 是 canonical 檔案清單（`path:size:sha256`，排除
    identity/manifest 產出本身避免循環；userscript 遮罩內嵌 hash 值）的
    SHA-256。`--check` 驗證產出未過期；`--package-dir DIR` 另外寫出清單釘選的
-   確定性 extension zip。
+   確定性 extension 套件：canonical shared zip、Firefox `.xpi`（同 bytes），
+   以及 Chrome zip（manifest 只留 `background.service_worker`，移除 Firefox
+   的 `background.scripts` 與 `browser_specific_settings`，並有自己的
+   buildHash/逐檔清單 variant）。
 2. **Runtime 分辨分級**：probe 回 `identity:{kind,version,buildHash,
    protocol:1,integrity}`；extension 另做 self-integrity（fetch 出貨檔案算
    SHA-256 比對內嵌清單，擋 naive 竄改，擋不住改 hashing 邏輯本身的仿造者）。
@@ -169,14 +172,18 @@ version/buildHash 只能分辨原生（native）/過舊（outdated）/未知（u
 
 - bump extension `manifest.json` 與 userscript `@version`，跑
   `build-companion-manifest.py --package-dir <release-dir>`，把產出的
-  extension zip 與 `wasm-agent.user.js` 的 **SHA-256 + 大小** 公告在 release
+  Firefox `.xpi`、Chrome zip 與 `wasm-agent.user.js` 的 **SHA-256 + 大小**
+  公告在 release
   說明；app 與 companion 同版發布（清單在 app 內，舊 app 會把新 companion
   判為 unknown）。
-- Firefox：zip 送 AMO **重新簽章**（簽章後 xpi 的整檔 hash 會變，驗證器改以
+- Firefox：`.xpi` 送 AMO **重新簽章**（簽章後 xpi 的整檔 hash 會變，驗證器改以
   逐檔比對為準；Firefox 本身驗簽章，竄改一 byte 即拒裝）。不要把舊簽章
   套件改名冒充新版。
-- Chrome：評估上架 CWS 取得**固定 extension ID**（目前 unpacked ID 隨路徑
-  變，無法釘選）；上架前以 zip hash 公告 + 驗證器為準。
+- Chrome：release 另附 `wasm-agent-companion-chrome-<version>.zip`
+  （manifest.json 在 zip 根目錄），可上傳 Chrome Web Store，或解壓後在
+  `chrome://extensions` 開發者模式 Load unpacked。評估上架 CWS 取得
+  **固定 extension ID**（目前 unpacked ID 隨路徑變，無法釘選）；上架前以
+  Chrome zip hash 公告 + 驗證器為準。
 - 中期評估（不在本輪硬上）：`externally_connectable` 可讓 app 直接以固定 ID
   連 extension、免 content script 橋樑，但 Firefox 不支援網站
   externally_connectable，需雙軌維護；等 CWS 固定 ID 定案後再評估。

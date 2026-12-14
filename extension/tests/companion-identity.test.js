@@ -31,6 +31,8 @@ test('classification: native / outdated / unknown / unverified', async () => {
   const native = {http: true, identity: {kind: 'extension', version: ext.version,
     buildHash: ext.buildHash, protocol: 1, integrity: true}};
   assert.equal(classify('extension', native), 'native');
+  assert.equal(classify('extension', {http: true, identity: {
+    ...native.identity, buildHash: ext.variants.chrome.buildHash}}), 'native');
   // Signed 0.7.4 (and any probe-capable pre-identity build): outdated.
   assert.equal(classify('extension', {http: true, guestHttp: true}), 'outdated');
   assert.equal(classify('userscript', {http: true}), 'outdated');

@@ -50,27 +50,42 @@ export async function verifyCompanionFile(file, manifest = globalThis.wasmAgentC
     return {kind: 'userscript', native: false, detail};
   }
   const expected = manifest.extension;
+  // Canonical shared package plus browser-specific release variants
+  // (Firefox .xpi and Chrome .zip). Each variant pins its own package
+  // and shipped-file list because the Chrome manifest shape differs.
+  const candidates = [expected, ...Object.values(expected.variants || {})];
   const sha256 = await sha256Hex(bytes);
-  const detail = {file: file.name, size: bytes.length, expectedSize: expected.package.size,
-    sha256, expectedSha256: expected.package.sha256};
-  if (bytes.length === expected.package.size && sha256 === expected.package.sha256)
-    return {kind: 'extension', native: true, detail};
+  const exact = candidates.find(candidate =>
+    bytes.length === candidate.package.size && sha256 === candidate.package.sha256);
+  const detailFor = candidate => ({file: file.name, size: bytes.length,
+    expectedSize: candidate.package.size, sha256,
+    expectedSha256: candidate.package.sha256});
+  if (exact) return {kind: 'extension', native: true, detail: detailFor(exact)};
   let archive;
-  try { archive = unzipSync(bytes); } catch { return {kind: 'extension', native: false, detail}; }
-  const mismatches = [];
-  const expectedPaths = new Set(expected.files.map(entry => entry.path));
-  for (const entry of expected.files) {
-    const data = archive[entry.path];
-    if (!data || data.length !== entry.size || await sha256Hex(data) !== entry.sha256)
-      mismatches.push(entry.path);
+  try { archive = unzipSync(bytes); } catch {
+    return {kind: 'extension', native: false, detail: detailFor(expected)};
   }
-  for (const path of Object.keys(archive)) {
-    if (path.endsWith('/') || path.startsWith('META-INF/')) continue;
-    // companion-identity.js is generated and excluded from the file list to
-    // avoid a hash cycle; anything else unexpected is a mismatch.
-    if (!expectedPaths.has(path) && path !== 'companion-identity.js') mismatches.push(path);
+  let best = null;
+  for (const candidate of candidates) {
+    const mismatches = [];
+    const expectedPaths = new Set(candidate.files.map(entry => entry.path));
+    for (const entry of candidate.files) {
+      const data = archive[entry.path];
+      if (!data || data.length !== entry.size || await sha256Hex(data) !== entry.sha256)
+        mismatches.push(entry.path);
+    }
+    for (const path of Object.keys(archive)) {
+      if (path.endsWith('/') || path.startsWith('META-INF/')) continue;
+      // companion-identity.js is generated and excluded from the file list to
+      // avoid a hash cycle; anything else unexpected is a mismatch.
+      if (!expectedPaths.has(path) && path !== 'companion-identity.js') mismatches.push(path);
+    }
+    if (!best || mismatches.length < best.mismatches.length)
+      best = {candidate, mismatches};
+    if (mismatches.length === 0) break;
   }
-  return {kind: 'extension', native: mismatches.length === 0, mismatches, detail};
+  return {kind: 'extension', native: best.mismatches.length === 0,
+    mismatches: best.mismatches, detail: detailFor(best.candidate)};
 }
 
 export function CompanionSettings({tr}) {
