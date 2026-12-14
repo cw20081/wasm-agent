@@ -151,13 +151,18 @@ version/buildHash 只能分辨原生（native）/過舊（outdated）/未知（u
    `extension/companion-identity.js` 與 userscript 的 `companionBuildHash`
    常數。buildHash 是 canonical 檔案清單（`path:size:sha256`，排除
    identity/manifest 產出本身避免循環；userscript 遮罩內嵌 hash 值）的
-   SHA-256。`--check` 驗證產出未過期；`--package-dir DIR` 另外寫出清單釘選的
+   SHA-256。extension 的 buildHash 只涵蓋 repo 內 canonical source 檔案，
+   不含產生的 `runtime/` 建置產物（bytes 每 build 不同；含入會讓 CI 部署版
+   app 釘選的 hash 與 source tree Load unpacked 的 extension 永遠對不上而
+   判 unknown）；runtime 仍在逐檔清單與 package 雜湊內供驗證器檢查。
+   `--check` 驗證產出未過期；`--package-dir DIR` 另外寫出清單釘選的
    確定性 extension 套件：canonical shared zip、Firefox `.xpi`（同 bytes），
    以及 Chrome zip（manifest 只留 `background.service_worker`，移除 Firefox
    的 `background.scripts` 與 `browser_specific_settings`，並有自己的
-   buildHash/逐檔清單 variant）。
+   buildHash/逐檔清單 variant，buildHash 同樣只涵蓋 source 檔案、僅
+   manifest.json 換成 Chrome 形狀）。
 2. **Runtime 分辨分級**：probe 回 `identity:{kind,version,buildHash,
-   protocol:1,integrity}`；extension 另做 self-integrity（fetch 出貨檔案算
+   protocol:1,integrity}`；extension 另做 self-integrity（fetch canonical source 檔案算
    SHA-256 比對內嵌清單，擋 naive 竄改，擋不住改 hashing 邏輯本身的仿造者）。
    app 以 `extensionStatus`/`userscriptStatus` 顯示分級與更新指引。
 3. **檔案驗證器**：設定 → 擴充功能 → Companion 驗證，拖入 `.xpi`/`.zip`/
