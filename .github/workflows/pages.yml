@@ -57,16 +57,21 @@ jobs:
         run: trunk build --release --dist ./dist-release
       - name: Package release files
         if: github.event_name == 'push'
-        working-directory: app/dist-release
-        run: zip -qr "$RUNNER_TEMP/wasm-agent.zip" .
+        # Static zip (web files only, allowlist-verified), Firefox .xpi,
+        # Chrome .zip and userscript as separate assets. The script fails
+        # if extension/userscript/examples/tools content would ship
+        # inside the static zip.
+        run: |
+          python3 tools/package-release.py \
+            --dist app/dist-release \
+            --companion-dir "$RUNNER_TEMP" \
+            --out "$RUNNER_TEMP/release-assets"
       - name: Upload release build
         if: github.event_name == 'push'
         uses: actions/upload-artifact@v4
         with:
           name: release-build
-          path: |
-            ${{ runner.temp }}/wasm-agent.zip
-            ${{ runner.temp }}/wasm-agent-companion-*.zip
+          path: ${{ runner.temp }}/release-assets/*
           retention-days: 1
   release:
     if: github.event_name == 'push'
@@ -92,10 +97,19 @@ jobs:
           if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
             test "$(git rev-list -n 1 "$tag")" = "$COMMIT_SHA" || { echo "Tag $tag points to another commit" >&2; exit 1; }
           fi
+          assets=(wasm-agent.zip wasm-agent-companion-*.xpi wasm-agent-companion-chrome-*.zip wasm-agent-*.user.js)
+          notes=$(cat <<'EOF'
+          ## Assets
+          - `wasm-agent.zip` — static web app only (serve the unzipped folder).
+          - `wasm-agent-companion-*.xpi` — Firefox extension package (unsigned: temporary install via about:debugging, or ESR/Developer/Nightly with xpinstall.signatures.required=false; release Firefox needs an AMO-signed build).
+          - `wasm-agent-companion-chrome-*.zip` — Chrome extension package with manifest.json at the zip root: upload this zip to the Chrome Web Store, or unzip it and use chrome://extensions → Developer mode → Load unpacked for local use. Chrome does not install .xpi files, and direct installation is limited to Chrome Web Store-signed packages (plus enterprise/Linux exceptions).
+          - `wasm-agent-*.user.js` — userscript for Tampermonkey/Violentmonkey.
+          EOF
+          )
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" wasm-agent.zip wasm-agent-companion-*.zip --clobber
+            gh release upload "$tag" "${assets[@]}" --clobber
           else
-            gh release create "$tag" wasm-agent.zip wasm-agent-companion-*.zip --target "$COMMIT_SHA" --prerelease --title "$tag" --generate-notes
+            gh release create "$tag" "${assets[@]}" --target "$COMMIT_SHA" --prerelease --title "$tag" --generate-notes --notes "$notes"
           fi
   deploy:
     needs: build
