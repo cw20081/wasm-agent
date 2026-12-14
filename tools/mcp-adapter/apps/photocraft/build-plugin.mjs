@@ -1,16 +1,20 @@
 // Build the PhotoCraft live-editor wasm plugin package.
 //
-//   node examples/photocraft/build-plugin.mjs [--fork DIR] [--out DIR]
-//        [--asset-base URL] [--skip-build]
+//   node tools/mcp-adapter/apps/photocraft/build-plugin.mjs [--fork DIR]
+//        [--out DIR] [--asset-base URL] [--inline] [--skip-build]
 //
 // Compiles apps/photocraft-web from a PhotoCraft checkout (the fork that
 // carries the MCP dispatch in the live editor), runs wasm-bindgen, and
 // writes a v2 workspace package: the original egui editor interface in
-// index.html + generated adapter.js + pkg/ glue and wasm + manifest.json
-// with SHA-256-pinned workspaceAssets. Agent tools and the visible editor
-// share one engine session in that single wasm module. With
-// --asset-base the assets are referenced by URL (serve --out at that base);
-// without it they are embedded as base64 in the manifest.
+// index.html + generated adapter.js + pkg/ glue and wasm. The default
+// output is the standard installable plugin shape — manifest.json +
+// photocraft-plugin-<version>.tar.gz beside it, pinned by SHA-256 and
+// referenced by relative URL (workspaceArchives); examples/photocraft/
+// holds that manifest. --asset-base instead references loose files by
+// URL (serve --out at that base); --inline embeds base64. Without --out
+// the package goes to $TMPDIR/wasm-agent-plugins/photocraft/, never back
+// into examples/. Agent tools and the visible editor share one engine
+// session in that single wasm module.
 //
 // The agent tool surface is NOT hand-declared here. After the wasm exists,
 // this script loads it in Node, reads its MCP catalog export, and
@@ -21,10 +25,12 @@
 // tool unaccounted for — the build fails before writing the manifest.
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {generateAdapter} from './web/adapter.mjs';
+import {archiveFileName, packTarGz} from '../../archive.mjs';
+import {tmpdir} from 'node:os';
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => {
@@ -33,7 +39,8 @@ const opt = (name, fallback) => {
 };
 const here = dirname(fileURLToPath(import.meta.url));
 const fork = resolve(opt('--fork', join(process.env.HOME, 'workspace/photocraft-fork')));
-const out = resolve(opt('--out', join(here, 'dist')));
+const out = resolve(opt('--out', join(tmpdir(), 'wasm-agent-plugins', 'photocraft')));
+const inline = args.includes('--inline');
 const assetBase = opt('--asset-base', null);
 const skipBuild = args.includes('--skip-build');
 
@@ -86,6 +93,19 @@ if (!skipBuild) {
   writeFileSync(testWasm, stripWasmNames(readFileSync(testWasm)));
 }
 mkdirSync(out, {recursive: true});
+// --skip-build against a fresh --out: reuse the last local dist/pkg.
+if (skipBuild && !existsSync(join(out, 'pkg/photocraft_web_bg.wasm')) &&
+    existsSync(join(here, 'dist/pkg/photocraft_web_bg.wasm'))) {
+  const copyTree = (src, dst) => {
+    mkdirSync(dst, {recursive: true});
+    for (const name of readdirSync(src)) {
+      const from = join(src, name), to = join(dst, name);
+      if (statSync(from).isDirectory()) copyTree(from, to);
+      else copyFileSync(from, to);
+    }
+  };
+  copyTree(join(here, 'dist/pkg'), join(out, 'pkg'));
+}
 const wasmPath = join(out, 'pkg/photocraft_web_bg.wasm');
 const gluePath = join(out, 'pkg/photocraft_web.js');
 if (!existsSync(wasmPath) || !existsSync(gluePath))
@@ -122,10 +142,10 @@ console.log('generated', tools.length, 'named tools; behind js_mcp_call:',
 // the repo; in the package both ship side by side as pinned assets.
 writeFileSync(join(out, 'index.html'), readFileSync(join(here, 'web/index.html')));
 writeFileSync(join(out, 'adapter-core.js'),
-  readFileSync(join(here, '../mcp-adapter/adapter.mjs'), 'utf8'));
+  readFileSync(join(here, '../../adapter.mjs'), 'utf8'));
 const adapterSource = readFileSync(join(here, 'web/adapter.mjs'), 'utf8')
-  .replace("'../../mcp-adapter/adapter.mjs'", "'./adapter-core.js'");
-if (adapterSource.includes('../../mcp-adapter'))
+  .replace("'../../../adapter.mjs'", "'./adapter-core.js'");
+if (adapterSource.includes('../../../adapter.mjs'))
   throw new Error('adapter core import was not rewritten for the package');
 writeFileSync(join(out, 'adapter.js'),
   adapterSource +
@@ -137,18 +157,33 @@ const walk = dir => {
   for (const name of readdirSync(dir).sort()) {
     const path = join(dir, name);
     if (statSync(path).isDirectory()) walk(path);
-    else if (name !== 'manifest.json') files.push(path.slice(out.length + 1));
+    else if (name !== 'manifest.json' && !name.endsWith('.tar.gz'))
+      files.push(path.slice(out.length + 1));
   }
 };
 walk(out);
-const workspaceAssets = files.map(path => {
+const assetBytes = files.map(path => {
   const bytes = readFileSync(join(out, path));
-  const sha256 = createHash('sha256').update(bytes).digest('hex');
-  console.log(path, bytes.length, sha256.slice(0, 12));
-  return assetBase
-    ? {path, url: assetBase.replace(/\/?$/, '/') + path, sha256}
-    : {path, base64: bytes.toString('base64'), sha256};
+  console.log(path, bytes.length,
+              createHash('sha256').update(bytes).digest('hex').slice(0, 12));
+  return {path, bytes};
 });
+let assetFields;
+if (assetBase || inline) {
+  assetFields = {workspaceAssets: assetBytes.map(({path, bytes}) => {
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    return assetBase
+      ? {path, url: assetBase.replace(/\/?$/, '/') + path, sha256}
+      : {path, base64: bytes.toString('base64'), sha256};
+  })};
+} else {
+  const archiveName = archiveFileName('photocraft', initResult.serverInfo.version);
+  const archive = packTarGz(assetBytes);
+  writeFileSync(join(out, archiveName), archive.bytes);
+  console.log(archiveName, archive.bytes.length, archive.sha256.slice(0, 12));
+  assetFields = {workspaceArchives: [{url: archiveName, format: 'tar.gz',
+                                       sha256: archive.sha256}]};
+}
 
 const manifest = {
   manifestVersion: 2,
@@ -167,7 +202,7 @@ const manifest = {
   workspaceFileExchange: true,
   workspaceMethods,
   tools,
-  workspaceAssets,
+  ...assetFields,
 };
 writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
 console.log('wrote', join(out, 'manifest.json'), 'tools:', tools.length,

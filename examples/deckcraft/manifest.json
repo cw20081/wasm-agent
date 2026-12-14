@@ -1,0 +1,844 @@
+{
+  "manifestVersion": 2,
+  "id": "deckcraft",
+  "name": "DeckCraft",
+  "version": "0.20.0",
+  "componentWorld": "wasm-agent:ui-plugin/plugin@1.0.0",
+  "bridge": "javascript",
+  "canvas": true,
+  "canvasSelector": "#deckcraft_canvas",
+  "view": "index.html",
+  "workspaceStartupError": "#startup-error:not([hidden])",
+  "workspaceFileExchange": true,
+  "workspaceMethods": {
+    "js_mcp_call": {
+      "path": [
+        "deckcraftAgent",
+        "mcp_call"
+      ],
+      "arguments": [
+        "request"
+      ]
+    },
+    "js_reset": {
+      "path": [
+        "deckcraftAgent",
+        "reset"
+      ],
+      "arguments": []
+    },
+    "js_new_presentation": {
+      "path": [
+        "deckcraftAgent",
+        "new_presentation"
+      ],
+      "arguments": [
+        "blank",
+        "theme"
+      ]
+    },
+    "js_add_slide": {
+      "path": [
+        "deckcraftAgent",
+        "add_slide"
+      ],
+      "arguments": [
+        "body",
+        "layout",
+        "title"
+      ]
+    },
+    "js_add_text_box": {
+      "path": [
+        "deckcraftAgent",
+        "add_text_box"
+      ],
+      "arguments": [
+        "text",
+        "w",
+        "x",
+        "y",
+        "align",
+        "color",
+        "h",
+        "size"
+      ]
+    },
+    "js_add_shape": {
+      "path": [
+        "deckcraftAgent",
+        "add_shape"
+      ],
+      "arguments": [
+        "h",
+        "preset",
+        "w",
+        "x",
+        "y",
+        "fill",
+        "line",
+        "text"
+      ]
+    },
+    "js_inspect_document": {
+      "path": [
+        "deckcraftAgent",
+        "inspect_document"
+      ],
+      "arguments": []
+    },
+    "js_inspect_slide": {
+      "path": [
+        "deckcraftAgent",
+        "inspect_slide"
+      ],
+      "arguments": [
+        "index"
+      ]
+    },
+    "js_render_slide": {
+      "path": [
+        "deckcraftAgent",
+        "render_slide"
+      ],
+      "arguments": [
+        "edit",
+        "scale",
+        "slide"
+      ]
+    },
+    "js_list_commands": {
+      "path": [
+        "deckcraftAgent",
+        "list_commands"
+      ],
+      "arguments": [
+        "filter"
+      ]
+    },
+    "js_run_command": {
+      "path": [
+        "deckcraftAgent",
+        "run_command"
+      ],
+      "arguments": [
+        "command",
+        "paramsJson"
+      ]
+    },
+    "js_batch": {
+      "path": [
+        "deckcraftAgent",
+        "batch"
+      ],
+      "arguments": [
+        "commandsJson",
+        "keepGoing"
+      ]
+    },
+    "js_open_file": {
+      "path": [
+        "deckcraftAgent",
+        "open_file"
+      ],
+      "arguments": [
+        "name"
+      ]
+    },
+    "js_export_file": {
+      "path": [
+        "deckcraftAgent",
+        "export_file"
+      ],
+      "arguments": [
+        "name",
+        "dpi",
+        "format",
+        "frame",
+        "includeHidden",
+        "layout",
+        "loop",
+        "orientation",
+        "paper",
+        "perPage",
+        "scale",
+        "secondsPerSlide",
+        "slide",
+        "slidesJson",
+        "textLayer",
+        "width"
+      ]
+    },
+    "js_file_put": {
+      "path": [
+        "deckcraftAgent",
+        "file_put"
+      ],
+      "arguments": [
+        "name",
+        "offset",
+        "data",
+        "eof"
+      ]
+    },
+    "js_file_get": {
+      "path": [
+        "deckcraftAgent",
+        "file_get"
+      ],
+      "arguments": [
+        "name",
+        "offset"
+      ]
+    }
+  },
+  "tools": [
+    {
+      "name": "js_mcp_call",
+      "description": "Raw MCP JSON-RPC to the DeckCraft wasm module; reply returned. Prefer the semantic js_* tools; use this for initialize, tools/list, resources/read, unnamed tools.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "request"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "response": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "response"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_reset",
+      "description": "Reset the DeckCraft session in the live editor to empty.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "reset": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "reset"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_new_presentation",
+      "description": "Start a new presentation (one title slide). Optional theme: DeckCraft, Harbor, Ember, Meadow, Nocturne, Paper, Coral Reef, Slate. Returns JSON.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "blank": {
+            "type": "boolean"
+          },
+          "theme": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "blank",
+          "theme"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "resultJson": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "resultJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_add_slide",
+      "description": "Insert a slide after the current one with a layout (title, titleAndContent, sectionHeader, twoContent, comparison, titleOnly, blank, contentWithCaption, pictureWithCaption) and optional title/body text (body: one paragraph per line, leading tabs indent). Returns JSON.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "layout": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "body",
+          "layout",
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "resultJson": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "resultJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_add_text_box",
+      "description": "Insert a text box. Height grows to fit the text. Returns JSON.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "w": {
+            "type": "number"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "align": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "h": {
+            "type": "number"
+          },
+          "size": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "text",
+          "w",
+          "x",
+          "y",
+          "align",
+          "color",
+          "h",
+          "size"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "resultJson": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "resultJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_add_shape",
+      "description": "Insert a preset shape (rect, roundRect, ellipse, triangle, diamond, rightArrow, chevron, star5, heart, cloud, wedgeRectCallout, line, straightConnector1… see shape.presets) at x,y with size w×h, with optional text and fill colour (#RRGGBB or accent1..6). Returns JSON.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "h": {
+            "type": "number"
+          },
+          "preset": {
+            "type": "string"
+          },
+          "w": {
+            "type": "number"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "fill": {
+            "type": "string"
+          },
+          "line": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "h",
+          "preset",
+          "w",
+          "x",
+          "y",
+          "fill",
+          "line",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "resultJson": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "resultJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_inspect_document",
+      "description": "Slides (index, id, title, layout, shape count, transition, animations, notes), sections, theme, layouts, media and the selection. Returns JSON.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "resultJson": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "resultJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_inspect_slide",
+      "description": "One slide's shapes with ids, kinds, boxes [x,y,w,h], placeholder types, text, fills, tables, charts; plus background, transition, animations, notes. Returns JSON.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "index"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "resultJson": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "resultJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_render_slide",
+      "description": "Render a slide to a PNG image and return it, to check your work visually. slide -1 / scale 0 for defaults. The live editor panel shows the same deck; returns an image preview block with byteLength and note.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "edit": {
+            "type": "boolean"
+          },
+          "scale": {
+            "type": "number"
+          },
+          "slide": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "edit",
+          "scale",
+          "slide"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "pngBase64": {
+            "type": "string",
+            "maxLength": 8388608
+          },
+          "byteLength": {
+            "type": "integer"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pngBase64",
+          "byteLength"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_list_commands",
+      "description": "Every command (id, label, ribbon/menu place, shortcut, parameter summary, whether it is enabled now). Filter by a substring of id or label. Returns JSON.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "filter"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "resultJson": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "resultJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_run_command",
+      "description": "Run any command by id with JSON parameters. This is how everything is done: slide.new, shape.insert, text.set, format.bold, shape.fill, design.theme, transition.set, animation.add, table.merge, edit.undo… Path-based file commands are refused in the browser editor; files move as bytes (js_open_file…",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "paramsJson": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "command",
+          "paramsJson"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "resultJson": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "resultJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_batch",
+      "description": "Run commands in order; stops at the first error unless keepGoing. Returns each result. Returns JSON.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "commandsJson": {
+            "type": "string"
+          },
+          "keepGoing": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "commandsJson",
+          "keepGoing"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "resultJson": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "resultJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_open_file",
+      "description": "Open a .deckcraft or .pptx presentation from the file exchange (send_file first; name gives the file type). Returns JSON.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "resultJson": {
+            "type": "string",
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "resultJson"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_export_file",
+      "description": "Export one file (pptx, deckcraft, png, jpeg, pdf, gif, outline, txt, rtf by name extension) into the file exchange; then wasm_ui_plugin__receive_file writes it to the workspace. Pass 0/\"\"/slide -1 for defaults, and frame/textLayer/loop true for their defaults.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "dpi": {
+            "type": "number"
+          },
+          "format": {
+            "type": "string"
+          },
+          "frame": {
+            "type": "boolean"
+          },
+          "includeHidden": {
+            "type": "boolean"
+          },
+          "layout": {
+            "type": "string"
+          },
+          "loop": {
+            "type": "boolean"
+          },
+          "orientation": {
+            "type": "string"
+          },
+          "paper": {
+            "type": "string"
+          },
+          "perPage": {
+            "type": "integer"
+          },
+          "scale": {
+            "type": "number"
+          },
+          "secondsPerSlide": {
+            "type": "number"
+          },
+          "slide": {
+            "type": "integer"
+          },
+          "slidesJson": {
+            "type": "string"
+          },
+          "textLayer": {
+            "type": "boolean"
+          },
+          "width": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "dpi",
+          "format",
+          "frame",
+          "includeHidden",
+          "layout",
+          "loop",
+          "orientation",
+          "paper",
+          "perPage",
+          "scale",
+          "secondsPerSlide",
+          "slide",
+          "slidesJson",
+          "textLayer",
+          "width"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "byteLength": {
+            "type": "integer"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "name",
+          "byteLength"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_file_put",
+      "description": "File exchange protocol. Prefer the plugin management send_file and receive_file tools for workspace paths.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "data": {
+            "type": "string",
+            "maxLength": 16384
+          },
+          "eof": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "offset",
+          "data",
+          "eof"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "stored": {
+            "type": "integer"
+          },
+          "eof": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "stored"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "js_file_get",
+      "description": "File exchange protocol. Prefer the plugin management send_file and receive_file tools for workspace paths.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "offset": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "offset"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "string",
+            "maxLength": 16384
+          },
+          "eof": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "eof"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "workspaceArchives": [
+    {
+      "url": "deckcraft-plugin-0.20.0.tar.gz",
+      "format": "tar.gz",
+      "sha256": "f0525b382385f722df5c61c30623a200b4f05861f07f5671c5b301c17c2eff07"
+    }
+  ]
+}

@@ -20,7 +20,7 @@
 //     js_mcp_call and as unadvertised shell methods. Argument sentinels,
 //     JSON-string encoding, description truncation and *_bytes file
 //     composites are inferred from the schemas (rules below).
-//   - an explicit spec (see examples/photocraft/web/adapter.mjs): the app
+//   - an explicit spec (see tools/mcp-adapter/apps/photocraft/web/adapter.mjs): the app
 //     pins which tools get slots, sentinel choices and omission reasons.
 //     generateAdapter() then fails the build on any drift vs tools/list.
 //

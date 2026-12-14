@@ -1,10 +1,12 @@
 // Rerunnable checks for the generic MCP adapter.
 //
-//   node examples/mcp-adapter/adapter.test.mjs
+//   node tools/mcp-adapter/adapter.test.mjs
 //
 // Needs: demo-notes built (cargo + wasm-bindgen + build-plugin.mjs, see
-// README) and, for the PhotoCraft auto-spec section, the PhotoCraft dist
-// pkg + .test-pkg from examples/photocraft/build-plugin.mjs. The synthetic
+// README) and, for the PhotoCraft auto-spec section, the PhotoCraft
+// package pkg + .test-pkg from apps/photocraft/build-plugin.mjs (package
+// in $TMPDIR/wasm-agent-plugins/photocraft or apps/photocraft/dist;
+// PHOTOCRAFT_PLUGIN_DIST overrides). The synthetic
 // section is shaped like DeckCraft's catalog as read from its
 // crates/mcp/src/tools.rs (24 tools, camelCase args, oneOf, nested
 // objects) — it proves the generator handles that shape; it is not a live
@@ -12,6 +14,7 @@
 import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {autoSpec, createAdapter, generateAdapter, summarizeLargeList} from './adapter.mjs';
 
@@ -197,9 +200,12 @@ const str = {type: 'string'}, int = {type: 'integer'}, num = {type: 'number'},
 
 // ---- PhotoCraft catalog through autoSpec (no ADAPTER_SPEC at all) ----
 {
-  const pc = join(here, '../photocraft');
-  const uiGlue = await import(pathToFileURL(join(pc, 'dist/pkg/photocraft_web.js')).href);
-  await uiGlue.default({module_or_path: readFileSync(join(pc, 'dist/pkg/photocraft_web_bg.wasm'))});
+  const pc = join(here, 'apps/photocraft');
+  const built = join(tmpdir(), 'wasm-agent-plugins', 'photocraft');
+  const pcDist = process.env.PHOTOCRAFT_PLUGIN_DIST ||
+    (existsSync(join(built, 'manifest.json')) ? built : join(pc, 'dist'));
+  const uiGlue = await import(pathToFileURL(join(pcDist, 'pkg/photocraft_web.js')).href);
+  await uiGlue.default({module_or_path: readFileSync(join(pcDist, 'pkg/photocraft_web_bg.wasm'))});
   const catalog = JSON.parse(uiGlue.mcp_catalog());
   const spec = autoSpec(catalog.tools, {
     namespace: 'photocraft', displayName: 'PhotoCraft',

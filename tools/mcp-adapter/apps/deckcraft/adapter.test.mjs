@@ -3,18 +3,18 @@
 // by build-plugin.mjs; the shipped editor module needs a browser frame, so
 // its queue/gate are covered by the fork's native tests and browser E2E).
 //
-//   node examples/deckcraft/build-plugin.mjs   # builds .pkg + .test-pkg + dist
-//   node examples/deckcraft/adapter.test.mjs
+//   node tools/mcp-adapter/apps/deckcraft/build-plugin.mjs   # builds .pkg + .test-pkg + package
+//   node tools/mcp-adapter/apps/deckcraft/adapter.test.mjs
 import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {autoSpec, createAdapter, generateAdapter} from '../mcp-adapter/adapter.mjs';
+import {autoSpec, createAdapter, generateAdapter} from '../../adapter.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const testPkg = join(here, '.test-pkg');
 if (!existsSync(join(testPkg, 'deckcraft_agent_wasm_bg.wasm')))
-  throw new Error('no .test-pkg build; run node examples/deckcraft/build-plugin.mjs first');
+  throw new Error('no .test-pkg build; run node tools/mcp-adapter/apps/deckcraft/build-plugin.mjs first');
 const glue = await import(pathToFileURL(join(testPkg, 'deckcraft_agent_wasm.js')).href);
 await glue.default({module_or_path: readFileSync(join(testPkg, 'deckcraft_agent_wasm_bg.wasm'))});
 

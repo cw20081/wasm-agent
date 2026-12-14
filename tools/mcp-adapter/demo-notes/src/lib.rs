@@ -1,5 +1,5 @@
 //! A minimal MCP server in wasm, written only to prove the generic
-//! adapter (examples/mcp-adapter) against a second module whose tools
+//! adapter (tools/mcp-adapter) against a second module whose tools
 //! share nothing with PhotoCraft's: different names, camelCase-free
 //! arguments, optional arrays/objects, a oneOf argument, a >300-char
 //! description, and *_bytes file tools. It exports exactly the surface

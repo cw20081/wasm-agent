@@ -76,19 +76,24 @@
     strips the wasm name section before wasm-bindgen.
   - Tests: MCP bytes round-trip (`crates/mcp/src/tests.rs`), gate unit
     tests (`apps/deckcraft-web/src/mcp.rs`).
-- Everything in this directory (`config.json`, `web/index.html` shell,
-  `build-plugin.mjs`, tests) is wasm-agent-side code under this repo's
-  licence; `dist/`, `.pkg/` and `.test-pkg/` are generated build output
-  (not committed) and contain the fork-built wasm, so redistributing a
-  built package means redistributing DeckCraft under MIT OR Apache-2.0
-  with its notices.
+- This directory holds only the standard installable plugin shape:
+  `manifest.json` + this README. The manifest references
+  `deckcraft-plugin-0.20.0.tar.gz` by relative URL (`workspaceArchives`,
+  SHA-256 pinned); the archive itself (16,664,287 bytes, SHA-256
+  `f0525b382385f722df5c61c30623a200b4f05861f07f5671c5b301c17c2eff07`) is
+  not committed to the repo — see Install below. The development source
+  (`config.json`, shell, build script, tests) lives in
+  `tools/mcp-adapter/apps/deckcraft/` and is wasm-agent-side code under
+  this repo's licence; the archive contains the fork-built wasm, so
+  redistributing it means redistributing DeckCraft under MIT OR
+  Apache-2.0 with its notices.
 
 DeckCraft's desktop automation is an MCP server over stdio
 (`deckcraft-cli mcp`): tools (`new_presentation`, `add_slide`,
 `add_text_box`, `inspect_slide`, `render_slide`, …) over the full engine
 command registry, driving the open window or a headless session.
 
-This example packages the DeckCraft web editor itself
+This plugin packages the DeckCraft web editor itself
 (`apps/deckcraft-web` in a DeckCraft checkout carrying the live-editor MCP
 dispatch) as a v2 workspace plugin. The panel is the original egui editor —
 ribbon, slide sorter, canvas, notes, mouse-operable — and the agent calls
@@ -148,11 +153,12 @@ and the deck. The shell methods live on `globalThis.deckcraftAgent`;
 
 ## The adapter is generated from MCP tools/list
 
-There is no hand-maintained mirror of the MCP surface. `config.json` is
+There is no hand-maintained mirror of the MCP surface.
+`tools/mcp-adapter/apps/deckcraft/config.json` is
 the whole per-app decision: tool priority for the 16-tool budget, the
 path tools excluded from named slots, `export_bytes` declared as a
 file-out composite, and two description notes. The generic adapter
-(`examples/mcp-adapter/`) derives the rest from the catalog inside the
+(`tools/mcp-adapter/`) derives the rest from the catalog inside the
 exact wasm being shipped (`autoSpec`): sentinels, JSON-string arguments,
 the `open_presentation_bytes` file-in composite (auto-detected
 `*_bytes` + required `dataBase64` + `name`), preview shape for
@@ -167,22 +173,39 @@ assets 52,328,732 bytes total, MCP catalog 29 tools, 16 named tools,
 command registry 333 commands in the headless test host (389 in the live editor, which adds UI commands). The headless test host wasm is
 17,172,068 bytes (not shipped).
 
-## Build
+## Install
+
+Standard plugin import: Settings → WASM Plugin → import by manifest URL.
+The host downloads `manifest.json`, resolves the archive URL relative to
+it, verifies the pinned SHA-256, and installs.
+
+Hosting status, honestly: the archive is **not yet uploaded**. The
+intended hosting is a GitHub release carrying `manifest.json` and
+`deckcraft-plugin-0.20.0.tar.gz` side by side; once that release exists,
+import the release's `manifest.json` URL. Until then the manifest in this
+repo cannot be installed directly — its relative archive is not hosted
+anywhere yet. Do not treat the repo copy as installable today.
+
+## Developer rebuild
+
+Development source: `tools/mcp-adapter/apps/deckcraft/` (`config.json`,
+shell, build script, tests); the generic adapter is `tools/mcp-adapter/`.
 
 ```sh
-node examples/deckcraft/build-plugin.mjs --fork ~/workspace/deckcraft-fork \
-  --asset-base https://…/deckcraft/
-# cargo build --release -p deckcraft-web (wasm32) + wasm-bindgen into .pkg/,
+node tools/mcp-adapter/apps/deckcraft/build-plugin.mjs --fork ~/workspace/deckcraft-fork
+# cargo build -p deckcraft-web (wasm32) + wasm-bindgen into .pkg/,
 # headless test host into .test-pkg/, then the generic builder writes
-# dist/{index.html,adapter.js,adapter-core.js,pkg/*,manifest.json}
-# (manifest version comes from MCP serverInfo; assets SHA-256 pinned)
-node examples/deckcraft/build-plugin.mjs --skip-build --asset-base https://…/deckcraft/
-node examples/deckcraft/adapter.test.mjs   # catalog, surface, live dispatch chain
+# $TMPDIR/wasm-agent-plugins/deckcraft/{manifest.json,
+#   deckcraft-plugin-<version>.tar.gz,index.html,adapter.js,pkg/*}
+# (manifest version comes from MCP serverInfo; --out to override)
+node tools/mcp-adapter/apps/deckcraft/build-plugin.mjs --skip-build
+node tools/mcp-adapter/apps/deckcraft/adapter.test.mjs
+# catalog, surface, live dispatch chain
 ```
 
-Serve `dist/` at the asset base and install `dist/manifest.json` from
-Settings → WASM Plugin (or `wasm_ui_plugin__install` with its workspace
-path), then e.g.:
+To try a self-built package, serve the output directory (manifest +
+archive together) over https and import that manifest URL from
+Settings → WASM Plugin, then e.g.:
 
 ```text
 js_new_presentation {theme: "Harbor", blank: false}
@@ -203,7 +226,7 @@ js_export_file {name: "plan.pptx", format: "", slide: -1, scale: 0, …}  → re
   a workspace image file has no file-exchange composite yet; it is
   reachable via `js_mcp_call` with inline base64, and the user can drag
   files onto the editor. Swapping a named slot is a `config.json`
-  priority decision.
+  priority decision (`tools/mcp-adapter/apps/deckcraft/config.json`).
 - Export is one file per call (`all: true` multi-image export is
   refused); export slides individually or use pdf/gif for the deck.
 - Preferences are not persisted (sandbox opaque origin); closing the

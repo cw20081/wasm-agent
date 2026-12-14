@@ -1,11 +1,11 @@
 // PhotoCraft's adapter *decisions* only. The generator, drift checks and
 // runtime dispatch are the generic MCP adapter
-// (examples/mcp-adapter/adapter.mjs); this file pins which of PhotoCraft's
+// (tools/mcp-adapter/adapter.mjs); this file pins which of PhotoCraft's
 // 14 MCP tools get named js_* tools under the host's 16-tool limit,
 // argument order, sentinel conventions, file composites, and which tools
 // stay behind js_mcp_call and why. A new craft app needs no equivalent of
 // this file unless it wants the same pinning: autoSpec() derives a spec
-// from tools/list + a small config (see examples/mcp-adapter/README.md).
+// from tools/list + a small config (see tools/mcp-adapter/README.md).
 //
 // build-plugin.mjs loads the built wasm in Node, reads its MCP catalog,
 // calls generateAdapter() to derive the manifest tools / workspaceMethods /
@@ -22,12 +22,12 @@
 // 300-char limit. Fix by updating ADAPTER_SPEC deliberately.
 import {arg, omit, obj, PREVIEW, EXPORT_FILE,
         AdapterDriftError, createAdapter,
-        generateAdapter as generateFromSpec} from '../../mcp-adapter/adapter.mjs';
+        generateAdapter as generateFromSpec} from '../../../adapter.mjs';
 
 export {AdapterDriftError, createAdapter};
 
 // One MCP argument as exposed on the bridge, in positional order; sentinel
-// meanings are documented in examples/mcp-adapter/adapter.mjs. PhotoCraft
+// meanings are documented in tools/mcp-adapter/adapter.mjs. PhotoCraft
 // choices worth noting: index arguments use 'omit-negative' (-1 = active
 // document, 0 is a real document), sizes use 'omit-falsy', engine params
 // cross as JSON strings.

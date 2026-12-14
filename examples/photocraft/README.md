@@ -27,18 +27,24 @@
   - `apps/photocraft-web`: depends on automation; agent message queue with
     `mcp_call` / `mcp_reset` / `mcp_catalog` exports, frame drain,
     `automation_authorize` gate, global flag forcing WebGL2/CPU.
-- Everything in this directory (`web/adapter.mjs` spec, `web/index.html`
-  shell, `build-plugin.mjs`, tests) is wasm-agent-side code under this
-  repo's licence; `dist/` is generated build output (not committed) and
-  contains the fork-built wasm, so redistributing a built package means
-  redistributing PhotoCraft under MIT OR Apache-2.0 with its notices.
+- This directory holds only the standard installable plugin shape:
+  `manifest.json` + this README. The manifest references
+  `photocraft-plugin-0.24.6.tar.gz` by relative URL (`workspaceArchives`,
+  SHA-256 pinned); the archive itself (32,952,257 bytes, SHA-256
+  `0074d933ff268affac3380d61d5abf58dbd1fb3cc84834de0a172c6fdf2f0aec`) is
+  not committed to the repo — see Install below. The development source
+  (adapter spec, shell, build script, tests) lives in
+  `tools/mcp-adapter/apps/photocraft/` and is wasm-agent-side code under
+  this repo's licence; the archive contains the fork-built wasm, so
+  redistributing it means redistributing PhotoCraft under MIT OR
+  Apache-2.0 with its notices.
 
 PhotoCraft's desktop automation is an MCP server over stdio
 (`photocraft-cli mcp --headless`): an in-process engine session driven by
 tools (`doc_new`, `command_list`, `command_run`, `doc_inspect`,
 `render_preview`, …) over the full engine command registry.
 
-This example packages the PhotoCraft web editor itself
+This plugin packages the PhotoCraft web editor itself
 (`apps/photocraft-web` in a PhotoCraft checkout carrying the live-editor MCP
 dispatch) as a v2 workspace plugin. The panel is the original egui editor —
 menus, toolbar, layers, canvas, mouse-operable — and the agent calls
@@ -91,9 +97,10 @@ files between the workspace and the document.
 ## The adapter is generated from MCP tools/list
 
 There is no hand-maintained mirror of the MCP surface. The single source of
-truth is the catalog inside the wasm module; `web/adapter.mjs` holds only
+truth is the catalog inside the wasm module;
+`tools/mcp-adapter/apps/photocraft/web/adapter.mjs` holds only
 the adapter *decisions* (`ADAPTER_SPEC`). The generator, drift checks and
-runtime dispatch are the generic MCP adapter in `examples/mcp-adapter/`
+runtime dispatch are the generic MCP adapter in `tools/mcp-adapter/`
 (shipped in the package as `adapter-core.js`), shared by any MCP wasm
 module — a new app normally needs only a small config there (`autoSpec`
 derives the surface from `tools/list`); PhotoCraft pins an explicit spec
@@ -114,15 +121,17 @@ for its frozen 16-tool surface:
 
 At build time `build-plugin.mjs` loads the exact wasm being shipped in
 Node, reads its MCP catalog export, and generates the manifest tools,
-`workspaceMethods`, and the shell dispatch table (`dist/adapter.js` =
-`web/adapter.mjs` + the generated `ADAPTER_TABLE`). `web/index.html` is the
+`workspaceMethods`, and the shell dispatch table (the package's
+`adapter.js` = `web/adapter.mjs` + the generated `ADAPTER_TABLE`).
+`web/index.html` is the
 original editor page plus adapter wiring: `createAdapter()` builds every
 `globalThis.photocraft` method from that table (positional → named
 arguments, sentinel stripping, JSON-string parsing, file composites). At
 startup it also re-checks the table against the live `tools/list`, so a
 swapped wasm fails loudly instead of dispatching wrong. The build also
 compiles the standalone headless host of the same dispatch core into
-`.test-pkg/` for the Node adapter tests; it is not part of the package.
+`tools/mcp-adapter/apps/photocraft/.test-pkg/` for the Node adapter
+tests; it is not part of the package.
 
 Drift is a build failure, never a silent bad manifest. The build stops
 (nonzero exit, manifest not written) when an MCP tool the spec references
@@ -151,22 +160,38 @@ reachable via `js_mcp_call`): `command_run.wait` (nothing to wait for) and
 schema). Each omission is declared with its reason in `ADAPTER_SPEC`, and
 the generator fails if the underlying property changes shape.
 
-## Build
+## Install
+
+Standard plugin import: Settings → WASM Plugin → import by manifest URL.
+The host downloads `manifest.json`, resolves the archive URL relative to
+it, verifies the pinned SHA-256, and installs.
+
+Hosting status, honestly: the archive is **not yet uploaded**. The
+intended hosting is a GitHub release carrying `manifest.json` and
+`photocraft-plugin-0.24.6.tar.gz` side by side; once that release exists,
+import the release's `manifest.json` URL. Until then the manifest in this
+repo cannot be installed directly — its relative archive is not hosted
+anywhere yet. Do not treat the repo copy as installable today.
+
+## Developer rebuild
+
+Development source: `tools/mcp-adapter/apps/photocraft/` (build script,
+adapter spec, shell, tests); the generic adapter is `tools/mcp-adapter/`.
 
 ```sh
-node examples/photocraft/build-plugin.mjs --fork ~/workspace/photocraft-fork
-# writes examples/photocraft/dist/{index.html,adapter.js,pkg/*,manifest.json}
-# (manifest version comes from MCP initialize serverInfo)
-node examples/photocraft/build-plugin.mjs --skip-build   # reuse dist/pkg + .test-pkg, regenerate adapter+manifest
-node examples/photocraft/adapter.test.mjs                # catalog, drift, manifest, live dispatch chain
+node tools/mcp-adapter/apps/photocraft/build-plugin.mjs --fork ~/workspace/photocraft-fork
+# writes $TMPDIR/wasm-agent-plugins/photocraft/{manifest.json,
+#   photocraft-plugin-<version>.tar.gz,index.html,adapter.js,pkg/*}
+# (manifest version comes from MCP initialize serverInfo; --out to override)
+node tools/mcp-adapter/apps/photocraft/build-plugin.mjs --skip-build
+# reuse the built pkg, regenerate adapter + manifest + archive
+node tools/mcp-adapter/apps/photocraft/adapter.test.mjs
+# catalog, drift, manifest, live dispatch chain
 ```
 
-Without `--asset-base`, assets are embedded base64 in the manifest. For a
-hosted package, serve `dist/` and pass `--asset-base https://…/photocraft/`
-so the manifest references the files by URL with pinned SHA-256.
-
-Install `dist/manifest.json` from Settings → WASM Plugin (or
-`wasm_ui_plugin__install` with its workspace path), then e.g.:
+To try a self-built package, serve the output directory (manifest +
+archive together) over https and import that manifest URL from
+Settings → WASM Plugin, then e.g.:
 
 ```text
 js_doc_new {width: 640, height: 480, background: "white", name: "Poster", mode: "", depth: 0}

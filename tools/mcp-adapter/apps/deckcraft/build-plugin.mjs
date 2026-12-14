@@ -1,21 +1,24 @@
 // Build the DeckCraft live-editor wasm plugin package.
 //
-//   node examples/deckcraft/build-plugin.mjs [--fork DIR]
-//        [--asset-base URL] [--skip-build]
+//   node tools/mcp-adapter/apps/deckcraft/build-plugin.mjs [--fork DIR]
+//        [--out DIR] [--asset-base URL] [--inline] [--skip-build]
 //
 // Compiles apps/deckcraft-web from a DeckCraft checkout (the fork that runs
 // the MCP server in the live editor), runs wasm-bindgen into .pkg/, then
-// hands off to the generic MCP adapter builder (examples/mcp-adapter/)
+// hands off to the generic MCP adapter builder (tools/mcp-adapter/)
 // with config.json: it reads the MCP catalog from the exact wasm being
-// shipped, derives the 16 named js_* tools with autoSpec, and writes
-// dist/{index.html,adapter.js,adapter-core.js,pkg/*,manifest.json} with
-// SHA-256-pinned workspaceAssets. The panel is the original egui editor and
-// agent tools operate on the same document. With --asset-base the assets
-// are referenced by URL (serve dist/ at that base); without it they are
-// embedded base64, which the host caps — a real editor wasm needs the
-// asset-base form. The build also compiles the standalone headless host
+// shipped, derives the 16 named js_* tools with autoSpec, and writes the
+// standard installable plugin shape — manifest.json +
+// deckcraft-plugin-<version>.tar.gz (SHA-256-pinned, relative URL;
+// examples/deckcraft/ holds that manifest) — plus the loose package
+// files. The panel is the original egui editor and agent tools operate
+// on the same document. --asset-base instead references loose files by
+// URL (serve --out at that base); --inline embeds base64 (host-capped,
+// not viable for a real editor wasm). Without --out the package goes to
+// $TMPDIR/wasm-agent-plugins/deckcraft/, never back into examples/. The
+// build also compiles the standalone headless host
 // (apps/deckcraft-agent-wasm) into .test-pkg/ for adapter.test.mjs; it is
-// not part of the package. dist/, .pkg/ and .test-pkg/ are not committed.
+// not part of the package. .pkg/ and .test-pkg/ are not committed.
 // The wasm-bindgen CLI must match the fork's locked wasm-bindgen version
 // (0.2.129 at the recorded upstream commit); set WASM_BINDGEN to its path
 // when the default `wasm-bindgen` on PATH is a different version.
@@ -23,7 +26,8 @@ import {execFileSync} from 'node:child_process';
 import {existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {buildPlugin, stripWasmNames} from '../mcp-adapter/build-plugin.mjs';
+import {buildPlugin, stripWasmNames} from '../../build-plugin.mjs';
+import {tmpdir} from 'node:os';
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => {
@@ -33,6 +37,7 @@ const opt = (name, fallback) => {
 const here = dirname(fileURLToPath(import.meta.url));
 const fork = resolve(opt('--fork', join(process.env.HOME, 'workspace/deckcraft-fork')));
 const assetBase = opt('--asset-base', null);
+const outDir = resolve(opt('--out', join(tmpdir(), 'wasm-agent-plugins', 'deckcraft')));
 const skipBuild = args.includes('--skip-build');
 const pkgDir = join(here, '.pkg');
 const testPkg = join(here, '.test-pkg');
@@ -72,4 +77,5 @@ if (!existsSync(join(pkgDir, 'deckcraft_web_bg.wasm')))
   throw new Error(`no built wasm package in ${pkgDir} (run without --skip-build first)`);
 
 const config = JSON.parse(readFileSync(join(here, 'config.json'), 'utf8'));
-await buildPlugin(config, {baseDir: here, outDir: join(here, 'dist'), assetBase});
+await buildPlugin(config, {baseDir: here, outDir, assetBase,
+                           inline: args.includes('--inline')});

@@ -1,10 +1,12 @@
 // Rerunnable checks for the generated PhotoCraft adapter.
 //
-//   node examples/photocraft/build-plugin.mjs --skip-build [--asset-base …]
-//   node examples/photocraft/adapter.test.mjs
+//   node tools/mcp-adapter/apps/photocraft/build-plugin.mjs [--skip-build]
+//   node tools/mcp-adapter/apps/photocraft/adapter.test.mjs
 //
-// Loads the shipped live-editor wasm from dist/pkg, regenerates the adapter
-// from its MCP catalog export, compares it with dist/manifest.json, proves
+// Loads the shipped live-editor wasm from the built package (default
+// $TMPDIR/wasm-agent-plugins/photocraft, else the local dist/ left by an
+// older build; PHOTOCRAFT_PLUGIN_DIST overrides), regenerates the adapter
+// from its MCP catalog export, compares it with the package manifest, proves
 // drift is rejected, and runs a real document chain through the generic
 // dispatch against the standalone headless host of the same dispatch core
 // (.test-pkg, built by build-plugin.mjs; the shipped UI module needs a
@@ -12,11 +14,14 @@
 import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {ADAPTER_SPEC, AdapterDriftError, createAdapter, generateAdapter} from './web/adapter.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const dist = join(here, 'dist');
+const built = join(tmpdir(), 'wasm-agent-plugins', 'photocraft');
+const dist = process.env.PHOTOCRAFT_PLUGIN_DIST ||
+  (existsSync(join(built, 'manifest.json')) ? built : join(here, 'dist'));
 let passed = 0;
 const ok = (name, fn) => { fn(); passed++; console.log('ok -', name); };
 
@@ -81,8 +86,9 @@ ok('dist/manifest.json matches the generated adapter', () => {
   const manifest = JSON.parse(readFileSync(join(dist, 'manifest.json'), 'utf8'));
   assert.deepEqual(manifest.tools, generated.tools);
   assert.deepEqual(manifest.workspaceMethods, generated.workspaceMethods);
-  assert.ok(manifest.workspaceAssets.some(a => a.path === 'adapter.js'),
-            'generated adapter.js is a pinned asset');
+  assert.ok(manifest.workspaceArchives?.length === 1 ||
+            manifest.workspaceAssets?.some(a => a.path === 'adapter.js'),
+            'generated adapter.js is a pinned asset (archive or loose)');
   const adapterJs = readFileSync(join(dist, 'adapter.js'), 'utf8');
   assert.ok(adapterJs.includes('export const ADAPTER_TABLE'), 'dispatch table injected');
 });

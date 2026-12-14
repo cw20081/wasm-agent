@@ -1,11 +1,22 @@
 # Generic MCP adapter — any MCP wasm module → typed js_* plugin tools
 
-One adapter for every app that exposes an MCP tool surface inside a wasm
-module. The agent gets named, typed `js_*` tools generated from the
-module's own `tools/list`; nobody hand-mirrors schemas, and the host needs
-no per-app changes. PhotoCraft is the pinned-spec instance
-(`examples/photocraft/`); `demo-notes/` is a second, unrelated MCP wasm
-module integrated with zero hand-written spec.
+This is a **development tool, not a plugin**. It generates standard
+installable wasm-agent plugins — `manifest.json` + a SHA-256-pinned
+`<id>-plugin-<version>.tar.gz` archive referenced by relative URL
+(`workspaceArchives`) — from any app that exposes an MCP tool surface
+inside a wasm module. Nothing here is imported into wasm-agent directly;
+`examples/` holds only the resulting manifests (plus READMEs), and the
+archives are hosted beside the manifest (e.g. one GitHub release) for
+Settings → WASM Plugin import by manifest URL.
+
+One adapter for every such app. The agent gets named, typed `js_*` tools
+generated from the module's own `tools/list`; nobody hand-mirrors
+schemas, and the host needs no per-app changes. Per-app development
+source lives under `apps/`: PhotoCraft (`apps/photocraft/`, pinned spec;
+installable manifest in `examples/photocraft/`) and DeckCraft
+(`apps/deckcraft/`, autoSpec config; manifest in `examples/deckcraft/`).
+`demo-notes/` is a second, unrelated MCP wasm module integrated with
+zero hand-written spec, proving the generic path.
 
 ## What a module must export (the whole contract)
 
@@ -41,14 +52,24 @@ That is the per-app Rust glue. Everything else is generated.
    only loads the glue, calls `createAdapter({table: ADAPTER_TABLE,
    mcpCall, mcpReset, mcpCatalog})` and assigns the methods to
    `globalThis[namespace]`.
-4. `node examples/mcp-adapter/build-plugin.mjs --config config.json`
-   `[--out DIR] [--asset-base URL]` — reads the catalog from the exact
-   wasm being shipped, generates manifest tools / `workspaceMethods` /
-   dispatch table, SHA-256-pins assets (embedded base64 for tiny packages — the host caps
-   inline assets at 65536 base64 chars — or URLs with `--asset-base`
-   pointing at where `dist/` is served; real editor wasm needs the latter).
-5. Install `dist/manifest.json` from Settings → WASM Plugin (or
-   `wasm_ui_plugin__install`).
+4. Put the app's development source under `tools/mcp-adapter/apps/<app>/`
+   (config, shell, build script, tests) and build:
+   `node tools/mcp-adapter/build-plugin.mjs --config tools/mcp-adapter/apps/<app>/config.json`
+   `[--out DIR] [--asset-base URL] [--inline]` — reads the catalog from
+   the exact wasm being shipped, generates manifest tools /
+   `workspaceMethods` / dispatch table, and by default writes the
+   standard package (`manifest.json` + `<id>-plugin-<version>.tar.gz`,
+   deterministic archive, SHA-256 pinned, relative URL) to `--out` or
+   `$TMPDIR/wasm-agent-plugins/<id>/` — never into `examples/`.
+   `--asset-base` instead references loose files by URL; `--inline`
+   embeds tiny assets base64 (the host caps inline assets at 65536
+   base64 chars).
+5. Publish the standard shape: commit only `manifest.json` + README
+   under `examples/<app>/`, host the archive beside the manifest (e.g.
+   upload both to one GitHub release — archives are far too large for
+   the repo), and install via Settings → WASM Plugin import of the
+   hosted manifest URL. Until the archive is hosted, the repo manifest
+   alone is not installable; say so in the README.
 
 ## How the named surface is derived (`autoSpec`)
 
@@ -97,7 +118,7 @@ with every property required, no free-form object type.
 
 When an app wants exact control — which tools get slots, sentinel choices
 (`index -1` vs `0`), omission reasons, frozen names/schemas — it writes a
-spec module (see `examples/photocraft/web/adapter.mjs`, now only the
+spec module (see `apps/photocraft/web/adapter.mjs`, now only the
 decisions) and points `spec: {"mode": "module", "path": ...}` at it, or
 calls `generateAdapter(tools, spec)` directly. Drift vs `tools/list`
 (renamed/removed tool, property added/removed/retyped, required-ness
@@ -108,17 +129,21 @@ with named problems instead of shipping a silently wrong manifest.
 
 ```sh
 # demo-notes (second module) build:
-cd examples/mcp-adapter/demo-notes
+cd tools/mcp-adapter/demo-notes
 cargo build --release --target wasm32-unknown-unknown
 wasm-bindgen --target web --out-dir pkg \
   target/wasm32-unknown-unknown/release/notes_mcp_wasm.wasm
 cd ../../..
-node examples/mcp-adapter/build-plugin.mjs \
-  --config examples/mcp-adapter/demo-notes/config.json
-node examples/mcp-adapter/adapter.test.mjs   # synthetic 24-tool shape,
-                                             # demo-notes live chain,
-                                             # PhotoCraft catalog via autoSpec
-node examples/photocraft/adapter.test.mjs    # frozen 16 tools, drift, chain
+node tools/mcp-adapter/build-plugin.mjs \
+  --config tools/mcp-adapter/demo-notes/config.json
+node tools/mcp-adapter/adapter.test.mjs   # synthetic 24-tool shape,
+                                          # demo-notes live chain,
+                                          # PhotoCraft catalog via autoSpec
+node tools/mcp-adapter/apps/photocraft/adapter.test.mjs
+                                          # frozen 16 tools, drift, chain
+node tools/mcp-adapter/apps/deckcraft/adapter.test.mjs
+                                          # catalog, surface, live chain
 ```
 
-`dist/`, `pkg/` and `target/` are build output, not committed.
+`demo-notes/{dist,pkg,target}/` and `apps/*/{dist,.pkg,.test-pkg}/` are
+build output, not committed (see `.gitignore` here).
