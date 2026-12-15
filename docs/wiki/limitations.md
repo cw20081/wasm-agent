@@ -10,7 +10,7 @@
 - **Userscript 沒有背景環境**：無 tier A custodian／ticket／密封 secret／
   alarms、無背景插件 host、無系統通知、無 OAuth callback 自動攔截、無
   tabs 列舉、無視窗尺寸／焦點／無痕保證、無自我完整性
-  （`integrity: null`）。前景能力與 extension 對齊（1.5.0），網頁控制
+  （`integrity: null`）。前景功能與 extension 對齊（1.5.1；安全保證不對齊，見下），網頁控制
   目標限 https。
 - **Safari 轉址只能事後偵測**：Userscripts 管理器忽略 `redirect: error`
   與 `anonymous`，轉址請求已送出才偵測得到並拒絕結果；extension 事前拒絕。
@@ -32,7 +32,9 @@
 - Companion runtime 分級不能證明防偽；真驗證在安裝前（hash／簽章／
   驗證器）。
 - 核准卡：外部呼叫（插件／MCP／委派／排程／設定寫入）逐次核准，
-  「永遠允許」只適用一般本機工具；指令類路徑寫入永遠逐次。
+  「永遠允許」只適用一般本機工具；指令類路徑寫入永遠逐次。插件
+  工具逐次核准有核准疲勞（盲按）風險；「session 內記住已安裝插件
+  自有工具」的方案 B 已備 patch 但尚未決策，現行行為即逐次。
 - 插件：Component async／resource、WASI Preview 2、WASIX、通用串流／
   backpressure 未完成；任意套件不保證相容。PhotoCraft／DeckCraft 關閉
   面板結束 session、偏好不持久化、指令無進度／取消；跨來源大套件下載
@@ -48,15 +50,14 @@
 
 ## 未驗證／待實機確認
 
-- iPad Safari 實機：userscript 1.5.0 的導轉配對修復以開源碼推理 +
-  Firefox 等效環境 E2E 驗證（15/15），Safari 特有行為（BFCache、
-  window.open 分頁、event page 喚醒延遲）仍需實機確認。
+- iPad Safari 實機：userscript 1.5.1 的導轉配對修復以開源碼推理 +
+  Firefox 等效環境 E2E 驗證，Safari 特有行為（BFCache、
+  window.open 分頁、event page 喚醒延遲、back／snapshot 延遲）仍需
+  實機確認；在此之前 iPad 路徑標示為實驗性。
 - Chrome MV3 offscreen 背景插件 host 已接線，完整 E2E 驗證程度低於
   Firefox event page 路徑。
 - 更多實體 Passkey／PRF、行動裝置檔案授權、跨分頁互斥、損毀與備份
   復原矩陣未完整驗證（見 TODO）。
-- `tools/check-ui-i18n.py` 目前有既有 unknown translation ID 報錯
-  （`tool-packages.jsx`、`tool-panel.jsx`），與文件無關，待修。
 
 ## 刻意不做
 

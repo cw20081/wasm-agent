@@ -28,9 +28,32 @@ extension 封包。完整清單在[限制誠實清單](docs/wiki/limitations.md)
 
 ## 開始使用
 
-**只想試用**：開啟 GitHub Pages 部署（由 `main` 發布），建立 Vault、
-保存復原金鑰，到**設定 → 模型**新增 provider。直連受 provider 的 CORS
-政策約束；ChatGPT 訂閱登入或跨來源代理請先裝 companion。
+**只想試用**：開啟 GitHub Pages 部署
+<https://cw20081.github.io/wasm-agent/>（由 `main` 發布）。
+
+> ⚠️ Pages 版是**共享 origin 試用**：`cw20081.github.io` 下所有 repo
+> 頁面同 origin，與[安全模型](docs/wiki/security.md)建議的「專屬
+> origin」不一致（同 origin 頁面程式碼能呼叫你授權給 companion 的
+> 橋樑）。試用可以；長期存放金鑰與對話請自架在專屬子網域。
+
+第一次開啟的實際順序：
+
+1. 按「建立新 Vault」→ 先出現 **Provider 設定表單**（這是建立流程的
+   一部分，不是走錯）。表單上方二選一：「我有 ChatGPT 訂閱」或
+   「我有 API key」。沒有訂閱也沒有 key 就還不能聊天——本 app 沒有
+   內建 demo 模型；API 用量由供應商依用量收費，ChatGPT 訂閱不含
+   API 額度。取得 key 的連結就在表單裡。
+2. 儲存後顯示**復原金鑰（只顯示一次）**：存進密碼管理器或寫在紙上、
+   放在瀏覽器外。遺失且沒有 Passkey 時 Vault 資料無法復原。確認後
+   本次自動解鎖，不用再貼回去。裝置不支援 Passkey PRF 時可建
+   「僅復原金鑰」Vault，每次解鎖都要輸入復原金鑰。
+3. 問第一句（例如「今天天氣如何？」）。直連受 provider 的 CORS
+   政策約束；ChatGPT 訂閱登入或跨來源代理請先裝 companion（下節）。
+
+Vault 綁定**這個 origin + 這個瀏覽器**：換瀏覽器、換網址（連
+`localhost` 與 `127.0.0.1` 都算不同）都是新的空 Vault。清除瀏覽器
+資料或換 origin 前，先到**設定 → 應用程式**匯出加密備份；備份金鑰
+與復原金鑰都要另外保存。
 
 **Release 資產選哪個？** 每次 push `main` 發布一個預發行版本，四個
 互相獨立的資產：
@@ -40,11 +63,28 @@ extension 封包。完整清單在[限制誠實清單](docs/wiki/limitations.md)
 | `wasm-agent.zip` | 自架靜態站：解壓後以 HTTPS 或 localhost 提供。 |
 | `wasm-agent-companion-<version>.xpi` | Firefox。未簽章：正式版常駐安裝需 AMO 簽章版；此檔可暫時載入，或在 ESR／Developer／Nightly 安裝。 |
 | `wasm-agent-companion-chrome-<version>.zip` | Chrome／Edge：解壓後開發者模式 Load unpacked。 |
-| `wasm-agent-<version>.user.js` | Safari／iPad 或不能裝 extension：在 userscript 管理器安裝。前景能力與 extension 對齊；背景執行做不到（平台限制）。 |
+| `wasm-agent-<version>.user.js` | Safari／iPad 或不能裝 extension：在 userscript 管理器安裝（桌面 [Tampermonkey](https://www.tampermonkey.net/)／[Violentmonkey](https://violentmonkey.github.io/)；iPad／iPhone Safari 用 [Userscripts app](https://apps.apple.com/us/app/userscripts/id1463298887)，實驗性、未實機驗證）。前景能力與 extension 對齊；背景執行做不到（平台限制）。 |
 
 App 與 companion 請同版：app 釘選 companion 雜湊，版本不符會降級敏感
 能力而不是靜默失敗。詳見[部署與資產](docs/wiki/deployment.md)、
 [Companion 對照](docs/wiki/companions.md)。
+
+**Companion 配對（裝完還要這一步，否則顯示「未偵測到」）**：companion
+預設只認 `http://localhost:8080` 與 `http://127.0.0.1:8080`。app 在
+其他位址（例如上面的 Pages 版）時，要把 app 的 **origin**（scheme +
+host + port，不含路徑；Pages 版是 `https://cw20081.github.io`，不要加
+`/wasm-agent/`）加入 companion 的允許清單：
+
+- Extension：點工具列的 extension 圖示，在清單加入 origin、儲存，
+  重新整理 app 頁。Chrome 安裝：`chrome://extensions` 開啟右上
+  「開發人員模式」→「載入未封裝項目」選解壓後的資料夾。
+- Userscript：用管理器選單指令「wasm-agent: set app origins」；
+  Safari Userscripts 無選單，改開 app 網址加上
+  `#wasm-agent-userscript-config` 依提示編輯。存好後重新整理 app。
+  不要手改腳本檔案（官方檔固定內容才能 hash 驗證）。
+
+未允許的 origin 連橋樑時 companion 刻意完全靜默（防網站探測你是否
+安裝），所以「裝了卻未偵測到」先查這一步。只加入你控制的 origin。
 
 **從原始碼跑：**
 
@@ -55,10 +95,14 @@ cargo install trunk --locked
 cd app && npm ci && trunk serve   # http://localhost:8080
 ```
 
-Passkey 需要 HTTPS 或 localhost。建立 Vault、復原金鑰存瀏覽器外、
-**設定 → 模型**新增模型、建 **Local** 對話、輸入 `/` 看指令。插件在
-**設定 → 擴充功能 → WASM Plugin** 安裝（貼 manifest URL，如
-[範例](docs/wiki/plugins.md)）；遠端端點在**設定 → 代理 → ACP 伺服器**。
+Passkey 需要 HTTPS 或 localhost。建立 Vault（順序同上）、建 **Local**
+對話、輸入 `/` 看指令。插件在**設定 → 擴充功能 → WASM Plugin**
+安裝：畫面有範例清單可一鍵填入，或自己貼 manifest URL，例如
+`https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/photocraft/manifest.json`
+（PhotoCraft，約 32 MB；關閉面板結束 session、偏好不保存）。遠端
+端點在**設定 → 代理 → ACP 伺服器**。乾淨機器從原始碼跑還需要
+Node.js、Rust stable 與 vendor 準備，見
+[部署與資產](docs/wiki/deployment.md#本機開發)。
 
 ## 架構
 
@@ -68,8 +112,8 @@ flowchart TB
   Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose 迴圈 (GDK 0.1.0-alpha.13)"]
   Client --> Vault[("Vault：加密<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI 插件<br/>Worker / sandbox iframe"]
-  Client <-->|"origin allowlist"| Ext["Extension 0.7.6<br/>代理 / 網頁控制 / tier A 背景"]
-  Client <-->|"GM 信箱"| US["Userscript 1.5.0<br/>代理 / 網頁控制 / guest-http"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.7<br/>代理 / 網頁控制 / tier A 背景"]
+  Client <-->|"GM 信箱"| US["Userscript 1.5.1<br/>代理 / 網頁控制 / guest-http"]
   Client --> Provider["模型 / MCP / ACP<br/>直連，受 CORS 約束"]
   Ext --> Provider
   US --> Provider
@@ -105,13 +149,48 @@ flowchart TB
   頁面子資源、XHR／WebSocket、經典 worker 未涵蓋；沙箱插件由 CSP
    containment（圍堵），sandbox-off 是受信任模式。
 - **信任邊界。** App origin 是信任根：部署在專屬 origin，不要共享
-  origin。Guest HTTPS 路徑刻意在插件內終止 guest TLS（每次掛載的 CA、
+  origin。官方 Pages 試用版是共享 origin（見開始使用警告），這是
+  已知落差，不是安全模型的一部分；正式使用請自架專屬 origin。Guest HTTPS 路徑刻意在插件內終止 guest TLS（每次掛載的 CA、
   私鑰不出 WASM 記憶體），因為講 socket 的 guest 無法直接用只有 fetch
   的宿主；每個 origin 仍需你的授權。
 
 完整模型：[安全模型](docs/wiki/security.md) ·
 [背景執行](docs/wiki/background.md) ·
 [Plugin 標準](docs/wiki/plugins.md)
+
+## 術語白話版
+
+| 詞 | 白話 |
+| --- | --- |
+| Vault | 加密金庫：對話、金鑰、設定加密存在這台裝置的瀏覽器裡，Passkey 或復原金鑰解鎖 |
+| origin | 網址的「門牌」：scheme + host + port（如 `https://cw20081.github.io`），不含路徑。Vault 與 companion 授權都以它為單位 |
+| provider／API key | 模型供應商與你向它買用量的鑰匙；ChatGPT 訂閱是另一條登入路徑，不含 API 額度 |
+| companion | 選用的瀏覽器 extension 或 userscript，補跨來源代理、網頁控制、關分頁背景 |
+| CORS | 瀏覽器擋網頁直連其他網站的規則；直連被擋時改走 companion 代理 |
+| MCP | 讓 agent 呼叫外部工具伺服器的標準協定（Streamable HTTP） |
+| ACP | 連遠端 agent 的標準協定；委派任務給另一台 agent 執行 |
+| OPFS | 瀏覽器給本站的私有檔案空間；工作區檔案與加密 session 存在這裡 |
+| tier A／B／C | 背景執行位置：A = extension 背景（鎖定也能跑）；B = 本站背景（提醒／無 secret）；C = 本站排隊等解鎖 |
+| ticket／custodian | 背景工作拿簽章「票」而非你的金鑰；金鑰密封在 custodian（保管庫），佇列裡沒有憑證快照 |
+| manifest | 插件的說明檔（JSON）：宣告工具、資產與 SHA-256，貼它的 URL 就能安裝 |
+
+## 疑難排解
+
+| 症狀 | 先查 |
+| --- | --- |
+| Companion「未偵測到」 | 多半是 origin 未加入允許清單（見配對步驟）；未允許時 companion 靜默，與沒裝無法區分 |
+| Companion「未知（unknown）」／完整性失敗 | 常見原因：只複製部分檔案。以完整 release 封包**覆蓋**整個 extension 資料夾（同一路徑、**不要先刪資料夾或 `runtime/`**），再重新載入 extension 與 app。設定頁檔案驗證器會列出不符的檔案 |
+| Companion「過舊（outdated）」 | 更新到與 app 同版的 companion 後重新整理；舊版敏感能力（背景、guest HTTP、browser submit）會被降級 |
+| Firefox 裝不了 `.xpi` | 未經 AMO 簽章：Firefox 正式版**暫不支援常駐安裝**，需 AMO 簽章版（維護者簽章中），或 ESR／Developer／Nightly 暫時載入（重啟失效）。userscript 是替代路徑 |
+| 第一問網路／CORS 錯誤 | 直連被 provider 擋：裝 companion 並把連線方式改 Extension／Userscript；401 是 key 錯誤或無額度 |
+| 排程錯誤碼 | `BG_SCHEDULE_PAST` 時間已過（改未來時間）；`BG_SCHEDULE_INVALID_START_AT` 格式需含時區（如 `2026-12-16T09:00:00+08:00`）；`BG_SCHEDULE_INVALID_REPEAT` 間隔 1–525600 分鐘；`BG_SCHEDULE_TOO_FAR` 超過一年；`BG_DISABLED` 先到設定→代理開背景執行；`BG_PROVIDER_CHANGED` provider 已變更，重新授權排程 |
+| 提醒沒響 | 瀏覽器完全關閉時不執行；背景開關與通知開關都要開，喚醒時間由瀏覽器決定 |
+| 換瀏覽器／清快取後 Vault 不見 | Vault 綁 origin + 瀏覽器；先匯出加密備份再搬。靜態快取清除不刪 Vault，「完整清除本機資料」才刪 |
+| Passkey 不能用 | 需要 HTTPS 或 localhost；裝置不支援 PRF 時用僅復原金鑰 Vault |
+
+版本數字（extension／userscript／GDK）是撰寫時快照，會隨升版過時；
+權威來源是 `extension/manifest.json`、userscript `@version` 與
+`Cargo.toml`，相容組合見 [Wiki 版本表](docs/wiki/README.md)。
 
 ## 文件
 

@@ -32,11 +32,37 @@ any summary, including this one.
 
 ## Get started
 
-**Just try it:** open the GitHub Pages deployment (published from `main`),
-create a vault, save the recovery key, then **Settings → Models** to add a
-provider. Direct connections are subject to the provider's CORS policy;
-for ChatGPT plan sign-in or cross-origin proxying, install a companion
-first.
+**Just try it:** open the GitHub Pages deployment at
+<https://cw20081.github.io/wasm-agent/> (published from `main`).
+
+> ⚠️ The Pages build is a **shared-origin trial**: every repo page under
+> `cw20081.github.io` shares one origin, which contradicts the
+> dedicated-origin advice in the [security model](docs/wiki/security.md)
+> (same-origin page code can call the bridge you authorized for the
+> companion). Fine for trying; self-host on a dedicated subdomain for
+> long-term keys and conversations.
+
+First-run order, as it actually happens:
+
+1. **Create vault** opens the **provider form** first (it is part of
+   setup, not a wrong turn). Pick "I have a ChatGPT subscription" or
+   "I have an API key" at the top. With neither, you cannot chat yet —
+   there is no built-in demo model; API usage is billed by the provider
+   per use, and a ChatGPT subscription does not include API credit.
+   Get-a-key links are in the form.
+2. Saving shows the **recovery key (once only)**: store it in a password
+   manager or on paper, outside the browser. Lose it with no passkey and
+   the vault data is unrecoverable. Confirming unlocks this session
+   automatically. Devices without passkey PRF get a recovery-key-only
+   vault (type the key at every unlock).
+3. Ask something ("What's the weather today?"). Direct connections are
+   subject to the provider's CORS policy; for ChatGPT plan sign-in or
+   cross-origin proxying, install a companion first (next section).
+
+The vault is bound to **this origin + this browser**: another browser or
+address (even `localhost` vs `127.0.0.1`) is a new empty vault. Before
+clearing browser data or moving origins, export an encrypted backup in
+**Settings → App**; keep the backup key and recovery key separately.
 
 **Which release asset?** Each push to `main` publishes a prerelease with
 four independent assets:
@@ -46,12 +72,32 @@ four independent assets:
 | `wasm-agent.zip` | You self-host the static site (serve the unzipped folder over HTTPS or localhost). |
 | `wasm-agent-companion-<version>.xpi` | You use Firefox. Unsigned: release Firefox needs an AMO-signed build for permanent install; this file installs temporarily or on ESR/Developer/Nightly. |
 | `wasm-agent-companion-chrome-<version>.zip` | You use Chrome/Edge: unzip, then Developer mode → Load unpacked. |
-| `wasm-agent-<version>.user.js` | You are on Safari/iPad or cannot install extensions: install in a userscript manager. Foreground features match the extension; background execution does not (platform limit). |
+| `wasm-agent-<version>.user.js` | You are on Safari/iPad or cannot install extensions: install in a userscript manager ([Tampermonkey](https://www.tampermonkey.net/) / [Violentmonkey](https://violentmonkey.github.io/) on desktop; the [Userscripts app](https://apps.apple.com/us/app/userscripts/id1463298887) on iPad/iPhone Safari — experimental, not yet verified on a real device). Foreground features match the extension; background execution does not (platform limit). |
 
 Keep app and companion on the same release: the app pins companion hashes,
 and a version mismatch downgrades sensitive capabilities instead of failing
 silently. Details: [deployment](docs/wiki/deployment.md),
 [companion comparison](docs/wiki/companions.md).
+
+**Pairing the companion (required, or it shows "Not detected"):** a
+companion only answers `http://localhost:8080` and
+`http://127.0.0.1:8080` by default. If the app lives elsewhere (e.g. the
+Pages build), add the app's **origin** (scheme + host + port, no path;
+for Pages that is `https://cw20081.github.io`, without `/wasm-agent/`)
+to the companion's allowlist:
+
+- Extension: click its toolbar icon, add the origin, save, reload the
+  app. Chrome install: `chrome://extensions` → enable Developer mode
+  (top right) → Load unpacked → pick the unzipped folder.
+- Userscript: use the manager menu command "wasm-agent: set app
+  origins"; Safari Userscripts has no menu, so open the app URL with
+  `#wasm-agent-userscript-config` appended and edit there. Reload the
+  app afterwards. Do not hand-edit the script file (the official file
+  stays byte-identical so it can be hash-verified).
+
+An unallowed origin gets silence by design (so sites cannot probe
+whether you installed it), which is why "installed but not detected"
+usually means this step. Only allow origins you control.
 
 **Run from source:**
 
@@ -62,12 +108,15 @@ cargo install trunk --locked
 cd app && npm ci && trunk serve   # http://localhost:8080
 ```
 
-Passkeys need HTTPS or localhost. Create a vault, keep the recovery key
-outside the browser, add a model in **Settings → Models**, create a
+Passkeys need HTTPS or localhost. Create a vault (order above), create a
 **Local** chat, and type `/` for commands. Plugins install in
-**Settings → Extensions → WASM Plugin** (paste a manifest URL, e.g. an
-[example](docs/wiki/plugins.md)); remote endpoints in
-**Settings → Agent → ACP Servers**.
+**Settings → Extensions → WASM Plugin**: the screen lists examples you
+can fill in with one tap, or paste a manifest URL such as
+`https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/photocraft/manifest.json`
+(PhotoCraft, ~32 MB; closing its panel ends the session and preferences
+are not saved). Remote endpoints live in **Settings → Agent → ACP
+Servers**. A clean machine also needs Node.js, Rust stable and the
+vendor preparation; see [deployment](docs/wiki/deployment.md).
 
 ## Architecture
 
@@ -77,8 +126,8 @@ flowchart TB
   Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose loop (GDK 0.1.0-alpha.13)"]
   Client --> Vault[("Vault: encrypted<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI plugins<br/>Worker / sandbox iframe"]
-  Client <-->|"origin allowlist"| Ext["Extension 0.7.6<br/>proxy / page control / tier-A background"]
-  Client <-->|"GM mailbox"| US["Userscript 1.5.0<br/>proxy / page control / guest-http"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.7<br/>proxy / page control / tier-A background"]
+  Client <-->|"GM mailbox"| US["Userscript 1.5.1<br/>proxy / page control / guest-http"]
   Client --> Provider["Model providers / MCP / ACP<br/>direct, CORS-bound"]
   Ext --> Provider
   US --> Provider
@@ -120,7 +169,9 @@ flowchart TB
   classic workers are not covered; sandboxed plugins are contained by CSP,
   sandbox-off is a trusted mode.
 - **Trust boundary.** The app origin is the trust root: deploy on a
-  dedicated origin, not a shared one. The guest-HTTPS path deliberately
+  dedicated origin, not a shared one. The official Pages trial is a
+  shared origin (see the warning under Get started) — a known gap, not
+  part of the security model; self-host a dedicated origin for real use. The guest-HTTPS path deliberately
   terminates guest TLS inside the plugin (per-mount CA, private key never
   leaves WASM memory) because socket-speaking guests cannot otherwise use
   a fetch-only host; every origin still needs your grant.
@@ -128,6 +179,41 @@ flowchart TB
 Full model: [security](docs/wiki/security.md) ·
 [background execution](docs/wiki/background.md) ·
 [plugin standard](docs/wiki/plugins.md)
+
+## Glossary, plainly
+
+| Term | Meaning |
+| --- | --- |
+| Vault | Encrypted store for chats, keys and settings in this browser on this device; unlocked by passkey or recovery key |
+| Origin | The address "doorplate": scheme + host + port (e.g. `https://cw20081.github.io`), no path. Vaults and companion grants are per origin |
+| Provider / API key | The model vendor and the key you buy usage with; a ChatGPT subscription is a separate sign-in path with no API credit |
+| Companion | Optional extension/userscript adding cross-origin proxying, page control, tab-closed background work |
+| CORS | The browser rule blocking pages from calling other sites directly; use the companion proxy when direct is blocked |
+| MCP | Standard protocol for calling external tool servers (Streamable HTTP) |
+| ACP | Standard protocol for delegating to a remote agent |
+| OPFS | The browser's private file space for this site; workspace files and encrypted sessions live there |
+| Tier A/B/C | Where background jobs run: A = extension background (runs locked); B = this site's background (reminders / no secrets); C = this site, queued until unlock |
+| Ticket / custodian | Background jobs carry a signed ticket, not your key; credentials stay sealed in the custodian, never snapshotted into the queue |
+| Manifest | A plugin's JSON description (tools, assets, SHA-256); paste its URL to install |
+
+## Troubleshooting
+
+| Symptom | Check first |
+| --- | --- |
+| Companion "Not detected" | Usually the origin is not allowlisted (see pairing); an unallowed origin gets silence, indistinguishable from not installed |
+| Companion "Unknown" / integrity failed | Often only some files were copied. **Overwrite** the whole extension folder with the complete release package at the same path — **do not delete the folder or `runtime/` first** — then reload the extension and the app. The Settings file verifier lists mismatched files |
+| Companion "Outdated" | Update to the companion matching the app release and reload; sensitive capabilities (background, guest HTTP, browser submit) are downgraded meanwhile |
+| Firefox refuses the `.xpi` | It is not AMO-signed: release Firefox **cannot permanently install it yet**; use an AMO-signed build when available, or temporary loading on ESR/Developer/Nightly (gone after restart). The userscript is the alternative |
+| First question fails with network/CORS | Direct connection blocked by the provider: install a companion and switch Connection to Extension/Userscript. 401 means a wrong key or no credit |
+| Schedule error codes | `BG_SCHEDULE_PAST` pick a future time; `BG_SCHEDULE_INVALID_START_AT` needs a timezone (e.g. `2026-12-16T09:00:00+08:00`); `BG_SCHEDULE_INVALID_REPEAT` 1–525600 minutes; `BG_SCHEDULE_TOO_FAR` over one year; `BG_DISABLED` enable background execution in Settings → Agent first; `BG_PROVIDER_CHANGED` re-authorize after a provider change |
+| Reminder never fired | Nothing runs while the browser is fully closed; both the background and notification switches must be on, and wake timing is the browser's |
+| Vault gone after switching browser / clearing data | Vaults are per origin + browser; export an encrypted backup before moving. Clearing the static cache keeps the vault; "Reset all local app data" deletes it |
+| Passkey unavailable | Needs HTTPS or localhost; without PRF support you get a recovery-key-only vault |
+
+Version numbers (extension/userscript/GDK) are a snapshot and go stale on
+the next bump; the authoritative sources are `extension/manifest.json`,
+the userscript `@version`, and `Cargo.toml`. Compatible combinations are
+in the [wiki version table](docs/wiki/README.md).
 
 ## Documentation
 

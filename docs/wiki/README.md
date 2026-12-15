@@ -6,6 +6,10 @@ WASM 在瀏覽器內執行，資料加密存在本機，瀏覽器直接連模型
 遠端服務。需要跨來源代理、網頁控制或關閉分頁後繼續工作時，再加裝
 companion（extension 或 userscript）。
 
+試用部署：<https://cw20081.github.io/wasm-agent/>（GitHub Pages，
+共享 origin 試用，正式使用請自架專屬 origin，見
+[安全模型](security.md)）。
+
 本 wiki 是文件總覽與入口。深規格仍保留在原文件（見下方對照），wiki 負責
 把散落的主張整併成一致的說法；兩邊衝突時以 code 與深規格為準，並請回報。
 
@@ -15,8 +19,8 @@ companion（extension 或 userscript）。
 | --- | --- | --- |
 | App（workspace） | 0.1.0 | `Cargo.toml` `[workspace.package]` |
 | Goose GDK | 0.1.0-alpha.13（crates.io 釘選，`goose-context-management` 本機 WASM patch） | `Cargo.toml` |
-| Extension companion | 0.7.6 | `extension/manifest.json` |
-| Userscript companion | 1.5.0 | `userscript/wasm-agent.user.js` `@version` |
+| Extension companion | 0.7.7 | `extension/manifest.json` |
+| Userscript companion | 1.5.1 | `userscript/wasm-agent.user.js` `@version` |
 | PhotoCraft 範例插件 | 0.24.6 | `examples/photocraft/manifest.json` |
 | DeckCraft 範例插件 | 0.20.0 | `examples/deckcraft/manifest.json` |
 | unkernel 範例插件 | 0.3.5 / 0.3.7 / 0.3.8-derp（依 manifest） | `examples/unkernel-workspace/manifest*.json` |
@@ -25,13 +29,20 @@ companion（extension 或 userscript）。
 Release 版號形如 `v0.1.0-build.<workflow 編號>`，每次 push `main` 產生一個
 預發行版本，附件共四個，見[部署與資產](deployment.md)。
 
+相容組合：**同一個 release 的 app + companion**（app 內建釘選
+companion 的 buildHash 與逐檔清單）。新 app + 舊 companion =
+`outdated`（敏感能力降級）；舊 app + 新 companion = `unknown`。
+三套版號（app 0.1.0／extension 0.7.x／userscript 1.5.x）各自獨立
+演進，不需對齊數字，以同 release 為準。目前只有 prerelease、沒有
+穩定版 pin；要 pin 請釘特定 `v0.1.0-build.<編號>` 的四個資產整組。
+
 ## 目錄
 
 - [架構](architecture.md) — 元件、資料流、執行環境（前景／背景／插件）
 - [安全模型](security.md) — 信任邊界、Vault 加密、核准卡、companion 驗證、網路授權、MITM
 - [背景執行](background.md) — ticket、custodian、tier A/B/C、背景插件支援與拒絕清單
 - [Plugin 標準](plugins.md) — 格式、manifest、安裝形狀、範例、craft adapter
-- [Companion 對照](companions.md) — extension vs userscript（1.5.0 後的前景對齊與平台天花板）
+- [Companion 對照](companions.md) — extension vs userscript（1.5.x 的前景對齊與平台天花板）
 - [部署與資產](deployment.md) — 四個 release 資產選哪個、靜態部署標頭、Pages、release 流程
 - [限制誠實清單](limitations.md) — 做不到／未驗證／刻意不做的事，集中一處
 

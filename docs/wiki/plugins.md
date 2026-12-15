@@ -67,7 +67,7 @@ GitHub release 上傳步驟。開發工具（adapter 原始碼、build script、
 | [DeckCraft](../../examples/deckcraft/README.md) 0.20.0 | 簡報編輯器原介面 + agent 工具，同一文件 | 同上 |
 | [unkernel terminal](../../examples/unkernel-workspace/README.md) | 瀏覽器內 Linux VM（Alpine／Debian／base shell） | 五份 manifest 對應 MITM／guest-http／Tailscale 網路模式，見[安全模型](security.md#guest-httpsmitm) |
 | [Tailscale Bridge](../../examples/tailscale/README.md) | 瀏覽器內 Tailscale 節點（DERP 中繼） | HTTP／TCP／WebSocket 工具 + 內網網頁面板；插件 ID 保留 `tailscale_webrtc` 是相容性考量，不代表用 WebRTC |
-| `examples/wasm-canvas-tool/` | 最小 canvas 工具範例 | manifest + view 形狀參考 |
+| [Canvas Math](../../examples/wasm-canvas-tool/README.md) | 最小 canvas 工具範例 | manifest + view 形狀參考（非標準可安裝形狀，見其 README） |
 
 PhotoCraft／DeckCraft 的共同模式是 **craft adapter**：上游 app 在 wasm 內
 暴露 MCP 工具面，通用 adapter（`tools/mcp-adapter/`）從模組自己的
@@ -78,7 +78,26 @@ PhotoCraft 釘選 explicit spec 凍結 16 工具面。面板是原編輯器介�
 看得到。限制：關閉面板結束 session（匯出檔案是持久化路徑）、偏好不持久化、
 指令跑完才回（無進度／取消）。
 
-## 自己做插件
+## 15 分鐘寫第一個插件（最小路徑）
+
+先看懂形狀，再寫自己的：
+
+1. 讀 [Canvas Math README](../../examples/wasm-canvas-tool/README.md)
+   與其 `manifest.json`：一個工具（`sum`）、一個 view、canvas 宣告。
+   這是形狀參考，不是可直接安裝的標準封包。
+2. 複製標準形狀：`examples/<你的插件>/manifest.json` + README +
+   SHA-256 釘選的 archive 放在 manifest 旁（資產 URL 相對 manifest
+   目錄）。新範例不要抄 unkernel／tailscale 的例外形狀。
+3. 本機先試：把 manifest + 檔案放工作區專用目錄，在
+   設定 → 擴充功能 → WASM Plugin 貼 `/workspace/<目錄>/manifest.json`
+   安裝；或部署到靜態來源後貼 HTTPS manifest URL。
+4. 驗證：`wasm_ui_plugin__inspect`／`catalog`／`describe` 查介面，
+   再實際呼叫一次文件記載的操作；靜態檢查不證明執行期可用。
+5. 宣告最小能力：default-deny，網路／剪貼簿／secret 都要逐項授權；
+   需要 guest network／file exchange／sandbox-off 的插件不能背景
+   排程（排程時明確拒絕）。
+
+## 自己做插件（深規格入口）
 
 1. 二進位插件：依[深規格](../wasm-agent-plugin-host.md)的 v1 manifest 宣告
    profile 與介面，附 SHA-256，設定頁同時選 JSON 與 `.wasm`，或用 HTTPS

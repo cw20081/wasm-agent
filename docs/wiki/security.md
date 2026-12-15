@@ -32,6 +32,14 @@ flowchart LR
   不是路徑：同 origin 的任何頁面都能呼叫 companion 橋樑。請部署在專屬
   origin（專屬子網域），不要放在共享 origin（如 `user.github.io` 下與其他
   repo 同 origin）；本機同理，8080 埠被其他服務占用時該頁面即持有 app 權限。
+- **官方 Pages 試用版的已知落差**：<https://cw20081.github.io/wasm-agent/>
+  就在共享 origin `https://cw20081.github.io` 上，與上一條建議直接
+  衝突——這是試用便利與安全模型的取捨，已明示而非隱藏。風險是同
+  origin 其他頁面若被攻破或惡意，能呼叫你授權給該 origin 的
+  companion 橋樑；Vault 本身仍加密、解鎖仍需 Passkey／復原金鑰。
+  建議：試用可以；長期使用自架專屬 origin，且不要把無法控制的
+  origin 加入 companion allowlist。綁自訂網域可消除此落差（待維護者
+  決定）。
 - **插件 default-deny**：能力由 host 明確授權，不信任插件自報權限；見
   [Plugin 標準](plugins.md)。
 - **網頁內容是不可信資料**：browser snapshot 與工具輸出以 untrusted fence
@@ -74,6 +82,9 @@ Passkey 需要 HTTPS 或 localhost。復原金鑰請存瀏覽器外；清除瀏�
   的同 origin 開啟不重問；帶 query 每次問）。
 - 背景執行沒有前景 UI：ticket scope 就是事前核准，超出 scope 直接拒絕並
   寫入 audit，不會偷偷放行（見[背景執行](background.md)）。
+- 核准疲勞是已知取捨：插件工具逐次核准可能誘使盲按。方案 B
+  （session 內記住已安裝插件自有工具；host 管理／設定／排程／委派／
+  MCP 仍逐次）已備 patch、尚未決策；在決策前維持逐次，不宣稱已解決。
 
 ## Companion 驗證（誠實定位）
 

@@ -101,5 +101,21 @@ worker，所以 tier B/C 沒有背景插件 host；userscript 也沒有（見
 - Chrome MV3 offscreen 路徑已接線；其完整驗證狀態見
   [限制誠實清單](limitations.md)。
 
+## 排程錯誤碼（可修正 vs 安全驗證）
+
+使用者可修正的驗證錯誤有明確碼與原因，模型與人都能據此修正；
+安全／完整性驗證維持 `BG_INVALID` 不洩漏細節。
+
+| 碼 | 意義 | 修法 |
+| --- | --- | --- |
+| `BG_SCHEDULE_PAST` | `start_at` 已過 | 改未來時間（注意時區） |
+| `BG_SCHEDULE_INVALID_START_AT` | 格式錯或缺時區 | ISO 8601 含時區，如 `2026-12-16T09:00:00+08:00` |
+| `BG_SCHEDULE_INVALID_REPEAT` | `repeat_minutes` 超界 | 整數 1–525600 |
+| `BG_SCHEDULE_TOO_FAR` | 超過一年 | 一年內 |
+| `BG_SCHEDULE_INVALID_ID` | id 格式錯 | 1–64 字元英數、`_`、`-` |
+| `BG_DISABLED` | 背景執行未開啟 | 設定 → 代理開「允許本機背景執行」 |
+| `BG_PROVIDER_CHANGED` | provider／金鑰已變更，舊 ticket 失效 | 重新授權排程（排程保留不刪除） |
+| `BG_INVALID_TASK`／`BG_UNKNOWN_ACTION` | 任務文字或 action 不合法 | 依訊息修正 |
+
 深規格：[background-tickets.md](../background-tickets.md)；部署與驗收步驟見
 [部署文件](../deploy/README.md#本機-agent-背景工作)。

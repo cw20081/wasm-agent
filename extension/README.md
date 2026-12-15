@@ -40,7 +40,15 @@ Provider 設定可明確選「Broker 直連」或「Extension 代理（CORS 時�
 5. 選 ChatGPT 訂閱方案，Extension ID 填 `auto` 或 `wasm-agent@local`，選 Extension 代理。
 6. 加密儲存後授權，進 Provider 設定查模型。更改 transport 後先儲存並重新解鎖。
 
-暫存附加元件在 Firefox 重啟後需要重新載入；正式發佈還需要 Mozilla 簽章。
+暫存附加元件在 Firefox 重啟後需要重新載入。**Firefox 正式版暫不支援
+常駐安裝**：release `.xpi` 未經 AMO 簽章，需維護者以 AMO 帳號簽章
+（重新簽章需 bump 版本）後才能常駐；在此之前請用暫時載入、
+ESR／Developer／Nightly，或改用 userscript。
+
+判 `unknown`／完整性失敗時：多半只複製了部分檔案。以完整 release
+封包**覆蓋**整個 extension 資料夾（保持同一載入路徑、**不要先刪
+資料夾或 `runtime/`**），再重新載入 extension 與 app；app 設定頁
+檔案驗證器會列出不符的檔案。
 ChatGPT 帳號授權及 refresh 需以登入帳號測試。
 
 橋樑授權以**確切 origin（scheme + host + port）**為單位，不以 host 為單位。預設只允許

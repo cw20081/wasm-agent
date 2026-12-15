@@ -8,12 +8,15 @@
 | 資產 | 是什麼 | 誰需要 |
 | --- | --- | --- |
 | `wasm-agent.zip` | 靜態網站（allowlist 打包，只有 web 需要的檔案；不含 extension／userscript／examples／tools） | 自架 app 的人：解壓後以靜態主機提供（HTTPS 或 localhost） |
-| `wasm-agent-companion-<version>.xpi` | Firefox extension 封包（**未經 AMO 簽章**） | Firefox 使用者：正式版需 AMO 簽章版才能常駐安裝；此檔可暫時載入（about:debugging）或 ESR／Developer／Nightly 關閉簽章要求時安裝 |
+| `wasm-agent-companion-<version>.xpi` | Firefox extension 封包（**未經 AMO 簽章**） | Firefox 使用者：**正式版暫不支援常駐安裝**（需 AMO 簽章版，簽章流程由維護者以其 AMO 帳號／secrets 執行，尚未自動化進 workflow）；此檔可暫時載入（about:debugging，重啟失效）或 ESR／Developer／Nightly 關閉簽章要求時安裝。替代路徑：userscript |
 | `wasm-agent-companion-chrome-<version>.zip` | Chrome extension 封包（manifest 在 zip 根目錄） | Chrome 使用者：解壓後開發者模式 Load unpacked，或上傳 Chrome Web Store |
 | `wasm-agent-<version>.user.js` | Userscript bundle | Safari／iPad 或不能裝 extension 的環境：在 userscript 管理器安裝 |
 
-只想試用、不自架：用專案的 GitHub Pages 部署（push `main` 自動部署），
-再依需要加裝 companion。App 與 companion 要同版：驗證清單在 app 內，舊
+只想試用、不自架：用專案的 GitHub Pages 部署
+<https://cw20081.github.io/wasm-agent/>（push `main` 自動部署），
+再依需要加裝 companion。注意這是共享 origin 試用，與安全模型的
+專屬 origin 建議不一致，見[安全模型](security.md)；companion 需把
+`https://cw20081.github.io` 加入 allowlist 才連得上。App 與 companion 要同版：驗證清單在 app 內，舊
 app 會把新 companion 判為 unknown，新 app 會把舊 companion 判為 outdated
 並降級敏感能力。
 

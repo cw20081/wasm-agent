@@ -14,7 +14,7 @@
 
 ## MITM，不需 Tailscale
 
-1. 安裝並啟用與應用程式配套的 native companion：wasm-agent extension（現行 0.7.6）或 userscript 1.5.0 起（guest-http 已補齊；Safari 轉址只能事後偵測拒絕）。若應用部署在 GitHub Pages，請在 companion 的允許來源清單加入網站的 origin，例如 `https://cw20081.github.io`（不要加 `/wasm-agent/`），儲存後重新整理應用頁。此範例的 guest DNS、HTTP 和 HTTPS 走 companion 的 guest-http，成功日誌會顯示 `via extension`（userscript 路徑同樣經 broker 授權）。若舊版日誌顯示 `via page-fetch`，該次請求由網頁直連，仍受目標網站的 CORS 限制。
+1. 安裝並啟用與應用程式配套的 native companion：wasm-agent extension（現行 0.7.7）或 userscript 1.5.1 起（guest-http 已補齊；Safari 轉址只能事後偵測拒絕）。若應用部署在 GitHub Pages，請在 companion 的允許來源清單加入網站的 origin，例如 `https://cw20081.github.io`（不要加 `/wasm-agent/`），儲存後重新整理應用頁。此範例的 guest DNS、HTTP 和 HTTPS 走 companion 的 guest-http，成功日誌會顯示 `via extension`（userscript 路徑同樣經 broker 授權）。若舊版日誌顯示 `via page-fetch`，該次請求由網頁直連，仍受目標網站的 CORS 限制。
 2. 安裝一般版或 base shell 版，保留其預設啟動設定。一般版的 `distro` 可用 `debian`、`alpine` 或 `none`。要使用附有 curl 的 base shell，請匯入 **base shell 專用清單**，其中包含 curl 資產及其啟動設定。
 3. 開啟終端機，按需核准插件使用的網域。DNS 走 `https://dns.google`，外站依目的 origin 個別授權。啟動時會自動把本次掛載的公開 CA 放進 guest。等終端顯示 `[ca-provision] ... exit=0` 後測試。
 
