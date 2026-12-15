@@ -390,20 +390,12 @@ impl agent::Approver for Approval {
         let n = self.counter.get() + 1;
         self.counter.set(n);
         let mut params = json!({"sessionId":self.session,"toolCall":{"toolCallId":r.request_id,"title":r.summary,"status":"pending","rawInput":{"tool":r.tool}},"options":[{"optionId":"once","name":"ui.allow_once.14c936b6","kind":"allow_once"},{"optionId":"always","name":"本次一律允許","kind":"allow_always"},{"optionId":"deny","name":"ui.deny.0f7e826a","kind":"reject_once"}]});
-        if matches!(
-            r.tool.as_str(),
-            "browser_snapshot"
-                | "browser_action"
-                | "browser_open"
-                | "mcp_call_tool"
-                | "goose_settings_write"
-                | "goose_settings_mcp_write"
-                | "delegate_acp"
-                | "goose_remote_settings"
-                | "manage_schedule"
-                | "remember"
-                | "forget"
-        ) {
+        // Only offer "allow always in this chat" when the policy will
+        // actually remember it. The hand-maintained tool list that used
+        // to live here missed plugin tools (wasm_ui_*) and
+        // instruction-path writes, so the card promised a memory that
+        // was silently discarded and the next call asked again.
+        if !r.rememberable {
             params["options"].as_array_mut().unwrap().remove(1);
         }
         match self

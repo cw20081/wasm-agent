@@ -182,7 +182,7 @@
   "ui.chat_only.585bf7c5": "Chat only",
   "ui.chat_only_no_tools.2a51ccf9": "Chat only (no tools)",
   "ui.result.e3bf3a62": "Result",
-  "ui.run_automatically.b1360bce": "Run automatically",
+  "ui.run_automatically.b1360bce": "Run automatically (external calls still ask each time)",
   "ui.automatic_connection.47372e1c": "Automatic connection",
   "ui.the_old_key_no_longer_works_this_key_is_shown_only_once.a3aedae2": "The old key no longer works. This key is shown only once.",
   "ui.working.d166e71f": "Working…",

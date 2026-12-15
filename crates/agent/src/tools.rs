@@ -87,6 +87,12 @@ pub struct ApprovalRequest {
     pub summary: String,
     /// Tool arguments, for scope-checking approvers (background tickets).
     pub args: Value,
+    /// Whether "allow always in this chat" would actually be remembered
+    /// for this call. Approvers must only offer that option when true:
+    /// external calls, browser actions, and instruction-path writes ask
+    /// every time, so offering it there promises a memory that the
+    /// policy deliberately does not keep.
+    pub rememberable: bool,
 }
 
 /// Hard scope gate checked for EVERY tool call before approval logic.
@@ -181,6 +187,33 @@ pub fn is_instruction_path(path: &str) -> bool {
         || base.ends_with(".recipe.yaml")
         || base.ends_with(".recipe.yml")
         || (base.starts_with("recipe") && (base.ends_with(".yaml") || base.ends_with(".yml")))
+}
+
+/// Calls that leave the local tool set (installed plugin tools, MCP,
+/// delegation to a remote agent, schedules, settings/memory writes).
+/// These ask on every call in every mode, including Auto: "run
+/// automatically" covers ordinary local tools only. Widening this is a
+/// product decision (approval scheme B), not a bug fix.
+fn external_call(tool: &str) -> bool {
+    tool.starts_with("wasm_ui_")
+        || matches!(
+            tool,
+            "mcp_call_tool"
+                | "goose_settings_write"
+                | "goose_settings_mcp_write"
+                | "delegate_acp"
+                | "goose_remote_settings"
+                | "manage_schedule"
+                | "remember"
+                | "forget"
+        )
+}
+
+/// Whether an "allow always" answer for this call is stored and honoured
+/// for later calls in the same session epoch. Single source of truth for
+/// both the policy check and the approval card's options.
+fn allow_always_remembered(tool: &str, args: &JsonObject) -> bool {
+    !external_call(tool) && !browser_requires_approval(tool) && !sensitive_write(tool, args)
 }
 
 fn sensitive_write(tool: &str, args: &JsonObject) -> bool {
@@ -828,18 +861,8 @@ impl FileTools {
                 }),
             )
         };
-        let external_call = tool.starts_with("wasm_ui_")
-            || matches!(
-                tool,
-                "mcp_call_tool"
-                    | "goose_settings_write"
-                    | "goose_settings_mcp_write"
-                    | "delegate_acp"
-                    | "goose_remote_settings"
-                    | "manage_schedule"
-                    | "remember"
-                    | "forget"
-            );
+        let external_call = external_call(tool);
+        let rememberable = allow_always_remembered(tool, args);
         let requires_approval = external_call
             || browser_risk.is_some()
             || browser_gate
@@ -867,11 +890,7 @@ impl FileTools {
             (Decision::Deny, "read_only")
         } else if !requires_approval {
             (Decision::AllowOnce, "mode")
-        } else if remembered
-            && !external_call
-            && !browser_requires_approval(tool)
-            && !sensitive_write(tool, args)
-        {
+        } else if remembered && rememberable {
             (Decision::AllowOnce, "remembered")
         } else {
             let approver = self.approver.lock().unwrap().clone();
@@ -883,6 +902,7 @@ impl FileTools {
                             tool: tool.to_owned(),
                             summary: summary.clone(),
                             args: Value::Object(args.clone()),
+                            rememberable,
                         })
                         .await,
                     "user",
@@ -913,7 +933,7 @@ impl FileTools {
         if policy.epoch != epoch {
             return Ok(false);
         }
-        if decision == Decision::AllowAlways && !external_call && !browser_requires_approval(tool) {
+        if decision == Decision::AllowAlways && rememberable {
             policy.always.insert(tool.into());
         }
         // A user-approved navigation remembers its origin for this epoch, so
@@ -2601,5 +2621,132 @@ mod tests {
         let (t, _) = tools();
         let (bad, msg) = run(&t, "read_file", json!({})).await;
         assert!(bad && msg.contains("path"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn auto_mode_covers_local_tools_but_external_calls_ask_every_time() {
+        // Dirk's 2026-12-16 report: Auto selected, yet every command
+        // asked, and "allow always in this chat" did not stick. Root
+        // cause: plugin/MCP/schedule calls are external and ask in
+        // every mode, while the card still offered a remembered
+        // "always" that the policy discards. Pin both halves: local
+        // tools run card-free in Auto; external calls ask each time
+        // and must report rememberable=false so no card offers it.
+        let (t, fs) = tools(); // Auto
+        let a = scripted(vec![Decision::AllowAlways; 8]);
+        t.set_approver(a.clone());
+        let epoch = t.policy_epoch();
+        let call = |tool: &'static str, args: Value| {
+            let t = &t;
+            let fs = &fs;
+            async move {
+                let args: JsonObject = serde_json::from_value(args).unwrap();
+                t.allowed(
+                    "r",
+                    tool,
+                    &args,
+                    tool.into(),
+                    None,
+                    None,
+                    fs.as_ref(),
+                    epoch,
+                )
+                .await
+                .unwrap()
+            }
+        };
+        // Ordinary local tools: no card in Auto.
+        assert!(call("write_file", json!({"path":"a.txt","content":"1"})).await);
+        assert!(call("write_file", json!({"path":"b.txt","content":"2"})).await);
+        assert_eq!(a.asked.lock().unwrap().len(), 0);
+        // Plugin command twice, even answering AllowAlways: asks twice.
+        assert!(call("wasm_ui_unkernel__exec", json!({"command":"ls"})).await);
+        assert!(call("wasm_ui_unkernel__exec", json!({"command":"pwd"})).await);
+        // MCP and schedule management: same per-call rule.
+        assert!(call("mcp_call_tool", json!({"server":"s","name":"x"})).await);
+        assert!(call("manage_schedule", json!({"action":"list"})).await);
+        // Instruction-path writes ask every time too.
+        let skill = json!({"path":".agents/skills/x/SKILL.md","content":"hi"});
+        assert!(call("write_file", skill.clone()).await);
+        assert!(call("write_file", skill).await);
+        let asked = a.asked.lock().unwrap();
+        assert_eq!(asked.len(), 6);
+        assert!(
+            asked.iter().all(|r| !r.rememberable),
+            "no card may offer a remembered always it will not keep: {:?}",
+            asked.iter().map(|r| &r.tool).collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn instruction_write_allow_always_does_not_remember_plain_writes() {
+        let (t, _fs) = tools();
+        t.set_mode(GooseMode::SmartApprove);
+        let a = scripted(vec![Decision::AllowAlways, Decision::Deny]);
+        t.set_approver(a.clone());
+        assert!(
+            !run(
+                &t,
+                "write_file",
+                json!({"path":".agents/skills/x/SKILL.md","content":"hi"})
+            )
+            .await
+            .0
+        );
+        // The discarded "always" must not leak into ordinary writes.
+        assert!(
+            run(&t, "write_file", json!({"path":"notes.txt","content":"x"}))
+                .await
+                .0
+        );
+        assert_eq!(a.asked.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn allow_always_card_option_matches_what_is_remembered() {
+        // Ordinary local tool in Smart mode: card offers always, the
+        // answer sticks for the rest of this conversation epoch, and a
+        // fresh tool set (new conversation / reload) asks again.
+        let (t, fs) = tools();
+        t.set_mode(GooseMode::SmartApprove);
+        let a = scripted(vec![Decision::AllowAlways]);
+        t.set_approver(a.clone());
+        assert!(
+            !run(&t, "write_file", json!({"path":"a","content":"1"}))
+                .await
+                .0
+        );
+        assert!(
+            !run(&t, "write_file", json!({"path":"b","content":"2"}))
+                .await
+                .0
+        );
+        {
+            let asked = a.asked.lock().unwrap();
+            assert_eq!(asked.len(), 1);
+            assert!(asked[0].rememberable);
+        }
+        assert!(fs.files.lock().unwrap().contains_key("b"));
+        // Mode change clears the memory within the same conversation.
+        t.set_mode(GooseMode::SmartApprove);
+        let a2 = scripted(vec![Decision::Deny]);
+        t.set_approver(a2.clone());
+        assert!(
+            run(&t, "write_file", json!({"path":"c","content":"3"}))
+                .await
+                .0
+        );
+        assert_eq!(a2.asked.lock().unwrap().len(), 1);
+        // Fresh epoch (new conversation / reload): asks again.
+        let (fresh, _) = tools();
+        fresh.set_mode(GooseMode::SmartApprove);
+        let a3 = scripted(vec![Decision::Deny]);
+        fresh.set_approver(a3.clone());
+        assert!(
+            run(&fresh, "write_file", json!({"path":"a","content":"1"}))
+                .await
+                .0
+        );
+        assert_eq!(a3.asked.lock().unwrap().len(), 1);
     }
 }
