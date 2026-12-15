@@ -115,29 +115,33 @@ export async function pluginNetworkFetch(pkg,request,signal,socketOrigins=[]){
     await authorizePluginOrigin(pkg.id,pkg.name,url.origin,signal,method);
   }
   signal?.throwIfAborted();
-  // The extension provider route enforces redirect:error before making a
-  // redirected request. Do not use the artifact route, which follows redirects.
+  // The companion provider route enforces redirect:error where the platform
+  // allows it (extension always; userscript managers may follow first and
+  // report the changed final URL). Do not use the artifact route, which
+  // follows redirects by design.
   let available=globalThis.wasmAgentCompanions;
   if(!available?.extension && globalThis.wasmAgentProbeCompanions) available=await globalThis.wasmAgentProbeCompanions();
   signal?.throwIfAborted();
-  if(method==='HEAD' && available?.extensionGuestHttp && globalThis.wasmAgentPlan){
-    const call=globalThis.wasmAgentPlan('auto','http',JSON.stringify({route:'guest-http',url:url.href,method,headers:[]}));
+  const guestId=available?.extensionGuestHttp?'auto':available?.userscriptGuestHttp?'userscript':null;
+  if(method==='HEAD' && guestId && globalThis.wasmAgentPlan){
+    const call=globalThis.wasmAgentPlan(guestId,'http',JSON.stringify({route:'guest-http',url:url.href,method,headers:[]}));
     const cancel=()=>call.cancel?.();
     signal?.addEventListener('abort',cancel,{once:true});
     try {
       const response=await call;
       signal?.throwIfAborted();
       if(response.url!==url.href || !Number.isInteger(response.status))
-        throw Error('Invalid plugin network HEAD response from extension');
+        throw Error('Invalid plugin network HEAD response from companion');
       return {status:response.status,statusText:'',headers:response.headers,data:new ArrayBuffer(0)};
     } finally {signal?.removeEventListener('abort',cancel);cancel();}
   }
-  if(method!=='HEAD' && available?.extension && globalThis.wasmAgentPlan){
-    const pending=globalThis.wasmAgentPlan('auto','http',JSON.stringify({route:'provider',url:url.href,method,headers,body:body ?? '',stream:true}));
+  const providerId=available?.extension?'auto':available?.userscript?'userscript':null;
+  if(method!=='HEAD' && providerId && globalThis.wasmAgentPlan){
+    const pending=globalThis.wasmAgentPlan(providerId,'http',JSON.stringify({route:'provider',url:url.href,method,headers,body:body ?? '',stream:true}));
     const cancel=()=>pending.cancel?.();signal?.addEventListener('abort',cancel,{once:true});
     try {
       const stream=await pending, chunks=[];let length=0;
-      if(!stream?.reader)throw Error('Plugin network extension response unavailable');
+      if(!stream?.reader)throw Error('Plugin network companion response unavailable');
       for(;;){signal?.throwIfAborted();const {done,value}=await stream.reader.read();if(done)break;length+=value.byteLength;if(length>16*1024*1024)throw Error('Plugin network response exceeds 16 MiB');chunks.push(value);}
       const bytes=new Uint8Array(length);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
       return {status:200,statusText:'OK',headers:[],data:bytes.buffer};

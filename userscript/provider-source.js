@@ -1,13 +1,14 @@
 // ==UserScript==
 // @name         wasm-agent provider bridge
 // @namespace    wasm-agent
-// @version      1.4.0
+// @version      1.5.0
 // @downloadURL  https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @updateURL    https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @description  OAuth and HTTP bridge for the wasm-agent application
 // @match        http://*/*
 // @match        https://*/*
 // @run-at       document-start
+// @noframes
 // @grant        GM_xmlhttpRequest
 // @grant        GM.xmlHttpRequest
 // @grant        GM.closeTab
@@ -29,7 +30,7 @@
 // @grant        GM.registerMenuCommand
 // @connect      *
 // ==/UserScript==
-(() => {
+void (async () => {
   'use strict';
   const catalogs = /* I18N_CATALOG */;
   const text = (locale, id) => catalogs[locale]?.[id] ?? catalogs.en[id] ?? id;
@@ -46,31 +47,72 @@
       (url.protocol === 'https:' || (url.protocol === 'http:' &&
         ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))); } catch { return false; }
   };
-  const storedOrigins = (key, fallback) => {
+  // GM storage access differs by manager: Tampermonkey/Violentmonkey expose
+  // synchronous GM_getValue/GM_setValue, while Userscripts (Safari, quoid)
+  // only provides asynchronous GM.getValue/GM.setValue and silently drops
+  // @grant GM_getValue etc. Reading only the synchronous form (the pre-1.5.0
+  // behaviour) meant a configured app origin was never seen on Safari, so
+  // boot is async and awaits whichever form the manager actually provides.
+  const gmApi = typeof GM !== 'undefined' ? GM : globalThis.GM;
+  const gmGet = async key => {
+    if (typeof GM_getValue === 'function') return GM_getValue(key);
+    if (typeof gmApi?.getValue === 'function') return gmApi.getValue(key);
+    return undefined;
+  };
+  const gmSet = async (key, value) => {
+    if (typeof GM_setValue === 'function') { GM_setValue(key, value); return; }
+    if (typeof gmApi?.setValue === 'function') await gmApi.setValue(key, value);
+  };
+  const storedOrigins = async (key, fallback) => {
     try {
-      const value = typeof GM_getValue === 'function' ? GM_getValue(key) : undefined;
+      const value = await gmGet(key);
       const parsed = typeof value === 'string' ? JSON.parse(value) : value;
-      return Array.isArray(parsed) && parsed.every(validOrigin) ? parsed : fallback;
+      return Array.isArray(parsed) && parsed.length && parsed.every(validOrigin) ? parsed : fallback;
     } catch { return fallback; }
   };
-  const allowedOrigins = storedOrigins('wasm-agent:allowedOrigins', defaultAllowedOrigins);
-  const targetOrigins = storedOrigins('wasm-agent:targetOrigins', defaultTargetOrigins);
-  const configureOrigins = (key, current, label) => {
+  if (window.top !== window.self) return;
+  // Boot awaits GM storage, but the app may post its connect message as soon
+  // as it parses. Capture connects synchronously at document-start and replay
+  // them once origins are known and the real handler is installed; dropping
+  // the first connect would fail the app's first probe/call after page load.
+  const pendingConnects = [];
+  let connectHandler = null;
+  window.addEventListener('message', event => {
+    if (event.origin !== location.origin || event.data?.type !== 'wasm-agent-userscript-connect-v1' ||
+        event.ports.length !== 1) return;
+    if (connectHandler) connectHandler(event);
+    else pendingConnects.push(event);
+  });
+  const allowedOrigins = await storedOrigins('wasm-agent:allowedOrigins', defaultAllowedOrigins);
+  const targetOrigins = await storedOrigins('wasm-agent:targetOrigins', defaultTargetOrigins);
+  const configureOrigins = async (key, current, label) => {
     const input = prompt(label + ' (exact origins, comma separated; empty = defaults)', current.join(', '));
-    if (input === null) return;
+    if (input === null) return false;
     const origins = input.split(/[\s,]+/).filter(Boolean);
-    if (!origins.every(validOrigin)) { alert('Invalid origin: use exact https origins (http only for loopback).'); return; }
-    const value = JSON.stringify(origins);
-    if (typeof GM_setValue === 'function') GM_setValue(key, value);
-    else if (typeof GM !== 'undefined') void GM.setValue(key, value);
-    alert('Saved. Reload the app and target pages.');
+    if (!origins.every(validOrigin)) { alert('Invalid origin: use exact https origins (http only for loopback).'); return false; }
+    await gmSet(key, JSON.stringify(origins));
+    return true;
   };
+  // Managers without menu commands (Userscripts on Safari has no
+  // GM_registerMenuCommand) configure origins by visiting the app URL with
+  // this exact fragment; the prompts show the current values and nothing is
+  // saved without the user confirming the edit.
+  if (location.hash === '#wasm-agent-userscript-config') {
+    const savedApp = await configureOrigins('wasm-agent:allowedOrigins', allowedOrigins,
+      'wasm-agent app origins (allowedOrigins)');
+    const savedTarget = await configureOrigins('wasm-agent:targetOrigins', targetOrigins,
+      'wasm-agent target origins (targetOrigins, empty = any https)');
+    if (savedApp || savedTarget) alert('Saved. Reload the app and target pages without the config fragment.');
+    return;
+  }
   const registerMenu = typeof GM_registerMenuCommand === 'function' ? GM_registerMenuCommand
     : (typeof GM !== 'undefined' && typeof GM.registerMenuCommand === 'function' ? GM.registerMenuCommand.bind(GM) : null);
   registerMenu?.('wasm-agent: set app origins', () =>
-    configureOrigins('wasm-agent:allowedOrigins', allowedOrigins, 'wasm-agent app origins (allowedOrigins)'));
+    void configureOrigins('wasm-agent:allowedOrigins', allowedOrigins, 'wasm-agent app origins (allowedOrigins)')
+      .then(saved => { if (saved) alert('Saved. Reload the app and target pages.'); }));
   registerMenu?.('wasm-agent: set target origins', () =>
-    configureOrigins('wasm-agent:targetOrigins', targetOrigins, 'wasm-agent target origins (targetOrigins, empty = any https)'));
+    void configureOrigins('wasm-agent:targetOrigins', targetOrigins, 'wasm-agent target origins (targetOrigins, empty = any https)')
+      .then(saved => { if (saved) alert('Saved. Reload the app and target pages.'); }));
   // A target page may redirect to another host (renamed or regional sites, login hops, CDNs). The agent can
   // already navigate to any https site, so following a redirect grants it nothing extra. Redirects are still
   // refused when they downgrade https to http or land on the app itself / OpenAI. Set to false to require
@@ -88,9 +130,8 @@
   const isTarget = url => url.protocol === 'https:' && !url.username && !url.password &&
     !allowedOrigins.includes(url.origin) && !['auth.openai.com','chatgpt.com'].includes(url.hostname) &&
     (!targetOrigins.length || targetOrigins.includes(url.origin));
-  if (window.top !== window.self || (!isApp && !isTarget(location))) return;
+  if (!isApp && !isTarget(location)) return;
   if (verbose) console.info('[browser-controller] bridge entry on ' + location.hostname);
-  const gmApi = typeof GM !== 'undefined' ? GM : globalThis.GM;
   const safariManager = /(?:^|\b)userscripts(?:\b|$)/i.test((typeof GM_info === 'object' ? GM_info : gmApi?.info)?.scriptHandler || '');
   const xhrApi = typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : gmApi?.xmlHttpRequest?.bind(gmApi);
   function bridgeXHR(options) {
@@ -102,13 +143,16 @@
     if (typeof result?.catch === 'function') result.catch(() => options.onerror?.());
     return result;
   }
+  // Managers disagree on the final-URL field: Tampermonkey reports finalUrl,
+  // Userscripts (Safari) reports responseURL (the XHR property name).
+  const finalUrlOf = response => response?.finalUrl || response?.responseURL || null;
   // Generated by tools/build-companion-manifest.py; do not edit by hand. This is a runtime
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = 'c9b88a9fac29f6878232a7a89d045b85183907e3bb87a3258e241b1ceb3d7845';
+  const companionBuildHash = 'c813f03bb46b02435525b4a9c6e6ba92f24018115a5fe8ecedfa79ba25e3541a';
   const companionIdentity = () => ({kind: 'userscript',
-    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.4.0',
+    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.0',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
   /* BROWSER_BLOCK */
 
@@ -175,6 +219,74 @@
     return {client_id:id,code,code_verifier:verifier,nonce,host_id:payload.host_id};
   }
   function openHttp(payload, send, state) {
+    if (payload.route === 'guest-http') {
+      // Same contract as the extension guest-http route (extension/guest-http.js
+      // + transport.js): arbitrary method, allowlisted headers, <=1 MiB body,
+      // redirects refused, filtered response headers, chunked pull delivery.
+      // Platform ceiling: some managers (Userscripts/Safari) ignore
+      // redirect:'error' and follow the redirect before we can refuse it; we
+      // detect the changed final URL and fail, but the redirected request has
+      // already been sent. The extension refuses before following.
+      const url = new URL(payload.url);
+      if (!['http:','https:'].includes(url.protocol) || url.username || url.password || url.hash)
+        throw Error('auth.provider.invalid_url');
+      const {method, bodyB64} = payload;
+      if (typeof method !== 'string' || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(method) ||
+          /^(CONNECT|TRACE|TRACK)$/i.test(method) || !Array.isArray(payload.headers))
+        throw Error('auth.provider.invalid_request');
+      const requestHeaders = new Set(['accept','authorization','content-type','range','if-range','if-modified-since','if-none-match','if-match','if-unmodified-since']);
+      const headers = {};
+      for (const pair of payload.headers) {
+        if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' ||
+            typeof pair[1] !== 'string' || /[\r\n]/.test(pair[1]) ||
+            !requestHeaders.has(pair[0].toLowerCase()) ||
+            (pair[0].toLowerCase() === 'authorization' && url.protocol !== 'https:'))
+          throw Error('auth.provider.invalid_header');
+        headers[pair[0]] = pair[1];
+      }
+      let data;
+      if (bodyB64 !== undefined) {
+        if (method === 'GET' || method === 'HEAD' || typeof bodyB64 !== 'string' ||
+            bodyB64.length > Math.ceil(1024 * 1024 / 3) * 4)
+          throw Error('auth.provider.invalid_request');
+        data = Uint8Array.from(atob(bodyB64), char => char.charCodeAt(0));
+        if (data.byteLength > 1024 * 1024) throw Error('auth.provider.invalid_request');
+      }
+      const responseHeaders = new Set(['accept-ranges','content-encoding','content-length','content-range','content-type','etag','last-modified']);
+      let bytes, offset = 0, waiting = false;
+      const flush = () => {
+        if (!waiting || !bytes) return;
+        waiting = false;
+        const end = Math.min(offset + 65536, bytes.length);
+        send({type:'chunk', bytes:Array.from(bytes.subarray(offset, end)), done:offset === bytes.length});
+        offset = end;
+      };
+      state.pull = () => { waiting = true; flush(); };
+      state.abort = bridgeXHR({url:url.href, method, headers, data,
+        anonymous:true, nocache:true, redirect:'error', responseType:'arraybuffer', timeout:180000,
+        onload:r => {
+          const final = finalUrlOf(r);
+          if ([301,302,303,307,308].includes(r.status) || (final && final !== url.href)) {
+            send({error:'auth.proxy.guest_redirect'}); return;
+          }
+          if (!(r.response instanceof ArrayBuffer) || r.response.byteLength > 128 * 1024 * 1024) {
+            send({error:'auth.proxy.response_too_large'}); return;
+          }
+          const filtered = [];
+          for (const line of String(r.responseHeaders || '').split(/\r?\n/)) {
+            const at = line.indexOf(':');
+            if (at < 1) continue;
+            const name = line.slice(0, at).trim().toLowerCase();
+            if (responseHeaders.has(name)) filtered.push([name, line.slice(at + 1).trim()]);
+          }
+          bytes = new Uint8Array(r.response);
+          send({type:'ready', url:url.href, status:r.status, headers:filtered});
+          flush();
+        },
+        onerror:() => send({error:'auth.proxy.network_error'}),
+        ontimeout:() => send({error:'auth.proxy.timeout'})});
+      return;
+    }
     if (payload.route === 'artifact') {
       const url = new URL(payload.url);
       if (!['http:','https:'].includes(url.protocol) || url.username || url.password || url.hash) throw Error('auth.provider.invalid_url');
@@ -191,7 +303,7 @@
         onprogress:r=>{if(r.loaded>128*1024*1024){state.abort?.abort?.();send({error:'auth.proxy.response_too_large'});}else send({type:'download-progress',loaded:r.loaded,total:r.lengthComputable?r.total:0});},
         onload:r=>{
           if(r.status<200||r.status>=300){send({error:`auth.proxy.http_error:${r.status}`,status:r.status});return;}
-          const finalUrl=new URL(r.finalUrl || url.href);
+          const finalUrl=new URL(finalUrlOf(r) || url.href);
           if(!['http:','https:'].includes(finalUrl.protocol)||(url.protocol==='https:'&&finalUrl.protocol!=='https:')){send({error:'auth.provider.insecure_url'});return;}
           if(!(r.response instanceof ArrayBuffer)||r.response.byteLength>128*1024*1024){send({error:'auth.proxy.response_too_large'});return;}
           bytes=new Uint8Array(r.response);send({type:'ready',url:finalUrl.href});flush();
@@ -221,7 +333,9 @@
     const stream=['responses','chat','codex_responses'].includes(payload.route)||(payload.route==='provider'&&payload.stream===true);
     let offset=0, ready=false, finished=false, queue=[], waiting=false;
     const flush=()=>{if(!waiting)return;if(queue.length){waiting=false;send({type:'chunk',bytes:queue.shift(),done:false});}else if(finished){waiting=false;send({type:'chunk',done:true});}};
+    const redirected = response => { const final=finalUrlOf(response); return final && final!==url; };
     const chunk = response => {
+      if(redirected(response)){state.abort?.abort?.();send({error:'auth.proxy.network_error'});return;}
       if(response.status<200||response.status>=300)return;
       if(!ready){ready=true;send({type:'ready'});}
       const text=response.responseText || '';
@@ -232,11 +346,10 @@
     state.pull=()=>{waiting=true;flush();};
     state.abort=bridgeXHR({url,method,headers,data:method==='POST'?body:undefined,anonymous:true,nocache:true,redirect:'error',
       onprogress:r=>{if(stream)chunk(r);},
-      onload:r=>{if(r.status<200||r.status>=300){send({error:`auth.proxy.http_error:${r.status}`,status:r.status});return;} if(stream){chunk(r);finished=true;flush();}else {try{send({type:'result',value:JSON.parse(r.responseText)});}catch{send({error:'auth.proxy.invalid_json'});}}},
+      onload:r=>{if(redirected(r)){send({error:'auth.proxy.network_error'});return;} if(r.status<200||r.status>=300){send({error:`auth.proxy.http_error:${r.status}`,status:r.status});return;} if(stream){chunk(r);finished=true;flush();}else {try{send({type:'result',value:JSON.parse(r.responseText)});}catch{send({error:'auth.proxy.invalid_json'});}}},
       onerror:()=>send({error:'auth.proxy.network_error'}),ontimeout:()=>send({error:'auth.proxy.timeout'}), timeout:180000});
   }
-  window.addEventListener('message',event=>{
-    if(event.origin!==location.origin||event.data?.type!=='wasm-agent-userscript-connect-v1'||event.ports.length!==1)return;
+  connectHandler = event => {
     const port=event.ports[0], state={closed:false}, locale=event.data.locale === 'en' ? 'en' : 'zh-Hant';
     const send=message=>{if(!state.closed)port.postMessage(message);};
     let started=false;
@@ -245,8 +358,9 @@
       if(data.type==='cancel'){state.closed=true;state.abort?.abort();port.close();return;}
       if(data.type==='pull'){state.pull?.();return;}
       if(started){send({error:'auth.bridge.duplicate_request'});return;} started=true;
-      Promise.resolve().then(async()=>{if(data.type==='probe')send({type:'result',value:{http:typeof xhrApi==='function',artifact:typeof xhrApi==='function',browser:(await browser({op:'capabilities',turn:'00000000000000000000000000000000',session:'companion-probe'},()=>false)).available===true,background:'host-page',identity:companionIdentity()}});else if(data.type==='login')send({type:'result',value:await login(data.payload,send,()=>state.closed,locale)});else if(data.type==='http')openHttp(data.payload,send,state);else if(data.type==='browser')send({type:'result',value:await browser(data.payload,()=>state.closed)});else throw Error('auth.bridge.unknown_operation');}).catch(e=>send({error:e.message}));
+      Promise.resolve().then(async()=>{if(data.type==='probe')send({type:'result',value:{http:typeof xhrApi==='function',artifact:typeof xhrApi==='function',guestHttp:typeof xhrApi==='function',browser:(await browser({op:'capabilities',turn:'00000000000000000000000000000000',session:'companion-probe'},()=>false)).available===true,background:'host-page',identity:companionIdentity()}});else if(data.type==='login')send({type:'result',value:await login(data.payload,send,()=>state.closed,locale)});else if(data.type==='http')openHttp(data.payload,send,state);else if(data.type==='browser')send({type:'result',value:await browser(data.payload,()=>state.closed)});else throw Error('auth.bridge.unknown_operation');}).catch(e=>send({error:e.message}));
     };
     port.start();send({type:'connected'});
-  });
+  };
+  for (const event of pendingConnects.splice(0)) connectHandler(event);
 })();

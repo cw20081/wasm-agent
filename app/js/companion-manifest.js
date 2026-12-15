@@ -492,24 +492,24 @@ globalThis.wasmAgentCompanionManifest = {
   },
   "userscript": {
     "kind": "userscript",
-    "version": "1.4.0",
+    "version": "1.5.0",
     "protocol": 1,
-    "buildHash": "c9b88a9fac29f6878232a7a89d045b85183907e3bb87a3258e241b1ceb3d7845",
+    "buildHash": "c813f03bb46b02435525b4a9c6e6ba92f24018115a5fe8ecedfa79ba25e3541a",
     "package": {
       "file": "wasm-agent.user.js",
-      "size": 57906,
-      "sha256": "32850f125bb6f3044378a2096c8e841850c8532e731a819c706bd19101517707"
+      "size": 68413,
+      "sha256": "ba268ac83b35853b7ecca3fce7b72d56f8653579d26d3ca45888c470e22f5e4d"
     },
     "files": [
       {
         "path": "wasm-agent.user.js",
-        "size": 57906,
-        "sha256": "32850f125bb6f3044378a2096c8e841850c8532e731a819c706bd19101517707"
+        "size": 68413,
+        "sha256": "ba268ac83b35853b7ecca3fce7b72d56f8653579d26d3ca45888c470e22f5e4d"
       }
     ],
     "normalized": {
-      "size": 57822,
-      "sha256": "4da2c974c91fa7e9ed2e121bfa6276ba5e28482924927f284e81c5b5f1be9e25"
+      "size": 68317,
+      "sha256": "98d9137ec2b85b5c9cec9fd2affc98773b1c1f3e30ef0de43494edbc06a24132"
     }
   }
 };
