@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         wasm-agent provider bridge
 // @namespace    wasm-agent
-// @version      1.5.0
+// @version      1.5.1
 // @downloadURL  https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @updateURL    https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @description  OAuth and HTTP bridge for the wasm-agent application
@@ -150,9 +150,9 @@ void (async () => {
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = 'c813f03bb46b02435525b4a9c6e6ba92f24018115a5fe8ecedfa79ba25e3541a';
+  const companionBuildHash = 'ed7185a7f30fecb257ca0d067aac42ecba29ef81434fa6e80f52c3ff2f7566f9';
   const companionIdentity = () => ({kind: 'userscript',
-    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.0',
+    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.1',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
   /* BROWSER_BLOCK */
 
@@ -227,29 +227,35 @@ void (async () => {
       // redirect:'error' and follow the redirect before we can refuse it; we
       // detect the changed final URL and fail, but the redirected request has
       // already been sent. The extension refuses before following.
-      const url = new URL(payload.url);
+      let url;
+      try { url = new URL(payload?.url); } catch { throw Error('auth.provider.invalid_url'); }
       if (!['http:','https:'].includes(url.protocol) || url.username || url.password || url.hash)
         throw Error('auth.provider.invalid_url');
-      const {method, bodyB64} = payload;
+      const {bodyB64} = payload;
+      const method = typeof payload.method === 'string' ? payload.method.toUpperCase() : payload.method;
       if (typeof method !== 'string' || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(method) ||
-          /^(CONNECT|TRACE|TRACK)$/i.test(method) || !Array.isArray(payload.headers))
+          /^(CONNECT|TRACE|TRACK)$/.test(method) || !Array.isArray(payload.headers) ||
+          payload.headers.length > 32)
         throw Error('auth.provider.invalid_request');
       const requestHeaders = new Set(['accept','authorization','content-type','range','if-range','if-modified-since','if-none-match','if-match','if-unmodified-since']);
       const headers = {};
       for (const pair of payload.headers) {
         if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' ||
-            typeof pair[1] !== 'string' || /[\r\n]/.test(pair[1]) ||
+            typeof pair[1] !== 'string' || /[\r\n]/.test(pair[1]) || pair[1].length > 8192 ||
             !requestHeaders.has(pair[0].toLowerCase()) ||
             (pair[0].toLowerCase() === 'authorization' && url.protocol !== 'https:'))
           throw Error('auth.provider.invalid_header');
-        headers[pair[0]] = pair[1];
+        const existing = Object.keys(headers).find(name => name.toLowerCase() === pair[0].toLowerCase());
+        if (existing) headers[existing] += ', ' + pair[1];
+        else headers[pair[0]] = pair[1];
       }
       let data;
       if (bodyB64 !== undefined) {
         if (method === 'GET' || method === 'HEAD' || typeof bodyB64 !== 'string' ||
             bodyB64.length > Math.ceil(1024 * 1024 / 3) * 4)
           throw Error('auth.provider.invalid_request');
-        data = Uint8Array.from(atob(bodyB64), char => char.charCodeAt(0));
+        try { data = Uint8Array.from(atob(bodyB64), char => char.charCodeAt(0)); }
+        catch { throw Error('auth.provider.invalid_request'); }
         if (data.byteLength > 1024 * 1024) throw Error('auth.provider.invalid_request');
       }
       const responseHeaders = new Set(['accept-ranges','content-encoding','content-length','content-range','content-type','etag','last-modified']);
@@ -334,10 +340,16 @@ void (async () => {
     let offset=0, ready=false, finished=false, queue=[], waiting=false;
     const flush=()=>{if(!waiting)return;if(queue.length){waiting=false;send({type:'chunk',bytes:queue.shift(),done:false});}else if(finished){waiting=false;send({type:'chunk',done:true});}};
     const redirected = response => { const final=finalUrlOf(response); return final && final!==url; };
+    const preserveStatus = payload.route==='provider' && payload.preserve_status===true;
     const chunk = response => {
       if(redirected(response)){state.abort?.abort?.();send({error:'auth.proxy.network_error'});return;}
-      if(response.status<200||response.status>=300)return;
-      if(!ready){ready=true;send({type:'ready'});}
+      if(!preserveStatus && (response.status<200||response.status>=300))return;
+      if(!ready){ready=true;send(preserveStatus
+        ? {type:'ready',status:response.status,headers:String(response.responseHeaders||'')
+            .split(/\r?\n/).map(line=>{const at=line.indexOf(':');
+              return at<1?null:[line.slice(0,at).trim().toLowerCase(),line.slice(at+1).trim()];})
+            .filter(pair=>pair && ['accept-ranges','content-encoding','content-length','content-range','content-type','etag','last-modified'].includes(pair[0]))}
+        : {type:'ready'});}
       const text=response.responseText || '';
       let end=text.length;
       if(end>offset && /[\uD800-\uDBFF]/.test(text[end-1])) end--;
@@ -346,7 +358,7 @@ void (async () => {
     state.pull=()=>{waiting=true;flush();};
     state.abort=bridgeXHR({url,method,headers,data:method==='POST'?body:undefined,anonymous:true,nocache:true,redirect:'error',
       onprogress:r=>{if(stream)chunk(r);},
-      onload:r=>{if(redirected(r)){send({error:'auth.proxy.network_error'});return;} if(r.status<200||r.status>=300){send({error:`auth.proxy.http_error:${r.status}`,status:r.status});return;} if(stream){chunk(r);finished=true;flush();}else {try{send({type:'result',value:JSON.parse(r.responseText)});}catch{send({error:'auth.proxy.invalid_json'});}}},
+      onload:r=>{if(redirected(r)){send({error:'auth.proxy.network_error'});return;} if(!preserveStatus && (r.status<200||r.status>=300)){send({error:`auth.proxy.http_error:${r.status}`,status:r.status});return;} if(stream){chunk(r);finished=true;flush();}else {try{send({type:'result',value:JSON.parse(r.responseText)});}catch{send({error:'auth.proxy.invalid_json'});}}},
       onerror:()=>send({error:'auth.proxy.network_error'}),ontimeout:()=>send({error:'auth.proxy.timeout'}), timeout:180000});
   }
   connectHandler = event => {

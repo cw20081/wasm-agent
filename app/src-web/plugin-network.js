@@ -35,7 +35,9 @@ export function isPrivateOrigin(origin){
     return a===127||a===10||a===0||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||
       (a===169&&b===254)||(a===100&&b>=64&&b<=127);
   }
-  return /^(fc|fd|fe[89ab])/.test(host);
+  // IPv6 unique-local/link-local only for IP literals: a public hostname
+  // like fc.example.com must not be classified private.
+  return host.includes(':') && /^(fc|fd|fe[89ab])/.test(host);
 }
 const pending=new Map();
 export async function authorizePluginOrigin(id,name,origin,signal,method='GET'){
@@ -137,14 +139,15 @@ export async function pluginNetworkFetch(pkg,request,signal,socketOrigins=[]){
   }
   const providerId=available?.extension?'auto':available?.userscript?'userscript':null;
   if(method!=='HEAD' && providerId && globalThis.wasmAgentPlan){
-    const pending=globalThis.wasmAgentPlan(providerId,'http',JSON.stringify({route:'provider',url:url.href,method,headers,body:body ?? '',stream:true}));
+    const pending=globalThis.wasmAgentPlan(providerId,'http',JSON.stringify({route:'provider',url:url.href,method,headers,body:body ?? '',stream:true,preserve_status:true}));
     const cancel=()=>pending.cancel?.();signal?.addEventListener('abort',cancel,{once:true});
     try {
       const stream=await pending, chunks=[];let length=0;
       if(!stream?.reader)throw Error('Plugin network companion response unavailable');
       for(;;){signal?.throwIfAborted();const {done,value}=await stream.reader.read();if(done)break;length+=value.byteLength;if(length>16*1024*1024)throw Error('Plugin network response exceeds 16 MiB');chunks.push(value);}
       const bytes=new Uint8Array(length);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
-      return {status:200,statusText:'OK',headers:[],data:bytes.buffer};
+      return {status:Number.isInteger(stream.status)?stream.status:200,statusText:'',
+        headers:Array.isArray(stream.headers)?stream.headers:[],data:bytes.buffer};
     } finally {signal?.removeEventListener('abort',cancel);pending.cancel?.();}
   }
   // Redirects fail closed: checking the final URL after following it is too late.

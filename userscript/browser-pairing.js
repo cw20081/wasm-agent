@@ -250,7 +250,7 @@ function createUserscriptBrowser(isApp, isTarget) {
               // destination, so reply first, give the app a poll cycle to
               // read it, then perform the action. If the action itself then
               // fails, the next snapshot shows the real state.
-              if (['click','submit','navigate'].includes(msg.request?.request?.action?.type)) {
+              if (['click','submit','navigate','back'].includes(msg.request?.request?.action?.type)) {
                 owner = msg.turn; frame.mark(owner);
                 await channel.send('out', {id:msg.id, value:{version:1,
                   request_id:msg.request.request.request_id,
@@ -261,6 +261,14 @@ function createUserscriptBrowser(isApp, isTarget) {
               }
             }
             const value = page(index(id), msg.op, msg.request);
+            // A click/submit/back may navigate without a known destination
+            // (page JS, form submit, history). Hold snapshots briefly so
+            // the app does not read this document again before it unloads;
+            // if navigation happens, the new document answers instead
+            // (its resnapshotAfter starts at 0 and the app re-sends there).
+            if (msg.op === 'action' &&
+                ['click','submit','navigate','back'].includes(msg.request?.request?.action?.type))
+              resnapshotAfter = Math.max(resnapshotAfter, Date.now() + 900);
             if (msg.op === 'snapshot' || msg.op === 'action') { owner = msg.turn; frame.mark(owner); }
             if (msg.op === 'end') { owner = undefined; frame.clear(); }
             reply = {value:msg.op === 'inspect' ? {risk:value.risk} : value};

@@ -115,3 +115,51 @@ test('corrupt grants storage fails visibly instead of wiping other plugins', () 
   assert.equal(store.get('wasm-agent-plugin-network-grants-v1'),'{corrupt');
   assert.equal(clipboardGranted('kept'),true);
 });
+
+test('private-origin classification does not flag fc/fd hostnames', () => {
+  assert.equal(isPrivateOrigin('https://fc.example.com'), false);
+  assert.equal(isPrivateOrigin('https://fd.example.com'), false);
+  assert.equal(isPrivateOrigin('https://fe80.example.com'), false);
+  assert.equal(isPrivateOrigin('http://[fd00::1]'), true);
+  assert.equal(isPrivateOrigin('http://[fe80::1]'), true);
+  assert.equal(isPrivateOrigin('http://[fc00::1]'), true);
+});
+
+test('companion provider route preserves upstream status for plugin fetch', async () => {
+  globalThis.confirm = () => true;
+  globalThis.wasmAgentCompanions = {extension: true, extensionGuestHttp: false};
+  let payload;
+  globalThis.wasmAgentPlan = (id, op, json) => {
+    payload = JSON.parse(json);
+    const bytes = new TextEncoder().encode('{"error":"missing"}');
+    let sent = false;
+    const promise = Promise.resolve({status: 404,
+      headers: [['content-type', 'application/json']],
+      reader: {read: async () => sent ? {done: true} : (sent = true, {done: false, value: bytes})}});
+    promise.cancel = () => {};
+    return promise;
+  };
+  try {
+    const result = await pluginNetworkFetch({id: 'status_plugin', name: 'Status'},
+      {url: 'https://api.example.test/missing', method: 'GET'}, undefined);
+    assert.equal(payload.preserve_status, true);
+    assert.equal(result.status, 404);
+    assert.deepEqual(result.headers, [['content-type', 'application/json']]);
+    assert.equal(Buffer.from(result.data).toString(), '{"error":"missing"}');
+  } finally {
+    delete globalThis.wasmAgentCompanions;
+    delete globalThis.wasmAgentPlan;
+  }
+});
+
+test('permission denial refuses and stores no grant', async () => {
+  globalThis.confirm = () => false;
+  await assert.rejects(
+    authorizePluginOrigin('denied_plugin', 'Denied', 'https://api.example.test', undefined, 'GET'),
+    /Plugin network permission denied/);
+  assert.deepEqual(networkGrants('denied_plugin'), []);
+  await assert.rejects(pluginNetworkFetch({id: 'denied_plugin', name: 'Denied'},
+    {url: 'https://api.example.test/x', method: 'POST', headers: [], body: '{}'}, undefined),
+    /Plugin network permission denied/);
+  assert.deepEqual(networkGrants('denied_plugin'), []);
+});

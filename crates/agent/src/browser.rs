@@ -33,6 +33,7 @@ pub enum Action {
     Scroll { x: i32, y: i32 },
     Navigate { url: String },
     Submit { node: String },
+    Back,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -240,6 +241,10 @@ mod tests {
         assert!(lease.authorize(&request, &b, 2).is_err());
         assert!(
             serde_json::from_str::<Action>(r#"{"type":"evaluate","code":"alert(1)"}"#).is_err()
+        );
+        assert_eq!(
+            serde_json::from_str::<Action>(r#"{"type":"back"}"#).unwrap(),
+            Action::Back
         );
     }
 }

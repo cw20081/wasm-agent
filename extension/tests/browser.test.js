@@ -243,3 +243,41 @@ test('Chrome keeps ordinary target=_blank result links in its controlled tab', a
   assert.equal(page(42,'action',req).success,true);
   assert.equal(el.getAttribute('target'),'_blank');
 });
+
+test('invalid action values do not consume the snapshot lease; inspect validates', async () => {
+  const script = await readFile(new URL('../browser-page.js', import.meta.url), 'utf8');
+  let backed = 0;
+  const sandbox = {
+    crypto:webcrypto, URL, innerWidth:800, innerHeight:600, scrollX:0, scrollY:0,
+    history:{back() { backed++; }},
+    location:{origin:'https://site.example', pathname:'/', href:'https://site.example/',
+      assign(url) { this.href=url; }},
+    document:{body:{}, title:'Page', createTreeWalker:() => ({nextNode:() => null})},
+    window:{scrollBy() {}, addEventListener() {}},
+  };
+  vm.runInNewContext(script,sandbox);
+  const page = sandbox.createWasmAgentBrowserPage({crossOrigin:true});
+  assert.ok(page(5,'capabilities').actions.includes('back'));
+  const binding = page(5,'snapshot').binding;
+  const make = action => ({request:{version:1,request_id:'r',binding,action}});
+  // Invalid scroll / navigate are refused without consuming the lease.
+  assert.throws(() => page(5,'action',make({type:'scroll',x:0,y:99999})), /INVALID_SCROLL/);
+  assert.throws(() => page(5,'inspect',make({type:'navigate',url:'/relative'})),
+    /INVALID_NAVIGATION_URL/);
+  assert.throws(() => page(5,'action',make({type:'navigate',url:'javascript:alert(1)'})),
+    /INVALID_NAVIGATION_URL/);
+  // Back needs confirmation (unknown destination), then executes once.
+  assert.equal(page(5,'inspect',make({type:'back'})).risk, 'personal_data');
+  assert.throws(() => page(5,'action',make({type:'back'})), /BROWSER_CONFIRMATION_REQUIRED/);
+  assert.equal(page(5,'action',{...make({type:'back'}), approved_risk:'personal_data'}).success, true);
+  assert.equal(backed, 1);
+  assert.throws(() => page(5,'action',{...make({type:'back'}), approved_risk:'personal_data'}),
+    /STALE_SNAPSHOT/);
+  // Scoped (background ticket) sessions cannot go back to an unknown origin.
+  const scoped = sandbox.createWasmAgentBrowserPage({crossOrigin:true});
+  const scopedBinding = scoped(5,'snapshot').binding;
+  assert.throws(() => scoped(5,'action',
+    {request:{version:1,request_id:'r',binding:scopedBinding,action:{type:'back'}},
+     approved_risk:'personal_data'}, ['https://site.example']),
+    /BG_NETWORK_AUTHORIZATION_REQUIRED/);
+});

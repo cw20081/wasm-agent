@@ -451,10 +451,15 @@ export function createJobQueue({
 
   async function enqueue(message, owner, internal = false) {
     const {ticket, payload, schedule} = message;
+    // Capture the creation time before the async ticket verification: a
+    // schedule due shortly after creation must not be rejected as "past"
+    // merely because verification took longer than the lead time.
+    const created = Date.now();
     await verifyTicket(ticket, internal);
     if (!payload || typeof payload.task !== 'string' || !payload.task.trim() ||
         encoder.encode(payload.task).length > 8192 ||
-        encoder.encode(JSON.stringify(payload)).length > 256 * 1024) throw Error('BG_INVALID');
+        encoder.encode(JSON.stringify(payload)).length > 256 * 1024)
+      throw Error('BG_INVALID_TASK: task must be non-empty text up to 8192 bytes');
     if (payload.provider !== undefined) throw Error('BG_PROVIDER_SNAPSHOT_FORBIDDEN');
     const reminder = ticket.providerRef == null;
     if (reminder && (ticket.scope.tools.length || ticket.secret)) throw Error('BG_INVALID');
@@ -463,9 +468,13 @@ export function createJobQueue({
     // The ticket is accepted and waits for unlock (C) instead of storing
     // a snapshot; recurring secret schedules in B are marked the same way
     // at run time.
-    const created = Date.now();
     const due = message.due ?? payload.due ?? created;
-    if (!Number.isSafeInteger(due) || due > created + 365 * DAY || (schedule && due <= created)) throw Error('BG_INVALID');
+    if (!Number.isSafeInteger(due))
+      throw Error('BG_SCHEDULE_INVALID_START_AT: start_at must be an ISO 8601 timestamp with a timezone offset, e.g. 2026-12-16T09:00:00+08:00');
+    if (schedule && due <= created)
+      throw Error('BG_SCHEDULE_PAST: start_at is in the past; choose a future time');
+    if (due > created + 365 * DAY)
+      throw Error('BG_SCHEDULE_TOO_FAR: start_at must be within one year');
     if (ticket.expiresAt <= due) throw Error('BG_TICKET_EXPIRED');
     const id = crypto.randomUUID();
     const {key, wrappedKey} = await newJobKey();
@@ -481,10 +490,10 @@ export function createJobQueue({
     if (owner) Object.assign(row, {owner, handoff: true});
     if (schedule) {
       const {id: scheduleId, repeatMs} = schedule;
-      if (typeof scheduleId !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(scheduleId) ||
-          (repeatMs != null && (!Number.isSafeInteger(repeatMs) || repeatMs < 60000 || repeatMs > 365 * DAY))) {
-        throw Error('BG_INVALID');
-      }
+      if (typeof scheduleId !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(scheduleId))
+        throw Error('BG_SCHEDULE_INVALID_ID: id must be 1-64 characters of letters, digits, _ or -');
+      if (repeatMs != null && (!Number.isSafeInteger(repeatMs) || repeatMs < 60000 || repeatMs > 365 * DAY))
+        throw Error('BG_SCHEDULE_INVALID_REPEAT: repeat_minutes must be an integer between 1 and 525600');
       Object.assign(row, {scheduleId, repeatMs: repeatMs ?? null});
     }
     await transactJobs((store, rows) => {
@@ -1218,7 +1227,7 @@ export function createJobQueue({
     } else if (message.action === 'wake') {
       reply(null);
       await wake();
-    } else throw Error('BG_INVALID');
+    } else throw Error('BG_UNKNOWN_ACTION: ' + String(message?.action ?? '').slice(0, 64));
   }
 
   async function maintain(message, reply) {

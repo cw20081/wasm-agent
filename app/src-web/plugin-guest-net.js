@@ -18,7 +18,9 @@ function validateRequestBody(data, method) {
   if (data.bodyB64 === undefined) return;
   if (method === 'GET' || method === 'HEAD' || typeof data.bodyB64 !== 'string' || data.bodyB64.length > Math.ceil(maxBodyBytes / 3) * 4)
     throw Error('Guest request body exceeds 1 MiB');
-  if (atob(data.bodyB64).length > maxBodyBytes) throw Error('Guest request body exceeds 1 MiB');
+  let decoded;
+  try { decoded = atob(data.bodyB64); } catch { throw Error('Guest request body is not valid base64'); }
+  if (decoded.length > maxBodyBytes) throw Error('Guest request body exceeds 1 MiB');
 }
 
 export function guestNetHandler(pkg, post) {

@@ -58,7 +58,7 @@ export async function custodianBrowserCall(request) {
   const owner = 'background-ticket:' + ticketId;
   if (op === 'capabilities') {
     return {version: 1, available: true,
-      actions: ['click', 'fill', 'select', 'scroll', 'navigate', 'submit'], reason: null};
+      actions: ['click', 'fill', 'select', 'scroll', 'navigate', 'submit', 'back'], reason: null};
   }
   if (op === 'open' || op === 'inspect_open') {
     const url = new URL(request.request?.url);

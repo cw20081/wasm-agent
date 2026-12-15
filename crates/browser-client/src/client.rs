@@ -212,14 +212,20 @@ impl Host {
                         let date = field(&p, "start_at")?;
                         let due = js_sys::Date::parse(&date);
                         if !due.is_finite()
-                            || due <= js_sys::Date::now()
                             || !date.contains('T')
                             || !(date.ends_with('Z')
                                 || date
                                     .split_once('T')
                                     .is_some_and(|(_, suffix)| suffix.contains(['+', '-'])))
                         {
-                            return Err(RpcError::invalid("BG_INVALID"));
+                            return Err(RpcError::invalid(
+                                "BG_SCHEDULE_INVALID_START_AT: start_at must be an ISO 8601 timestamp with a timezone offset, e.g. 2026-12-16T09:00:00+08:00",
+                            ));
+                        }
+                        if due <= js_sys::Date::now() {
+                            return Err(RpcError::invalid(
+                                "BG_SCHEDULE_PAST: start_at is in the past; choose a future time",
+                            ));
                         }
                         let repeat = if p["repeat_minutes"].is_null() {
                             None
@@ -228,7 +234,11 @@ impl Host {
                                 p["repeat_minutes"]
                                     .as_u64()
                                     .filter(|n| (1..=525600).contains(n))
-                                    .ok_or_else(|| RpcError::invalid("BG_INVALID"))?
+                                    .ok_or_else(|| {
+                                        RpcError::invalid(
+                                            "BG_SCHEDULE_INVALID_REPEAT: repeat_minutes must be an integer between 1 and 525600",
+                                        )
+                                    })?
                                     * 60_000,
                             )
                         };
@@ -246,7 +256,9 @@ impl Host {
                             "payload":{"task":field(&p,"task")?,"source":"schedule",
                                        "readWorkspace":matches!(*self.workspace.borrow(), WorkspaceHandle::Sandbox)}})).await
                     }
-                    _ => Err(RpcError::invalid("BG_INVALID")),
+                    _ => Err(RpcError::invalid(
+                        "BG_UNKNOWN_ACTION: schedule action must be create, list or remove",
+                    )),
                 }
             }
             "_wasm_agent/javascript" | "_wasm_agent/ui_tools" => {
@@ -1646,7 +1658,9 @@ async fn background_job(broker: &Broker, p: Value) -> Result<Value, RpcError> {
     }
     let task = field(&p, "task")?;
     if task.trim().is_empty() || task.len() > 8192 {
-        return Err(RpcError::invalid("BG_INVALID"));
+        return Err(RpcError::invalid(
+            "BG_INVALID_TASK: task must be non-empty text up to 8192 bytes",
+        ));
     }
     let due = p["due"].as_u64().unwrap_or_else(|| js_sys::Date::now() as u64);
     let (ticket, provision) =

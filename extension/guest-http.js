@@ -7,17 +7,23 @@ export function guestResponseHeaders(response) {
 }
 
 export function guestRequest(payload) {
-  const url = new URL(payload.url);
+  let url;
+  try { url = new URL(payload?.url); } catch { throw Error('auth.provider.invalid_url'); }
   if (!['http:','https:'].includes(url.protocol) || url.username || url.password || url.hash)
     throw Error('auth.provider.invalid_url');
-  const {method,bodyB64} = payload;
+  const {bodyB64} = payload;
+  // Normalize case first so 'get' cannot slip a body past the GET/HEAD rule
+  // (fetch would normalize it later and throw an opaque TypeError).
+  const method = typeof payload.method === 'string' ? payload.method.toUpperCase() : payload.method;
   if (typeof method !== 'string' || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(method) ||
-      /^(CONNECT|TRACE|TRACK)$/i.test(method) || !Array.isArray(payload.headers))
+      /^(CONNECT|TRACE|TRACK)$/.test(method) || !Array.isArray(payload.headers) ||
+      payload.headers.length > 32)
     throw Error('auth.provider.invalid_request');
   const headers = new Headers();
   for (const pair of payload.headers) {
     if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' ||
-        typeof pair[1] !== 'string' || (!requestHeaders.has(pair[0].toLowerCase()) || (pair[0].toLowerCase() === 'authorization' && url.protocol !== 'https:')))
+        typeof pair[1] !== 'string' || /[\r\n]/.test(pair[1]) || pair[1].length > 8192 ||
+        (!requestHeaders.has(pair[0].toLowerCase()) || (pair[0].toLowerCase() === 'authorization' && url.protocol !== 'https:')))
       throw Error('auth.provider.invalid_header');
     headers.append(...pair);
   }
@@ -25,7 +31,8 @@ export function guestRequest(payload) {
   if (bodyB64 !== undefined) {
     if (method === 'GET' || method === 'HEAD' || typeof bodyB64 !== 'string' || bodyB64.length > Math.ceil(maxBodyBytes / 3) * 4)
       throw Error('auth.provider.invalid_request');
-    body = Uint8Array.from(atob(bodyB64), char => char.charCodeAt(0));
+    try { body = Uint8Array.from(atob(bodyB64), char => char.charCodeAt(0)); }
+    catch { throw Error('auth.provider.invalid_request'); }
     if (body.byteLength > maxBodyBytes) throw Error('auth.provider.invalid_request');
   }
   return {url,method,headers,body};

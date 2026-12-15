@@ -74,11 +74,13 @@ if (typeof globalThis.wasmAgentPlan === 'function' && !globalThis.wasmAgentPlan.
     try {
       const payload = JSON.parse(json || '{}');
       if (operation === 'background-job' &&
-          ['enqueue', 'hold', 'schedule-create'].includes(payload.request?.action))
+          ['enqueue', 'hold', 'schedule-create', 'provision'].includes(payload.request?.action))
         capability = 'background-provision';
       else if (operation === 'http' && payload.route === 'guest-http')
         capability = 'guest-http';
-      else if (operation === 'browser' && payload.request?.action?.type === 'submit')
+      // Browser payload shape: {op, request:{request:{action}, approved_risk}}.
+      else if (operation === 'browser' && payload.op === 'action' &&
+          payload.request?.request?.action?.type === 'submit')
         capability = 'browser-submit';
     } catch { /* malformed payloads fail in the bridge as before */ }
     if (capability && status === undefined && globalThis.wasmAgentProbeCompanions) {

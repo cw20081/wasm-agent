@@ -469,3 +469,43 @@ test('browser host: empty browserActions denies every action', async () => {
   assert.equal(seen.length, 3);
   assert.equal(seen[2].op, 'end');
 });
+
+test('schedule validation errors name the cause; near-due schedule is not "past"', async () => {
+  const queue = makeQueue('t-schedule-errors');
+  await provision(queue);
+  const reminder = () => ticket({providerRef: null, secret: false,
+    scope: scope({tools: [], writePaths: [], readPaths: [], origins: [], memory: 'none'})});
+  const create = async (over) => queue.handle({action: 'schedule-create',
+    schedule: {id: 'err-1', repeatMs: null}, due: Date.now() + 3600000,
+    ticket: await reminder(), payload: {task: '喝水'}, ...over}, 'owner', () => {});
+  await assert.rejects(create({due: Date.now() - 1000}), /BG_SCHEDULE_PAST/);
+  await assert.rejects(create({due: Date.now() + 400 * 86400000}), /BG_SCHEDULE_TOO_FAR/);
+  await assert.rejects(create({due: 1.5}), /BG_SCHEDULE_INVALID_START_AT/);
+  await assert.rejects(create({schedule: {id: 'bad id!', repeatMs: null}}),
+    /BG_SCHEDULE_INVALID_ID/);
+  await assert.rejects(create({schedule: {id: 'err-2', repeatMs: 1000}}),
+    /BG_SCHEDULE_INVALID_REPEAT/);
+  await assert.rejects(create({payload: {task: '  '}}), /BG_INVALID_TASK/);
+  await assert.rejects(queue.handle({action: 'bogus'}, 'owner', () => {}),
+    /BG_UNKNOWN_ACTION/);
+  // Due 30ms out: async ticket verification must not turn this into "past"
+  // (regression: created was captured after verifyTicket).
+  let created;
+  await queue.handle({action: 'schedule-create', schedule: {id: 'near-due', repeatMs: null},
+    due: Date.now() + 30, ticket: await reminder(), payload: {task: '喝水'}},
+    'owner', row => { created = row; });
+  assert.equal(created.state, 'scheduled');
+  // list / duplicate / remove lifecycle.
+  let listed;
+  await queue.handle({action: 'schedule-list'}, 'owner', rows => { listed = rows; });
+  assert.ok(listed.some(row => row.scheduleId === 'near-due'));
+  await assert.rejects(create({schedule: {id: 'near-due', repeatMs: null}}),
+    /BG_SCHEDULE_EXISTS/);
+  let removed;
+  await queue.handle({action: 'schedule-remove', id: 'near-due'}, 'owner',
+    value => { removed = value; });
+  assert.equal(removed, true);
+  await queue.handle({action: 'schedule-remove', id: 'near-due'}, 'owner',
+    value => { removed = value; });
+  assert.equal(removed, false);
+});

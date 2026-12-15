@@ -1,7 +1,7 @@
 // Shared by the extension content script and the bundled userscript.
 (() => {
   'use strict';
-  const actions = ['click', 'fill', 'select', 'scroll', 'navigate', 'submit'];
+  const actions = ['click', 'fill', 'select', 'scroll', 'navigate', 'submit', 'back'];
   const controls = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio]';
   const textBlocks = 'h1,h2,h3,h4,h5,h6,p,li,td,dt,dd,legend,label,[role=status],[role=alert]';
   const clip = (value, limit = 120) => String(value ?? '').replace(/\s+/gu, ' ').trim().slice(0, limit);
@@ -49,7 +49,14 @@
   globalThis.wasmAgentBrowserNavigationRisk = navigationRisk;
   function actionRisk(action, el) {
     if (action.type === 'scroll') return null;
-    if (action.type === 'navigate') return navigationRisk(new URL(action.url));
+    // Back returns to a page the user already visited; it sends no new data,
+    // but the destination origin/query is unknown to the companion, so it
+    // always needs the confirmation card like a query navigation.
+    if (action.type === 'back') return 'personal_data';
+    if (action.type === 'navigate') {
+      let url; try { url = new URL(action.url); } catch { return null; }
+      return navigationRisk(url);
+    }
     if (action.type === 'click' && el instanceof HTMLAnchorElement) {
       const risk = navigationRisk(new URL(el.href));
       if (risk) return risk;
@@ -153,6 +160,7 @@
       request = request?.request;
       const current = lease, b = request?.binding, action = request?.action;
       if (request?.version !== 1 || typeof request.request_id !== 'string' ||
+          !request.request_id || request.request_id.length > 128 ||
           !current || !b || !action || b.tab_id !== tabId || Date.now() >= current.binding.expires_ms ||
           current.href !== location.href || document.visibilityState === 'prerender' ||
           !Object.keys(current.binding).every(key => b[key] === current.binding[key])) return clear('STALE_SNAPSHOT');
@@ -164,9 +172,55 @@
         return entry.el;
       };
       if (!actions.includes(action.type)) return clear('UNKNOWN_ACTION');
-      const el = ['navigate', 'scroll'].includes(action.type) ? null : node();
-      const destination = action.type === 'navigate' ? new URL(action.url) :
-        action.type === 'click' && el instanceof HTMLAnchorElement ? new URL(el.href) : null;
+      const el = ['navigate', 'scroll', 'back'].includes(action.type) ? null : node();
+      // Validate everything before consuming the lease or replying success:
+      // a refused action (bad value, wrong node kind, invalid URL) must
+      // leave the binding usable for a corrected retry, and inspect must
+      // surface the same errors the action would hit (the userscript
+      // transport replies before executing navigation actions, so an
+      // error only discovered at execution time would be masked).
+      let destination = null;
+      if (action.type === 'navigate') {
+        if (typeof action.url !== 'string' || action.url.length > 4096)
+          return clear('INVALID_NAVIGATION_URL');
+        try { destination = new URL(action.url); } catch { return clear('INVALID_NAVIGATION_URL'); }
+        if (!['http:', 'https:'].includes(destination.protocol) || destination.username ||
+            destination.password) return clear('INVALID_NAVIGATION_URL');
+        if (!crossOrigin && destination.origin !== location.origin)
+          return clear('CROSS_ORIGIN_NAVIGATION');
+      } else if (action.type === 'click' && el instanceof HTMLAnchorElement) {
+        destination = new URL(el.href);
+        if (el.hasAttribute('download') ||
+            !['http:', 'https:'].includes(destination.protocol)) return clear('UNSUPPORTED_LINK');
+      } else if (action.type === 'submit' ||
+          (action.type === 'click' && el.form &&
+            el.matches('button:not([type]),button[type=submit],input[type=submit],input[type=image]'))) {
+        if (action.type === 'submit' &&
+            !el.matches('button[type=submit],button:not([type]),input[type=submit]'))
+          return clear('SUBMIT_BUTTON_REQUIRED');
+        // The form destination is known before submission: validate it like
+        // a link destination (scoped origins, userscript https-only) instead
+        // of discovering an unpairable page after the navigation.
+        try { destination = new URL(el.getAttribute('formaction') ?? el.form.action); }
+        catch { return clear('INVALID_NAVIGATION_URL'); }
+        if (!['http:', 'https:'].includes(destination.protocol) || destination.username ||
+            destination.password) return clear('INVALID_NAVIGATION_URL');
+      } else if (action.type === 'back' && scopedOrigins) {
+        // The previous page's origin is unknown to the companion, so a
+        // ticket-scoped session cannot verify it stays in scope.
+        return clear('BG_NETWORK_AUTHORIZATION_REQUIRED');
+      } else if (action.type === 'scroll') {
+        if (![action.x, action.y].every(n => Number.isInteger(n) && Math.abs(n) <= 4000))
+          return clear('INVALID_SCROLL');
+      } else if (action.type === 'fill' || action.type === 'select') {
+        if (typeof action.value !== 'string' || action.value.length > 2000)
+          return clear('INVALID_VALUE');
+        const fillable = el.matches('input:not([type]),input[type=text],input[type=search],input[type=email],input[type=tel],input[type=url],input[type=number],input[type=date],input[type=time],textarea');
+        if (action.type === 'fill' && (!fillable || el.readOnly)) return clear('TEXT_FIELD_REQUIRED');
+        if (action.type === 'select' && (!(el instanceof HTMLSelectElement) ||
+            !Array.from(el.options).some(option => option.value === action.value && !option.disabled && !option.closest('optgroup[disabled]'))))
+          return clear('SELECT_OPTION_REQUIRED');
+      }
       if (destination) {
         validateNavigation?.(destination);
         if (scopedOrigins && !scopedOrigins.includes(destination.origin))
@@ -177,17 +231,12 @@
       if (risk !== null && approvedRisk !== risk) return clear('BROWSER_CONFIRMATION_REQUIRED');
       lease = undefined;
       if (action.type === 'navigate') {
-        const url = new URL(action.url);
-        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return clear('INVALID_NAVIGATION_URL');
-        if (!crossOrigin && url.origin !== location.origin) return clear('CROSS_ORIGIN_NAVIGATION');
-        location.assign(handoff?.(url) ?? url.href);
+        location.assign(handoff?.(destination) ?? destination.href);
+      } else if (action.type === 'back') {
+        history.back();
       } else if (action.type === 'scroll') {
-        if (![action.x, action.y].every(n => Number.isInteger(n) && Math.abs(n) <= 4000)) return clear('INVALID_SCROLL');
         window.scrollBy({left: action.x, top: action.y, behavior: 'instant'});
       } else if (action.type === 'click' || action.type === 'submit') {
-        if (action.type === 'submit' && !el.matches('button[type=submit],button:not([type]),input[type=submit]')) return clear('SUBMIT_BUTTON_REQUIRED');
-        if (el instanceof HTMLAnchorElement && (el.hasAttribute('download') ||
-            !['http:', 'https:'].includes(new URL(el.href).protocol))) return clear('UNSUPPORTED_LINK');
         // Links that normally open a new tab stay in the controlled tab.
         if (crossOrigin && el instanceof HTMLAnchorElement) {
           const original = el.getAttribute('target');
@@ -207,11 +256,6 @@
           el.click();
         }
       } else if (action.type === 'fill' || action.type === 'select') {
-        if (typeof action.value !== 'string' || action.value.length > 2000) return clear('INVALID_VALUE');
-        const fillable = el.matches('input:not([type]),input[type=text],input[type=search],input[type=email],input[type=tel],input[type=url],input[type=number],input[type=date],input[type=time],textarea');
-        if (action.type === 'fill' && (!fillable || el.readOnly)) return clear('TEXT_FIELD_REQUIRED');
-        if (action.type === 'select' && (!(el instanceof HTMLSelectElement) ||
-            !Array.from(el.options).some(option => option.value === action.value && !option.disabled && !option.closest('optgroup[disabled]')))) return clear('SELECT_OPTION_REQUIRED');
         const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype :
           el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, action.value);

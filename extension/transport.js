@@ -24,7 +24,8 @@ export async function openRequest(payload, signal) {
     return response;
   }
   if (payload?.route === 'artifact') {
-    const url = new URL(payload.url);
+    let url;
+    try { url = new URL(payload.url); } catch { throw new Error('auth.provider.invalid_url'); }
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash) throw new Error('auth.provider.invalid_url');
     const response = await fetch(url.href, {method:'GET', signal, credentials:'omit', cache:'no-store', redirect:'follow'});
     const finalUrl = new URL(response.url);
@@ -46,7 +47,11 @@ export async function openRequest(payload, signal) {
       headers[pair[0]] = pair[1];
     }
     const response = await fetch(url.href, {method: payload.method, headers, signal, credentials:'omit', cache:'no-store', redirect:'error', ...(payload.method === 'POST' ? {body:payload.body} : {})});
-    if (!response.ok) throw await httpError(response, 'provider', Object.values(headers));
+    // Plugin-network broker calls opt into seeing the upstream status/body
+    // (a 404 is data for them, not a provider failure). Provider calls keep
+    // the structured httpError path with retry metadata.
+    if (!response.ok && payload.preserve_status !== true)
+      throw await httpError(response, 'provider', Object.values(headers));
     return response;
   }
   const route = payload && Object.hasOwn(routes, payload.route) ? routes[payload.route] : undefined;

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         wasm-agent provider bridge
 // @namespace    wasm-agent
-// @version      1.5.0
+// @version      1.5.1
 // @downloadURL  https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @updateURL    https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @description  OAuth and HTTP bridge for the wasm-agent application
@@ -150,14 +150,14 @@ void (async () => {
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = 'c813f03bb46b02435525b4a9c6e6ba92f24018115a5fe8ecedfa79ba25e3541a';
+  const companionBuildHash = 'ed7185a7f30fecb257ca0d067aac42ecba29ef81434fa6e80f52c3ff2f7566f9';
   const companionIdentity = () => ({kind: 'userscript',
-    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.0',
+    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.1',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
 // Shared by the extension content script and the bundled userscript.
 (() => {
   'use strict';
-  const actions = ['click', 'fill', 'select', 'scroll', 'navigate', 'submit'];
+  const actions = ['click', 'fill', 'select', 'scroll', 'navigate', 'submit', 'back'];
   const controls = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio]';
   const textBlocks = 'h1,h2,h3,h4,h5,h6,p,li,td,dt,dd,legend,label,[role=status],[role=alert]';
   const clip = (value, limit = 120) => String(value ?? '').replace(/\s+/gu, ' ').trim().slice(0, limit);
@@ -205,7 +205,14 @@ void (async () => {
   globalThis.wasmAgentBrowserNavigationRisk = navigationRisk;
   function actionRisk(action, el) {
     if (action.type === 'scroll') return null;
-    if (action.type === 'navigate') return navigationRisk(new URL(action.url));
+    // Back returns to a page the user already visited; it sends no new data,
+    // but the destination origin/query is unknown to the companion, so it
+    // always needs the confirmation card like a query navigation.
+    if (action.type === 'back') return 'personal_data';
+    if (action.type === 'navigate') {
+      let url; try { url = new URL(action.url); } catch { return null; }
+      return navigationRisk(url);
+    }
     if (action.type === 'click' && el instanceof HTMLAnchorElement) {
       const risk = navigationRisk(new URL(el.href));
       if (risk) return risk;
@@ -309,6 +316,7 @@ void (async () => {
       request = request?.request;
       const current = lease, b = request?.binding, action = request?.action;
       if (request?.version !== 1 || typeof request.request_id !== 'string' ||
+          !request.request_id || request.request_id.length > 128 ||
           !current || !b || !action || b.tab_id !== tabId || Date.now() >= current.binding.expires_ms ||
           current.href !== location.href || document.visibilityState === 'prerender' ||
           !Object.keys(current.binding).every(key => b[key] === current.binding[key])) return clear('STALE_SNAPSHOT');
@@ -320,9 +328,55 @@ void (async () => {
         return entry.el;
       };
       if (!actions.includes(action.type)) return clear('UNKNOWN_ACTION');
-      const el = ['navigate', 'scroll'].includes(action.type) ? null : node();
-      const destination = action.type === 'navigate' ? new URL(action.url) :
-        action.type === 'click' && el instanceof HTMLAnchorElement ? new URL(el.href) : null;
+      const el = ['navigate', 'scroll', 'back'].includes(action.type) ? null : node();
+      // Validate everything before consuming the lease or replying success:
+      // a refused action (bad value, wrong node kind, invalid URL) must
+      // leave the binding usable for a corrected retry, and inspect must
+      // surface the same errors the action would hit (the userscript
+      // transport replies before executing navigation actions, so an
+      // error only discovered at execution time would be masked).
+      let destination = null;
+      if (action.type === 'navigate') {
+        if (typeof action.url !== 'string' || action.url.length > 4096)
+          return clear('INVALID_NAVIGATION_URL');
+        try { destination = new URL(action.url); } catch { return clear('INVALID_NAVIGATION_URL'); }
+        if (!['http:', 'https:'].includes(destination.protocol) || destination.username ||
+            destination.password) return clear('INVALID_NAVIGATION_URL');
+        if (!crossOrigin && destination.origin !== location.origin)
+          return clear('CROSS_ORIGIN_NAVIGATION');
+      } else if (action.type === 'click' && el instanceof HTMLAnchorElement) {
+        destination = new URL(el.href);
+        if (el.hasAttribute('download') ||
+            !['http:', 'https:'].includes(destination.protocol)) return clear('UNSUPPORTED_LINK');
+      } else if (action.type === 'submit' ||
+          (action.type === 'click' && el.form &&
+            el.matches('button:not([type]),button[type=submit],input[type=submit],input[type=image]'))) {
+        if (action.type === 'submit' &&
+            !el.matches('button[type=submit],button:not([type]),input[type=submit]'))
+          return clear('SUBMIT_BUTTON_REQUIRED');
+        // The form destination is known before submission: validate it like
+        // a link destination (scoped origins, userscript https-only) instead
+        // of discovering an unpairable page after the navigation.
+        try { destination = new URL(el.getAttribute('formaction') ?? el.form.action); }
+        catch { return clear('INVALID_NAVIGATION_URL'); }
+        if (!['http:', 'https:'].includes(destination.protocol) || destination.username ||
+            destination.password) return clear('INVALID_NAVIGATION_URL');
+      } else if (action.type === 'back' && scopedOrigins) {
+        // The previous page's origin is unknown to the companion, so a
+        // ticket-scoped session cannot verify it stays in scope.
+        return clear('BG_NETWORK_AUTHORIZATION_REQUIRED');
+      } else if (action.type === 'scroll') {
+        if (![action.x, action.y].every(n => Number.isInteger(n) && Math.abs(n) <= 4000))
+          return clear('INVALID_SCROLL');
+      } else if (action.type === 'fill' || action.type === 'select') {
+        if (typeof action.value !== 'string' || action.value.length > 2000)
+          return clear('INVALID_VALUE');
+        const fillable = el.matches('input:not([type]),input[type=text],input[type=search],input[type=email],input[type=tel],input[type=url],input[type=number],input[type=date],input[type=time],textarea');
+        if (action.type === 'fill' && (!fillable || el.readOnly)) return clear('TEXT_FIELD_REQUIRED');
+        if (action.type === 'select' && (!(el instanceof HTMLSelectElement) ||
+            !Array.from(el.options).some(option => option.value === action.value && !option.disabled && !option.closest('optgroup[disabled]'))))
+          return clear('SELECT_OPTION_REQUIRED');
+      }
       if (destination) {
         validateNavigation?.(destination);
         if (scopedOrigins && !scopedOrigins.includes(destination.origin))
@@ -333,17 +387,12 @@ void (async () => {
       if (risk !== null && approvedRisk !== risk) return clear('BROWSER_CONFIRMATION_REQUIRED');
       lease = undefined;
       if (action.type === 'navigate') {
-        const url = new URL(action.url);
-        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return clear('INVALID_NAVIGATION_URL');
-        if (!crossOrigin && url.origin !== location.origin) return clear('CROSS_ORIGIN_NAVIGATION');
-        location.assign(handoff?.(url) ?? url.href);
+        location.assign(handoff?.(destination) ?? destination.href);
+      } else if (action.type === 'back') {
+        history.back();
       } else if (action.type === 'scroll') {
-        if (![action.x, action.y].every(n => Number.isInteger(n) && Math.abs(n) <= 4000)) return clear('INVALID_SCROLL');
         window.scrollBy({left: action.x, top: action.y, behavior: 'instant'});
       } else if (action.type === 'click' || action.type === 'submit') {
-        if (action.type === 'submit' && !el.matches('button[type=submit],button:not([type]),input[type=submit]')) return clear('SUBMIT_BUTTON_REQUIRED');
-        if (el instanceof HTMLAnchorElement && (el.hasAttribute('download') ||
-            !['http:', 'https:'].includes(new URL(el.href).protocol))) return clear('UNSUPPORTED_LINK');
         // Links that normally open a new tab stay in the controlled tab.
         if (crossOrigin && el instanceof HTMLAnchorElement) {
           const original = el.getAttribute('target');
@@ -363,11 +412,6 @@ void (async () => {
           el.click();
         }
       } else if (action.type === 'fill' || action.type === 'select') {
-        if (typeof action.value !== 'string' || action.value.length > 2000) return clear('INVALID_VALUE');
-        const fillable = el.matches('input:not([type]),input[type=text],input[type=search],input[type=email],input[type=tel],input[type=url],input[type=number],input[type=date],input[type=time],textarea');
-        if (action.type === 'fill' && (!fillable || el.readOnly)) return clear('TEXT_FIELD_REQUIRED');
-        if (action.type === 'select' && (!(el instanceof HTMLSelectElement) ||
-            !Array.from(el.options).some(option => option.value === action.value && !option.disabled && !option.closest('optgroup[disabled]')))) return clear('SELECT_OPTION_REQUIRED');
         const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype :
           el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, action.value);
@@ -633,7 +677,7 @@ function createUserscriptBrowser(isApp, isTarget) {
               // destination, so reply first, give the app a poll cycle to
               // read it, then perform the action. If the action itself then
               // fails, the next snapshot shows the real state.
-              if (['click','submit','navigate'].includes(msg.request?.request?.action?.type)) {
+              if (['click','submit','navigate','back'].includes(msg.request?.request?.action?.type)) {
                 owner = msg.turn; frame.mark(owner);
                 await channel.send('out', {id:msg.id, value:{version:1,
                   request_id:msg.request.request.request_id,
@@ -644,6 +688,14 @@ function createUserscriptBrowser(isApp, isTarget) {
               }
             }
             const value = page(index(id), msg.op, msg.request);
+            // A click/submit/back may navigate without a known destination
+            // (page JS, form submit, history). Hold snapshots briefly so
+            // the app does not read this document again before it unloads;
+            // if navigation happens, the new document answers instead
+            // (its resnapshotAfter starts at 0 and the app re-sends there).
+            if (msg.op === 'action' &&
+                ['click','submit','navigate','back'].includes(msg.request?.request?.action?.type))
+              resnapshotAfter = Math.max(resnapshotAfter, Date.now() + 900);
             if (msg.op === 'snapshot' || msg.op === 'action') { owner = msg.turn; frame.mark(owner); }
             if (msg.op === 'end') { owner = undefined; frame.clear(); }
             reply = {value:msg.op === 'inspect' ? {risk:value.risk} : value};
@@ -977,29 +1029,35 @@ function createUserscriptBrowser(isApp, isTarget) {
       // redirect:'error' and follow the redirect before we can refuse it; we
       // detect the changed final URL and fail, but the redirected request has
       // already been sent. The extension refuses before following.
-      const url = new URL(payload.url);
+      let url;
+      try { url = new URL(payload?.url); } catch { throw Error('auth.provider.invalid_url'); }
       if (!['http:','https:'].includes(url.protocol) || url.username || url.password || url.hash)
         throw Error('auth.provider.invalid_url');
-      const {method, bodyB64} = payload;
+      const {bodyB64} = payload;
+      const method = typeof payload.method === 'string' ? payload.method.toUpperCase() : payload.method;
       if (typeof method !== 'string' || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(method) ||
-          /^(CONNECT|TRACE|TRACK)$/i.test(method) || !Array.isArray(payload.headers))
+          /^(CONNECT|TRACE|TRACK)$/.test(method) || !Array.isArray(payload.headers) ||
+          payload.headers.length > 32)
         throw Error('auth.provider.invalid_request');
       const requestHeaders = new Set(['accept','authorization','content-type','range','if-range','if-modified-since','if-none-match','if-match','if-unmodified-since']);
       const headers = {};
       for (const pair of payload.headers) {
         if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' ||
-            typeof pair[1] !== 'string' || /[\r\n]/.test(pair[1]) ||
+            typeof pair[1] !== 'string' || /[\r\n]/.test(pair[1]) || pair[1].length > 8192 ||
             !requestHeaders.has(pair[0].toLowerCase()) ||
             (pair[0].toLowerCase() === 'authorization' && url.protocol !== 'https:'))
           throw Error('auth.provider.invalid_header');
-        headers[pair[0]] = pair[1];
+        const existing = Object.keys(headers).find(name => name.toLowerCase() === pair[0].toLowerCase());
+        if (existing) headers[existing] += ', ' + pair[1];
+        else headers[pair[0]] = pair[1];
       }
       let data;
       if (bodyB64 !== undefined) {
         if (method === 'GET' || method === 'HEAD' || typeof bodyB64 !== 'string' ||
             bodyB64.length > Math.ceil(1024 * 1024 / 3) * 4)
           throw Error('auth.provider.invalid_request');
-        data = Uint8Array.from(atob(bodyB64), char => char.charCodeAt(0));
+        try { data = Uint8Array.from(atob(bodyB64), char => char.charCodeAt(0)); }
+        catch { throw Error('auth.provider.invalid_request'); }
         if (data.byteLength > 1024 * 1024) throw Error('auth.provider.invalid_request');
       }
       const responseHeaders = new Set(['accept-ranges','content-encoding','content-length','content-range','content-type','etag','last-modified']);
@@ -1084,10 +1142,16 @@ function createUserscriptBrowser(isApp, isTarget) {
     let offset=0, ready=false, finished=false, queue=[], waiting=false;
     const flush=()=>{if(!waiting)return;if(queue.length){waiting=false;send({type:'chunk',bytes:queue.shift(),done:false});}else if(finished){waiting=false;send({type:'chunk',done:true});}};
     const redirected = response => { const final=finalUrlOf(response); return final && final!==url; };
+    const preserveStatus = payload.route==='provider' && payload.preserve_status===true;
     const chunk = response => {
       if(redirected(response)){state.abort?.abort?.();send({error:'auth.proxy.network_error'});return;}
-      if(response.status<200||response.status>=300)return;
-      if(!ready){ready=true;send({type:'ready'});}
+      if(!preserveStatus && (response.status<200||response.status>=300))return;
+      if(!ready){ready=true;send(preserveStatus
+        ? {type:'ready',status:response.status,headers:String(response.responseHeaders||'')
+            .split(/\r?\n/).map(line=>{const at=line.indexOf(':');
+              return at<1?null:[line.slice(0,at).trim().toLowerCase(),line.slice(at+1).trim()];})
+            .filter(pair=>pair && ['accept-ranges','content-encoding','content-length','content-range','content-type','etag','last-modified'].includes(pair[0]))}
+        : {type:'ready'});}
       const text=response.responseText || '';
       let end=text.length;
       if(end>offset && /[\uD800-\uDBFF]/.test(text[end-1])) end--;
@@ -1096,7 +1160,7 @@ function createUserscriptBrowser(isApp, isTarget) {
     state.pull=()=>{waiting=true;flush();};
     state.abort=bridgeXHR({url,method,headers,data:method==='POST'?body:undefined,anonymous:true,nocache:true,redirect:'error',
       onprogress:r=>{if(stream)chunk(r);},
-      onload:r=>{if(redirected(r)){send({error:'auth.proxy.network_error'});return;} if(r.status<200||r.status>=300){send({error:`auth.proxy.http_error:${r.status}`,status:r.status});return;} if(stream){chunk(r);finished=true;flush();}else {try{send({type:'result',value:JSON.parse(r.responseText)});}catch{send({error:'auth.proxy.invalid_json'});}}},
+      onload:r=>{if(redirected(r)){send({error:'auth.proxy.network_error'});return;} if(!preserveStatus && (r.status<200||r.status>=300)){send({error:`auth.proxy.http_error:${r.status}`,status:r.status});return;} if(stream){chunk(r);finished=true;flush();}else {try{send({type:'result',value:JSON.parse(r.responseText)});}catch{send({error:'auth.proxy.invalid_json'});}}},
       onerror:()=>send({error:'auth.proxy.network_error'}),ontimeout:()=>send({error:'auth.proxy.timeout'}), timeout:180000});
   }
   connectHandler = event => {

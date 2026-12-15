@@ -772,13 +772,12 @@ impl FileTools {
             Action::Scroll { x, y } => format!("捲動 x={x}, y={y}"),
             Action::Navigate { url } => {
                 let url = url::Url::parse(url).map_err(|_| "Invalid navigation URL")?;
-                if paired_transport == "userscript"
-                    && url.origin().ascii_serialization() != snapshot.binding.origin
-                {
-                    return Err("Userscript needs a new pairing for a different origin".into());
-                }
+                // Cross-origin navigate works on both transports (the
+                // userscript pairing follows via its tab record / handoff
+                // ticket); the new-origin approval gate below applies.
                 format!("前往 {}", display_url(&url))
             }
+            Action::Back => "返回上一頁".to_owned(),
         };
         Ok(format!("{}｜{intent}", snapshot.binding.origin))
     }
@@ -1027,7 +1026,7 @@ impl FileTools {
                     "start_at":{"type":"string"},"repeat_minutes":{"type":"integer","minimum":1,"maximum":525600},"parameters":{"type":"object"},
                     "notify_only":{"type":"boolean"},"message":{"type":"string"},
                     "scope":{"type":"object","description":"Background scope: tools/writePaths/readPaths/origins/browserOrigins/browserActions/plugins/memory. For Browser Controller, specify exact browserOrigins and browserActions. For binary, workspace or canvas plugins, list exact pluginId:tool pairs under plugins. Browser and plugin execution require the extension even when the provider connects directly. Sensitive browser actions require a user present.",
-                      "properties":{"tools":{"type":"array","items":{"type":"string"}},"writePaths":{"type":"array","items":{"type":"string"}},"readPaths":{"type":"array","items":{"type":"string"}},"origins":{"type":"array","items":{"type":"string"}},"browserOrigins":{"type":"array","items":{"type":"string"}},"browserActions":{"type":"array","items":{"type":"string","enum":["click","fill","select","scroll","navigate","submit"]}},"plugins":{"type":"array","items":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,23}:[a-z][a-z0-9_]{0,63}$"}},"memory":{"type":"string","enum":["none","read","readwrite"]}}}}),
+                      "properties":{"tools":{"type":"array","items":{"type":"string"}},"writePaths":{"type":"array","items":{"type":"string"}},"readPaths":{"type":"array","items":{"type":"string"}},"origins":{"type":"array","items":{"type":"string"}},"browserOrigins":{"type":"array","items":{"type":"string"}},"browserActions":{"type":"array","items":{"type":"string","enum":["click","fill","select","scroll","navigate","submit","back"]}},"plugins":{"type":"array","items":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,23}:[a-z][a-z0-9_]{0,63}$"}},"memory":{"type":"string","enum":["none","read","readwrite"]}}}}),
                 &["action"],
             ),
             tool(
@@ -1062,7 +1061,7 @@ impl FileTools {
             ),
             tool(
                 "browser_action",
-                "Request one action on the target tab. Sensitive actions require confirmation. Copy binding unchanged from browser_snapshot. Use a unique request_id. Actions: click {node}, fill {node,value}, select {node,value}, scroll {x,y}, navigate {url} (HTTP(S), in the same tab), submit {node} (submit control). Read a fresh snapshot after each attempt.",
+                "Request one action on the target tab. Sensitive actions require confirmation. Copy binding unchanged from browser_snapshot. Use a unique request_id. Actions: click {node}, fill {node,value}, select {node,value}, scroll {x,y}, navigate {url} (HTTP(S), in the same tab), submit {node} (submit control), back {} (previous page; always confirmed). Read a fresh snapshot after each attempt.",
                 json!({"transport":{"type":"string","enum":["extension","userscript"]},"request":{"type":"object","required":["version","request_id","binding","action"],"properties":{
                   "version":{"type":"integer","const":1},"request_id":{"type":"string"},"binding":{"type":"object"},"action":{"type":"object"}
                 }}}),

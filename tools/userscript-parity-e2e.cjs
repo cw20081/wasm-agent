@@ -175,7 +175,7 @@ const call = (operation, payload) => new Promise((resolve, reject) => {
         p.abort=()=>{}; return p;
       };
       globalThis.GM={
-        info:{scriptHandler:'Userscripts',version:'4.8.2',script:{version:'1.5.0',name:'wasm-agent provider bridge'}},
+        info:{scriptHandler:'Userscripts',version:'4.8.2',script:{version:'1.5.1',name:'wasm-agent provider bridge'}},
         getValue:async(k,f)=>{const r=await browser.storage.local.get(k);return k in r?r[k]:f;},
         setValue:(k,v)=>browser.storage.local.set({[k]:v}),
         deleteValue:k=>browser.storage.local.remove(k),
