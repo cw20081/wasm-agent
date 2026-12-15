@@ -1,5 +1,7 @@
 # wasm-agent 規格
 
+> 入門與總覽見 [Wiki](wiki/README.md)；本文件是系統規格（執行架構、模型／工具／工作區、遠端 ACP、網頁控制、背景與資料保護）。
+
 ## 執行架構
 
 - 靜態 Web App。React 是登入、對話與設定的主介面。browser-client WASM 負責 Vault、工作區、遠端連線與瀏覽器能力，獨立 agent Worker 執行 Goose 對話迴圈。兩者以 ACP v1／JSON-RPC 及私有 host RPC 通訊。

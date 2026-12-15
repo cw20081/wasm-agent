@@ -192,12 +192,6 @@ fetched from `https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples
 verifies the pinned SHA-256, and installs. No release hosting involved —
 the repo path is the fixed asset path.
 
-Before the PR that added this example is merged, the same shape works
-from the PR branch for preview installs:
-
-```text
-https://raw.githubusercontent.com/cw20081/wasm-agent/feature/background-tickets-security/examples/deckcraft/manifest.json
-```
 
 ## Developer rebuild
 

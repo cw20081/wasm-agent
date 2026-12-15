@@ -3,26 +3,25 @@
 rustls TLS 1.2/1.3 **server** 編成 WASM，在瀏覽器裡扮 TLS server 終止 guest
 的 port 443 連線：讀 ClientHello 的 SNI、回一張自己 CA 簽的 leaf、解密 HTTP
 請求、把 broker 回應加密回去。沒有手刻 TLS，沒有 node-forge（已證偽：只會
-TLS 1.0/1.1）。設計依據：`../TLS-TERMINATION-RESEARCH.md` §4–§5。
+TLS 1.0/1.1）。本目錄是 unkernel 範例的一部分：manifest 以 SHA-256 釘選
+`guest-tls.mjs` 與 `pkg-web/`，`terminal.html` 在 guest-net 路徑載入它。
 
 ## 快速開始
 
 ```bash
-./build.sh            # cargo build + wasm-bindgen -> pkg-nodejs/ + pkg-web/
-cd tests-node && ./run-tests.sh   # Node 端完整驗證（curl + 5/20MB + 錯 CA + allowlist + CA 還原）
+./build.sh            # cargo build + wasm-bindgen -> pkg-web/
 ```
 
 ## 檔案
 
-- `API-CONTRACT.md` — API 合約定案 v1.0（JS 整合一路的交接介面，勿擅改）
+- `API-CONTRACT.md` — API 合約 v1.1（JS 整合交接介面）
 - `guest-tls.mjs` — 適配層：wasm-bindgen class → 合約的 `createTlsTerminator()` 形狀
-- `stub.mjs` — JS stub（同形狀，握手乾淨失敗，供接線先行）
 - `src/lib.rs` — Rust 實作（rustls `ServerConnection`＋`ResolvesServerCert`，rcgen 簽 leaf）
-- `pkg-web/` — 瀏覽器用（`guest_tls.js`＋`guest_tls_bg.wasm` 1.23 MB）
-- `pkg-nodejs/` — Node 測試用
-- `browser-test.html`／`adapter-test.html` — 瀏覽器測試頁（CDP 驅動，見下）
-- `tests-node/` — Node 測試 harness
-- `logs/` — 建置＋測試 log
+- `pkg-web/` — 瀏覽器用（`guest_tls.js`＋`guest_tls_bg.wasm`），manifest 釘選此二檔
+- `build.sh`／`Cargo.toml`／`Cargo.lock` — 建置
+
+（原型期的 stub、Node 測試 harness 與 log 未進 repo；下方驗證結果是
+2026-12-06 原型期紀錄，保留作歷史證據，不是現行可重跑的測試入口。）
 
 ## 工具鏈（已驗證）
 
@@ -71,10 +70,5 @@ Node 端（`tests-node/run-tests.sh`，`logs/summary-node.log`）7/7 PASS：
 - 無 session resumption（每次 full handshake）
 - 無 ALPN（server 不選，client fallback HTTP/1.1）
 - Leaf 快取僅記憶體，不跨頁面重載（重簽約 30 ms）
-- `tests-node/ca.pem`／`ca-key.pem` 是開發測試 CA，絕不可隨正式品出貨
-- 原型測試 CA（`../tls-prototype/ca-cert.pem`）同樣僅供開發測試
-
-## 不動的東西
-
-- 不 commit、不 push、不提 upstream issue/PR
-- 沒動 `~/workspace/wasm-agent/` 的正式檔案（產出全在 `wasm-agent-integration/mitm/guest-tls/`）
+- 開發測試 CA 絕不可隨正式品出貨；正式路徑的 guest CA 每次掛載重新產生，
+  私鑰只留在 WASM 記憶體（見 plugin host 文件的 Guest HTTPS 節）

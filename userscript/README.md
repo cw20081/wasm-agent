@@ -10,7 +10,7 @@ OAuth/API 代理不使用 GM 儲存；access token 和 refresh token 由 WASM br
 
 直連選項讓推論 HTTP 由 broker 直接送出；ChatGPT 授權仍需要 extension 提供登入互動。使用 userscript 進行授權與代理時，請選 Userscript。
 
-分頁操作請見 [分頁控制與畫面回傳](../docs/SPEC.md#網頁控制)。此功能另外使用加密的 GM 信箱。
+分頁操作請見 [分頁控制與畫面回傳](../docs/SPEC.md#網頁控制)。此功能另外使用加密的 GM 信箱。與 extension 的完整對照見 [Wiki：Companion 對照](../docs/wiki/companions.md)。
 
 瀏覽器控制一般模式會要求瀏覽器建立 900×720 的彈出視窗；若被封鎖，請在瀏覽器允許此 app 的彈出視窗，再重試。分頁控制的每個 session 會重用同一個視窗，目標連線後立即顯示藍色外框。背景選項會嘗試把焦點還給 app；焦點及行動裝置是否使用真正的小視窗由瀏覽器決定。
 

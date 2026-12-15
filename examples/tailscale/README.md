@@ -2,7 +2,7 @@
 
 ## 安裝 Tailscale Bridge
 
-在更新後的 wasm-agent 開啟「設定 → 擴充功能 → WASM Plugin」，貼上 [GitHub Raw 的 manifest 網址](https://raw.githubusercontent.com/cw20081/wasm-agent/refs/heads/feature/guest-net-mitm/examples/tailscale/manifest.json)，按「安裝」。宿主會從同一 GitHub 目錄下載右側面板、WebSocket 程式和包含 WASM 與 Go runtime 的 `tailscale-bridge.tgz`，並核對 SHA-256。若從同一個網址裝過舊版，可直接按「更新」。
+在更新後的 wasm-agent 開啟「設定 → 擴充功能 → WASM Plugin」，貼上 [GitHub Raw 的 manifest 網址](https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/tailscale/manifest.json)，按「安裝」。宿主會從同一 GitHub 目錄下載右側面板、WebSocket 程式和包含 WASM 與 Go runtime 的 `tailscale-bridge.tgz`，並核對 SHA-256。若從同一個網址裝過舊版，可直接按「更新」。
 
 安裝後在插件的「啟動設定」填入控制面、驗證方式與 DERP origin，再開啟右側面板。下方有自架 Headscale 的設定範例。
 

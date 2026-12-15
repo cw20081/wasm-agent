@@ -1,5 +1,7 @@
 # Background execution: tickets + custodian
 
+> Overview in the [Wiki: background execution](wiki/background.md) (Traditional Chinese); this document is the deep specification.
+
 Background work no longer stores a provider credential snapshot in the job
 queue. Credentials are exchanged for signed tickets; the queue is split
 into a **custodian** (keys, credentials, audit) and an **executor** (the

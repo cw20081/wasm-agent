@@ -1,0 +1,83 @@
+# 部署與資產
+
+## Release 四資產，選哪個
+
+每次 push `main`，workflow 建置並發布一個預發行版本
+（`v0.1.0-build.<編號>`），附件四個，互相獨立：
+
+| 資產 | 是什麼 | 誰需要 |
+| --- | --- | --- |
+| `wasm-agent.zip` | 靜態網站（allowlist 打包，只有 web 需要的檔案；不含 extension／userscript／examples／tools） | 自架 app 的人：解壓後以靜態主機提供（HTTPS 或 localhost） |
+| `wasm-agent-companion-<version>.xpi` | Firefox extension 封包（**未經 AMO 簽章**） | Firefox 使用者：正式版需 AMO 簽章版才能常駐安裝；此檔可暫時載入（about:debugging）或 ESR／Developer／Nightly 關閉簽章要求時安裝 |
+| `wasm-agent-companion-chrome-<version>.zip` | Chrome extension 封包（manifest 在 zip 根目錄） | Chrome 使用者：解壓後開發者模式 Load unpacked，或上傳 Chrome Web Store |
+| `wasm-agent-<version>.user.js` | Userscript bundle | Safari／iPad 或不能裝 extension 的環境：在 userscript 管理器安裝 |
+
+只想試用、不自架：用專案的 GitHub Pages 部署（push `main` 自動部署），
+再依需要加裝 companion。App 與 companion 要同版：驗證清單在 app 內，舊
+app 會把新 companion 判為 unknown，新 app 會把舊 companion 判為 outdated
+並降級敏感能力。
+
+靜態 zip 是根目錄相對路徑建置；部署到子路徑（如 `/wasm-agent/`）需以
+對應 `--public-url` 重新建置，或用 Pages 部署的產物。範例插件不在
+release 資產內——它們以 repo 固定路徑的 manifest URL 安裝，見
+[Plugin 標準](plugins.md)。
+
+## 自架靜態站
+
+```sh
+cd app
+npm ci
+trunk build --release --public-url /local/wasm-agent/ --dist ./dist
+# 將 app/dist/ 發布到對應路徑，HTTPS（本機 localhost 可供開發）
+```
+
+- `.wasm` 需以 `application/wasm` 提供。
+- 需要 SharedArrayBuffer 的多執行緒插件要求跨來源隔離，入口文件回應加：
+  `Cross-Origin-Opener-Policy: same-origin`、
+  `Cross-Origin-Embedder-Policy: require-corp`、
+  `Cross-Origin-Resource-Policy: same-origin`；載入後檢查
+  `crossOriginIsolated === true`。GitHub Pages 不能自訂回應標頭，需要時
+  在自有網域前的反向代理／CDN 設定。
+- CSP 候選規則可用 `tools/generate-csp.py` 依實際連線網域產生；它允許
+  WASM 編譯與 inline style，不是最嚴格 CSP。`pwa/js-sandbox.html`、
+  `editor.html`、`plugin-frame.html` 各有自己的標頭需求，不要全站套同一組。
+- 每次 build 生成 `version.json` 與文件內 build ID，需連同完整 dist 一起
+  部署；「清除靜態快取」與「完整清除本機資料」是不同操作，後者刪 Vault
+  與 session，清除前先備份。
+
+nginx／Cloudflare Pages／GitHub Pages 設定、遠端 ACP（含 stdio gateway）、
+背景驗收步驟：[部署深規格](../deploy/README.md)。
+
+## 本機開發
+
+```sh
+rustup target add wasm32-unknown-unknown --toolchain stable
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+cargo install trunk --locked   # CI 釘選 0.22.1
+cd app && npm ci && trunk serve   # http://localhost:8080
+```
+
+Trunk 建置會準備釘選的第三方原始碼到 `vendor/` 並套用 patch；直接跑
+Cargo 建置／測試前先 `sh tools/setup-vendor.sh`（需 `curl`、`tar`、
+`patch`、GNU coreutils）。從原始碼安裝 extension 前先
+`sh tools/build-extension.sh` 產生 WASM 資產；userscript bundle 以
+`python3 tools/build-userscript.py --check` 驗證與原始碼一致。
+
+## Companion release 流程（維護者）
+
+1. Bump extension `manifest.json` 與 userscript `@version`。
+2. `python3 tools/build-companion-manifest.py --package-dir <release-dir>`
+   產出釘選清單（app 內建 allowlist、extension identity、userscript
+   buildHash）與確定性封包（Firefox `.xpi`、Chrome zip）；`--check`
+   驗證產出未過期。
+3. Release 說明公告 `.xpi`、Chrome zip、`wasm-agent.user.js` 的
+   SHA-256 + 大小；app 與 companion 同版發布。
+4. Firefox：`.xpi` 送 AMO 重新簽章（簽章後整檔 hash 改變，驗證器改以逐檔
+   比對為準；AMO 拒絕同版重傳，重新簽章需 bump 版本）。不要把舊簽章
+   套件改名冒充新版。
+5. Chrome：評估上架 CWS 取得固定 extension ID（目前 unpacked ID 隨路徑
+   變、無法釘選）；上架前以 zip hash 公告 + 驗證器為準。
+6. Userscript `@downloadURL`／`@updateURL` 釘官方 repo raw HTTPS，push 後
+   管理器可自動更新。
+
+驗證分級的誠實定位見[安全模型](security.md#companion-驗證誠實定位)。

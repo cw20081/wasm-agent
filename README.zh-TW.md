@@ -1,70 +1,129 @@
 # wasm-agent
 
-[English](README.md)
+[English](README.md) · [Wiki](docs/wiki/README.md)
 
-在瀏覽器執行 [Goose](https://github.com/aaif-goose/goose) 的本機優先 AI 工作區。網站可部署為靜態檔案，由瀏覽器連接模型供應商及選用的遠端服務。
+跑在瀏覽器裡的本機優先 AI 工作區。網站是純靜態檔案——中間沒有
+wasm-agent 伺服器。Agent（[Goose](https://github.com/aaif-goose/goose)
+SDK 迴圈，編譯成 WASM）在頁面內執行，資料加密存在你的裝置上，瀏覽器
+直接連你設定的模型供應商與服務。選用的 companion（extension 或
+userscript）補上跨來源代理、網頁控制，以及關閉分頁後繼續工作的能力。
 
-## 架構
+## 能做什麼
 
-```text
-React 介面 → browser-client WASM ＋ Broker ↔ agent-worker WASM（Goose）
-                          │
-                          ├─ Vault（WebAuthn PRF 或復原金鑰）
-                          ├─ 工作區檔案（OPFS 或已授權目錄）
-                          ├─ 模型（直連、擴充功能或 userscript）
-                          └─ 遠端代理（ACP）及工具（MCP／WASM 插件）
-```
-
-- **介面與 Agent。** React 提供對話、設定與 CodeMirror 編輯器。瀏覽器端 Client 透過 ACP v1 與獨立的 Rust WASM Worker 通訊。Worker 執行 Goose 對話迴圈，再呼叫瀏覽器宿主處理儲存、憑證、網路及工具。GPUI 編輯器可另外建置。
-- **Goose 整合。** Rust workspace 固定使用 crates.io 的 Goose GDK **0.1.0-alpha.13**，沿用 Goose SDK 的 Agent 迴圈，並為同版的 `goose-context-management` 套用本機 WASM 相容性修補。原生 Goose 等遠端 ACP 伺服器各自執行，使用各自的版本及對話儲存。
-- **瀏覽器執行。** Broker 處理模型請求。擴充功能及 userscript 可依能力提供網路代理與網頁控制。符合條件的本機工作可依 Provider 連線方式由網站 Service Worker 或擴充功能背景環境執行。瀏覽器限制詳見部署指南。
-
-## Passkey 與加密 Vault
-
-1. 建立 Vault 時，瀏覽器產生隨機的 256 位元資料金鑰和獨立的復原金鑰。相容的 Passkey 透過 WebAuthn PRF 在本機運算。兩種解鎖方式各自以 HKDF-SHA-256 派生包裝金鑰，都可解開同一把資料金鑰。瀏覽器或驗證器無法使用 PRF 時，可以建立僅用復原金鑰的 Vault。
-2. Broker 在瀏覽器本機解鎖 Vault，將解開的資料金鑰保存在記憶體，按用途派生金鑰並使用 XChaCha20-Poly1305 驗證加密。localStorage 的 Vault 紀錄存放已包裝的金鑰、加密設定和解鎖中繼資料。本機對話日誌及索引加密存放在 OPFS。
-3. Vault 保護本機對話、已儲存的記憶、Provider 與 ChatGPT OAuth 憑證、ACP 和 MCP 連線設定及密碼庫。一般工作區檔案、靜態快取與遠端服務資料各有儲存邊界。背景佇列使用獨立的瀏覽器加密金鑰。模型或遠端工具需要的資料會在使用時解密並送往該服務。
-
-Passkey 需要 HTTPS 或 localhost。請在瀏覽器外妥善保存復原金鑰，並在清除瀏覽器資料或變更網站來源前匯出加密備份。
-
-## 功能
-
-| 項目 | 使用方式 |
+| 項目 | 說明 |
 | --- | --- |
-| 模型 | 設定多組 Provider，使用 OpenAI 相容 API、Anthropic、Gemini 或支援的 Goose Provider 串流回覆。ChatGPT 訂閱可透過相容的擴充功能或 userscript，以 callback 或裝置碼登入。 |
-| 對話與工具 | 管理本機對話、搜尋紀錄、附加檔案，使用斜線指令、Skill、Recipe、子代理與 Streamable HTTP MCP 工具。 |
-| 工作區 | 在右側 CodeMirror 面板瀏覽及編輯純文字檔。可安裝符合規格的 Core WASM、WASI Preview 1、WIT Component、Extism 及 Web UI 插件。 |
-| 遠端代理 | 連接具名 ACP v1 端點，包括相容的 Goose 伺服器，也可從本機對話委派任務。可用操作依伺服器而定。 |
-| 網頁與背景工作 | 透過擴充功能或 userscript 操作網頁。透過 Service Worker 或擴充功能背景環境接續符合條件的本機回合及執行 Recipe 排程。執行時間取決於瀏覽器何時喚醒。 |
-| 資料 | 用支援 WebAuthn PRF 的 Passkey 或復原金鑰解鎖加密 Vault。可匯出加密備份，並在空白環境還原。介面支援正體中文、英文。 |
+| 與模型對話 | OpenAI 相容 API、Anthropic、Gemini、Goose provider profile，或 ChatGPT 訂閱登入（經 companion 的 OAuth callback／裝置碼）。串流、附件、斜線指令、歷史搜尋。 |
+| 給它工具 | Skill、recipe、子代理、Streamable HTTP MCP 工具、`run_javascript` 沙盒、經你審核的長期記憶。 |
+| 工作區 | OPFS 或授權資料夾的檔案，在內建 CodeMirror 面板編輯。 |
+| 安裝 WASM 插件 | Core WASM、WASI Preview 1、WIT Component、Extism、Web UI 套件——含 Linux VM（[unkernel](examples/unkernel-workspace/README.md)）、Tailscale 節點，以及 PhotoCraft／DeckCraft 原介面 + agent 工具操作同一文件。 |
+| 連遠端 agent | 具名 ACP v1 端點（含原生 Goose server）；委派逐次核准。 |
+| 操作網頁 | 經 extension 或 userscript 開啟／快照／操作頁面，高風險動作跳核准卡。 |
+| 背景工作 | 排程 recipe、提醒、未完成回合接續，分頁關閉（瀏覽器還開著）時執行，受簽章 ticket 約束。 |
+| 資料自己管 | 加密 Vault 以 WebAuthn PRF passkey 或復原金鑰解鎖；加密備份匯出／還原。介面英文／正體中文。 |
 
-## 快速開始
+先講限制：瀏覽器完全關閉時什麼都不跑；userscript 沒有背景環境、系統
+通知與 OAuth callback 自動攔截；Firefox 正式版不能安裝未簽章的
+extension 封包。完整清單在[限制誠實清單](docs/wiki/limitations.md)——
+相信任何摘要之前先讀它，包括這份 README。
 
-安裝含 npm 的 Node.js、Rust stable 工具鏈及下列工具。從專案根目錄執行。
+## 開始使用
+
+**只想試用**：開啟 GitHub Pages 部署（由 `main` 發布），建立 Vault、
+保存復原金鑰，到**設定 → 模型**新增 provider。直連受 provider 的 CORS
+政策約束；ChatGPT 訂閱登入或跨來源代理請先裝 companion。
+
+**Release 資產選哪個？** 每次 push `main` 發布一個預發行版本，四個
+互相獨立的資產：
+
+| 資產 | 適合誰 |
+| --- | --- |
+| `wasm-agent.zip` | 自架靜態站：解壓後以 HTTPS 或 localhost 提供。 |
+| `wasm-agent-companion-<version>.xpi` | Firefox。未簽章：正式版常駐安裝需 AMO 簽章版；此檔可暫時載入，或在 ESR／Developer／Nightly 安裝。 |
+| `wasm-agent-companion-chrome-<version>.zip` | Chrome／Edge：解壓後開發者模式 Load unpacked。 |
+| `wasm-agent-<version>.user.js` | Safari／iPad 或不能裝 extension：在 userscript 管理器安裝。前景能力與 extension 對齊；背景執行做不到（平台限制）。 |
+
+App 與 companion 請同版：app 釘選 companion 雜湊，版本不符會降級敏感
+能力而不是靜默失敗。詳見[部署與資產](docs/wiki/deployment.md)、
+[Companion 對照](docs/wiki/companions.md)。
+
+**從原始碼跑：**
 
 ```sh
 rustup target add wasm32-unknown-unknown --toolchain stable
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 cargo install trunk --locked
-cd app
-npm ci
-trunk serve
+cd app && npm ci && trunk serve   # http://localhost:8080
 ```
 
-Trunk 建置時會把固定版本的第三方原始碼準備到 `vendor/`，並套用版控中的修補檔。若直接用 Cargo 建置或測試，請先執行 `sh tools/setup-vendor.sh`。準備依賴需要 `curl`、`tar`、`patch` 及 GNU coreutils。
+Passkey 需要 HTTPS 或 localhost。建立 Vault、復原金鑰存瀏覽器外、
+**設定 → 模型**新增模型、建 **Local** 對話、輸入 `/` 看指令。插件在
+**設定 → 擴充功能 → WASM Plugin** 安裝（貼 manifest URL，如
+[範例](docs/wiki/plugins.md)）；遠端端點在**設定 → 代理 → ACP 伺服器**。
 
-1. 開啟 [localhost:8080](http://localhost:8080)，建立 Vault 並妥善保存復原金鑰。Passkey 需要 HTTPS 或 localhost。
-2. 到 **設定 → 模型** 新增 API Provider 並選擇連線方式。若使用 ChatGPT 訂閱登入或跨來源代理，先設定相容的[擴充功能](extension/)或 [userscript](userscript/)。
-3. 新增 **Local** 對話，輸入 `/` 查看支援指令。從右上角開啟面板，可編輯工作區檔案或開啟已安裝的 Web UI 插件。安裝入口在 **設定 → 擴充功能 → WASM Plugin**。要連遠端，到 **設定 → 代理 → ACP 伺服器** 新增端點。
+## 架構
 
-## 規格與部署
+```mermaid
+flowchart TB
+  UI["React 介面"] --> Client["browser-client WASM<br/>Vault / 工作區 / 網路"]
+  Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose 迴圈 (GDK 0.1.0-alpha.13)"]
+  Client --> Vault[("Vault：加密<br/>localStorage + OPFS")]
+  Client --> Plugin["WASM / Web UI 插件<br/>Worker / sandbox iframe"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.6<br/>代理 / 網頁控制 / tier A 背景"]
+  Client <-->|"GM 信箱"| US["Userscript 1.5.0<br/>代理 / 網頁控制 / guest-http"]
+  Client --> Provider["模型 / MCP / ACP<br/>直連，受 CORS 約束"]
+  Ext --> Provider
+  US --> Provider
+```
 
-- [系統規格](docs/SPEC.md)
-- [WASM 插件格式、安裝與安全](docs/wasm-agent-plugin-host.md)
-- [unkernel 安裝與 MITM、Tailscale DERP、Headscale 設定](examples/unkernel-workspace/README.md)
-- [靜態部署、遠端 ACP 與背景執行](docs/deploy/README.md)
-- [待辦](docs/TODO.md)
+- **靜態、無後端。** Trunk 把 app 建置為靜態檔案；Rust workspace 釘選
+  crates.io 的 Goose GDK **0.1.0-alpha.13**，`goose-context-management`
+  套本機 WASM patch。遠端 ACP 伺服器各自執行、各自版本與 session 儲存。
+- **背景 = 分頁關閉、瀏覽器開著。** 工作在 app Service Worker（tier
+  B/C）或 extension runtime（tier A）執行，受 HMAC 簽章 capability
+  ticket 約束——scope、budget、expiry、revoke epoch；子 ticket 只能
+  收窄。憑證密封在 extension custodian，永不以快照進佇列。插件與網頁
+  控制在 tier A 的 ticket scope 內執行；需要 guest network、file
+  exchange 或 sandbox-off 的套件在排程時明確拒絕並給理由。
+- **插件就是 WASM 插件。** Default-deny 能力、opaque sandbox iframe 或
+  隔離 Worker、SHA-256 釘選 manifest。`examples/` 只放可直接安裝的
+  manifest + README + 釘選 archive。
+
+## 安全一頁看懂
+
+- **Vault。** 隨機 256-bit 資料金鑰，由 WebAuthn PRF passkey 或復原
+  金鑰經 HKDF-SHA-256 派生的金鑰包裝；對話、憑證、設定、記憶以
+  per-purpose XChaCha20-Poly1305 加密。一般工作區檔案刻意明文；送往
+  模型或遠端工具的資料在使用時解密並送往該服務。
+- **核准卡。** 外部呼叫（插件工具、MCP、委派、排程、設定寫入）逐次
+  詢問；「永遠允許」只適用一般本機工具，指令類路徑寫入永遠逐次。
+- **Companion 驗證，誠實版。** Runtime identity 只能分辨 native／
+  outdated／unknown／unverified，不能證明防偽。真驗證在安裝前：
+  SHA-256 + 大小釘選、app 內檔案驗證器、商店／AMO 簽章。非 native
+  companion 被禁背景 provision、guest HTTP 與 browser submit。
+- **網路授權不是防火牆。** 經 broker 的請求（模型、MCP／ACP、插件
+  fetch、guest HTTP）過逐 origin、可撤銷的授權。Artifact 轉址、受控
+  頁面子資源、XHR／WebSocket、經典 worker 未涵蓋；沙箱插件由 CSP
+   containment（圍堵），sandbox-off 是受信任模式。
+- **信任邊界。** App origin 是信任根：部署在專屬 origin，不要共享
+  origin。Guest HTTPS 路徑刻意在插件內終止 guest TLS（每次掛載的 CA、
+  私鑰不出 WASM 記憶體），因為講 socket 的 guest 無法直接用只有 fetch
+  的宿主；每個 origin 仍需你的授權。
+
+完整模型：[安全模型](docs/wiki/security.md) ·
+[背景執行](docs/wiki/background.md) ·
+[Plugin 標準](docs/wiki/plugins.md)
+
+## 文件
+
+- [Wiki](docs/wiki/README.md) — 架構、安全、背景、插件、companion、
+  部署、限制
+- [系統規格](docs/SPEC.md) ·
+  [Plugin host 規格](docs/wasm-agent-plugin-host.md) ·
+  [背景 ticket](docs/background-tickets.md) ·
+  [部署指南](docs/deploy/README.md) ·
+  [待辦](docs/TODO.md)
 
 ## 授權
 
-本專案採用 [Apache License 2.0](LICENSE)（SPDX：`Apache-2.0`）。第三方授權聲明見 [NOTICE](NOTICE)。
+[Apache License 2.0](LICENSE)（SPDX：`Apache-2.0`）。第三方聲明見
+[NOTICE](NOTICE)；範例插件的上游授權見各自 README。

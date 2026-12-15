@@ -8,8 +8,8 @@ Provider 設定可明確選「Broker 直連」或「Extension 代理（CORS 時�
 前景的 Token 在傳輸期間暫存在 extension 記憶體。已授權的背景工作會在 extension IndexedDB 加密保存工作所需憑證。
 
 0.6.0 起提供 `probe` 能力握手。新版 App 也會用 0.5.2 支援的 capabilities 偵測前景代理和 Browser Controller。更新 extension 後請重新整理 App。
-插件二進位資源代理需要包含 `artifact` 路由的 companion，專案內已簽章的 Firefox 0.7.1 不包含此功能。現行原始碼版本 0.7.4 支援該路由；Firefox 正式版與 Android 安裝一般需要相容的已簽章套件，不能把舊版套件重新命名成新版使用。若尚未取得簽章，可使用已安裝並啟用的新版 userscript；實際裝置仍需驗證腳本管理器的跨來源下載能力。
-完整測試步驟與 Userscript 差異見 [靜態部署與背景工作驗收](../docs/deploy/README.md#靜態部署與背景工作驗收)。
+插件二進位資源代理需要包含 `artifact` 路由的 companion；現行原始碼版本 **0.7.6** 支援該路由（guest-http、背景 custodian、原生驗證 identity 亦然）。Release 附的 Firefox `.xpi` 未經 AMO 簽章：正式版 Firefox 無法直接安裝，需 AMO 簽章版（重新簽章需 bump 版本，AMO 拒絕同版重傳），或改用 ESR／Developer／Nightly 暫時載入；不能把舊版套件重新命名成新版使用。若尚未取得簽章，可使用已安裝並啟用的新版 userscript（1.5.0，前景能力對齊，見 [userscript README](../userscript/README.md)）；實際裝置仍需驗證腳本管理器的跨來源下載能力。
+完整測試步驟與 Userscript 差異見 [靜態部署與背景工作驗收](../docs/deploy/README.md#靜態部署與背景工作驗收)；總覽與對照表見 [Wiki：Companion 對照](../docs/wiki/companions.md)。
 
 ## 使用
 
@@ -127,6 +127,6 @@ buildHash 只涵蓋 repo 內 canonical source 檔案，不含產生的 `runtime/
 建置產物（`agent_runtime.js`/`.wasm` 每 build bytes 不同；含入會讓部署版
 app 釘選的 hash 與 source tree 直接 Load unpacked 的 extension 永遠對不上）。
 runtime 檔案仍列在 app manifest 逐檔清單與 package 雜湊，供安裝前驗證器
-檢查 release 封包每一 byte。0.7.5 以前（含已簽章 0.7.4）無 identity，app 顯示 outdated；0.5.2 走
+檢查 release 封包每一 byte。0.7.5 以前無 identity，app 顯示 outdated；0.5.2 走
 unverified 相容路徑。Release 流程（hash 公告、AMO 重新簽章、CWS 固定 ID 與
 externally_connectable 評估）見 [部署文件](../docs/deploy/README.md#companion-原生驗證與-release-流程)。

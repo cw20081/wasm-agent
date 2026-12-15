@@ -6,7 +6,7 @@ installable wasm-agent plugins — `manifest.json` + a SHA-256-pinned
 (`workspaceArchives`) — from any app that exposes an MCP tool surface
 inside a wasm module. Nothing here is imported into wasm-agent directly;
 `examples/` holds only the resulting manifests (plus READMEs), and the
-archives are hosted beside the manifest (e.g. one GitHub release) for
+archives are committed beside the manifest at a fixed repo path for
 Settings → WASM Plugin import by manifest URL.
 
 One adapter for every such app. The agent gets named, typed `js_*` tools
@@ -64,12 +64,12 @@ That is the per-app Rust glue. Everything else is generated.
    `--asset-base` instead references loose files by URL; `--inline`
    embeds tiny assets base64 (the host caps inline assets at 65536
    base64 chars).
-5. Publish the standard shape: commit only `manifest.json` + README
-   under `examples/<app>/`, host the archive beside the manifest (e.g.
-   upload both to one GitHub release — archives are far too large for
-   the repo), and install via Settings → WASM Plugin import of the
-   hosted manifest URL. Until the archive is hosted, the repo manifest
-   alone is not installable; say so in the README.
+5. Publish the standard shape: commit `manifest.json` + README + the
+   SHA-256-pinned archive beside the manifest under `examples/<app>/`
+   (asset URLs relative to the manifest directory, so the fixed repo
+   path on `main` is the install URL — no GitHub-release upload step),
+   and install via Settings → WASM Plugin import of that manifest URL.
+   PhotoCraft and DeckCraft are published exactly this way.
 
 ## How the named surface is derived (`autoSpec`)
 

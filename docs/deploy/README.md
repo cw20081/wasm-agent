@@ -1,5 +1,7 @@
 # 靜態部署與隔離標頭
 
+> 總覽見 [Wiki](../wiki/README.md)；本文件是部署深規格（標頭、CSP、ACP、背景驗收、companion release 流程）。
+
 先在 `app/` 執行 `trunk build --release --public-url /local/wasm-agent/ --dist ./dist`，再將 `app/dist/` 發布到對應路徑。公開 URL 要與實際掛載路徑一致，並使用 HTTPS（本機 localhost 可供開發）。以支援 WebAssembly 的 MIME type 提供 `.wasm`。
 
 部分 WASM plugin 需要跨來源隔離。在入口文件的 HTTP 回應加入：
@@ -49,7 +51,7 @@ Pages 的 `_headers` 套用於靜態資產；如果由 Pages Functions 或 Worke
 2. 將 `.github/workflows/pages.yml` 合併並推送到 `main`。每次推送 `main` 時，Actions 會安裝依賴、以 Trunk release 建置，再發布 `app/dist`。也可從 Actions 頁面手動執行 workflow。
 3. 在 Actions 的部署紀錄開啟 Pages 網址。工作流程會依 Pages 設定自動帶入路徑，例如 `/wasm-agent/`。建置失敗時可在 Actions 的 build job 查看日誌。
 
-推送至 `main` 且建置成功後，工作流程也會建立 Git tag 與 GitHub 預發行版本。版本基準取自根目錄 `Cargo.toml` 的 `[workspace.package] version`，再加上 workflow 執行編號，例如 `v0.1.0-build.12`。每次推送都會產生新版本；重跑同一次 workflow 會更新相同 Release 的附件。手動執行 workflow 只建置及部署 Pages，不會發版。Release 使用 GitHub 自動產生的變更紀錄，附件 `wasm-agent-pages.zip` 是依目前 GitHub Pages 路徑建置的靜態網站；部署到其他路徑需要重新以對應的 `--public-url` 建置。
+推送至 `main` 且建置成功後，工作流程也會建立 Git tag 與 GitHub 預發行版本。版本基準取自根目錄 `Cargo.toml` 的 `[workspace.package] version`，再加上 workflow 執行編號，例如 `v0.1.0-build.12`。每次推送都會產生新版本；重跑同一次 workflow 會更新相同 Release 的附件。手動執行 workflow 只建置及部署 Pages，不會發版。Release 附件共四個（`tools/package-release.py` 以 allowlist 打包並驗證靜態 zip 不含 extension／userscript／examples／tools 內容）：`wasm-agent.zip`（靜態網站，根目錄相對路徑建置，解壓後以靜態主機提供；部署到子路徑需以對應 `--public-url` 重新建置）、`wasm-agent-companion-<version>.xpi`（Firefox，未經 AMO 簽章，見下）、`wasm-agent-companion-chrome-<version>.zip`（Chrome，manifest 在 zip 根目錄）、`wasm-agent-<userscript-version>.user.js`（userscript）。選哪個見 [Wiki：部署與資產](../wiki/deployment.md)。
 
 Release job 使用內建 `GITHUB_TOKEN` 的 `contents: write` 權限，不需要另建個人存取權杖；若 repository 的 Actions 政策或 tag 保護規則禁止寫入，必須調整相關設定。此功能須先將 workflow 合併至 `main` 才會在 GitHub 生效；沒有設定 GitHub Pages 的 repository 須先完成上方的 Pages 設定。
 
@@ -101,7 +103,7 @@ App 只需部署 Trunk 靜態產物。背景工作的執行位置由 Provider �
 - **Extension**在主頁開啟時，透過既有頁面與擴充功能通訊提交任務。Chromium 的 extension Service Worker 或 Firefox 的非持久背景腳本，從擴充功能套件載入同一份 Goose WASM，透過瀏覽器 alarm 執行排程。完成後重新開啟 App 即可取得加密保存的結果。執行期間沒有 App 分頁。網站的 OPFS 屬於另一個 origin，Extension 工作使用已渲染的 Recipe、任務與交接的文字上下文。
 - **Userscript**使用管理器注入頁面的 GM 網路 API，適用於開啟 App 時的推論。關閉唯一頁面後，請選擇直連或 Extension 執行背景工作。
 
-網站背景資料與 Extension 背景資料分別保存在各自的 IndexedDB。任務、選定的 API 憑證與結果以 AES-GCM 加密，金鑰為不可匯出的瀏覽器 CryptoKey。背景工作獲得的是本次工作所需的憑證。ChatGPT Extension 背景只交接 access token，refresh token 仍由 App 的加密 Vault 和 Web Lock 管理。使用 ChatGPT 訂閱可接續對話或安排 token 有效期間內的單次任務。一般 API key 支援週期排程。
+網站背景資料與 Extension 背景資料分別保存在各自的 IndexedDB。現行模型不是把憑證快照放進佇列：App 解鎖時簽發 HMAC ticket（scope／budget／expiry／revokeEpoch，子 ticket 只能收窄），憑證只在 companion 驗證為 native 時 provision 到 custodian 並以其 KEK 密封，executor 執行時才解封；tier A（extension）可鎖定執行、tier B（PWA）只跑提醒與無 secret 工作、tier C 排隊等解鎖，永不靜默刪除。ChatGPT refresh 輪替在 tier A executor 內進行並重新密封回 custodian，下次解鎖 provision 時與 App 憑證檔對帳；前景同時 refresh 仍可能競態。細節見 [background-tickets.md](../background-tickets.md) 與 [Wiki：背景執行](../wiki/background.md)。
 
 晚到的排程在下一次可用的瀏覽器喚醒執行。Chromium 和 Firefox 的 Extension 使用 alarm，直連依瀏覽器的 [Background Sync](https://wicg.github.io/background-sync/spec/) 與 [Periodic Background Sync](https://wicg.github.io/periodic-background-sync/) 支援程度。瀏覽器結束時暫停，啟動後處理已到期工作。
 
@@ -193,4 +195,5 @@ version/buildHash 只能分辨原生（native）/過舊（outdated）/未知（u
   連 extension、免 content script 橋樑，但 Firefox 不支援網站
   externally_connectable，需雙軌維護；等 CWS 固定 ID 定案後再評估。
 - userscript `@downloadURL`/`@updateURL` 已釘官方 repo raw HTTPS，push 後才
-  生效；origin 設定改走 GM 儲存（選單指令），官方檔內容固定可驗證。
+  生效；origin 設定走 GM 儲存（選單指令，或無選單管理器如 Safari
+  Userscripts 用 app URL 加 `#wasm-agent-userscript-config`），官方檔內容固定可驗證。

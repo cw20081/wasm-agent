@@ -1,6 +1,6 @@
 # 待辦
 
-現行行為見 [系統規格](SPEC.md) 和 [WASM Plugin 規格](wasm-agent-plugin-host.md)。
+現行行為見 [系統規格](SPEC.md)、[WASM Plugin 規格](wasm-agent-plugin-host.md) 和 [Wiki](wiki/README.md)（含[誠實限制清單](wiki/limitations.md)）。
 
 - 儲存同步：新增 AWS S3／Cloudflare R2 等 S3 相容目的地、SigV4、加密多裝置合併、衝突處理與復原。尚未開發。
 - Vault 與瀏覽器：驗證更多實體 Passkey／PRF、行動裝置檔案授權、跨分頁互斥、損毀與備份復原。評估將 Vault metadata 從 localStorage 遷至 OPFS，以及獨立的 broker 信任邊界。

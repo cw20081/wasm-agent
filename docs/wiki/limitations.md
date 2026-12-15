@@ -1,0 +1,68 @@
+# 限制誠實清單
+
+集中列出做不到、未驗證、刻意不做的事。文件其他地方若與本頁衝突，以本頁
+與 code 為準。
+
+## 平台天花板
+
+- **瀏覽器完全關閉時不執行任何背景工作**；喚醒時機由瀏覽器決定，
+  best-effort。分頁關閉但瀏覽器開著才是背景執行的定義。
+- **Userscript 沒有背景環境**：無 tier A custodian／ticket／密封 secret／
+  alarms、無背景插件 host、無系統通知、無 OAuth callback 自動攔截、無
+  tabs 列舉、無視窗尺寸／焦點／無痕保證、無自我完整性
+  （`integrity: null`）。前景能力與 extension 對齊（1.5.0），網頁控制
+  目標限 https。
+- **Safari 轉址只能事後偵測**：Userscripts 管理器忽略 `redirect: error`
+  與 `anonymous`，轉址請求已送出才偵測得到並拒絕結果；extension 事前拒絕。
+- **Firefox 正式版不能裝未簽章 extension**：release `.xpi` 未經 AMO
+  簽章；重新簽章需 bump 版本（AMO 拒絕同版重傳）。
+- **GitHub Pages 不能自訂回應標頭**：需要跨來源隔離（SharedArrayBuffer
+  多執行緒插件）時要自架或在前面加反向代理／CDN。
+- Service Worker 可能中途被殺；lease + checkpoint 把損失界定在一個
+  segment，不是零損失。
+
+## 功能邊界
+
+- 背景插件拒絕清單：guest network、native network／WebSocket、file
+  exchange、sandbox-off 同源、內建編輯器、超上限 bundle（binary 8 MiB、
+  workspace 24 MiB）——排程時明確拒絕。MCP host 背景不可用
+  （`needs_attention`）。
+- 網路授權不是全域防火牆：artifact 轉址、受控頁面子資源、XHR、
+  WebSocket、經典 worker 未涵蓋；沙箱停用 = 受信任模式。
+- Companion runtime 分級不能證明防偽；真驗證在安裝前（hash／簽章／
+  驗證器）。
+- 核准卡：外部呼叫（插件／MCP／委派／排程／設定寫入）逐次核准，
+  「永遠允許」只適用一般本機工具；指令類路徑寫入永遠逐次。
+- 插件：Component async／resource、WASI Preview 2、WASIX、通用串流／
+  backpressure 未完成；任意套件不保證相容。PhotoCraft／DeckCraft 關閉
+  面板結束 session、偏好不持久化、指令無進度／取消；跨來源大套件下載
+  經 companion 有 128 MiB 路由上限，userscript 整包進記憶體可能 OOM，
+  大套件請同源提供。
+- Guest 網路：MITM 路徑上傳 ≤1 MiB、回應 ≤128 MiB；憑證釘選、HTTP/3、
+  任意 TCP 不支援；guest CA 每次掛載重新產生（還原路徑在出貨建置未完整
+  驗證）。Tailscale 路徑是 DERP 中繼，不是 WebRTC 直連；exit node／DNS
+  需在你的部署實測，文件中的驗證是本機隔離環境結果。
+- MCP OAuth 探索與自動換票未支援；進階 Recipe、Open Plugins、A2UI、
+  儲存同步（S3／R2）未開發。見 [TODO](../TODO.md)。
+- 編輯器限 2 MiB 純文字；GPUI 是獨立選用建置，不是主介面。
+
+## 未驗證／待實機確認
+
+- iPad Safari 實機：userscript 1.5.0 的導轉配對修復以開源碼推理 +
+  Firefox 等效環境 E2E 驗證（15/15），Safari 特有行為（BFCache、
+  window.open 分頁、event page 喚醒延遲）仍需實機確認。
+- Chrome MV3 offscreen 背景插件 host 已接線，完整 E2E 驗證程度低於
+  Firefox event page 路徑。
+- 更多實體 Passkey／PRF、行動裝置檔案授權、跨分頁互斥、損毀與備份
+  復原矩陣未完整驗證（見 TODO）。
+- `tools/check-ui-i18n.py` 目前有既有 unknown translation ID 報錯
+  （`tool-packages.jsx`、`tool-panel.jsx`），與文件無關，待修。
+
+## 刻意不做
+
+- 不在 examples 放開發工具冒充可安裝範例；不為單一插件寫 host 專屬
+  程式碼。
+- 不把憑證快照放進背景佇列；不靜默刪除到期排程；不靜默丟棄背景
+  MCP／插件請求（一律明確拒絕 + audit）。
+- 不宣稱 hash 等於來源可信、不宣稱網路授權等於防火牆、不宣稱
+  runtime identity 等於防偽。
