@@ -1021,7 +1021,7 @@ impl FileTools {
             ),
             tool(
                 "manage_schedule",
-                "Manage local schedules: create needs stable id, workspace recipe path, future RFC3339 start_at (with timezone); repeat_minutes recurs. list/remove by id. Due work runs on the browser's next wake. Reminder: notify_only:true + message instead of recipe (notification only, no agent turn).",
+                "Manage local schedules: create needs stable id, workspace recipe path, future RFC3339 start_at (with timezone); repeat_minutes recurs. list/remove by id. Due work runs on the browser's next wake: the tab may close but the browser must stay open (nothing runs while it is fully closed), and local background execution must be enabled in Settings → Agent (creation fails with BG_DISABLED otherwise). Tell the user both facts when you create a schedule. Reminder: notify_only:true + message instead of recipe (notification only, no agent turn).",
                 json!({"action":{"type":"string","enum":["create","list","remove"]},"id":{"type":"string"},"recipe":{"type":"string"},
                     "start_at":{"type":"string"},"repeat_minutes":{"type":"integer","minimum":1,"maximum":525600},"parameters":{"type":"object"},
                     "notify_only":{"type":"boolean"},"message":{"type":"string"},

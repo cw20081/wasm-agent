@@ -108,7 +108,7 @@ export function HtmlApp({AcpClient, i18n}) {
   const modelCombo=useCombobox();
   const update=change=>{const next={...ref.current,...(typeof change==='function'?change(ref.current):change)};ref.current=next;setData(next);};
   const tr=(x,args)=>i18n.t(x,args);
-  const report=e=>update({status:String(e?.message||e),error:String(e?.message||e)});
+  const report=e=>{const raw=String(e?.message||e);const mapped={'API key is empty or contains characters not allowed in an HTTP header':'ui.provider.error_empty_key','model name is empty':'ui.provider.error_empty_model','profile name is empty':'ui.provider.error_empty_name'}[raw]||raw;update({status:mapped,error:mapped});};
   const run=fn=>Promise.resolve().then(fn).catch(report);
   const state=()=>JSON.parse(ref.current.client.state());
   const refresh=()=>{if(!ref.current.client)return;const snapshot=state();update({snapshot,status:snapshot.warning||tr('ui.unlocked_state.368ce5a9',{state:tr(snapshot.running?'ui.running.60850418':'ui.ready.68ddad7f')})});};
@@ -166,14 +166,17 @@ export function HtmlApp({AcpClient, i18n}) {
   const profiles=()=>update({profiles:JSON.parse(ref.current.client.profiles())});
   const stopForMaintenance=async()=>{const c=ref.current.client;closeToolPanel();if(c){update({...initial,prefs:ref.current.prefs});await c.close();c.free();}};
   const lock=async destination=>{if(!discardEditor())return;closeToolPanel();const c=ref.current.client;if(!c)return;update({...initial,prefs:ref.current.prefs,busy:true});history.current=[];setAttachments({});await c.close();c.free();if(destination)location.assign(destination);else location.reload();};
-  // Background jobs hold provider credential snapshots (30-day cap) and keep
-  // running while locked by design; warn on manual lock, and invalidate the
-  // snapshots whenever the provider/profile/key changes.
+  // Background jobs hold signed tickets, not credential snapshots: tier-A
+  // credentials stay sealed in the extension custodian and such jobs keep
+  // running while locked by design; secret jobs on this site wait for the
+  // next unlock. Warn on manual lock. A provider/profile/key change is
+  // noted to the queue (legacy action name); old tickets then surface as
+  // BG_PROVIDER_CHANGED / needs_attention instead of being deleted.
   const backgroundRequest=async action=>{try{return JSON.parse(await globalThis.wasmAgentBackgroundRequest(JSON.stringify({action})));}catch{return null;}};
-  const invalidateSnapshots=()=>backgroundRequest('invalidate-snapshots');
+  const noteProviderChange=()=>backgroundRequest('invalidate-snapshots');
   const manualLock=async()=>{
     const schedules=await backgroundRequest('schedule-list');
-    const holding=Array.isArray(schedules)?schedules.filter(row=>row.snapshot!==false).length:0;
+    const holding=Array.isArray(schedules)?schedules.length:0;
     if(holding&&!confirm(tr('ui.background.lock_warning',{count:holding})))return;
     await lock();
   };
@@ -185,7 +188,12 @@ export function HtmlApp({AcpClient, i18n}) {
     if(files.length)setAttachments(all=>{const next={...all};delete next[id];return next;});
     if(state().active!==id)return;refresh();if(text.startsWith('/')&&result._meta?.wasm_agent?.reply)setCommandReply(result._meta.wasm_agent.reply);update({stream:''});}catch(e){if(ref.current.client===c){if(state().active===id)update({prompt:text});report(e);}}finally{if(ref.current.client===c)update(x=>{const optimistic={...x.optimistic};delete optimistic[id];return {optimistic,pending:x.pending.filter(p=>p.params.sessionId!==id),busy:!!state().running};});}});
   const providerOpen=action=>{const c=ref.current.client,original=c&&action==='edit'?JSON.parse(c.publicConfig()):{},kind=original.kind||'openai',p=c?JSON.parse(c.profiles()):null;update({providerAction:action,providerOriginal:original,provider:{name:action==='edit'?p.entries.find(x=>x.id===p.active)?.name||'Default':'Default',kind,url:original.base_url||defaults[kind],model:original.model||'auto',secret:'',transport:original.userscript_proxy?'userscript':original.extension_proxy?'extension':'direct',login:original.device_login?'device':'callback',max:original.max_tokens||1024,budget:original.thinking_budget??'',auth:original.requires_auth!==false,cache:!!original.disable_prompt_cache,thinking:!!original.preserve_thinking,catalog:''},dialog:'provider-dialog'});};
-  const saveProvider=()=>run(async()=>{const x=ref.current,p=x.provider,config={...x.providerOriginal,kind:p.kind,base_url:p.url.trim(),model:p.model.trim(),max_tokens:Number(p.max),thinking_budget:p.budget===''?null:Number(p.budget),requires_auth:p.auth,disable_prompt_cache:p.cache,preserve_thinking:p.thinking,extension_proxy:p.transport!=='direct',userscript_proxy:p.transport==='userscript',device_login:p.login==='device'};let secret=p.secret;update({provider:{...p,secret:''}});if(p.kind==='chatgptplan'&&!secret&&(x.providerAction!=='edit'||p.transport==='userscript'))secret='auto';if(x.providerAction==='setup'){const result=JSON.parse(await AcpClient.setupVault(JSON.stringify(config),secret,p.name.trim()));secret='';update({dialog:'recovery-dialog',recovery:result.recovery,recoveryDescription:'ui.this_recovery_key_is_shown_only.96ba6ef4',status:result.passkeyEnabled?'ui.vault_created_save_the_recovery_key.b80860f3':'ui.passkey_prf_is_unavailable_save_the.00206795'});}else{x.client.saveProvider(p.name.trim(),JSON.stringify(config),secret,x.providerAction==='create');secret='';update({dialog:''});await invalidateSnapshots();await lock();}});
+  const saveProvider=()=>run(async()=>{const x=ref.current,p=x.provider;
+    if(!p.name?.trim())throw Error('ui.provider.error_empty_name');
+    if(!p.model?.trim())throw Error('ui.provider.error_empty_model');
+    const secretInput=(p.secret||'').trim();
+    if(p.kind!=='chatgptplan'&&p.auth&&!secretInput&&x.providerAction!=='edit')throw Error('ui.provider.error_empty_key');
+    if(secretInput&&/[^\x21-\x7e]/.test(secretInput))throw Error('ui.provider.error_bad_key');config={...x.providerOriginal,kind:p.kind,base_url:p.url.trim(),model:p.model.trim(),max_tokens:Number(p.max),thinking_budget:p.budget===''?null:Number(p.budget),requires_auth:p.auth,disable_prompt_cache:p.cache,preserve_thinking:p.thinking,extension_proxy:p.transport!=='direct',userscript_proxy:p.transport==='userscript',device_login:p.login==='device'};let secret=p.secret;update({provider:{...p,secret:''}});if(p.kind==='chatgptplan'&&!secret&&(x.providerAction!=='edit'||p.transport==='userscript'))secret='auto';if(x.providerAction==='setup'){const result=JSON.parse(await AcpClient.setupVault(JSON.stringify(config),secret,p.name.trim()));secret='';update({dialog:'recovery-dialog',recovery:result.recovery,recoveryDescription:'ui.recovery.setup_description',status:result.passkeyEnabled?'ui.vault_created_save_the_recovery_key.b80860f3':'ui.passkey_prf_is_unavailable_save_the.00206795'});}else{x.client.saveProvider(p.name.trim(),JSON.stringify(config),secret,x.providerAction==='create');secret='';update({dialog:''});await noteProviderChange();await lock();}});
   useEffect(()=>{document.documentElement.dataset.clientReady='true';return()=>{delete document.documentElement.dataset.clientReady;};},[]);
   useEffect(()=>{const refresh=()=>setOnline(navigator.onLine);window.addEventListener('online',refresh);window.addEventListener('offline',refresh);return()=>{window.removeEventListener('online',refresh);window.removeEventListener('offline',refresh);};},[]);
   useEffect(()=>{document.documentElement.dataset.theme=data.prefs.light?'light':'dark';i18n.setLocale(data.prefs.locale);},[data.prefs.light,data.prefs.locale]);
@@ -296,11 +304,11 @@ export function HtmlApp({AcpClient, i18n}) {
     'forget-plan':{onClick:()=>run(async()=>{if(confirm(tr('ui.clear_chatgpt_sign_in_authorize_on.382ce59d')))await data.client.forgetPlanLogin();})},
     'add-passkey':{disabled:busy,onClick:()=>run(()=>scoped(async()=>{await data.client.addPasskey();security();update({status:'ui.passkey_added_and_verified.eb09df8c'});} ))},
     'rotate':{disabled:busy,onClick:()=>run(()=>{if(confirm(tr('ui.the_old_recovery_key_will_stop.2699fd20')))update({recovery:data.client.regenerateRecovery(),recoveryDescription:'ui.the_old_key_no_longer_works.a3aedae2',dialog:'recovery-dialog'});})},
-    'new-recovery':{children:data.recovery},'recovery-description':{children:tr(data.recoveryDescription)},'copy-recovery':{onClick:()=>copy(data.recovery)},'close-recovery':{onClick:()=>update({recovery:'',dialog:''})},
+    'new-recovery':{children:data.recovery},'recovery-description':{children:tr(data.recoveryDescription)},'copy-recovery':{onClick:()=>copy(data.recovery)},'close-recovery':{onClick:()=>{const key=!ref.current.client?ref.current.recovery:'';update({recovery:'',dialog:''});if(key&&recoveryInput.current){recoveryInput.current.value=key;unlock(false);}}},
     'upload':{onChange:e=>{upload([...e.target.files]);e.target.value='';}},'upload-directory':{onChange:e=>{uploadDirectory([...e.target.files]);e.target.value='';}},
   };
   function savePreferences(change){run(()=>{const prefs={...ref.current.prefs,...change};ref.current.client.savePreferences(JSON.stringify(prefs));update({prefs});});}
-  controls.profiles={children:data.profiles?.entries.map(entry=><div key={entry.id}><span>{entry.name}{entry.id===data.profiles.active?' ✓':''}{entry.id===data.profiles.default?' ★':''}</span>{entry.id!==data.profiles.active&&<button onClick={()=>run(async()=>{data.client.selectProfile(entry.id,false);await invalidateSnapshots();await lock();})}>{tr('ui.use.cdfd0b34')}</button>}{entry.id!==data.profiles.default&&<button onClick={()=>run(async()=>{data.client.selectProfile(entry.id,true);await invalidateSnapshots();await lock();})}>{tr('ui.set_default.a02e4c13')}</button>}{data.profiles.entries.length>1&&entry.id!==data.profiles.active&&<button onClick={()=>run(async()=>{if(confirm(tr('ui.confirm_deletion_of_profile_and_sign.7996f37c'))){await data.client.deleteProfile(entry.id);await invalidateSnapshots();profiles();}})}>{tr('ui.delete.3c8f5b36')}</button>}</div>)};
+  controls.profiles={children:data.profiles?.entries.map(entry=><div key={entry.id}><span>{entry.name}{entry.id===data.profiles.active?' ✓':''}{entry.id===data.profiles.default?' ★':''}</span>{entry.id!==data.profiles.active&&<button onClick={()=>run(async()=>{data.client.selectProfile(entry.id,false);await noteProviderChange();await lock();})}>{tr('ui.use.cdfd0b34')}</button>}{entry.id!==data.profiles.default&&<button onClick={()=>run(async()=>{data.client.selectProfile(entry.id,true);await noteProviderChange();await lock();})}>{tr('ui.set_default.a02e4c13')}</button>}{data.profiles.entries.length>1&&entry.id!==data.profiles.active&&<button onClick={()=>run(async()=>{if(confirm(tr('ui.confirm_deletion_of_profile_and_sign.7996f37c'))){await data.client.deleteProfile(entry.id);await noteProviderChange();profiles();}})}>{tr('ui.delete.3c8f5b36')}</button>}</div>)};
   controls.passkeys={children:data.passkeys.map(([credential,label])=><div key={credential}><span>Passkey · {label}…</span><button onClick={()=>run(()=>{if(!busy&&confirm(tr('ui.remove_this_passkey_s_access_to.25e041a6'))){data.client.removePasskey(credential);security();}})}>{tr('ui.remove.6135d415')}</button></div>)};
   const catalog=JSON.parse(AcpClient.providerCatalog());
   controls['provider-catalog']={value:data.provider.catalog||'',children:[<option value="" key="custom">{tr('ui.custom.1fe98839')}</option>,...catalog.map((p,i)=><option value={i} key={i}>{p.name}</option>)],onChange:e=>{const index=e.target.value;if(index===''){setProvider('catalog','');return;}const c=catalog[Number(index)].config;update(x=>({providerOriginal:c,provider:{...x.provider,catalog:index,kind:c.kind,url:c.base_url,model:c.model,auth:c.requires_auth!==false}}));}};
@@ -329,10 +337,12 @@ export function HtmlApp({AcpClient, i18n}) {
       const byId=id=>parts.find(child=>child.props?.id===id);
       const rest=parts.filter(child=>!['key','recovery','passkey','create-vault','force-local'].includes(child.props?.id)&&child.props?.htmlFor!=='key');
       const keyLabel=parts.find(child=>child.props?.htmlFor==='key');
+      const hasVault=(()=>{try{return !!localStorage.getItem('wasm-agent/vault/v1');}catch{return true;}})();
       children=<>{rest}
+        {!hasVault&&<p className="auth-welcome">{tr('ui.auth.welcome_new')}</p>}
         <p className="auth-origin">{tr('ui.auth.origin',{origin:location.origin})}</p>
         {byId('passkey')}
-        <details open>
+        <details open={hasVault}>
           <summary>{tr('ui.auth.recovery_advanced')}</summary>
           <p className="auth-warning" role="note">{tr('ui.auth.recovery_warning')}</p>
           {keyLabel}{byId('key')}{byId('recovery')}
@@ -429,7 +439,7 @@ export function HtmlApp({AcpClient, i18n}) {
       const nodes=React.Children.toArray(node.props.children);
       const composer=nodes.find(child=>React.isValidElement(child)&&child.props.className==='composer');
       const conversation=nodes.filter(child=>child!==composer);
-      children=<><div className="conversation-scroll" onScroll={e=>{const el=e.currentTarget;scroll.current.follow=el.scrollHeight-el.scrollTop-el.clientHeight<60;}}>{conversation.map(decorate)}{(s.running||!!data.optimistic[s.active])&&<div className="agent-running" role="status" aria-live="polite"><span>{tr('ui.running.60850418')}</span><span className="agent-running-dots" aria-hidden="true"><i/><i/><i/></span></div>}</div><div className="composer-dock">{decorate(composer)}</div></>;
+      children=<><div className="conversation-scroll" onScroll={e=>{const el=e.currentTarget;scroll.current.follow=el.scrollHeight-el.scrollTop-el.clientHeight<60;}}>{conversation.map(decorate)}{(s.running||!!data.optimistic[s.active])&&<div className="agent-running" role="status" aria-live="polite"><span>{tr(data.pending.length?'ui.running.waiting_approval':(s.details||[]).some(d=>d.status==='running'&&d.kind==='tool')?'ui.running.tool':'ui.running.waiting_model')}</span><span className="agent-running-dots" aria-hidden="true"><i/><i/><i/></span><span className="agent-running-hint">{tr('ui.running.hint')}</span></div>}</div><div className="composer-dock">{decorate(composer)}</div></>;
     }
     if(node.props.className==='controls'){
       const list=React.Children.toArray(node.props.children);
