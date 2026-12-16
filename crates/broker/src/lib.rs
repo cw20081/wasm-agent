@@ -16,6 +16,7 @@ mod plan;
 pub use plan::{browser_bridge, browser_controller_transport};
 mod profiles;
 mod remote;
+mod system_one;
 mod security;
 pub use remote::{AcpServer, AcpServers, RemoteGoose, RemoteMcp, RemoteWorkspaceOptions};
 pub use security::{UiPreferences, now_ms, set_document_locale};
@@ -280,7 +281,9 @@ impl Broker {
             id: id.clone(),
             name: name.into(),
         });
-        profiles.active = id.clone();
+        if cfg.decision_api.is_none() {
+            profiles.active = id.clone();
+        }
         profiles::put(
             &self.vault,
             &mut file,
@@ -372,6 +375,9 @@ impl Broker {
     }
     fn request_config(&self, model: Option<&str>) -> Result<ProviderConfig, BrokerError> {
         let mut cfg = self.current_config();
+        if cfg.decision_api.is_some() {
+            return Err(BrokerError::Agent("ui.system_one.decision_as_chat".into()));
+        }
         if let Some(model) = model {
             if cfg.model != model {
                 cfg.context_limit = None;

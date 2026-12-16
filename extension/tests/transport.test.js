@@ -51,6 +51,27 @@ test('generic provider requests enforce URL and header boundaries', async () => 
   } finally { globalThis.fetch = saved; }
 });
 
+test('decision API POST retains the complete JSON body through the extension', async () => {
+  const saved = globalThis.fetch;
+  const payload = {model:'clef-2', state:'A blue parcel', questions:{
+    color:{type:'choice', criteria:{blue:'Blue',red:'Red'}}
+  }};
+  let observed;
+  globalThis.fetch = async (url, options) => {
+    observed = {url, options};
+    return new Response('{"success":true,"result":{}}');
+  };
+  try {
+    await openRequest({route:'provider', url:'https://api.cloudflare.com/client/v4/accounts/example/ai/run/@cf/cloudflare/clef-2',
+      method:'POST', headers:[['Content-Type','application/json'],['Authorization','Bearer test']],
+      body:JSON.stringify(payload), stream:false});
+    assert.equal(observed.options.method, 'POST');
+    assert.deepEqual(JSON.parse(observed.options.body), payload);
+  } finally {
+    globalThis.fetch = saved;
+  }
+});
+
 test('guest HTTP preserves upstream status, ranges, and binary request bodies', async () => {
   const saved = globalThis.fetch, calls = [];
   globalThis.fetch = async (url,options) => {

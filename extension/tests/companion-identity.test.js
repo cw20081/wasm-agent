@@ -4,13 +4,13 @@ import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 
 // Load the app-side manifest + proxy-client in a sandbox with a fake bridge.
-async function loadApp(probeValue) {
+async function loadApp(probeValue, hostname = 'example.com') {
   const manifest = await readFile(new URL('../../app/js/companion-manifest.js', import.meta.url), 'utf8');
   const proxy = await readFile(new URL('../../app/js/proxy-client.js', import.meta.url), 'utf8');
   const calls = [];
   const context = {
     console, setInterval: () => {}, dispatchEvent: () => {}, CustomEvent: class {},
-    addEventListener: () => {}, crypto: globalThis.crypto,
+    addEventListener: () => {}, crypto: globalThis.crypto, location: {hostname},
   };
   context.globalThis = context;
   context.wasmAgentPlan = (id, operation, json) => {
@@ -116,6 +116,29 @@ test('native companion passes the gate', async () => {
   assert.equal(context.wasmAgentCompanions.extensionGuestHttp, true);
   await context.wasmAgentPlan('auto', 'background-job',
     JSON.stringify({request: {action: 'enqueue'}}));
+});
+
+test('loopback development permits an unknown companion without marking it native', async () => {
+  for (const hostname of ['localhost', 'localhost.', '127.0.0.1', '[::1]']) {
+    const {context, calls} = await loadApp({http:true, guestHttp:true,
+      identity:{kind:'extension', protocol:1, version:'99.0.0', integrity:false}}, hostname);
+    await context.wasmAgentProbeCompanions();
+    assert.equal(context.wasmAgentCompanions.extensionStatus, 'unknown');
+    assert.equal(context.wasmAgentCompanions.extensionGuestHttp, true);
+    await context.wasmAgentPlan('auto', 'background-job', JSON.stringify({request:{action:'enqueue'}}));
+    await context.wasmAgentPlan('auto', 'http', JSON.stringify({route:'guest-http'}));
+    await context.wasmAgentPlan('auto', 'browser', JSON.stringify({request:{action:{type:'submit'}}}));
+    assert.ok(calls.some(call => call.operation === 'browser'));
+  }
+});
+
+test('non-loopback hostnames cannot enable the development exception', async () => {
+  for (const hostname of ['localhost.example.com', '127.0.0.1.example.com', '192.168.1.2']) {
+    const {context} = await loadApp({http:true}, hostname);
+    await context.wasmAgentProbeCompanions();
+    assert.equal(context.wasmAgentLocalDevelopment(), false);
+    await assert.rejects(context.wasmAgentPlan('auto', 'http', JSON.stringify({route:'guest-http'})), /native/);
+  }
 });
 
 // Exercise the real extension background probe + self-integrity check with a

@@ -48,6 +48,10 @@ impl BrokerProvider {
         }
     }
 
+    pub(crate) fn backend(&self) -> Arc<dyn ModelBackend> {
+        self.backend.clone()
+    }
+
     /// The GDK turns provider failures into an in-conversation error message and carries on, so
     /// the original error text is kept here for the host to show.
     pub fn take_last_error(&self) -> Option<String> {

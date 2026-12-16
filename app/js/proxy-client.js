@@ -36,10 +36,16 @@ globalThis.wasmAgentClassifyCompanion = (kind, value, legacy = false) => {
   return compareVersion(identity.version, expected.version) < 0 ? 'outdated' : 'unknown';
 };
 const companionStatus = kind => globalThis.wasmAgentCompanions?.[kind + 'Status'];
-// Sensitive capabilities require a native companion; http/login stay usable
-// with a warning so old companions degrade instead of breaking outright.
+// Loopback development builds commonly use an unpacked companion whose files
+// change independently of the release manifest.
+globalThis.wasmAgentLocalDevelopment = () => {
+  const host = globalThis.location?.hostname?.toLowerCase().replace(/\.$/, '');
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+};
+// Loopback development permits unpacked companions. Other origins require a
+// native companion for sensitive capabilities.
 globalThis.wasmAgentCompanionAllows = (kind, capability) =>
-  companionStatus(kind) === 'native' ||
+  globalThis.wasmAgentLocalDevelopment() || companionStatus(kind) === 'native' ||
   !['background-provision', 'guest-http', 'browser-submit'].includes(capability);
 
 let warnedFor = '';
@@ -90,7 +96,7 @@ if (typeof globalThis.wasmAgentPlan === 'function' && !globalThis.wasmAgentPlan.
       pending.cancel = () => inner?.cancel?.();
       return pending;
     }
-    if (capability && status !== 'native') {
+    if (capability && !globalThis.wasmAgentCompanionAllows(kind, capability)) {
       const error = new Error(globalThis.wasmAgentTranslate?.('ui.companion.blocked', {kind, status: status ?? 'unknown', capability})
         ?? `${capability} requires a native ${kind} companion (current status: ${status ?? 'unknown'}). Update the companion from the official source.`);
       error.code = 'COMPANION_NOT_NATIVE';
@@ -99,6 +105,7 @@ if (typeof globalThis.wasmAgentPlan === 'function' && !globalThis.wasmAgentPlan.
       return rejected;
     }
     if ((operation === 'http' || operation === 'login') && status && status !== 'native' &&
+        !globalThis.wasmAgentLocalDevelopment() &&
         globalThis.wasmAgentCompanions?.[kind + 'Detected'])
       warnCompanion(kind, status);
     return plan(extensionId, operation, json, onDownloadProgress);
@@ -123,8 +130,8 @@ globalThis.wasmAgentProbeCompanions = async () => {
       }
       const status = globalThis.wasmAgentClassifyCompanion(kind, value, legacy);
       return [kind, {http:value.http===true,browser:value.browser===true,artifact:value.artifact===true,
-        // Guest HTTP is sensitive: only a native extension may provide it.
-        guestHttp:value.guestHttp===true && status === 'native',
+        // The extension must advertise guest HTTP even during development.
+        guestHttp:value.guestHttp===true && (status === 'native' || globalThis.wasmAgentLocalDevelopment()),
         background:value.background, status, identity:value.identity ?? null, detected:true}];
     } catch { return [kind,{status:'unknown',identity:null,detected:false}]; }
   }));

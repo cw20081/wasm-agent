@@ -122,6 +122,9 @@ impl ModelBackend for RoutedBackend {
         }
         Some(cfg)
     }
+    async fn system_one(&self, body: &serde_json::Value) -> Result<Option<serde_json::Value>, String> {
+        self.execution.backend.system_one(body).await
+    }
     async fn open(&self, body: &serde_json::Value) -> Result<crate::LineStream, String> {
         self.execution
             .remaining

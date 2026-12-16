@@ -27,7 +27,7 @@ async function sendToTab(tabId, owner, op, request, allowedOrigins) {
       continue;
     }
     const origin = new URL(tab.url).origin;
-    if (!allowedOrigins?.includes(origin)) throw Error('BG_NETWORK_AUTHORIZATION_REQUIRED');
+    if (!allowedOrigins?.includes(origin)) throw Error(`BG_NETWORK_AUTHORIZATION_REQUIRED: ${origin} (background browser redirect)`);
     if (['inspect', 'action'].includes(op)) {
       const {binding} = request?.request ?? {};
       if (binding?.tab_id !== tabId || binding.origin !== origin) throw Error('STALE_SNAPSHOT');
