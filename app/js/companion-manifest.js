@@ -9,11 +9,11 @@ globalThis.wasmAgentCompanionManifest = {
     "kind": "extension",
     "version": "0.7.7",
     "protocol": 1,
-    "buildHash": "1a9b49698eb3c2c6aab69c8c573aa70d94b635d175ec8dda9f34e7df39e448ce",
+    "buildHash": "f3618caf0259528639072573f215b27310a7a24176e8793a598dfe65d7b78a1e",
     "package": {
       "file": "wasm-agent-companion-0.7.7.zip",
-      "size": 9842113,
-      "sha256": "655a7bbeb994870d9265d161aa331c8df20623f31e046f56804d32bf8269636d"
+      "size": 9969707,
+      "sha256": "9474015d0e955aacfa6b1659a165a64ba0859a638c63975f51d15d52cb3f3774"
     },
     "files": [
       {
@@ -38,8 +38,8 @@ globalThis.wasmAgentCompanionManifest = {
       },
       {
         "path": "background.js",
-        "size": 17526,
-        "sha256": "628dc3f1c53d802a7cd37e6856992e10682a43f901568e3c730e537fcfdf79d4"
+        "size": 17727,
+        "sha256": "7d55990da6ebb764fe905ab1b592d8102f68c18f555fc0092d1d8b9fca344a9b"
       },
       {
         "path": "browser-page.js",
@@ -124,12 +124,12 @@ globalThis.wasmAgentCompanionManifest = {
       {
         "path": "runtime/agent_runtime.js",
         "size": 33443,
-        "sha256": "c06c8a34e1a24cfbe545d311ff31a0ae82af291fb59ab53bb50a4d54b6cf6657"
+        "sha256": "928e4c579cfa8272495d07406ab7be07f9c845d7d64138df4c5d7c5c4a43a515"
       },
       {
         "path": "runtime/agent_runtime_bg.wasm",
-        "size": 9420498,
-        "sha256": "2ec4479b4c9b9cca021b5aec033ab3e755724b22f1c8450fc3f4496bd488264b"
+        "size": 9544336,
+        "sha256": "0353931358c5e51f10735f6734b2cff2515042660a8152445a751f4d6d537b43"
       },
       {
         "path": "runtime/icon-192.png",
@@ -143,13 +143,13 @@ globalThis.wasmAgentCompanionManifest = {
       },
       {
         "path": "runtime/locales/en.json",
-        "size": 68817,
-        "sha256": "727cbb716332ce2e4760c3dfdf860fd0e484e0039885c37663686347131aa6ad"
+        "size": 71138,
+        "sha256": "87127d63ee9eb3f9ada9571176a4db6f36915fe92bf8544c34a1e85ada68c246"
       },
       {
         "path": "runtime/locales/zh-Hant.json",
-        "size": 67239,
-        "sha256": "5870f6b85be997abc7f32868f40dc29ef560d352b2e8291788aabdb9c2da06ca"
+        "size": 69479,
+        "sha256": "18a97ce6d0834306df546a4769f55e48ebeb36d5270a27ca47c154ade36bdd9c"
       },
       {
         "path": "runtime/plugin-binary-worker.js",
@@ -166,7 +166,329 @@ globalThis.wasmAgentCompanionManifest = {
         "size": 4765,
         "sha256": "5109b57979e9ba8e8b83dcfd5174d34efe665bd0029b065c34fc3d0b683ca316"
       }
-    ]
+    ],
+    "variants": {
+      "firefox": {
+        "buildHash": "f3618caf0259528639072573f215b27310a7a24176e8793a598dfe65d7b78a1e",
+        "package": {
+          "file": "wasm-agent-companion-0.7.7.xpi",
+          "size": 9969707,
+          "sha256": "9474015d0e955aacfa6b1659a165a64ba0859a638c63975f51d15d52cb3f3774"
+        },
+        "files": [
+          {
+            "path": "_locales/en/messages.json",
+            "size": 978,
+            "sha256": "9afbd033eb6bd2b883d755113871fbf8bbeda2763df9a07e47963c4eca6a37fc"
+          },
+          {
+            "path": "_locales/zh_TW/messages.json",
+            "size": 974,
+            "sha256": "4c669c99047cd22b5fa62a0172619d033f84e3fc59450ec7019d13a7b7f31b79"
+          },
+          {
+            "path": "auth.js",
+            "size": 477,
+            "sha256": "b5a5de6ca0b2340933df1b151ff8b957a04d1a617e67cd19c73872afaade1017"
+          },
+          {
+            "path": "background-jobs.js",
+            "size": 9066,
+            "sha256": "5bb44efc90e969bfae9872744d3ca54364ddedd1b4a01b464365a978ea1d22f1"
+          },
+          {
+            "path": "background.js",
+            "size": 17727,
+            "sha256": "7d55990da6ebb764fe905ab1b592d8102f68c18f555fc0092d1d8b9fca344a9b"
+          },
+          {
+            "path": "browser-page.js",
+            "size": 14399,
+            "sha256": "ee727bec43279a06b77f67b23e41fe9b57ca74f004fe9800fde28e34cfbb80be"
+          },
+          {
+            "path": "browser-target.js",
+            "size": 1166,
+            "sha256": "84fc822e0bf5725bc28cf31b8f59fa2618680a9e09f9c3c596f4f2561d601382"
+          },
+          {
+            "path": "content.js",
+            "size": 2873,
+            "sha256": "bb3e04d6691e919faa8529e77d09083c250833fc9559645e87fe1b60f2edaf93"
+          },
+          {
+            "path": "custodian.js",
+            "size": 9098,
+            "sha256": "ba83bc1b2c246805842b800043c4704b31f983e5cc1e9b6b29da595ddaeae4d8"
+          },
+          {
+            "path": "errors.js",
+            "size": 2971,
+            "sha256": "1662723419c2ef9568f4d763ceacaf308d476ddc6996e01ac104ee6a67d2de7b"
+          },
+          {
+            "path": "guest-http.js",
+            "size": 1765,
+            "sha256": "93fbe60762ae41ca46c63183b72d84c1f0c7c575ebec6e2d505e6a61191d3657"
+          },
+          {
+            "path": "js-sandbox.html",
+            "size": 2310,
+            "sha256": "a97612ab7ed2ab91728785e499c9837e23e70a99be4e4c412fb82eb7bb041553"
+          },
+          {
+            "path": "manifest.json",
+            "size": 1249,
+            "sha256": "2d41c708880fbbf613ad961ba7af36a8c2e77517429ac79fead6957369f04df4"
+          },
+          {
+            "path": "options.html",
+            "size": 597,
+            "sha256": "12f42a3c3efb20f0680fff4655be662932d3f2a7c9be0062f8d832af9af53314"
+          },
+          {
+            "path": "options.js",
+            "size": 1037,
+            "sha256": "23267e79e3f2a6f64c162fe26b02f8594ec98a39c680d05cff9d0e90214e57d4"
+          },
+          {
+            "path": "origins.js",
+            "size": 1597,
+            "sha256": "d744a9ad60dcb503573aff0c81989acd42764afcc48d8d188311ebf3b56d518a"
+          },
+          {
+            "path": "plugin-host.js",
+            "size": 4529,
+            "sha256": "dcf79948ccfcbee15674ffb50f964a10b03cf55b4ce9c07fac9fc87a8a2d838c"
+          },
+          {
+            "path": "plugin-offscreen.html",
+            "size": 173,
+            "sha256": "8b6fb916f8178d4b85d53d83e12e97bc4318c0bc0bf72527c37475171b09bf53"
+          },
+          {
+            "path": "plugin-offscreen.js",
+            "size": 1272,
+            "sha256": "1c4370ec330516d7a0bc1573d8b8e6ad3b5f48ff0b595d93762c22766802526b"
+          },
+          {
+            "path": "plugin-shell.html",
+            "size": 456,
+            "sha256": "2ed50078ce0c210c874743604a1ef94f677bdc262c6fdc148bdcdf5d2f964bc3"
+          },
+          {
+            "path": "plugin-view-host.js",
+            "size": 11712,
+            "sha256": "4809b09b5f8ccd74c96c2c5c2b456032d4f8567f27401dab17d3975bbc66b297"
+          },
+          {
+            "path": "runtime/agent_runtime.js",
+            "size": 33443,
+            "sha256": "928e4c579cfa8272495d07406ab7be07f9c845d7d64138df4c5d7c5c4a43a515"
+          },
+          {
+            "path": "runtime/agent_runtime_bg.wasm",
+            "size": 9544336,
+            "sha256": "0353931358c5e51f10735f6734b2cff2515042660a8152445a751f4d6d537b43"
+          },
+          {
+            "path": "runtime/icon-192.png",
+            "size": 25801,
+            "sha256": "c48d5472aa1a2bdba765e292b0f53985bb1b1c20bd46b2946bcb1089df006891"
+          },
+          {
+            "path": "runtime/job-queue.js",
+            "size": 62833,
+            "sha256": "a24df8a9ad788f59d7e637e9438ba558bda6c9c2155402c54eebe6186bffc5a4"
+          },
+          {
+            "path": "runtime/locales/en.json",
+            "size": 71138,
+            "sha256": "87127d63ee9eb3f9ada9571176a4db6f36915fe92bf8544c34a1e85ada68c246"
+          },
+          {
+            "path": "runtime/locales/zh-Hant.json",
+            "size": 69479,
+            "sha256": "18a97ce6d0834306df546a4769f55e48ebeb36d5270a27ca47c154ade36bdd9c"
+          },
+          {
+            "path": "runtime/plugin-binary-worker.js",
+            "size": 31026,
+            "sha256": "168334312d06df6e86f63d79bc22a1dc68af31e899aede82f53214b75095b38d"
+          },
+          {
+            "path": "runtime/plugin-frame.js",
+            "size": 33400,
+            "sha256": "54c16f8ebcdc2a406b07b0fa652f8b22da8f5a4f6f2d4c9e654580d55f02146f"
+          },
+          {
+            "path": "transport.js",
+            "size": 4765,
+            "sha256": "5109b57979e9ba8e8b83dcfd5174d34efe665bd0029b065c34fc3d0b683ca316"
+          }
+        ]
+      },
+      "chrome": {
+        "buildHash": "43fec0810e3fab919dc9e43c286732bc93a1ad0df40ac8389a43ba3448381b5d",
+        "package": {
+          "file": "wasm-agent-companion-chrome-0.7.7.zip",
+          "size": 9969534,
+          "sha256": "add74f2b93e2047a228e33f5eafce33a1042141369fa9b3e6de52e5c6eee4f7f"
+        },
+        "files": [
+          {
+            "path": "_locales/en/messages.json",
+            "size": 978,
+            "sha256": "9afbd033eb6bd2b883d755113871fbf8bbeda2763df9a07e47963c4eca6a37fc"
+          },
+          {
+            "path": "_locales/zh_TW/messages.json",
+            "size": 974,
+            "sha256": "4c669c99047cd22b5fa62a0172619d033f84e3fc59450ec7019d13a7b7f31b79"
+          },
+          {
+            "path": "auth.js",
+            "size": 477,
+            "sha256": "b5a5de6ca0b2340933df1b151ff8b957a04d1a617e67cd19c73872afaade1017"
+          },
+          {
+            "path": "background-jobs.js",
+            "size": 9066,
+            "sha256": "5bb44efc90e969bfae9872744d3ca54364ddedd1b4a01b464365a978ea1d22f1"
+          },
+          {
+            "path": "background.js",
+            "size": 17727,
+            "sha256": "7d55990da6ebb764fe905ab1b592d8102f68c18f555fc0092d1d8b9fca344a9b"
+          },
+          {
+            "path": "browser-page.js",
+            "size": 14399,
+            "sha256": "ee727bec43279a06b77f67b23e41fe9b57ca74f004fe9800fde28e34cfbb80be"
+          },
+          {
+            "path": "browser-target.js",
+            "size": 1166,
+            "sha256": "84fc822e0bf5725bc28cf31b8f59fa2618680a9e09f9c3c596f4f2561d601382"
+          },
+          {
+            "path": "content.js",
+            "size": 2873,
+            "sha256": "bb3e04d6691e919faa8529e77d09083c250833fc9559645e87fe1b60f2edaf93"
+          },
+          {
+            "path": "custodian.js",
+            "size": 9098,
+            "sha256": "ba83bc1b2c246805842b800043c4704b31f983e5cc1e9b6b29da595ddaeae4d8"
+          },
+          {
+            "path": "errors.js",
+            "size": 2971,
+            "sha256": "1662723419c2ef9568f4d763ceacaf308d476ddc6996e01ac104ee6a67d2de7b"
+          },
+          {
+            "path": "guest-http.js",
+            "size": 1765,
+            "sha256": "93fbe60762ae41ca46c63183b72d84c1f0c7c575ebec6e2d505e6a61191d3657"
+          },
+          {
+            "path": "js-sandbox.html",
+            "size": 2310,
+            "sha256": "a97612ab7ed2ab91728785e499c9837e23e70a99be4e4c412fb82eb7bb041553"
+          },
+          {
+            "path": "manifest.json",
+            "size": 1076,
+            "sha256": "5ebd8e165d3f30acdad9133f58ff45782619f8b82022cdd1a00728eb91a8ec93"
+          },
+          {
+            "path": "options.html",
+            "size": 597,
+            "sha256": "12f42a3c3efb20f0680fff4655be662932d3f2a7c9be0062f8d832af9af53314"
+          },
+          {
+            "path": "options.js",
+            "size": 1037,
+            "sha256": "23267e79e3f2a6f64c162fe26b02f8594ec98a39c680d05cff9d0e90214e57d4"
+          },
+          {
+            "path": "origins.js",
+            "size": 1597,
+            "sha256": "d744a9ad60dcb503573aff0c81989acd42764afcc48d8d188311ebf3b56d518a"
+          },
+          {
+            "path": "plugin-host.js",
+            "size": 4529,
+            "sha256": "dcf79948ccfcbee15674ffb50f964a10b03cf55b4ce9c07fac9fc87a8a2d838c"
+          },
+          {
+            "path": "plugin-offscreen.html",
+            "size": 173,
+            "sha256": "8b6fb916f8178d4b85d53d83e12e97bc4318c0bc0bf72527c37475171b09bf53"
+          },
+          {
+            "path": "plugin-offscreen.js",
+            "size": 1272,
+            "sha256": "1c4370ec330516d7a0bc1573d8b8e6ad3b5f48ff0b595d93762c22766802526b"
+          },
+          {
+            "path": "plugin-shell.html",
+            "size": 456,
+            "sha256": "2ed50078ce0c210c874743604a1ef94f677bdc262c6fdc148bdcdf5d2f964bc3"
+          },
+          {
+            "path": "plugin-view-host.js",
+            "size": 11712,
+            "sha256": "4809b09b5f8ccd74c96c2c5c2b456032d4f8567f27401dab17d3975bbc66b297"
+          },
+          {
+            "path": "runtime/agent_runtime.js",
+            "size": 33443,
+            "sha256": "928e4c579cfa8272495d07406ab7be07f9c845d7d64138df4c5d7c5c4a43a515"
+          },
+          {
+            "path": "runtime/agent_runtime_bg.wasm",
+            "size": 9544336,
+            "sha256": "0353931358c5e51f10735f6734b2cff2515042660a8152445a751f4d6d537b43"
+          },
+          {
+            "path": "runtime/icon-192.png",
+            "size": 25801,
+            "sha256": "c48d5472aa1a2bdba765e292b0f53985bb1b1c20bd46b2946bcb1089df006891"
+          },
+          {
+            "path": "runtime/job-queue.js",
+            "size": 62833,
+            "sha256": "a24df8a9ad788f59d7e637e9438ba558bda6c9c2155402c54eebe6186bffc5a4"
+          },
+          {
+            "path": "runtime/locales/en.json",
+            "size": 71138,
+            "sha256": "87127d63ee9eb3f9ada9571176a4db6f36915fe92bf8544c34a1e85ada68c246"
+          },
+          {
+            "path": "runtime/locales/zh-Hant.json",
+            "size": 69479,
+            "sha256": "18a97ce6d0834306df546a4769f55e48ebeb36d5270a27ca47c154ade36bdd9c"
+          },
+          {
+            "path": "runtime/plugin-binary-worker.js",
+            "size": 31026,
+            "sha256": "168334312d06df6e86f63d79bc22a1dc68af31e899aede82f53214b75095b38d"
+          },
+          {
+            "path": "runtime/plugin-frame.js",
+            "size": 33400,
+            "sha256": "54c16f8ebcdc2a406b07b0fa652f8b22da8f5a4f6f2d4c9e654580d55f02146f"
+          },
+          {
+            "path": "transport.js",
+            "size": 4765,
+            "sha256": "5109b57979e9ba8e8b83dcfd5174d34efe665bd0029b065c34fc3d0b683ca316"
+          }
+        ]
+      }
+    }
   },
   "userscript": {
     "kind": "userscript",

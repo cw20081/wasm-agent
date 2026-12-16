@@ -31,6 +31,8 @@ test('classification: native / outdated / unknown / unverified', async () => {
   const native = {http: true, identity: {kind: 'extension', version: ext.version,
     buildHash: ext.buildHash, protocol: 1, integrity: true}};
   assert.equal(classify('extension', native), 'native');
+  assert.equal(classify('extension', {http: true, identity: {
+    ...native.identity, buildHash: ext.variants.chrome.buildHash}}), 'native');
   // Signed 0.7.4 (and any probe-capable pre-identity build): outdated.
   assert.equal(classify('extension', {http: true, guestHttp: true}), 'outdated');
   assert.equal(classify('userscript', {http: true}), 'outdated');
@@ -44,6 +46,33 @@ test('classification: native / outdated / unknown / unverified', async () => {
   // Pre-probe 0.5.2 legacy fallback: unverified, degraded but not refused.
   assert.equal(classify('extension', {http: true, browser: true}, true), 'unverified');
   assert.equal(classify('extension', null), 'unknown');
+});
+
+test('buildHash covers canonical source files only, not runtime artifacts', async () => {
+  // Regression: runtime/agent_runtime.* bytes differ between builds, and
+  // CI regenerates the app manifest after rebuilding them. When buildHash
+  // included runtime/, the deployed app pinned a hash no source-tree
+  // extension (Load unpacked) could report -> unknown. The hash must be
+  // recomputable from the repo source files alone.
+  const {createHash} = await import('node:crypto');
+  const {context, manifest} = await loadApp({});
+  const ext = manifest.extension;
+  const sourceFiles = ext.files.filter(entry => !entry.path.startsWith('runtime/'));
+  assert.ok(sourceFiles.length > 0);
+  assert.ok(ext.files.some(entry => entry.path.startsWith('runtime/')),
+    'app manifest still pins runtime files for the pre-install verifier');
+  const canonical = sourceFiles.map(e => `${e.path}:${e.size}:${e.sha256}\n`).join('');
+  assert.equal(createHash('sha256').update(canonical).digest('hex'), ext.buildHash);
+  // The identity embedded in the source tree reports the same hash and
+  // its self-integrity list contains no runtime/ paths.
+  const identity = await readFile(new URL('../companion-identity.js', import.meta.url), 'utf8');
+  assert.ok(identity.includes(`buildHash: '${ext.buildHash}'`));
+  assert.ok(!identity.includes('"path": "runtime/'));
+  // A source-tree extension whose runtime was built differently still
+  // classifies native (integrity covers source files only).
+  const value = {http: true, identity: {kind: 'extension', version: ext.version,
+    buildHash: ext.buildHash, protocol: 1, integrity: true}};
+  assert.equal(context.wasmAgentClassifyCompanion('extension', value), 'native');
 });
 
 test('honest ceiling: a fake companion copying the identity strings passes classification', async () => {
