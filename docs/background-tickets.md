@@ -130,7 +130,15 @@ credential provision/rotation, sub-ticket issue/deny, usage. Readable via
   workspace read/write, memory readwrite, provider origins); the
   foreground card shows the expanded effective scope, Auto-allow
   shows no card (its only exception is a stranger domain at schedule
-  creation).
+  creation). When a recipe schedule is created, HTTP(S) URLs explicitly
+  present in its resolved prompt are added to the browser scope after
+  network authorization and, if not already granted, a separate
+  browsing-purpose authorization (the two grant lists stay separate;
+  revoking the browsing grant recalls the ticket like any other);
+  existing signed schedules must be recreated to pick up changed
+  scopes. Dynamically discovered domains and cross-origin redirects
+  still require a new explicitly scoped schedule; extension host
+  permissions alone do not grant a ticket access to arbitrary origins.
 - Tier A workspace: the app snapshots files under `readPaths` into the
   ticket payload (bounded) and applies returned `workspaceWrites` to
   OPFS once when the result is read.

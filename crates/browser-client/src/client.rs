@@ -264,10 +264,50 @@ impl Host {
                         // schedule is a signed ticket referencing the custodian-held
                         // credential. No provider snapshot either way.
                         let reminder = p["notify_only"] == true;
+                        let task = field(&p, "task")?;
+                        let mut scope = p["scope"].clone();
+                        if !reminder {
+                            // Recipes are resolved before they reach this host. Capture explicit
+                            // URLs now, while the user can approve them and before the ticket
+                            // is signed; the background executor cannot prompt after tab close.
+                            let mut origins = scope["browserOrigins"].as_array().cloned().unwrap_or_default();
+                            for part in task.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | ',')) {
+                                let Some(start) = part.find("https://").or_else(|| part.find("http://")) else { continue };
+                                let candidate = part[start..].trim_end_matches(['.', ';']);
+                                if let Ok(url) = web_sys::Url::new(candidate) {
+                                    if url.username().is_empty() && url.password().is_empty() && !origins.iter().any(|v| v.as_str() == Some(url.origin().as_str())) {
+                                        origins.push(json!(url.origin()));
+                                    }
+                                }
+                            }
+                            for origin in &origins {
+                                let origin = origin.as_str().ok_or_else(|| RpcError::invalid("BG_INVALID"))?;
+                                broker::authorize_network(origin).await.map_err(error)?;
+                                // The ticket scope below is browserOrigins, and
+                                // execution intersects it with the user's current
+                                // BROWSER grant list (revocation recall), while
+                                // authorize_network writes only the network list
+                                // (purpose separation). Ask for the browsing
+                                // grant too — a no-op when already granted — or
+                                // the captured origin would fail as revoked at
+                                // run time. Revoking it in settings still
+                                // recalls the ticket.
+                                broker::authorize_browser_origin(origin)
+                                    .await
+                                    .map_err(error)?;
+                            }
+                            if !origins.is_empty() {
+                                if !scope.is_object() { scope = json!({}); }
+                                scope["browserOrigins"] = json!(origins);
+                                if scope["browserActions"].is_null() {
+                                    scope["browserActions"] = json!(["click", "fill", "select", "scroll", "navigate", "submit"]);
+                                }
+                            }
+                        }
                         let (ticket, provision) = background_ticket(
                             &broker,
                             None,
-                            &p["scope"],
+                            &scope,
                             due as u64,
                             repeat.is_some(),
                             reminder,
@@ -276,7 +316,7 @@ impl Host {
                         background_command(json!({"action":"schedule-create",
                             "schedule":{"id":id,"repeatMs":repeat},
                             "ticket":ticket,"provision":provision,"due":due as u64,
-                            "payload":{"task":field(&p,"task")?,"source":"schedule",
+                            "payload":{"task":task,"source":"schedule",
                                        "readWorkspace":matches!(*self.workspace.borrow(), WorkspaceHandle::Sandbox)}})).await
                     }
                     _ => Err(RpcError::invalid(
@@ -405,6 +445,17 @@ impl Host {
                     )
                     .map_err(error)?;
                 Ok(json!(broker.current_config()))
+            }
+            "_wasm_agent/model/system-one" => {
+                if self.closing.get() || p.to_string().len() > 32 * 1024 {
+                    return Err(RpcError::invalid("Invalid System 1 request"));
+                }
+                let (abort, registration) = futures::future::AbortHandle::new_pair();
+                let key = id.key();
+                self.reads.borrow_mut().insert(key.clone(), abort);
+                let result = futures::future::Abortable::new(broker.decide_system_one(&p), registration).await;
+                self.reads.borrow_mut().remove(&key);
+                result.unwrap_or(Err(BrokerError::Cancelled)).map(|answer| answer.unwrap_or(Value::Null)).map_err(error)
             }
             "_wasm_agent/model/open" => {
                 if self.closing.get() {
@@ -971,6 +1022,7 @@ impl RuntimeClient {
             active: s.active.clone(),
             sessions: Vec::new(),
             transcript: s.transcript.clone(),
+            transcript_systems: s.transcript_systems.clone(),
             details: s.details.clone(),
             mode: s.mode.clone(),
             read_only: s.read_only,

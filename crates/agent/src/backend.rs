@@ -35,6 +35,10 @@ pub trait ModelBackend: MaybeSend + MaybeSync {
     ) -> Result<LineStream, String> {
         self.open(body).await
     }
+    /// Optional first-pass decision provider. None means disabled.
+    async fn system_one(&self, _body: &serde_json::Value) -> Result<Option<serde_json::Value>, String> {
+        Ok(None)
+    }
     /// Send the request. `Err` carries the user-facing reason (HTTP status + provider message…).
     async fn open(&self, body: &serde_json::Value) -> Result<LineStream, String>;
 }

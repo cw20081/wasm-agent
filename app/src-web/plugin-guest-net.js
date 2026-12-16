@@ -58,8 +58,12 @@ export function guestNetHandler(pkg, post) {
           const result = JSON.parse(await bridge(id,'probe','{}'));
           // Guest HTTP is sensitive: a non-native (outdated/unknown/unverified)
           // companion must not provide it, even on this direct-probe path.
+          // Loopback development is the one exception, matching the shared
+          // foreground probe policy (unpacked companions change independently
+          // of the release manifest).
           if (result.guestHttp === true &&
-              globalThis.wasmAgentClassifyCompanion?.(kind, result) === 'native') {
+              (globalThis.wasmAgentClassifyCompanion?.(kind, result) === 'native' ||
+                globalThis.wasmAgentLocalDevelopment?.())) {
             companionId = id;
             return;
           }

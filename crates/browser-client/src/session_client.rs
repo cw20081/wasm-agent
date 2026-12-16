@@ -482,6 +482,11 @@ impl SessionClient {
             return Err(BrokerError::Cancelled);
         }
         match method {
+            "_wasm_agent/settings/system-one" if params["action"] == "test" => {
+                let profile = params["profile"].as_str().ok_or_else(|| BrokerError::Agent("ui.system_one.invalid".into()))?;
+                return self.broker()?.test_system_one(profile).await;
+            }
+            "_wasm_agent/settings/system-one" => return self.broker()?.configure_system_one(&params),
             "_wasm_agent/settings/acp-servers" => return self.manage_acp_servers(params).await,
             "_wasm_agent/settings/local-read-only" => {
                 return self.local.request("_wasm_agent/read_only", params).await;

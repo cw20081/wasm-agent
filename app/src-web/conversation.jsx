@@ -34,8 +34,8 @@ function Sessions({sessions, labels, onSelect, onRename, onDelete, remoteCanDele
     </div></details>
   </div>);
 }
-function Transcript({messages, labels, eventsFor, onCopy}) {
-  return messages.map(([user,text], i) => <article data-message-index={i} data-user={String(user)} key={i}><strong>{user ? labels.user : labels.assistant}</strong><button onClick={() => onCopy(text)}>{labels.copy}</button><Markdown events={eventsFor(text)} copyLabel={labels.copyCode} onCopy={onCopy}/></article>);
+function Transcript({messages, labels, eventsFor, onCopy, systems, systemLabel}) {
+  return messages.map(([user,text], i) => <article data-message-index={i} data-user={String(user)} key={i}><strong>{user ? labels.user : labels.assistant}</strong>{!user&&systems?.[i]&&<span className="message-system"> · {systemLabel(systems[i])}</span>}<button onClick={() => onCopy(text)}>{labels.copy}</button><Markdown events={eventsFor(text)} copyLabel={labels.copyCode} onCopy={onCopy}/></article>);
 }
 function Activity({details, labels}) {
   return details.map(d => <details data-id={d.id} key={d.id}><summary>{d.kind === 'thought' ? labels.thought : d.title} · {labels[d.status] || labels.running}</summary><pre>{d.kind === 'tool' && d.input !== null ? labels.input+'\n'+d.input+(d.output !== null ? '\n\n'+labels.output+'\n'+d.output : '') : d.body}</pre></details>);

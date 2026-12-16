@@ -199,10 +199,8 @@ globalThis.wasmAgentBackgroundRequest = async source => {
     case 'enqueue':
     case 'hold':
     case 'schedule-create': {
-      // Ticket + custodian provision. The credential bundle is sensitive:
-      // it is provisioned to the extension only when the companion is
-      // verified native (extensionStatus contract); otherwise the job
-      // falls back to the PWA tier as unlock-required with no snapshot.
+      // Provision the extension custodian after checking its identity and
+      // background protocol. Loopback development permits unpacked builds.
       const bundle=request.provision?.credentials?.[0];
       if (bundle?.userscriptProxy) throw Error('BG_USERSCRIPT_REQUIRES_PAGE');
       const create=async()=>{
@@ -220,11 +218,10 @@ globalThis.wasmAgentBackgroundRequest = async source => {
         const capability=JSON.parse(await globalThis.wasmAgentPlan(id,'probe','{}'));
         if (capability.background!==3) throw Error('BG_EXTENSION_UPDATE');
         const status=globalThis.wasmAgentClassifyCompanion?.('extension',capability);
-        if (status!=='native') throw Error('BG_EXTENSION_UPDATE');
+        if (status!=='native' && !globalThis.wasmAgentLocalDevelopment?.()) throw Error('BG_EXTENSION_UPDATE');
         localStorage.setItem(extensionState,'1');
         await extensionRequest({action:'policy',...policy},{id});
-        // Plugin bundles go only to a verified-native companion (the
-        // non-native branch above already returned without them).
+        // Plugin bundles follow the same companion check as credentials.
         const pluginSpecs = request.ticket?.scope?.plugins ?? [];
         const plugins = pluginSpecs.length
           ? await globalThis.wasmAgentBackgroundPlugins(pluginSpecs) : [];

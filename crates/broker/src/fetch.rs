@@ -59,6 +59,20 @@ pub async fn authorize_network(url: &str) -> Result<(), BrokerError> {
     authorize_network_method(url, "HTTP").await
 }
 
+/// Browsing-purpose counterpart of `authorize_network`: confirms (when not
+/// already granted) that the agent may navigate this origin in the browser,
+/// and records it in the browser-origin grant list. The two purposes are
+/// separate grants; one never implies the other.
+pub async fn authorize_browser_origin(url: &str) -> Result<(), BrokerError> {
+    let global = js_sys::global();
+    let function: Function = Reflect::get(&global, &"wasmAgentAuthorizeBrowserOrigin".into())?
+        .dyn_into()
+        .map_err(|_| BrokerError::Web("Browser authorization unavailable".into()))?;
+    let promise: Promise = function.call1(&global, &url.into())?.dyn_into()?;
+    JsFuture::from(promise).await?;
+    Ok(())
+}
+
 /// Like `authorize_network`, but the grant confirmation names the method so
 /// the user sees whether this origin will receive reads or writes.
 pub async fn authorize_network_method(url: &str, method: &str) -> Result<(), BrokerError> {

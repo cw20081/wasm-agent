@@ -605,6 +605,22 @@ impl Agent {
             .collect()
     }
 
+    /// Routing annotations aligned with the plain-text transcript.
+    pub fn transcript_systems(&self) -> Vec<Option<String>> {
+        let mut system = None;
+        self.display_messages().iter()
+            .filter(|m| !m.as_concat_text().is_empty())
+            .map(|m| {
+                if m.role == GooseRole::User {
+                    let note = m.metadata.operation_note("wasm-agent.routing", "system").and_then(serde_json::Value::as_str);
+                    system = note.map(str::to_owned);
+                    None
+                } else {
+                    system.clone()
+                }
+            }).collect()
+    }
+
     /// Delete this session's saved log and start empty (also unblocks an unreadable log).
     pub async fn clear(&self) -> Result<()> {
         let _control = self
@@ -823,8 +839,11 @@ impl Agent {
             .commit(vec![user.to_event()?, context.to_event()?])
             .await?;
 
+        let router = Arc::new(crate::system_one::TurnProvider::new(
+            self.provider.clone(), self.provider.backend(), text, &turn_id, !plan, self.tools.clone(),
+        ));
         let inference = InferenceRunner::<Session, Effect>::new(
-            self.provider.clone() as Arc<dyn Provider>,
+            router.clone() as Arc<dyn Provider>,
             self.provider.effective_model_config(&self.model),
         );
         let tool_op = ToolOperation::<Session>::new().with_provider(self.tools.clone());
@@ -911,6 +930,11 @@ impl Agent {
             }
             return Err(err);
         }
+
+        runtime.commit(vec![Event::SetOperationNote {
+            message_id: turn_id.clone(), operation: "wasm-agent.routing".into(),
+            key: "system".into(), value: serde_json::json!(router.route()),
+        }]).await?;
 
         let reply = self
             .conversation
@@ -1348,6 +1372,138 @@ mod tests {
                 .any(|m| m.is_agent_visible() && m.as_concat_text() == "next".repeat(2000))
         );
         assert_eq!(a.transcript().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn system_one_routes_discovered_mcp_through_goose() {
+        struct Decision { full: Arc<Mock>, requests: Mutex<Vec<Value>> }
+        #[async_trait]
+        impl ModelBackend for Decision {
+            fn kind(&self) -> llm::ProviderKind { self.full.kind() }
+            async fn open(&self, body: &Value) -> Result<LineStream, String> {
+                self.full.seen.lock().unwrap().push(body.clone());
+                Ok(sse(&text_reply("房間二氧化碳濃度是 650 ppm。")))
+            }
+            async fn system_one(&self, body: &Value) -> Result<Option<Value>, String> {
+                if body["_wasm_agent_check_enabled"] == true { return Ok(Some(json!({"enabled":true}))); }
+                self.requests.lock().unwrap().push(body.clone());
+                let choices = body["questions"]["route"]["criteria"].as_object().unwrap();
+                let winner = choices.iter().find(|(_, v)| v.as_str().unwrap().contains("GetLiveContext")).unwrap().0;
+                let probabilities: serde_json::Map<_, _> = choices.keys().map(|k| (k.clone(), json!(if k == winner { 1.0 } else { 0.0 }))).collect();
+                Ok(Some(json!({"answers":{"route":{"choice":winner,"probabilities":probabilities}}})))
+            }
+        }
+        struct Ha { calls: Mutex<Vec<String>> }
+        #[async_trait]
+        impl crate::mcp::Mcp for Ha {
+            fn configured(&self) -> Vec<String> { vec!["haas".into()] }
+            async fn request(&self, server: &str, method: &str, params: Value) -> Result<Value, String> {
+                assert_eq!(server, "haas");
+                self.calls.lock().unwrap().push(method.into());
+                match method {
+                    "tools/list" => Ok(json!({"tools":[{"name":"GetLiveContext","description":"Current room CO2", "inputSchema":{"type":"object","properties":{}}}]})),
+                    "tools/call" => { assert_eq!(params, json!({"name":"GetLiveContext","arguments":{}})); Ok(json!({"content":[{"type":"text","text":"CO2 650 ppm"}]})) },
+                    _ => panic!("unexpected MCP method"),
+                }
+            }
+        }
+        let full = Mock::new();
+        let backend = Arc::new(Decision { full: full.clone(), requests: Mutex::new(vec![]) });
+        let (agent, _) = Agent::open(backend.clone(), Arc::new(FakeCipher), Arc::new(MemoryStore::default()), Arc::new(crate::MemFs::default()), "m", "mcp-system-one").await;
+        let ha = Arc::new(Ha { calls: Mutex::new(vec![]) });
+        agent.set_mcp(ha.clone());
+        agent.set_mode(crate::GooseMode::Auto);
+        struct Approve;
+        #[async_trait]
+        impl crate::Approver for Approve {
+            async fn approve(&self, _: crate::ApprovalRequest) -> crate::Decision { crate::Decision::AllowOnce }
+        }
+        agent.set_approver(Arc::new(Approve));
+        let turn = agent.send("房間二氧化碳濃度?").await.unwrap();
+        assert!(!turn.assistant.contains("<untrusted_tool_output"), "{}", turn.assistant);
+        assert!(turn.assistant.contains("650 ppm"));
+        assert!(!full.seen.lock().unwrap().is_empty());
+        assert!(full.seen.lock().unwrap()[0].to_string().contains("CO2 650 ppm"));
+        let requests = backend.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0]["questions"]["route"]["criteria"].to_string().contains("MCP server haas"));
+        assert!(requests[1]["questions"]["route"]["criteria"].to_string().contains("GetLiveContext"));
+        assert_eq!(*ha.calls.lock().unwrap(), ["tools/list", "tools/call"]);
+        assert!(agent.transcript_systems().iter().flatten().any(|s| s == "system1_then_system2"));
+    }
+
+    #[tokio::test]
+    async fn system_one_routes_tool_and_rendered_recipe_turns_through_goose() {
+        struct Decisions {
+            full: Arc<Mock>,
+            requests: Mutex<Vec<Value>>,
+        }
+        #[async_trait]
+        impl ModelBackend for Decisions {
+            fn kind(&self) -> llm::ProviderKind { self.full.kind() }
+            async fn open(&self, body: &Value) -> Result<LineStream, String> {
+                self.full.open(body).await
+            }
+            async fn system_one(&self, body: &Value) -> Result<Option<Value>, String> {
+                self.requests.lock().unwrap().push(body.clone());
+                let input = body["state"].as_str().unwrap();
+                if input.contains("offline") { return Err("timeout".into()); }
+                if input.contains("disabled") { return Ok(None); }
+                let criteria = body["questions"]["route"]["criteria"].as_object().unwrap();
+                let target = if input.contains("查看") { "read_file" }
+                    else if input.contains("file info") { "file_info" } else { "list_dir" };
+                let winner = if input.contains("compare") { "system2" }
+                    else { criteria.iter().find(|(_, description)| description.as_str().unwrap().starts_with(target)).unwrap().0 };
+                if input.contains("invalid") {
+                    return Ok(Some(json!({"success":true,"result":{"answers":{"route":{
+                        "choice":"write_file","probabilities":{"write_file":1}
+                    }}}})));
+                }
+                let score = if input.contains("uncertain") { 0.6 } else { 0.98 };
+                let other = (1.0-score)/(criteria.len()-1) as f64;
+                let distribution: serde_json::Map<_,_> = criteria.keys()
+                    .map(|key| (key.clone(), json!(if key == winner { score } else { other }))).collect();
+                Ok(Some(json!({"success":true,"result":{"answers":{"route":{
+                    "choice":winner,"probabilities":distribution
+                }}}})))
+            }
+        }
+        let full = Mock::new();
+        let backend = Arc::new(Decisions { full:full.clone(), requests:Mutex::new(vec![]) });
+        let store = Arc::new(MemoryStore::default());
+        let workspace = Arc::new(crate::MemFs::default());
+        workspace.write("report.md", "weather result").await.unwrap();
+        workspace.write("recipes/weather.yaml", "version: '1.0.0'\ntitle: Weather\ndescription: Read report\nprompt: 查看 /workspace/report.md\n").await.unwrap();
+        let (agent, _) = Agent::open(backend.clone(), Arc::new(FakeCipher), store.clone(), workspace.clone(), "m", "system-one-test").await;
+
+        let recipe = crate::recipes::prepare(workspace.as_ref(), "recipes/weather.yaml", "").await.unwrap();
+        let first = agent.send(&recipe).await.unwrap().assistant;
+        assert!(first.contains("weather result"), "reply={first:?}, recipe={recipe:?}, requests={:?}, conversation={:?}", backend.requests.lock().unwrap(), agent.conversation_messages());
+        assert!(agent.send("Show file info for /workspace/report.md").await.unwrap().assistant.contains("utf8_bytes"));
+        assert!(agent.send("List the workspace").await.unwrap().assistant.contains("report.md"));
+        assert!(full.seen.lock().unwrap().is_empty(), "successful fast path must make zero System 2 requests");
+        assert_eq!(backend.requests.lock().unwrap()[0]["state"], recipe);
+
+        for input in ["compare forecasts", "uncertain directory", "invalid decision", "offline directory", "查看 /workspace/missing.md", "disabled directory"] {
+            assert!(!agent.send(input).await.unwrap().assistant.is_empty(), "{input}");
+        }
+        assert_eq!(full.seen.lock().unwrap().len(), 6);
+        let before = backend.requests.lock().unwrap().len();
+        agent.plan_with("Plan changes to /workspace/report.md", &mut |_| {}).await.unwrap();
+        assert_eq!(backend.requests.lock().unwrap().len(), before);
+
+        agent.set_mode(crate::GooseMode::Approve);
+        let turn = agent.send("查看 /workspace/report.md").await.unwrap();
+        assert!(turn.assistant.contains(crate::tools::TOOL_DENIED));
+        assert_eq!(full.seen.lock().unwrap().len(), 7, "denial must not trigger System 2");
+        let (reopened, warn) = Agent::open(backend, Arc::new(FakeCipher), store, workspace, "m", "system-one-test").await;
+        assert!(warn.is_none());
+        let routes: Vec<_> = reopened.transcript_systems().into_iter().flatten().collect();
+        assert_eq!(routes, [
+            "system1","system1","system1",
+            "system1_then_system2","system1_then_system2","system1_then_system2",
+            "system1_then_system2","system1_then_system2","system2","system2","system1",
+        ]);
     }
 
     #[tokio::test]

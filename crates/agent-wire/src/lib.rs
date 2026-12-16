@@ -108,6 +108,8 @@ pub struct Snapshot {
     pub sessions: Vec<SessionRow>,
     pub transcript: Vec<(bool, String)>,
     #[serde(default)]
+    pub transcript_systems: Vec<Option<String>>,
+    #[serde(default)]
     pub details: Vec<Detail>,
     pub mode: String,
     pub read_only: bool,

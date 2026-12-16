@@ -23,6 +23,7 @@ mod index;
 mod log;
 pub mod mcp;
 mod provider;
+mod system_one;
 pub mod recipes;
 pub mod services;
 mod session;

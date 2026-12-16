@@ -913,6 +913,9 @@ fn tool(
     )
 }
 
+pub(crate) const TOOL_DENIED: &str =
+    "The user denied this action. Do not retry it; ask what they would like instead.";
+
 fn ok(text: impl Into<String>) -> CallToolResult {
     CallToolResult::success(vec![ContentBlock::text(text)])
 }
@@ -976,6 +979,37 @@ impl FileTools {
 
     pub(crate) fn set_mcp(&self, mcp: Arc<dyn crate::mcp::Mcp>) {
         *self.mcp.lock().unwrap() = Some(mcp);
+    }
+
+    // Refresh the host's encrypted configuration before constructing the Goose
+    // catalogue; it may have changed since the worker was initialized.
+    async fn refresh_mcp(&self) {
+        let mcp = self.mcp.lock().unwrap().clone();
+        if let Some(mcp) = mcp {
+            let _ = mcp.settings(json!({"action":"list"})).await;
+        }
+    }
+
+    /// Discover MCP tools for decision routing; invocation still goes through mcp_call_tool.
+    pub(crate) async fn decision_mcp_tools(&self) -> Vec<(String, Value)> {
+        let mcp = self.mcp.lock().unwrap().clone();
+        let Some(mcp) = mcp else { return Vec::new() };
+        let mut result = Vec::new();
+        for server in mcp.configured().into_iter().take(16) {
+            let mut cursor: Option<String> = None;
+            for _ in 0..4 {
+                let params = cursor.as_ref().map_or_else(|| json!({}), |c| json!({"cursor": c}));
+                let Ok(page) = mcp.request(&server, "tools/list", params).await else { break };
+                let page = page.get("result").unwrap_or(&page);
+                if let Some(tools) = page.get("tools").and_then(Value::as_array) {
+                    result.extend(tools.iter().take(128).cloned().map(|tool| (server.clone(), tool)));
+                }
+                let next = page.get("nextCursor").and_then(Value::as_str).filter(|s| !s.is_empty());
+                if next.is_none() || next == cursor.as_deref() { break; }
+                cursor = next.map(str::to_owned);
+            }
+        }
+        result
     }
     pub(crate) fn set_services(&self, services: Arc<crate::services::Services>) {
         *self.services.lock().unwrap() = Some(services);
@@ -2281,6 +2315,7 @@ impl FileTools {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
     async fn tools(&self, _session: &S) -> Result<Vec<Tool>> {
+        self.refresh_mcp().await;
         // Chat mode: the model is not even told that tools exist.
         Ok(if self.mode() == GooseMode::Chat {
             Vec::new()
@@ -2679,9 +2714,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
             .map_err(|e| ErrorData::internal_error(format!("未執行工具：{e}"), None))?;
         let mut new_grants = outcome.new_grants;
         if !outcome.allowed {
-            return Ok(err(
-                "The user denied this action. Do not retry it; ask what they would like instead.",
-            ));
+            return Ok(err(TOOL_DENIED));
         }
         // Revocation re-check: an origin authorized when the call began
         // may have been revoked in settings while a card was up (or

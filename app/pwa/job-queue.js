@@ -1105,7 +1105,7 @@ export function createJobQueue({
           if (target && origin === known[0] &&
               !ticket.scope.browserOrigins.includes(origin)) {
             await audit('browser-origin-denied', ticket.ticketId, {origin});
-            throw Error('BG_NETWORK_AUTHORIZATION_REQUIRED');
+            throw Error(`BG_NETWORK_AUTHORIZATION_REQUIRED: ${origin} (background browser ticket)`);
           }
         }
         // browser_action arrives wrapped {request:{request:{action}}}

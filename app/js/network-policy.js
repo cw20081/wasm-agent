@@ -157,4 +157,24 @@
     }).finally(()=>pending.delete(target)));
     await pending.get(target);
   };
+  // Browsing-purpose counterpart: schedule creation captures explicit recipe
+  // URLs into ticket browserOrigins, which execution intersects with this
+  // browser grant list. Confirm before recording a grant the user has not
+  // already given for browsing; a network grant alone never implies it.
+  const pendingBrowser=new Map();
+  globalThis.wasmAgentAuthorizeBrowserOrigin=async value=>{
+    const target=origin(value);
+    if(target===location.origin||readBrowser().includes(target))return;
+    if(!pendingBrowser.has(target))pendingBrowser.set(target,Promise.resolve().then(()=>{
+      const warning=isLocalOrPrivate(new URL(target).hostname)
+        ? (globalThis.wasmAgentTranslate?.('ui.network.loopback_warning') || 'Note: this is a local/private address; the agent will be able to reach services on your machine or LAN.')
+        : '';
+      const text=globalThis.wasmAgentTranslate?.('ui.network.browser_request_detail',{origin:target,warning})
+        || `Allow the agent to browse ${target} in the background? This permission remains until revoked. ${warning}`;
+      if(!confirm(text)){const denied=Error('Browser origin permission denied');denied.code='NETWORK_PERMISSION_DENIED';throw denied;}
+      addBrowser(target);
+      return sync().catch(()=>{});
+    }).finally(()=>pendingBrowser.delete(target)));
+    await pendingBrowser.get(target);
+  };
 })();
