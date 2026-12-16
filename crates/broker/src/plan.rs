@@ -595,9 +595,13 @@ pub async fn browser_bridge(
         "userscript" => "userscript",
         _ => return Err(BrokerError::Web("Invalid browser transport".into())),
     };
+    // Payload shape is {op, request:{url}} for open and
+    // {op, request:{request:{action}}} for action (agent-worker
+    // runtime); the pointers must match it or the navigation grant
+    // check silently never runs.
     let navigation = match payload.get("op").and_then(|v| v.as_str()) {
-        Some("open") => payload.get("url").and_then(|v| v.as_str()),
-        Some("action") if payload.pointer("/request/action/type").and_then(|v| v.as_str()) == Some("navigate") => payload.pointer("/request/action/url").and_then(|v| v.as_str()),
+        Some("open") => payload.pointer("/request/url").and_then(|v| v.as_str()),
+        Some("action") if payload.pointer("/request/request/action/type").and_then(|v| v.as_str()) == Some("navigate") => payload.pointer("/request/request/action/url").and_then(|v| v.as_str()),
         _ => None,
     };
     if let Some(url) = navigation { crate::fetch::authorize_network(url).await?; }

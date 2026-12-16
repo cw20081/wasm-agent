@@ -271,7 +271,7 @@ function createUserscriptBrowser(isApp, isTarget) {
               resnapshotAfter = Math.max(resnapshotAfter, Date.now() + 900);
             if (msg.op === 'snapshot' || msg.op === 'action') { owner = msg.turn; frame.mark(owner); }
             if (msg.op === 'end') { owner = undefined; frame.clear(); }
-            reply = {value:msg.op === 'inspect' ? {risk:value.risk} : value};
+            reply = {value:msg.op === 'inspect' ? {risk:value.risk, destination:value.destination ?? null} : value};
           }
         } catch (error) { reply = {error:error.message}; }
         if (!replied) await channel.send('out', {id:msg.id, ...reply});

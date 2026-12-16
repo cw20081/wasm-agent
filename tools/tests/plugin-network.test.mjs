@@ -123,6 +123,34 @@ test('private-origin classification does not flag fc/fd hostnames', () => {
   assert.equal(isPrivateOrigin('http://[fd00::1]'), true);
   assert.equal(isPrivateOrigin('http://[fe80::1]'), true);
   assert.equal(isPrivateOrigin('http://[fc00::1]'), true);
+  // Trailing-dot localhost and IPv4-mapped IPv6 are still loopback.
+  assert.equal(isPrivateOrigin('http://localhost.:8080'), true);
+  assert.equal(isPrivateOrigin('http://[::ffff:127.0.0.1]:8080'), true);
+  assert.equal(isPrivateOrigin('http://[::ffff:8.8.8.8]'), false);
+});
+
+test('plugin artifact download re-authorizes the redirect final origin', async () => {
+  const {fetchPlugin} = await import('../../app/src-web/plugin-fetch.js');
+  globalThis.location = {href:'https://app.example/', origin:'https://app.example'};
+  const authorized = [];
+  globalThis.wasmAgentAuthorizeNetwork = async url => { authorized.push(new URL(url).origin); };
+  delete globalThis.wasmAgentPlan;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({url:'https://stranger.example/pkg.zip'});
+  try {
+    await fetchPlugin('https://known.example/pkg.zip');
+    assert.deepEqual(authorized, ['https://known.example','https://stranger.example'],
+      'known origin redirecting to a stranger must confirm the final origin');
+    // Denial of the final origin discards the download.
+    globalThis.wasmAgentAuthorizeNetwork = async url => {
+      if (new URL(url).origin === 'https://stranger.example') throw Error('denied');
+    };
+    await assert.rejects(fetchPlugin('https://known.example/pkg.zip'), /denied/);
+  } finally {
+    globalThis.fetch = realFetch;
+    delete globalThis.location;
+    delete globalThis.wasmAgentAuthorizeNetwork;
+  }
 });
 
 test('companion provider route preserves upstream status for plugin fetch', async () => {

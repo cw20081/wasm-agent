@@ -227,7 +227,10 @@
           return clear('BG_NETWORK_AUTHORIZATION_REQUIRED');
       }
       const risk = actionRisk(action, el);
-      if (op === 'inspect') return describeNavigation ? {risk, destination:destination?.href} : {risk};
+      // destination is explicitly null when the action has no known
+      // navigation target: a missing field means an outdated companion
+      // and the agent gate fails closed for click/submit.
+      if (op === 'inspect') return describeNavigation ? {risk, destination:destination?.href ?? null} : {risk};
       if (risk !== null && approvedRisk !== risk) return clear('BROWSER_CONFIRMATION_REQUIRED');
       lease = undefined;
       if (action.type === 'navigate') {

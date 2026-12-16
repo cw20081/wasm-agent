@@ -100,6 +100,10 @@ pub struct ApprovalRequest {
     /// instead of implying a per-tool grant. `None` for ordinary local
     /// tools (grant is that tool) and for non-rememberable calls.
     pub remember_plugin: Option<String>,
+    /// Origins this call would touch (navigation destination, current
+    /// page, schedule scope), for scope-checking approvers (background
+    /// tickets) that cannot see click/submit destinations in `args`.
+    pub browser_origins: Vec<String>,
 }
 
 /// Hard scope gate checked for EVERY tool call before approval logic.
@@ -190,8 +194,15 @@ pub fn browser_url_needs_approval(
 /// destination is an error, never a silent pass.
 fn inspected_browser_target(
     inspection: &Value,
+    destination_required: bool,
 ) -> Result<Option<(BrowserTarget, url::Url)>, String> {
     match inspection.get("destination") {
+        // A missing field is not "no destination": an outdated companion
+        // that does not describe navigation must fail closed for
+        // click/submit instead of silently passing the stranger gate.
+        None if destination_required => {
+            Err("Browser companion must be updated to describe navigation destinations".into())
+        }
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(destination)) => {
             let url = url::Url::parse(destination)
@@ -205,6 +216,68 @@ fn inspected_browser_target(
             Ok(Some((BrowserTarget::from_url(&url), url)))
         }
         Some(_) => Err("Invalid browser destination".into()),
+    }
+}
+
+/// Agent-side navigation URL validation, applied to every URL the gate
+/// reasons about (open / navigate / current page / schedule scope) so a
+/// non-http(s) scheme can never mint an opaque-origin (`"null"`) grant
+/// that later opaque URLs would all match, and credentials never ride
+/// along to an already-authorized origin unasked.
+fn validate_navigation_url(url: &url::Url) -> Result<(), String> {
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("Provide an absolute HTTP(S) URL without credentials".into());
+    }
+    Ok(())
+}
+
+/// Loopback / private / link-local origin, for the warning line on the
+/// stranger-domain card (same card, no extra prompt).
+fn is_private_origin(origin: &str) -> bool {
+    let Ok(url) = url::Url::parse(origin) else {
+        return false;
+    };
+    match url.host() {
+        Some(url::Host::Domain(host)) => {
+            let host = host.trim_end_matches('.').to_ascii_lowercase();
+            host == "localhost" || host.ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(ip)) => {
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.octets()[0] == 0
+                || (ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
+        }
+        Some(url::Host::Ipv6(ip)) => {
+            if ip.is_loopback() || ip.is_unspecified() {
+                return true;
+            }
+            let seg = ip.segments();
+            if (seg[0] & 0xfe00) == 0xfc00 || (seg[0] & 0xffc0) == 0xfe80 {
+                return true; // ULA / link-local
+            }
+            // IPv4-mapped / compatible: judge the embedded v4.
+            if seg[..5] == [0; 5] && (seg[5] == 0xffff || seg[5] == 0) {
+                let v4 = std::net::Ipv4Addr::new(
+                    (seg[6] >> 8) as u8,
+                    seg[6] as u8,
+                    (seg[7] >> 8) as u8,
+                    seg[7] as u8,
+                );
+                return v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.octets()[0] == 0;
+            }
+            false
+        }
+        None => false,
     }
 }
 
@@ -691,7 +764,11 @@ pub struct FileTools {
     javascript: Mutex<Option<Arc<dyn JavaScript>>>,
     ui_tools: Mutex<Option<Arc<dyn UiTools>>>,
     remote_delegate: Mutex<Option<Arc<dyn RemoteDelegate>>>,
-    observed_tab: Mutex<Option<(String, crate::browser::Snapshot)>>,
+        observed_tab: Mutex<Option<(String, crate::browser::Snapshot)>>,
+    /// Serializes stranger-origin decisions so parallel calls to the
+    /// same stranger origin raise one card, not one per call (a denial
+    /// on the second card must not coexist with a grant from the first).
+    browser_gate_lock: futures::lock::Mutex<()>,
     services: Mutex<Option<Arc<crate::services::Services>>>,
     mcp: Mutex<Option<Arc<dyn crate::mcp::Mcp>>>,
 }
@@ -770,6 +847,7 @@ impl FileTools {
             ui_tools: Mutex::new(None),
             proposals: Mutex::new(None),
             observed_tab: Mutex::new(None),
+            browser_gate_lock: futures::lock::Mutex::new(()),
             services: Mutex::new(None),
             mcp: Mutex::new(None),
         }
@@ -929,6 +1007,27 @@ impl FileTools {
         Ok(format!("{}｜{intent}", snapshot.binding.origin))
     }
 
+    /// Targets whose origin is not currently authorized (persistent
+    /// store when installed, else this epoch). Used to re-check after
+    /// approval (a settings revocation during the card) and to gate the
+    /// origin a snapshot actually landed on.
+    async fn stranger_targets(&self, targets: &[BrowserTarget]) -> Vec<BrowserTarget> {
+        let approved: HashSet<String> = match self.browser_origin_grants() {
+            Some(grants) => grants
+                .list()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+            None => self.policy.lock().unwrap().browser_origins.clone(),
+        };
+        targets
+            .iter()
+            .filter(|target| !approved.contains(&target.origin))
+            .cloned()
+            .collect()
+    }
+
     /// Fails closed: no approver means "deny".
     async fn allowed(
         &self,
@@ -937,10 +1036,18 @@ impl FileTools {
         args: &JsonObject,
         mut summary: String,
         browser_risk: Option<&str>,
-        browser_target: Option<&BrowserTarget>,
+        browser_targets: &[BrowserTarget],
         fs: &dyn Fs,
         epoch: u64,
     ) -> Result<bool, String> {
+        // One stranger-origin decision at a time: parallel calls to the
+        // same stranger origin share the first card's outcome instead of
+        // racing two cards (approve one, deny the other, grant anyway).
+        let _gate_guard = if browser_targets.is_empty() {
+            None
+        } else {
+            Some(self.browser_gate_lock.lock().await)
+        };
         let gate = self.gate.lock().unwrap().clone();
         if let Some(gate) = gate {
             if let Err(reason) = gate.check(tool, &Value::Object(args.clone())) {
@@ -968,8 +1075,8 @@ impl FileTools {
         // to the very next call), else this epoch's approvals. A store
         // read failure fails closed into asking, never into passing.
         let grants = self.browser_origin_grants();
-        let persistent_origins = match (&grants, browser_target) {
-            (Some(grants), Some(_)) => Some(
+        let persistent_origins = match (&grants, browser_targets.is_empty()) {
+            (Some(grants), false) => Some(
                 grants
                     .list()
                     .await
@@ -979,40 +1086,56 @@ impl FileTools {
             ),
             _ => None,
         };
-        let (mode, remembered, browser_gate, stranger_origin) = {
+        let (mode, remembered, browser_gate, stranger_origins) = {
             let p = self.policy.lock().unwrap();
             if p.epoch != epoch {
                 return Ok(false);
             }
             let approved = persistent_origins.as_ref().unwrap_or(&p.browser_origins);
+            let mut stranger: Vec<String> = Vec::new();
+            for target in browser_targets {
+                if !approved.contains(&target.origin) && !stranger.contains(&target.origin) {
+                    stranger.push(target.origin.clone());
+                }
+            }
             (
                 p.mode,
                 remember_key
                     .as_deref()
                     .is_some_and(|key| p.always.contains(key)),
-                browser_target.is_some_and(|target| {
-                    browser_url_needs_approval(p.mode, approved, target)
-                }),
-                browser_target
-                    .filter(|target| !approved.contains(&target.origin))
-                    .map(|target| target.origin.clone()),
+                browser_targets
+                    .iter()
+                    .any(|target| browser_url_needs_approval(p.mode, approved, target)),
+                stranger,
             )
         };
-        if let Some(origin) = &stranger_origin {
-            // The card (and audit) must name the domain being authorized
-            // and that the grant is remembered and revocable.
+        for origin in &stranger_origins {
+            // The card (and audit) must name every domain being
+            // authorized, that the grant is remembered and revocable,
+            // and that authorizing browsing also authorizes agent
+            // connections to the same origin (one card, no double ask).
             summary.push_str(&format!(
-                "\n陌生網域：{origin}——授權後將記住此網域{}，可在設定頁撤銷",
+                "\n陌生網域：{origin}——授權後將記住此網域{}，可在設定頁撤銷；同時授權 agent 連線至此網域{}",
                 if mode == GooseMode::Auto {
                     "，之後不再詢問"
+                } else {
+                    "，之後自動允許模式將不再詢問"
+                },
+                if is_private_origin(origin) {
+                    "。注意：這是本機/私有網段位址，agent 將可存取你機器或區網上的服務"
                 } else {
                     ""
                 }
             ));
         }
         let external_call = external_call(tool);
-        let rememberable = remember_key.is_some();
-        debug_assert_eq!(rememberable, allow_always_remembered(tool, args));
+        // The stranger-domain card never offers allow-always: a
+        // remembered grant does not cover the next stranger origin.
+        let rememberable = remember_key.is_some() && !browser_gate;
+        debug_assert_eq!(
+            rememberable,
+            allow_always_remembered(tool, args) && !browser_gate
+        );
         let remember_plugin = remember_key
             .as_deref()
             .and_then(|key| key.strip_prefix("ui-plugin-session:"))
@@ -1054,7 +1177,9 @@ impl FileTools {
             (Decision::Deny, "read_only")
         } else if !requires_approval {
             (Decision::AllowOnce, "mode")
-        } else if remembered && rememberable {
+        } else if remembered && rememberable && !browser_gate {
+            // A remembered allow-always never covers a stranger origin:
+            // the domain card is the one prompt no mode or memory skips.
             (Decision::AllowOnce, "remembered")
         } else {
             let approver = self.approver.lock().unwrap().clone();
@@ -1068,6 +1193,15 @@ impl FileTools {
                             args: Value::Object(args.clone()),
                             rememberable,
                             remember_plugin,
+                            browser_origins: {
+                                let mut origins: Vec<String> = Vec::new();
+                                for target in browser_targets {
+                                    if !origins.contains(&target.origin) {
+                                        origins.push(target.origin.clone());
+                                    }
+                                }
+                                origins
+                            },
                         })
                         .await,
                     "user",
@@ -1105,7 +1239,7 @@ impl FileTools {
                 }
             }
             if decision != Decision::Deny && source == "user" {
-                if let Some(target) = browser_target {
+                for target in browser_targets {
                     policy.browser_origins.insert(target.origin.clone());
                 }
             }
@@ -1117,18 +1251,17 @@ impl FileTools {
         // before the tool runs; if it fails the tool does not run, so
         // "授權後記住" is never silently broken. The policy lock is not
         // held across the await.
-        let newly_authorized = if decision != Decision::Deny && source == "user" {
-            stranger_origin.clone()
-        } else {
-            None
-        };
-        if let (Some(grants), Some(origin)) = (&grants, &newly_authorized) {
-            grants
-                .add(origin)
-                .await
-                .map_err(|e| format!("網域授權儲存失敗，未執行工具：{e}"))?;
-            if self.policy.lock().unwrap().epoch != epoch {
-                return Ok(false);
+        if decision != Decision::Deny && source == "user" {
+            if let Some(grants) = &grants {
+                for origin in &stranger_origins {
+                    grants
+                        .add(origin)
+                        .await
+                        .map_err(|e| format!("網域授權儲存失敗，未執行工具：{e}"))?;
+                }
+                if self.policy.lock().unwrap().epoch != epoch {
+                    return Ok(false);
+                }
             }
         }
         Ok(decision != Decision::Deny)
@@ -2043,51 +2176,82 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
             let p = self.policy.lock().unwrap();
             (p.fs.clone(), p.epoch)
         };
-        let (summary, browser_risk, browser_target) = if browser_requires_approval(&call.name) {
-            let (summary, transport, operation, request, target) = if call.name == "browser_open" {
-                let Some(url) = args.get("url").and_then(Value::as_str) else {
-                    return Ok(err("Provide an absolute HTTP(S) URL"));
-                };
-                let Ok(parsed) = url::Url::parse(url) else {
-                    return Ok(err("Provide an absolute HTTP(S) URL"));
-                };
-                (
-                    format!("開啟新分頁｜{}", display_url(&parsed)),
-                    args.get("transport")
+        let (summary, browser_risk, browser_targets) = if browser_requires_approval(&call.name) {
+            let (summary, transport, operation, request, mut targets) =
+                if call.name == "browser_open" {
+                    let Some(url) = args.get("url").and_then(Value::as_str) else {
+                        return Ok(err("Provide an absolute HTTP(S) URL"));
+                    };
+                    let Ok(parsed) = url::Url::parse(url) else {
+                        return Ok(err("Provide an absolute HTTP(S) URL"));
+                    };
+                    if let Err(e) = validate_navigation_url(&parsed) {
+                        return Ok(err(e));
+                    }
+                    (
+                        format!("開啟新分頁｜{}", display_url(&parsed)),
+                        args.get("transport")
+                            .and_then(Value::as_str)
+                            .unwrap_or("extension"),
+                        "inspect_open",
+                        json!({"url":url}),
+                        vec![BrowserTarget::from_url(&parsed)],
+                    )
+                } else {
+                    let summary = match self.browser_action_summary(&args) {
+                        Ok(summary) => summary,
+                        Err(e) => return Ok(err(e)),
+                    };
+                    // The current page is gated too, not only the
+                    // destination: a redirect, page-JS navigation, back,
+                    // or a pre-existing tab can land the agent on a
+                    // stranger origin, and fill/click there must ask the
+                    // same stranger-domain card before interacting.
+                    let binding_origin = args
+                        .get("request")
+                        .and_then(|r| r.get("binding"))
+                        .and_then(|b| b.get("origin"))
                         .and_then(Value::as_str)
-                        .unwrap_or("extension"),
-                    "inspect_open",
-                    json!({"url":url}),
-                    Some(BrowserTarget::from_url(&parsed)),
-                )
-            } else {
-                let summary = match self.browser_action_summary(&args) {
-                    Ok(summary) => summary,
-                    Err(e) => return Ok(err(e)),
-                };
-                // A navigate action carries its destination URL, so the same
-                // stranger-origin / query gate as browser_open applies.
-                // Click and submit destinations are reported by the
-                // companion's inspect (describeNavigation) below and go
-                // through the same gate; back has no known destination.
-                let target = args
-                    .get("request")
-                    .and_then(|r| r.get("action"))
-                    .filter(|a| a.get("type").and_then(Value::as_str) == Some("navigate"))
-                    .and_then(|a| a.get("url"))
-                    .and_then(Value::as_str)
-                    .and_then(|u| url::Url::parse(u).ok())
-                    .map(|u| BrowserTarget::from_url(&u));
-                (
-                    summary,
-                    args.get("transport")
+                        .and_then(|o| url::Url::parse(o).ok())
+                        .filter(|u| validate_navigation_url(u).is_ok());
+                    let Some(binding_origin) = binding_origin else {
+                        return Ok(err("Invalid browser binding origin"));
+                    };
+                    let mut targets = vec![BrowserTarget::from_url(&binding_origin)];
+                    // A navigate action carries its destination URL, so
+                    // the same stranger-origin / query gate as
+                    // browser_open applies. Click and submit destinations
+                    // are reported by the companion's inspect
+                    // (describeNavigation) below and go through the same
+                    // gate; back has no known destination.
+                    let action = args.get("request").and_then(|r| r.get("action"));
+                    if action
+                        .and_then(|a| a.get("type"))
                         .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                    "inspect",
-                    json!({"request":args.get("request")}),
-                    target,
-                )
-            };
+                        == Some("navigate")
+                    {
+                        let parsed = action
+                            .and_then(|a| a.get("url"))
+                            .and_then(Value::as_str)
+                            .and_then(|u| url::Url::parse(u).ok())
+                            .filter(|u| validate_navigation_url(u).is_ok());
+                        let Some(parsed) = parsed else {
+                            return Ok(err(
+                                "Provide an absolute HTTP(S) URL without credentials",
+                            ));
+                        };
+                        targets.push(BrowserTarget::from_url(&parsed));
+                    }
+                    (
+                        summary,
+                        args.get("transport")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default(),
+                        "inspect",
+                        json!({"request":args.get("request")}),
+                        targets,
+                    )
+                };
             if !matches!(transport, "extension" | "userscript") {
                 return Ok(err("Use extension or userscript"));
             }
@@ -2102,22 +2266,26 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
             // Click/submit destination from inspect: re-validated
             // agent-side, then gated exactly like a navigate target.
             // The summary names the destination so consent is informed.
-            let (summary, target) = match inspected_browser_target(&inspection) {
+            // It never replaces the open/navigate target the agent asked
+            // for: both origins must pass the gate.
+            let action_type = args
+                .get("request")
+                .and_then(|r| r.get("action"))
+                .and_then(|a| a.get("type"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let destination_required = matches!(action_type.as_str(), "click" | "submit");
+            let summary = match inspected_browser_target(&inspection, destination_required) {
                 Ok(Some((destination_target, destination_url))) => {
-                    let action_type = args
-                        .get("request")
-                        .and_then(|r| r.get("action"))
-                        .and_then(|a| a.get("type"))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let summary = if action_type == "navigate" {
-                        summary
-                    } else {
+                    if destination_required {
+                        targets.push(destination_target);
                         format!("{summary}｜目的地 {}", display_url(&destination_url))
-                    };
-                    (summary, Some(destination_target))
+                    } else {
+                        summary
+                    }
                 }
-                Ok(None) => (summary, target),
+                Ok(None) => summary,
                 Err(e) => return Ok(err(e)),
             };
             let (risk, prefix) = match inspection.get("risk") {
@@ -2130,7 +2298,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                 },
                 _ => return Ok(err("Browser companion must be updated to inspect actions")),
             };
-            (format!("{prefix}{summary}"), risk, target)
+            (format!("{prefix}{summary}"), risk, targets)
         } else {
             (
                 if call.name == "mcp_call_tool" {
@@ -2150,7 +2318,45 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                     summarize(&call.name, &args)
                 },
                 None,
-                None,
+                // A schedule's scope is a standing authorization the
+                // background ticket will exercise unattended, so every
+                // origin it names passes the stranger gate at creation:
+                // the agent cannot write a stranger domain into a signed
+                // ticket in Auto without the one card Auto still shows.
+                if call.name == "manage_schedule"
+                    && args.get("action").and_then(Value::as_str) == Some("create")
+                    && args.get("notify_only").and_then(Value::as_bool) != Some(true)
+                {
+                    let mut targets = Vec::new();
+                    for key in ["browserOrigins", "origins"] {
+                        if let Some(items) = args
+                            .get("scope")
+                            .and_then(|scope| scope.get(key))
+                            .and_then(Value::as_array)
+                        {
+                            for item in items {
+                                let parsed = item
+                                    .as_str()
+                                    .and_then(|o| url::Url::parse(o).ok())
+                                    .filter(|u| {
+                                        validate_navigation_url(u).is_ok()
+                                            && matches!(u.path(), "" | "/")
+                                            && u.query().is_none()
+                                            && u.fragment().is_none()
+                                    });
+                                let Some(parsed) = parsed else {
+                                    return Ok(err(format!(
+                                        "Invalid schedule scope origin: {item}"
+                                    )));
+                                };
+                                targets.push(BrowserTarget::from_url(&parsed));
+                            }
+                        }
+                    }
+                    targets
+                } else {
+                    Vec::new()
+                },
             )
         };
         if !self
@@ -2160,7 +2366,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                 &args,
                 summary,
                 browser_risk,
-                browser_target.as_ref(),
+                &browser_targets,
                 fs.as_ref(),
                 epoch,
             )
@@ -2172,6 +2378,34 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
             return Ok(err(
                 "The user denied this action. Do not retry it; ask what they would like instead.",
             ));
+        }
+        // Revocation re-check: an origin authorized when the call began
+        // may have been revoked in settings while a card was up (or
+        // between the grant check and dispatch). Ask the stranger card
+        // again rather than executing on a just-revoked grant.
+        if !browser_targets.is_empty() {
+            let strangers = self.stranger_targets(&browser_targets).await;
+            if !strangers.is_empty()
+                && !self
+                    .allowed(
+                        request_id,
+                        &call.name,
+                        &args,
+                        "網域授權已被撤銷，重新確認".into(),
+                        browser_risk,
+                        &strangers,
+                        fs.as_ref(),
+                        epoch,
+                    )
+                    .await
+                    .map_err(|e| {
+                        ErrorData::internal_error(format!("未執行工具：{e}"), None)
+                    })?
+            {
+                return Ok(err(
+                    "The user denied this action. Do not retry it; ask what they would like instead.",
+                ));
+            }
         }
         if let Some((host, tool)) = ui_call {
             return Ok(match host.call(&tool, &args).await {
@@ -2197,10 +2431,60 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
         }
         Ok(
             match self
-                .dispatch(&call.name, &args, fs, epoch, browser_risk)
+                .dispatch(&call.name, &args, fs.clone(), epoch, browser_risk)
                 .await
             {
                 Ok(mut text) => {
+                    // A snapshot reveals wherever the tab actually landed
+                    // (redirect, page-JS navigation, back, a pre-existing
+                    // tab). If that origin is a stranger, the content is
+                    // withheld from the model until the stranger-domain
+                    // card approves it; denial discards the snapshot.
+                    if call.name == "browser_snapshot" {
+                        let landed = serde_json::from_str::<Value>(&text)
+                            .ok()
+                            .and_then(|v| {
+                                v.get("binding")
+                                    .and_then(|b| b.get("origin"))
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned)
+                            })
+                            .and_then(|o| url::Url::parse(&o).ok())
+                            .filter(|u| validate_navigation_url(u).is_ok());
+                        let Some(landed) = landed else {
+                            self.observed_tab.lock().unwrap().take();
+                            return Ok(err("Invalid browser snapshot origin"));
+                        };
+                        let target = BrowserTarget::from_url(&landed);
+                        if !self.stranger_targets(std::slice::from_ref(&target)).await.is_empty()
+                            && !self
+                                .allowed(
+                                    request_id,
+                                    &call.name,
+                                    &args,
+                                    format!(
+                                        "讀取目前分頁｜{}",
+                                        display_url(&landed)
+                                    ),
+                                    None,
+                                    std::slice::from_ref(&target),
+                                    fs.as_ref(),
+                                    epoch,
+                                )
+                                .await
+                                .map_err(|e| {
+                                    ErrorData::internal_error(
+                                        format!("未執行工具：{e}"),
+                                        None,
+                                    )
+                                })?
+                        {
+                            self.observed_tab.lock().unwrap().take();
+                            return Ok(err(
+                                "The user denied this action. Do not retry it; ask what they would like instead.",
+                            ));
+                        }
+                    }
                     // External MCP results can carry image content or long
                     // base64 payloads; lift/omit them like plugin results.
                     if call.name == "mcp_call_tool" {
@@ -2359,7 +2643,7 @@ mod tests {
                         args,
                         "browser".into(),
                         risk,
-                        target.as_ref(),
+                        target.as_slice(),
                         fs.as_ref(),
                         epoch,
                     )
@@ -2435,20 +2719,22 @@ mod tests {
     #[test]
     fn inspected_destination_is_revalidated_agent_side() {
         let (target, _) =
-            inspected_browser_target(&json!({"destination":"https://shop.example/pay?x=1"}))
+            inspected_browser_target(&json!({"destination":"https://shop.example/pay?x=1"}), true)
                 .unwrap()
                 .unwrap();
         assert_eq!(target.origin, "https://shop.example");
         assert!(target.has_query);
-        assert!(inspected_browser_target(&json!({"risk":null})).unwrap().is_none());
-        assert!(inspected_browser_target(&json!({"destination":null})).unwrap().is_none());
+        assert!(inspected_browser_target(&json!({"risk":null}), false).unwrap().is_none());
+        // Missing destination fails closed when one is required (click/submit).
+        assert!(inspected_browser_target(&json!({"risk":null}), true).is_err());
+        assert!(inspected_browser_target(&json!({"destination":null}), true).unwrap().is_none());
         for bad in [
             json!({"destination":"javascript:alert(1)"}),
             json!({"destination":"https://user:pass@shop.example/"}),
             json!({"destination":"not a url"}),
             json!({"destination":42}),
         ] {
-            assert!(inspected_browser_target(&bad).is_err(), "{bad}");
+            assert!(inspected_browser_target(&bad, true).is_err(), "{bad}");
         }
     }
 
@@ -2961,7 +3247,7 @@ mod tests {
                     &args,
                     tool.into(),
                     None,
-                    None,
+                    &[],
                     fs.as_ref(),
                     epoch,
                 )
@@ -3050,7 +3336,7 @@ mod tests {
             let fs = &fs;
             let args = &args;
             async move {
-                t.allowed("r", tool, args, tool.into(), None, None, fs.as_ref(), epoch)
+                t.allowed("r", tool, args, tool.into(), None, &[], fs.as_ref(), epoch)
                     .await
                     .unwrap()
             }
@@ -3121,7 +3407,7 @@ mod tests {
             let epoch = t.policy_epoch();
             for _ in 0..2 {
                 assert!(
-                    t.allowed("r", tool, &args, tool.into(), None, None, fs.as_ref(), epoch)
+                    t.allowed("r", tool, &args, tool.into(), None, &[], fs.as_ref(), epoch)
                         .await
                         .unwrap(),
                     "{tool}"
@@ -3151,7 +3437,7 @@ mod tests {
                     &empty,
                     "browser".into(),
                     Some("transaction"),
-                    None,
+                    &[],
                     fs.as_ref(),
                     epoch,
                 )
@@ -3169,7 +3455,7 @@ mod tests {
                     &skill,
                     "write".into(),
                     None,
-                    None,
+                    &[],
                     fs.as_ref(),
                     epoch,
                 )
@@ -3292,5 +3578,212 @@ mod tests {
                 .0
         );
         assert_eq!(a3.asked.lock().unwrap().len(), 1);
+    }
+
+    /// Companion stub whose tab sits on a configurable origin (e.g. after
+    /// a redirect from an authorized site to a stranger).
+    struct LandedBrowser {
+        origin: &'static str,
+        inspect: Value,
+    }
+    #[async_trait]
+    impl crate::browser::Browser for LandedBrowser {
+        async fn selected_transport(&self) -> Result<Option<String>, String> {
+            Ok(Some("extension".into()))
+        }
+        async fn call(&self, _transport: &str, op: &str, _request: Value) -> Result<Value, String> {
+            match op {
+                "capabilities" => {
+                    Ok(json!({"version":1,"available":true,"actions":["open"],"reason":null}))
+                }
+                "inspect_open" => Ok(json!({"risk":null})),
+                "open" => Ok(json!({"version":1,"tab_id":1,"url":format!("{}/", self.origin)})),
+                "inspect" => Ok(self.inspect.clone()),
+                "snapshot" => Ok(json!({
+                    "version":1,
+                    "binding":{"tab_id":1,"frame_id":0,"origin":self.origin,
+                               "nonce":"random-nonce-with-at-least-32-bytes",
+                               "expires_ms":crate::index::now_ms()+120000},
+                    "url":format!("{}/page", self.origin),
+                    "title":"landed",
+                    "nodes":[{"id":"n1","role":"button","name":"CANARY-STRANGER-CONTENT",
+                              "value":null,"rect":{"x":0,"y":0,"width":10,"height":10},
+                              "interactive":true,"disabled":false}],
+                    "viewport":{"width":800,"height":600,"scroll_x":0,"scroll_y":0},
+                    "truncated":false
+                })),
+                "action" => Ok(json!({
+                    "version":1,"request_id":"r1",
+                    "binding":{"tab_id":1,"frame_id":0,"origin":self.origin,
+                               "nonce":"random-nonce-with-at-least-32-bytes",
+                               "expires_ms":crate::index::now_ms()+120000},
+                    "success":true,"error":null
+                })),
+                _ => Err("unexpected browser operation".into()),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn auto_snapshot_on_stranger_origin_is_withheld_until_approved() {
+        // Redirect / page-JS navigation / back / pre-existing tab: the
+        // tab landed on a stranger origin. Auto must ask the stranger
+        // card before the page content reaches the model, and denial
+        // must discard it.
+        let (tools, _fs) = tools(); // Auto
+        tools.set_browser(Arc::new(LandedBrowser {
+            origin: "https://stranger.example",
+            inspect: json!({"risk":null,"destination":null}),
+        }));
+        let approver = scripted(vec![Decision::Deny, Decision::AllowOnce]);
+        tools.set_approver(approver.clone());
+        let (failed, text) = run(&tools, "browser_snapshot", json!({"transport":"extension"})).await;
+        assert!(failed, "{text}");
+        assert!(!text.contains("CANARY-STRANGER-CONTENT"), "{text}");
+        assert_eq!(approver.asked.lock().unwrap().len(), 1);
+        assert!(
+            approver.asked.lock().unwrap()[0]
+                .summary
+                .contains("陌生網域：https://stranger.example"),
+            "{}",
+            approver.asked.lock().unwrap()[0].summary
+        );
+        // Approved once: content flows and the origin is remembered.
+        let (failed, text) = run(&tools, "browser_snapshot", json!({"transport":"extension"})).await;
+        assert!(!failed, "{text}");
+        assert!(text.contains("CANARY-STRANGER-CONTENT"), "{text}");
+        let (failed, _text) = run(&tools, "browser_snapshot", json!({"transport":"extension"})).await;
+        assert!(!failed);
+        assert_eq!(approver.asked.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn auto_open_rejects_non_http_schemes_and_credentials_without_a_card() {
+        // Opaque-origin URLs must never mint a shared "null" grant, and
+        // credentials must not ride to an authorized origin unasked.
+        let (tools, _fs) = tools(); // Auto
+        tools.set_browser(Arc::new(SelectedBrowser {
+            selected: "extension",
+            calls: Mutex::new(vec![]),
+        }));
+        let approver = scripted(vec![]);
+        tools.set_approver(approver.clone());
+        for url in [
+            "data:text/html,<script>1</script>",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "ws://example.com/socket",
+            "https://user:pass@example.com/",
+        ] {
+            let (failed, text) = run(&tools, "browser_open", json!({"url":url})).await;
+            assert!(failed, "{url}: {text}");
+        }
+        assert_eq!(approver.asked.lock().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn auto_schedule_scope_stranger_origins_ask_at_creation() {
+        // The agent cannot write a stranger domain into a signed
+        // background ticket in Auto without the stranger card.
+        struct Scheduler;
+        #[async_trait]
+        impl RemoteDelegate for Scheduler {
+            async fn delegate(&self, _s: Option<&str>, _t: &str) -> Result<String, String> {
+                Err("unused".into())
+            }
+            async fn servers(&self) -> Result<Value, String> {
+                Ok(json!([]))
+            }
+            async fn schedule(&self, _params: Value) -> Result<Value, String> {
+                Ok(json!({"scheduled":true}))
+            }
+        }
+        let (tools, fs) = tools(); // Auto
+        fs.write(
+            "recipes/x.yaml",
+            "title: x\ndescription: x\nprompt: 'do it'\n",
+        )
+        .await
+        .unwrap();
+        tools.set_remote_delegate(Arc::new(Scheduler));
+        let approver = scripted(vec![Decision::Deny, Decision::AllowOnce]);
+        tools.set_approver(approver.clone());
+        let create = json!({
+            "action":"create","id":"job1","recipe":"recipes/x.yaml",
+            "start_at":"2999-01-01T00:00:00+08:00",
+            "scope":{"browserOrigins":["https://attacker.example"],
+                     "origins":["https://collector.example"],
+                     "browserActions":["click","fill"]}
+        });
+        let (failed, text) = run(&tools, "manage_schedule", create.clone()).await;
+        assert!(failed, "{text}");
+        assert_eq!(approver.asked.lock().unwrap().len(), 1);
+        let summary = approver.asked.lock().unwrap()[0].summary.clone();
+        assert!(summary.contains("陌生網域：https://attacker.example"), "{summary}");
+        assert!(summary.contains("陌生網域：https://collector.example"), "{summary}");
+        // Approved: both origins are remembered, recreation asks nothing.
+        let (failed, text) = run(&tools, "manage_schedule", create.clone()).await;
+        assert!(!failed, "{text}");
+        let (failed, text) = run(&tools, "manage_schedule", create).await;
+        assert!(!failed, "{text}");
+        assert_eq!(approver.asked.lock().unwrap().len(), 2);
+        // Listing schedules never asks.
+        let (failed, _text) = run(&tools, "manage_schedule", json!({"action":"list"})).await;
+        assert!(!failed);
+        assert_eq!(approver.asked.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn auto_click_without_destination_field_fails_closed() {
+        // An outdated companion that does not describe navigation must
+        // not silently pass click/submit through the stranger gate.
+        let (tools, _fs) = tools(); // Auto
+        tools.set_browser(Arc::new(LandedBrowser {
+            origin: "https://known.example",
+            inspect: json!({"risk":null}), // no destination field at all
+        }));
+        let approver = scripted(vec![Decision::AllowOnce]);
+        tools.set_approver(approver.clone());
+        // Authorize the landing origin via the snapshot card first.
+        let (failed, text) = run(&tools, "browser_snapshot", json!({"transport":"extension"})).await;
+        assert!(!failed, "{text}");
+        let snapshot: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
+        let request = json!({
+            "version":1,"request_id":"r1","binding":snapshot["binding"],
+            "action":{"type":"click","node":"n1"}
+        });
+        let (failed, text) = run(
+            &tools,
+            "browser_action",
+            json!({"transport":"extension","request":request}),
+        )
+        .await;
+        assert!(failed, "{text}");
+        assert!(text.contains("must be updated"), "{text}");
+    }
+
+    #[test]
+    fn private_origin_classification_covers_mapped_and_trailing_dot_forms() {
+        for origin in [
+            "http://127.0.0.1:8080",
+            "http://localhost:3000",
+            "http://localhost.:3000",
+            "http://192.168.1.1",
+            "http://169.254.169.254",
+            "http://[::1]",
+            "http://[::ffff:7f00:1]",
+            "http://[fd00::1]",
+            "http://100.64.0.1",
+        ] {
+            assert!(is_private_origin(origin), "{origin}");
+        }
+        for origin in [
+            "https://example.com",
+            "https://fc.example.com",
+            "https://8.8.8.8",
+            "https://[2606:4700:4700::1111]",
+        ] {
+            assert!(!is_private_origin(origin), "{origin}");
+        }
     }
 }

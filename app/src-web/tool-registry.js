@@ -185,7 +185,11 @@ function confirmUpdateTrust(entry,current,changed){
   const result={sandbox:current?.sandbox!==false,revokeSecrets:false};
   if(!current||!changed)return result;
   if(current.sandbox===false){
-    if(autoAllow())result.sandbox=false;
+    // Auto shows no card, so it must not silently retain same-origin
+    // trust for new code: a sandbox-off plugin can write the
+    // stranger-domain grant list itself. Restore the sandbox on a
+    // code-changing update; the user can turn it off again in settings.
+    if(autoAllow())result.sandbox=true;
     else result.sandbox=!confirm(translate('ui.tools.sandbox_update_confirm',{plugin:entry.name},
       `Plugin ${entry.name} was updated and its sandbox is OFF (same-origin access to this site's data). OK: keep the sandbox off for the new code. Cancel: restore the sandbox.`));
   }

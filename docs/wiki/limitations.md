@@ -33,13 +33,16 @@
   驗證器）。
 - 核准卡：自動允許不跳任何授權卡（插件／MCP／排程／host 管理／
   設定／記憶／委派／指令檔寫入／高風險 browser 動作全放行，
-  secret／sandbox-off／clipboard confirm 亦抑制），僅陌生網域
-  首次詢問、授權後持久記住（設定頁可撤銷）；prompt injection
-  風險自負。非自動允許時外部呼叫先核准，「本次對話一律允許」
-  適用一般本機工具與已安裝插件自有工具（方案 B，epoch 記憶），
-  host 管理／MCP／委派／排程／設定／記憶／指令類路徑逐次。
-  `back` 目的地未知無法做陌生檢查；遠端 Goose backend 的
-  permission 由遠端決定，本機自動允許管不到。
+  secret／clipboard confirm 亦抑制；sandbox-off 於碼變更更新時
+  自動恢復），僅陌生網域首次詢問（含分頁實際落地 origin 與排程
+  scope origin）、授權後持久記住（設定頁可撤銷，於下一次呼叫
+  生效，已發行背景 ticket 不回收）；prompt injection 風險自負。
+  已知網域 redirect 的第一個 GET 在陌生卡前已送出，閘門擋落地
+  後的讀取與互動。非自動允許時外部呼叫先核准，「本次對話一律
+  允許」適用一般本機工具與已安裝插件自有工具（方案 B，epoch
+  記憶），host 管理／MCP／委派／排程／設定／記憶／指令類路徑
+  逐次。遠端 Goose backend 的 permission 由遠端決定，本機自動
+  允許管不到。
 - 插件：Component async／resource、WASI Preview 2、WASIX、通用串流／
   backpressure 未完成；任意套件不保證相容。PhotoCraft／DeckCraft 關閉
   面板結束 session、偏好不持久化、指令無進度／取消；跨來源大套件下載

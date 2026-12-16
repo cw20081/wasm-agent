@@ -77,14 +77,21 @@ Passkey 需要 HTTPS 或 localhost。復原金鑰請存瀏覽器外；清除瀏�
   （安裝／更新／移除／檔案交換）、`mcp_call_tool`、排程、設定／記憶
   寫入、`delegate_acp`、本機子代理、指令檔（`SKILL.md`、`.goose/`、
   recipes）寫入、browser 高風險動作（交易／個資／表單提交／back）
-  全部直接執行。插件 secret 授權、sandbox-off 保留、clipboard
-  讀取的 confirm 在自動允許下亦抑制（secret 直接授權、sandbox
-  維持關閉、clipboard 直接授權並記錄）。**唯一例外是陌生網域**：
-  browser 開頁／導覽／click／submit 的目的地 origin 未授權過時跳
-  一次卡（卡上明示 origin），授權後持久記住（localStorage，設定
-  → 網路權限 → 已授權網域可檢視／撤銷，撤銷即時生效），之後同
-  網域含 query 不再詢問。插件／agent 網路的陌生 origin confirm
-  同屬此例外、保留（per-plugin＋method 粒度，授權後記住）。
+  全部直接執行。插件 secret 授權、clipboard 讀取的 confirm 在
+  自動允許下亦抑制（secret 直接授權、clipboard 直接授權並記錄）；
+  sandbox-off 不在自動允許下靜默保留——碼變更的更新一律恢復
+  sandbox（同源碼可改寫授權清單本身），需要時再於設定頁關閉。
+  **唯一例外是陌生網域**：browser 開頁／導覽／click／submit 的
+  目的地、目前分頁實際落地的 origin（redirect／頁面 JS 導轉／
+  back／既有分頁，snapshot 內容在核准前不進 model）、以及建立
+  排程時 scope 內每個 origin，未授權過時跳一次卡（卡上明示
+  origin、本機/私有網段警告與連帶的 agent 連線授權），授權後
+  持久記住（localStorage，設定 → 網路權限 → 已授權網域可檢視／
+  撤銷，撤銷於下一次呼叫生效；已發行的背景 ticket 不因撤銷被
+  回收，移除排程才是回收路徑），之後同網域含 query 不再詢問。
+  插件／agent 網路的陌生 origin confirm 同屬此例外、保留
+  （per-plugin＋method 粒度，授權後記住）；插件 artifact 下載
+  redirect 後的 final origin 亦重新授權才使用。
   自動允許下 prompt injection 除首次網域授權外無人工閘門：
   被注入的內容可無卡安裝插件並取得 secret 存取、建背景排程、
   寫指令檔、改長期記憶、經 MCP／ACP 外送資料，風險自負。
@@ -97,13 +104,15 @@ Passkey 需要 HTTPS 或 localhost。復原金鑰請存瀏覽器外；清除瀏�
   預覽。網頁操作高風險動作需核准；導覽到陌生 origin 或帶 query
   的 URL 每次問（已授權 origin 無 query 不問）。
 - **每次詢問（Approve）**：全部逐次問。**僅聊天（Chat）**：無工具。
-- 限制：`back` 目的地 companion 不知道，自動允許下直接放行、無法
-  做陌生檢查；fill／select／scroll 無導覽目的地不問。click／submit
-  目的地靠 companion inspect 回報（extension 已開
-  `describeNavigation`，userscript 本來就有），agent 側重新 parse
-  驗證；過舊 companion 不回報目的地時 click／submit 無法檢查。
-  遠端 Goose（ACP backend）的 permission 由遠端 server 決定，本機
-  自動允許管不到，遠端跳卡照舊。
+- 限制：已知網域的 redirect／頁面 JS 導轉發出的第一個 GET 在
+  陌生卡出現前已送出（URL 含 query 時資料可能已外送），閘門擋的
+  是落地後的讀取與互動；頁面子資源／XHR 不在檢查範圍（既有限
+  制）。fill／select／scroll 在已授權頁面不問。click／submit 目的
+  地靠 companion inspect 回報（extension／userscript 皆開
+  `describeNavigation`），agent 側重新 parse 驗證；companion 不
+  回報 destination 欄位（過舊）時 click／submit 直接拒絕並要求
+  更新，不靜默放行。遠端 Goose（ACP backend）的 permission 由
+  遠端 server 決定，本機自動允許管不到，遠端跳卡照舊。
 - 背景執行沒有前景 UI：ticket scope 就是事前核准，超出 scope 直接
   拒絕並寫入 audit，不會偷偷放行（見[背景執行](background.md)）；
   自動允許不擴大 ticket scope。

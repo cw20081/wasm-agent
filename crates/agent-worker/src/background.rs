@@ -177,6 +177,16 @@ impl TicketApprover {
                 if !self.scope.browser_actions.iter().any(|a| a == action) {
                     return deny(&format!("browser action {action} not in ticket scope"));
                 }
+                // The page being acted on must itself be in scope, not
+                // only a navigate destination.
+                let binding_origin = args["request"]["binding"]["origin"]
+                    .as_str()
+                    .unwrap_or_default();
+                if !self.scope.browser_origins.iter().any(|o| o == binding_origin) {
+                    return deny(&format!(
+                        "browser origin {binding_origin} not in ticket scope"
+                    ));
+                }
                 if action == "navigate" {
                     let url = args["request"]["action"]["url"].as_str().unwrap_or_default();
                     let origin = url::Url::parse(url)
@@ -212,6 +222,20 @@ impl ToolGate for TicketApprover {
 #[async_trait(?Send)]
 impl Approver for TicketApprover {
     async fn approve(&self, request: ApprovalRequest) -> Decision {
+        // Click/submit destinations and snapshot landing origins are not
+        // in args; the gate reports them structurally. Every origin a
+        // browser call would touch must be inside the ticket scope —
+        // background work never mints a stranger-domain grant.
+        if matches!(
+            request.tool.as_str(),
+            "browser_open" | "browser_action" | "browser_snapshot"
+        ) && !request
+            .browser_origins
+            .iter()
+            .all(|origin| self.scope.browser_origins.contains(origin))
+        {
+            return Decision::Deny;
+        }
         match TicketApprover::check(self, &request.tool, &request.args) {
             Ok(()) => Decision::AllowOnce,
             Err(_) => Decision::Deny,

@@ -27,8 +27,15 @@ export function clearPluginGrants(id){
 // prompt, and guest-net write methods to them are refused outright.
 export function isPrivateOrigin(origin){
   let host;
-  try {host=new URL(origin).hostname.toLowerCase().replace(/^\[|\]$/g,'');}catch{return false;}
+  try {host=new URL(origin).hostname.toLowerCase().replace(/^\[|\]$/g,'').replace(/\.$/,'');}catch{return false;}
   if(host==='localhost'||host.endsWith('.localhost')||host==='::1'||host==='0.0.0.0')return true;
+  // IPv4-mapped/compatible IPv6 ([::ffff:127.0.0.1] normalizes to
+  // [::ffff:7f00:1]): judge the embedded v4 address.
+  const mapped=/^::(?:ffff:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+  if(mapped){
+    const hi=parseInt(mapped[1],16),lo=parseInt(mapped[2],16);
+    host=`${hi>>8}.${hi&255}.${lo>>8}.${lo&255}`;
+  }
   const v4=/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host);
   if(v4){
     const [a,b]=[Number(v4[1]),Number(v4[2])];

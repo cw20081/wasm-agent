@@ -150,7 +150,7 @@ void (async () => {
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = 'ed7185a7f30fecb257ca0d067aac42ecba29ef81434fa6e80f52c3ff2f7566f9';
+  const companionBuildHash = '136832f147c21d3d4eb36e36bbf82b0e7a6b16abeebdebe9d9c530901a926aef';
   const companionIdentity = () => ({kind: 'userscript',
     version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.1',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
@@ -383,7 +383,10 @@ void (async () => {
           return clear('BG_NETWORK_AUTHORIZATION_REQUIRED');
       }
       const risk = actionRisk(action, el);
-      if (op === 'inspect') return describeNavigation ? {risk, destination:destination?.href} : {risk};
+      // destination is explicitly null when the action has no known
+      // navigation target: a missing field means an outdated companion
+      // and the agent gate fails closed for click/submit.
+      if (op === 'inspect') return describeNavigation ? {risk, destination:destination?.href ?? null} : {risk};
       if (risk !== null && approvedRisk !== risk) return clear('BROWSER_CONFIRMATION_REQUIRED');
       lease = undefined;
       if (action.type === 'navigate') {
@@ -698,7 +701,7 @@ function createUserscriptBrowser(isApp, isTarget) {
               resnapshotAfter = Math.max(resnapshotAfter, Date.now() + 900);
             if (msg.op === 'snapshot' || msg.op === 'action') { owner = msg.turn; frame.mark(owner); }
             if (msg.op === 'end') { owner = undefined; frame.clear(); }
-            reply = {value:msg.op === 'inspect' ? {risk:value.risk} : value};
+            reply = {value:msg.op === 'inspect' ? {risk:value.risk, destination:value.destination ?? null} : value};
           }
         } catch (error) { reply = {error:error.message}; }
         if (!replied) await channel.send('out', {id:msg.id, ...reply});

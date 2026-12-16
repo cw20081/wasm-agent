@@ -14,9 +14,11 @@
   const readBrowser=()=>{try {const a=JSON.parse(localStorage.getItem(browserKey)||'[]');return Array.isArray(a)?a.filter(x=>typeof x==='string'):[];}catch{return [];}};
   const saveBrowser=rows=>{rows=[...new Set(rows)];localStorage.setItem(browserKey,JSON.stringify(rows));dispatchEvent(new Event('wasm-agent-network-grants'));return rows;};
   // Authorizing a domain for browsing also authorizes agent connections
-  // to it: the companion navigation path checks the agent network grant,
-  // and the user must not be prompted twice for the same stranger domain
-  // (approval card, then network confirm). Revocation stays per-list.
+  // to it (disclosed on the stranger-domain card): the companion
+  // navigation path checks the agent network grant, and the user must
+  // not be prompted twice for the same stranger domain (approval card,
+  // then network confirm). Revocation stays per-list, and revoking here
+  // does not recall already-issued background tickets.
   const addBrowser=value=>{const target=origin(value);save([...read(),target]);return saveBrowser([...readBrowser(),target]);};
   globalThis.wasmAgentBrowserOriginPolicy={list:readBrowser,add:addBrowser,remove(value){return saveBrowser(readBrowser().filter(x=>x!==value));}};
   // Synchronous RPC for the agent worker (via the browser-client host):
@@ -29,12 +31,16 @@
     throw Error('Invalid browser origin action');
   };
   const isLocalOrPrivate=hostname=>{
-    const host=hostname.replace(/^\[|\]$/g,'').toLowerCase();
+    let host=hostname.replace(/^\[|\]$/g,'').toLowerCase().replace(/\.$/,'');
     if(host==='localhost'||host.endsWith('.localhost')||host==='::1')return true;
+    const mapped=/^::(?:ffff:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+    if(mapped){const hi=parseInt(mapped[1],16),lo=parseInt(mapped[2],16);
+      host=`${hi>>8}.${hi&255}.${lo>>8}.${lo&255}`;}
     const v4=host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
     if(v4){const [a,b]=[Number(v4[1]),Number(v4[2])];
-      return a===127||a===10||a===0||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||(a===169&&b===254);}
-    return /^(?:f[cd]|fe[89ab])/.test(host); // IPv6 ULA / link-local
+      return a===127||a===10||a===0||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||(a===169&&b===254)||(a===100&&b>=64&&b<=127);}
+    // IPv6 ULA / link-local, IP literals only (fc.example.com is public).
+    return host.includes(':') && /^(?:f[cd]|fe[89ab])/.test(host);
   };
   globalThis.wasmAgentAuthorizeNetwork=async (value,method='HTTP')=>{
     const target=origin(value);
