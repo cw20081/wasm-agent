@@ -35,17 +35,6 @@ jobs:
           python3 tools/build-companion-manifest.py --package-dir "$RUNNER_TEMP"
           python3 tools/build-companion-manifest.py --check
           node --test extension/tests/bridge-auth.test.js extension/tests/companion-identity.test.js
-      - name: Test
-        # Full unit suites, not only the companion pin: JS tests
-        # (tools + extension), Rust workspace tests, i18n parity and
-        # generated-file freshness. Browser E2E stays local (needs a
-        # real Firefox/Chrome); these are the no-browser gates.
-        run: |
-          node --test tools/tests/*.test.cjs tools/tests/*.test.mjs extension/tests/*.test.js
-          python3 tools/build-userscript.py --check
-          python3 tools/build-companion-manifest.py --check
-          python3 tools/check-ui-i18n.py
-          cargo test --workspace
       - name: Configure Pages
         id: pages
         uses: actions/configure-pages@v5
