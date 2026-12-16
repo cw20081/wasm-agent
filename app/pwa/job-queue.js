@@ -619,7 +619,7 @@ export function createJobQueue({
     // Every provision carries the current domain grant lists, so a
     // ticket created or released by this provision is judged against
     // grants as of now, not as of some earlier settings sync.
-    if (message.originGrants) await storeOriginGrants(message.originGrants);
+    if (message.originGrants) await storeOriginGrants(message.originGrants).catch(error=>{if(!String(error?.message).startsWith('BG_ORIGIN_GRANTS_STALE'))throw error;});
     // Unlock provision releases tier-C jobs whose credential just arrived.
     if (tier !== 'A' && provisioned) {
       await transactJobs((store, rows) => {
@@ -664,9 +664,20 @@ export function createJobQueue({
   }
   function normalizeOriginGrants(source) {
     if (!source || typeof source !== 'object') throw Error('BG_INVALID');
+    // Both lists are required: a missing field used to default to []
+    // (silently revoking everything) or, worse, let a partial sync
+    // look authoritative. Missing/malformed is BG_INVALID, never a
+    // guessed empty list.
+    const browser = source.browser ?? source.browserOrigins;
+    const network = source.network ?? source.networkOrigins;
+    if (browser === undefined || network === undefined) throw Error('BG_INVALID');
+    const version = source.version ?? null;
+    if (version !== null && (!Number.isSafeInteger(version) || version < 0))
+      throw Error('BG_INVALID');
     return {
-      browser: validateOriginList(source.browser ?? source.browserOrigins ?? []),
-      network: validateOriginList(source.network ?? source.networkOrigins ?? []),
+      browser: validateOriginList(browser),
+      network: validateOriginList(network),
+      version,
     };
   }
   async function readOriginGrants() {
@@ -677,7 +688,7 @@ export function createJobQueue({
       const parsed = JSON.parse(await openWith(await kek(), ORIGIN_GRANTS_ID, row.sealed));
       const grants = normalizeOriginGrants(parsed);
       if (!Number.isSafeInteger(parsed.seq) || parsed.seq < 1) throw Error('seq');
-      return {synced: true, ...grants, seq: parsed.seq};
+      return {synced: true, ...grants, version: grants.version ?? 0, seq: parsed.seq};
     } catch {
       // Tampered or corrupt grant copy: never fall back to ticket scope
       // alone. The next app sync overwrites it with the true lists.
@@ -688,14 +699,29 @@ export function createJobQueue({
     const grants = normalizeOriginGrants(source);
     let existing = null;
     try { existing = await readOriginGrants(); } catch { /* repaired below */ }
+    // Compare-and-swap on the app's monotonic grant version: a stale
+    // tab or piggybacked snapshot (older version, or same version with
+    // different content — the loser of a cross-tab race) must never
+    // resurrect a revocation a newer sync already sealed. The error
+    // names the sealed version so the app can bump past it (local
+    // storage cleared) and retry with the true current lists.
+    if (existing?.synced && (existing.version ?? 0) > 0 &&
+        (grants.version === null || grants.version < existing.version ||
+         (grants.version === existing.version &&
+          canonicalJson({browser: existing.browser, network: existing.network}) !==
+            canonicalJson({browser: grants.browser, network: grants.network})))) {
+      await audit('origin-grants-stale-rejected', null,
+        {sealedVersion: existing.version, incomingVersion: grants.version});
+      throw Error(`BG_ORIGIN_GRANTS_STALE:${existing.version}`);
+    }
     if (existing?.synced &&
         canonicalJson({browser: existing.browser, network: existing.network}) ===
-          canonicalJson(grants)) {
+          canonicalJson({browser: grants.browser, network: grants.network})) {
       return {seq: existing.seq, unchanged: true};
     }
     const seq = (existing?.seq ?? 0) + 1;
     const sealed = await sealWith(await kek(), ORIGIN_GRANTS_ID,
-      JSON.stringify({...grants, seq, updatedAt: Date.now()}));
+      JSON.stringify({...grants, version: grants.version ?? existing?.version ?? 0, seq, updatedAt: Date.now()}));
     await custodianPut({id: ORIGIN_GRANTS_ID, sealed, seq, updated: Date.now()});
     await audit(existing && !existing.synced ? 'origin-grants-synced' : 'origin-grants-updated',
       null, {seq, browser: grants.browser.length, network: grants.network.length,
@@ -1240,7 +1266,7 @@ export function createJobQueue({
     if (maintenance) throw Error('ui.maintenance.running');
     await migrate();
     if (['enqueue', 'hold', 'schedule-create'].includes(message.action)) {
-      if (message.originGrants) await storeOriginGrants(message.originGrants);
+      if (message.originGrants) await storeOriginGrants(message.originGrants).catch(error=>{if(!String(error?.message).startsWith('BG_ORIGIN_GRANTS_STALE'))throw error;});
       const row = await enqueue(message, message.action === 'hold' ? owner : null);
       reply(row);
       if (message.action !== 'hold') await wake();

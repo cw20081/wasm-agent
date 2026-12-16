@@ -73,3 +73,26 @@ test('gate: non-native companion cannot submit, provision, guest-http or schedul
   await ctx.wasmAgentPlan('auto', 'browser', submit);
   assert.equal(calls.length, 2);
 });
+
+test('gate: non-native companion cannot click (submit-button bypass) or write origin grants', async () => {
+  const {ctx, calls} = harness();
+  ctx.wasmAgentCompanions = {extensionStatus: 'outdated', userscriptStatus: 'unknown',
+    extensionDetected: true, userscriptDetected: true};
+  const click = JSON.stringify({transport: 'extension', op: 'action',
+    request: {request: {version: 1, request_id: 'r1',
+      binding: {tab_id: 1, origin: 'https://x.example'},
+      action: {type: 'click', node: 'n1'}}, approved_risk: 'submission'}});
+  await assert.rejects(ctx.wasmAgentPlan('auto', 'browser', click),
+    (e) => e.code === 'COMPANION_NOT_NATIVE');
+  for (const action of ['origin-grants', 'network-policy']) {
+    await assert.rejects(ctx.wasmAgentPlan('auto', 'background-job',
+      JSON.stringify({scope: 'x', request: {action, browser: [], network: []}})),
+      (e) => e.code === 'COMPANION_NOT_NATIVE', action);
+  }
+  assert.deepEqual(calls, [], 'nothing reached the companion');
+  // Non-submit foreground actions still pass for a non-native companion.
+  const scroll = JSON.stringify({op: 'action',
+    request: {request: {action: {type: 'scroll', x: 0, y: 10}}}});
+  await ctx.wasmAgentPlan('auto', 'browser', scroll);
+  assert.equal(calls.length, 1);
+});

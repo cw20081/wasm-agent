@@ -46,7 +46,11 @@ function Permission({frame, labels, onSelect}) {
   // plugin's tools in this chat; the runtime names the plugin in
   // rememberPlugin so the button states that scope. The UI never
   // decides rememberability itself.
-  const label = option => option.kind === 'allow_always' && frame.params.rememberPlugin && labels.allow_always_plugin
+  const label = option => frame.params.rememberDomain && option.kind === 'allow_once' && labels.allow_once_only
+    ? labels.allow_once_only
+    : frame.params.rememberDomain && option.kind === 'allow_always' && labels.allow_and_remember_domain
+    ? labels.allow_and_remember_domain
+    : option.kind === 'allow_always' && frame.params.rememberPlugin && labels.allow_always_plugin
     ? labels.allow_always_plugin.replace('{}', frame.params.rememberPlugin)
     : labels[option.kind] || option.name;
   return <><h2>{frame.params.backend === 'goose' ? 'ACP · ' : 'Local · '}{frame.params.toolCall.title}</h2>{frame.params.options.map(option => <button key={option.optionId} data-kind={option.kind} onClick={() => onSelect(option)}>{label(option)}</button>)}</>;

@@ -176,8 +176,12 @@ void (async () => {
     el.getAttribute('placeholder') || (el instanceof HTMLInputElement ?
       (['button','submit','reset'].includes(el.type) ? el.value : '') : el.textContent));
   const disabled = el => el.matches(':disabled') || !!el.closest('[aria-disabled=true]');
+  // formaction="" is valid HTML and means the document URL; treating
+  // the empty string as the destination made new URL('') throw (or
+  // compare unequal forever). Empty/absent falls back to form.action.
+  const formDestination = el => el.getAttribute('formaction') || el.form?.action || '';
   const target = el => el instanceof HTMLAnchorElement
-    ? el.href : (el.form ? (el.getAttribute('formaction') ?? el.form.action) : '');
+    ? el.href : (el.form ? formDestination(el) : '');
   const isObscured = el => {
     const rect = el.getBoundingClientRect();
     const at = document.elementFromPoint((Math.max(rect.left, 0) + Math.min(rect.right, innerWidth)) / 2,
@@ -357,10 +361,17 @@ void (async () => {
         // The form destination is known before submission: validate it like
         // a link destination (scoped origins, userscript https-only) instead
         // of discovering an unpairable page after the navigation.
-        try { destination = new URL(el.getAttribute('formaction') ?? el.form.action); }
+        try { destination = new URL(formDestination(el), location.href); }
         catch { return clear('INVALID_NAVIGATION_URL'); }
         if (!['http:', 'https:'].includes(destination.protocol) || destination.username ||
             destination.password) return clear('INVALID_NAVIGATION_URL');
+      } else if (action.type === 'click' && scopedOrigins && !destination) {
+        // Background (ticket-scoped) click with no known destination:
+        // page JS may navigate anywhere, and the ticket cannot verify
+        // where it lands — refuse, exactly like back below. Foreground
+        // clicks keep working; the landing origin is gated at the next
+        // snapshot (disclosed in docs, Auto shows no card for this).
+        return clear('BG_NETWORK_AUTHORIZATION_REQUIRED');
       } else if (action.type === 'back' && scopedOrigins) {
         // The previous page's origin is unknown to the companion, so a
         // ticket-scoped session cannot verify it stays in scope.

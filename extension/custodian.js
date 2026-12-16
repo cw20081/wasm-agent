@@ -123,6 +123,12 @@ export async function custodianBrowserCall(request) {
     // Click/submit destination on a revoked origin: refuse before the
     // action executes (the content script's scopedOrigins check is the
     // second layer; this names the revocation).
+    // Unknown-destination click in a ticket-scoped session: page JS
+    // could navigate anywhere. Refuse like back (the content script
+    // also refuses; this guards an older content script).
+    const actionType = request.request?.request?.action?.type ?? request.request?.action?.type;
+    if (actionType === 'click' && typeof inspection.destination !== 'string')
+      throw Error('BG_NETWORK_AUTHORIZATION_REQUIRED');
     if (typeof inspection.destination === 'string') {
       let destinationOrigin = null;
       try { destinationOrigin = new URL(inspection.destination).origin; } catch { /* content script validates */ }

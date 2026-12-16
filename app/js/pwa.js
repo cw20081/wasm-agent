@@ -181,8 +181,16 @@ globalThis.wasmAgentBackgroundRequest = async source => {
       // Fan out to both custodians; surface failure so a settings
       // revocation is never silently un-recalled in the background.
       let failure=null;
-      if (extensionUsed())
-        await sendExtension(request).catch(error=>{failure=error;});
+      // extensionUsed is only a localStorage hint: if it was cleared
+      // (or never set) while a companion is actually detected, skipping
+      // the extension custodian would silently leave revoked domains
+      // authorized in tier-A background tickets. Attempt the sync
+      // whenever a companion is detected, mark it used on success,
+      // and surface failure instead of silently not recalling.
+      if (extensionUsed() || globalThis.wasmAgentCompanions?.extensionDetected)
+        await sendExtension(request)
+          .then(()=>localStorage.setItem(extensionState,'1'))
+          .catch(error=>{failure=error;});
       await direct(request).catch(error=>{failure??=error;});
       if (failure) throw failure;
       result={ok:true};

@@ -32,6 +32,11 @@ export async function fetchPlugin(url, {signal,onProgress} = {}) {
         try {return await authorizeFinal(await fetchThroughCompanion(transport,target.href,signal,onProgress));}
         catch(error) {
           if(signal?.aborted) throw error;
+          // A user denial (initial or redirect-final origin) aborts the
+          // whole download immediately: trying the next transport would
+          // re-download the artifact and re-ask the same question the
+          // user just answered no to.
+          if(error?.code==='NETWORK_PERMISSION_DENIED') throw error;
           if(error?.code==='auth.provider.unknown_route' || error?.code==='auth.bridge.unknown_provider_operation')
             outdated.push(transport==='auto'?'extension':'userscript');
           else failure=error;

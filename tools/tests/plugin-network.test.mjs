@@ -210,3 +210,39 @@ test('auto mode suppresses the clipboard consent prompt but keeps domain prompts
     globalThis.confirm = () => true;
   }
 });
+
+test('plugin download denial aborts instead of trying the next transport', async () => {
+  const {fetchPlugin} = await import('../../app/src-web/plugin-fetch.js');
+  globalThis.location = {href:'https://app.example/', origin:'https://app.example'};
+  let asks = 0;
+  globalThis.wasmAgentAuthorizeNetwork = async url => {
+    if (new URL(url).origin === 'https://stranger.example') {
+      asks++;
+      const denied = Error('Agent network permission denied');
+      denied.code = 'NETWORK_PERMISSION_DENIED';
+      throw denied;
+    }
+  };
+  globalThis.wasmAgentCompanions = {extension: true, userscript: true};
+  let downloads = 0;
+  globalThis.wasmAgentPlan = () => {
+    downloads++;
+    const bytes = new TextEncoder().encode('pkg');
+    let sent = false;
+    const promise = Promise.resolve({url: 'https://stranger.example/pkg.zip',
+      reader: {read: async () => sent ? {done: true} : (sent = true, {done: false, value: bytes})}});
+    promise.cancel = () => {};
+    return promise;
+  };
+  try {
+    await assert.rejects(fetchPlugin('https://known.example/pkg.zip'),
+      e => e.code === 'NETWORK_PERMISSION_DENIED');
+    assert.equal(downloads, 1, 'second transport must not re-download');
+    assert.equal(asks, 1, 'user must not be re-asked after denying');
+  } finally {
+    delete globalThis.location;
+    delete globalThis.wasmAgentAuthorizeNetwork;
+    delete globalThis.wasmAgentCompanions;
+    delete globalThis.wasmAgentPlan;
+  }
+});

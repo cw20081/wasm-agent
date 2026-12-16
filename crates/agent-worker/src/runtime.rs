@@ -36,7 +36,10 @@ impl Remote {
 impl agent::RemoteDelegate for Remote {
     async fn delegate(&self, server: Option<&str>, task: &str) -> Result<String, String> {
         let result = self
-            .call("_wasm_agent/remote/delegate", json!({"server":server,"task":task}))
+            .call(
+                "_wasm_agent/remote/delegate",
+                json!({"server":server,"task":task}),
+            )
             .await?;
         result["text"]
             .as_str()
@@ -87,16 +90,27 @@ impl agent::UiTools for Remote {
 }
 #[async_trait(?Send)]
 impl agent::BrowserOriginGrants for Remote {
-    async fn list(&self) -> Result<Vec<String>, String> {
+    async fn list(&self, purpose: agent::OriginPurpose) -> Result<Vec<String>, String> {
         let value = self
-            .call("_wasm_agent/browser_origins", json!({"action":"list"}))
+            .call(
+                "_wasm_agent/browser_origins",
+                json!({"action":"list","purpose":purpose.as_str()}),
+            )
             .await?;
         serde_json::from_value(value).map_err(|e| e.to_string())
     }
-    async fn add(&self, origin: &str) -> Result<(), String> {
+    async fn add(&self, origin: &str, purpose: agent::OriginPurpose) -> Result<(), String> {
         self.call(
             "_wasm_agent/browser_origins",
-            json!({"action":"add","origin":origin}),
+            json!({"action":"add","origin":origin,"purpose":purpose.as_str()}),
+        )
+        .await?;
+        Ok(())
+    }
+    async fn remove(&self, origin: &str, purpose: agent::OriginPurpose) -> Result<(), String> {
+        self.call(
+            "_wasm_agent/browser_origins",
+            json!({"action":"remove","origin":origin,"purpose":purpose.as_str()}),
         )
         .await?;
         Ok(())
@@ -414,10 +428,18 @@ impl agent::Approver for Approval {
         // promised a memory that was silently discarded). When the
         // grant covers a whole installed plugin, pass its id so the
         // card labels the real scope instead of implying one tool.
-        if !r.rememberable {
+        if r.remember_domain {
+            // Stranger-domain card: "allow once" means only this time
+            // (nothing persistent is written); the always option is
+            // the explicit remember choice and is labelled as such.
+            params["rememberDomain"] = json!(true);
+            params["options"][0]["name"] = json!("ui.allow_once_only");
+            params["options"][1]["name"] = json!("ui.allow_and_remember_domain");
+        } else if !r.rememberable {
             params["options"].as_array_mut().unwrap().remove(1);
         } else if let Some(plugin) = &r.remember_plugin {
             params["rememberPlugin"] = json!(plugin);
+            params["rememberPluginTools"] = json!(r.remember_plugin_tools);
         }
         match self
             .peer

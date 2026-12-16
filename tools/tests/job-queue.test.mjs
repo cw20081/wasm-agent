@@ -696,3 +696,32 @@ test('child ticket inherits revocation intersection', async () => {
   await queue.wake();
   assert.deepEqual(results, ['BG_ORIGIN_REVOKED']);
 });
+
+test('grant sync CAS: stale version cannot resurrect a revocation; missing field is BG_INVALID', async () => {
+  const queue = makeQueue('t-grants-cas', {runtime: async () => '{"text":"ok"}'});
+  await provision(queue);
+  const sync = grants => queue.handle(
+    {action: 'origin-grants', ...grants}, 'owner', () => {});
+  await sync({browser: ['https://a.example'], network: [], version: 5});
+  // Revocation at a newer version.
+  await sync({browser: [], network: [], version: 6});
+  // A stale tab re-sends the pre-revocation snapshot: rejected, and
+  // the error names the sealed version so the app can bump past it.
+  await assert.rejects(
+    sync({browser: ['https://a.example'], network: [], version: 5}),
+    e => e.message === 'BG_ORIGIN_GRANTS_STALE:6');
+  // Same version, different content (cross-tab race loser): rejected.
+  await assert.rejects(
+    sync({browser: ['https://a.example'], network: [], version: 6}),
+    e => e.message === 'BG_ORIGIN_GRANTS_STALE:6');
+  // No version at all once a versioned copy is sealed: rejected.
+  await assert.rejects(sync({browser: ['https://a.example'], network: []}),
+    e => e.message === 'BG_ORIGIN_GRANTS_STALE:6');
+  // Missing list field: BG_INVALID, never a guessed empty list.
+  await assert.rejects(sync({browser: [], version: 7}),
+    e => e.message === 'BG_INVALID');
+  await assert.rejects(sync({network: [], version: 7}),
+    e => e.message === 'BG_INVALID');
+  // A genuinely newer sync still lands.
+  await sync({browser: ['https://b.example'], network: [], version: 7});
+});

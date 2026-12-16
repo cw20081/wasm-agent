@@ -1,15 +1,15 @@
 //! Browser host and reusable ACP client. This crate never links goose-agent or runs inference.
-use agent_wire::{peer::Peer, Id, RpcError, Snapshot};
+use agent_wire::{Id, RpcError, Snapshot, peer::Peer};
 use broker::{Broker, BrokerError};
 use futures::channel::oneshot;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::Rc,
     sync::Arc,
 };
-use wasm_bindgen::{prelude::*, JsCast};
+use wasm_bindgen::{JsCast, prelude::*};
 use zeroize::Zeroize;
 #[wasm_bindgen]
 extern "C" {
@@ -171,14 +171,23 @@ impl Host {
                 }
                 let task = field(&p, "task")?;
                 let catalog = broker.acp_servers().map_err(error)?;
-                let name = p["server"].as_str().map(str::trim).filter(|name| !name.is_empty());
+                let name = p["server"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty());
                 let target = if let Some(name) = name {
-                    catalog.servers.iter().find(|server| server.name.to_lowercase() == name.to_lowercase())
+                    catalog
+                        .servers
+                        .iter()
+                        .find(|server| server.name.to_lowercase() == name.to_lowercase())
                 } else if catalog.servers.len() == 1 {
                     catalog.servers.first()
                 } else {
                     None
-                }.ok_or_else(|| error("Choose a configured ACP server by name. Use list_acp_servers."))?;
+                }
+                .ok_or_else(|| {
+                    error("Choose a configured ACP server by name. Use list_acp_servers.")
+                })?;
                 let mut profile = target.profile.clone();
                 profile.enabled = true;
                 let (abort, registration) = futures::future::AbortHandle::new_pair();
@@ -196,7 +205,13 @@ impl Host {
             }
             "_wasm_agent/remote/servers" => {
                 let catalog = broker.acp_servers().map_err(error)?;
-                Ok(json!(catalog.servers.iter().map(|server| &server.name).collect::<Vec<_>>()))
+                Ok(json!(
+                    catalog
+                        .servers
+                        .iter()
+                        .map(|server| &server.name)
+                        .collect::<Vec<_>>()
+                ))
             }
             "_wasm_agent/background/schedule" => {
                 if self.closing.get() {
@@ -250,8 +265,14 @@ impl Host {
                         // credential. No provider snapshot either way.
                         let reminder = p["notify_only"] == true;
                         let (ticket, provision) = background_ticket(
-                            &broker, None, &p["scope"], due as u64, repeat.is_some(), reminder,
-                        ).await?;
+                            &broker,
+                            None,
+                            &p["scope"],
+                            due as u64,
+                            repeat.is_some(),
+                            reminder,
+                        )
+                        .await?;
                         background_command(json!({"action":"schedule-create",
                             "schedule":{"id":id,"repeatMs":repeat},
                             "ticket":ticket,"provision":provision,"due":due as u64,
@@ -344,8 +365,7 @@ impl Host {
                 }
                 // Persistent stranger-domain grants live in host
                 // localStorage (network-policy.js), revocable in settings.
-                let text = browser_origins(&p.to_string())
-                    .map_err(|e| error(format!("{e:?}")))?;
+                let text = browser_origins(&p.to_string()).map_err(|e| error(format!("{e:?}")))?;
                 serde_json::from_str(&text).map_err(error)
             }
             "_wasm_agent/browser" => {
@@ -438,9 +458,11 @@ impl Host {
                         serde_json::from_value(p["bytes"].clone()).map_err(error)?;
                     Ok(json!(broker.seal_blob(&label, &bytes).map_err(error)?))
                 } else {
-                    Ok(json!(broker
-                        .open_blob(&label, &field(&p, "sealed")?)
-                        .map_err(error)?))
+                    Ok(json!(
+                        broker
+                            .open_blob(&label, &field(&p, "sealed")?)
+                            .map_err(error)?
+                    ))
                 }
             }
             "_wasm_agent/storage/list" => {
@@ -453,16 +475,18 @@ impl Host {
                 let names = broker::opfs::list(&format!("wasm-agent/log/v1/{dir}"))
                     .await
                     .map_err(error)?;
-                Ok(json!(names
-                    .into_iter()
-                    .filter(|n| n.starts_with(name_prefix))
-                    .map(|n| if dir.is_empty() {
-                        n
-                    } else {
-                        format!("{dir}/{n}")
-                    })
-                    .filter(|p| agent_wire::storage_key(p))
-                    .collect::<Vec<_>>()))
+                Ok(json!(
+                    names
+                        .into_iter()
+                        .filter(|n| n.starts_with(name_prefix))
+                        .map(|n| if dir.is_empty() {
+                            n
+                        } else {
+                            format!("{dir}/{n}")
+                        })
+                        .filter(|p| agent_wire::storage_key(p))
+                        .collect::<Vec<_>>()
+                ))
             }
             "_wasm_agent/storage/get"
             | "_wasm_agent/storage/put"
@@ -506,12 +530,13 @@ impl Host {
             }
             "_wasm_agent/fs/list" => {
                 let path = self.path(&p)?;
-                Ok(json!(self
-                    .list(&path)
-                    .await?
-                    .into_iter()
-                    .map(|(name, is_dir)| json!({"name":name,"is_dir":is_dir}))
-                    .collect::<Vec<_>>()))
+                Ok(json!(
+                    self.list(&path)
+                        .await?
+                        .into_iter()
+                        .map(|(name, is_dir)| json!({"name":name,"is_dir":is_dir}))
+                        .collect::<Vec<_>>()
+                ))
             }
             "_wasm_agent/fs/write_bytes" => {
                 let path = self.path(&p)?;
@@ -566,7 +591,7 @@ impl Drop for PermissionGuard {
         }
     }
 }
-use crate::remote_http::{trace as trace_rpc, RemoteHttp};
+use crate::remote_http::{RemoteHttp, trace as trace_rpc};
 #[derive(Clone)]
 enum Transport {
     Worker(web_sys::Worker),
@@ -1189,10 +1214,12 @@ impl AcpClient {
     }
     #[wasm_bindgen(js_name=providerCatalog)]
     pub fn provider_catalog() -> String {
-        json!(broker::catalog::providers()
-            .into_iter()
-            .map(|p| json!({"id":p.id,"name":p.name,"config":p.config,"models":p.models}))
-            .collect::<Vec<_>>())
+        json!(
+            broker::catalog::providers()
+                .into_iter()
+                .map(|p| json!({"id":p.id,"name":p.name,"config":p.config,"models":p.models}))
+                .collect::<Vec<_>>()
+        )
         .to_string()
     }
     #[wasm_bindgen(js_name=setupVault)]
@@ -1566,11 +1593,30 @@ fn background_context(session: &Snapshot) -> String {
 }
 
 const BACKGROUND_TOOLS: &[&str] = &[
-    "read_file", "write_file", "str_replace", "list_dir", "delete_file", "grep",
-    "export_document", "todo_write", "todo_read", "glob", "file_info", "delegate", "propose_memory",
-    "run_javascript", "manage_schedule", "browser_capabilities", "browser_open",
-    "browser_snapshot", "browser_action", "remember", "retrieve", "forget",
-    "list_skills", "load_skill",
+    "read_file",
+    "write_file",
+    "str_replace",
+    "list_dir",
+    "delete_file",
+    "grep",
+    "export_document",
+    "todo_write",
+    "todo_read",
+    "glob",
+    "file_info",
+    "delegate",
+    "propose_memory",
+    "run_javascript",
+    "manage_schedule",
+    "browser_capabilities",
+    "browser_open",
+    "browser_snapshot",
+    "browser_action",
+    "remember",
+    "retrieve",
+    "forget",
+    "list_skills",
+    "load_skill",
 ];
 
 /// Build a signed background ticket + custodian provision payload.
@@ -1588,11 +1634,20 @@ async fn background_ticket(
     let bundle = if reminder {
         None
     } else {
-        Some(broker.background_credential_bundle(provider_id).await.map_err(error)?)
+        Some(
+            broker
+                .background_credential_bundle(provider_id)
+                .await
+                .map_err(error)?,
+        )
     };
     let (mac_key, revoke_epoch) = broker.ticket_key_export().map_err(error)?;
     let now = js_sys::Date::now() as u64;
-    let expires_at = if recurring { now + 90 * 86_400_000 } else { due + 7 * 86_400_000 };
+    let expires_at = if recurring {
+        now + 90 * 86_400_000
+    } else {
+        due + 7 * 86_400_000
+    };
     let mut origins: Vec<String> = Vec::new();
     if let Some(bundle) = &bundle {
         if let Ok(tuple) =
@@ -1614,7 +1669,46 @@ async fn background_ticket(
         }
     }
     let pick = |key: &str, default: Value| -> Value {
-        if scope_override[key].is_null() { default } else { scope_override[key].clone() }
+        if scope_override[key].is_null() {
+            default
+        } else {
+            scope_override[key].clone()
+        }
+    };
+    // Normalize scope origins before the ticket is signed, so the
+    // ticket, the grant lists and the custodian intersection all name
+    // the identical origin serialization. Anything that is not a bare
+    // http(s) origin (path/query/fragment/credentials/other scheme)
+    // is refused here instead of being signed into a ticket that can
+    // never match a grant — or worse, matches the wrong one.
+    let normalize_origins = |value: Value| -> Result<Value, RpcError> {
+        let Some(items) = value.as_array() else {
+            return Err(error("BG_INVALID: scope origins must be an array"));
+        };
+        let mut normalized: Vec<Value> = Vec::new();
+        for item in items {
+            let parsed = item
+                .as_str()
+                .and_then(|o| url::Url::parse(o).ok())
+                .filter(|u| {
+                    matches!(u.scheme(), "http" | "https")
+                        && u.username().is_empty()
+                        && u.password().is_none()
+                        && matches!(u.path(), "" | "/")
+                        && u.query().is_none()
+                        && u.fragment().is_none()
+                });
+            let Some(parsed) = parsed else {
+                return Err(error(format!(
+                    "BG_INVALID: invalid schedule scope origin: {item}"
+                )));
+            };
+            let origin = json!(parsed.origin().ascii_serialization());
+            if !normalized.contains(&origin) {
+                normalized.push(origin);
+            }
+        }
+        Ok(Value::Array(normalized))
     };
     let scope = if reminder {
         json!({"tools": [], "writePaths": [], "readPaths": [], "origins": [],
@@ -1625,8 +1719,8 @@ async fn background_ticket(
             "tools": pick("tools", json!(BACKGROUND_TOOLS)),
             "writePaths": pick("writePaths", json!([""])),
             "readPaths": pick("readPaths", json!([""])),
-            "origins": pick("origins", json!(origins)),
-            "browserOrigins": pick("browserOrigins", json!([])),
+            "origins": normalize_origins(pick("origins", json!(origins)))?,
+            "browserOrigins": normalize_origins(pick("browserOrigins", json!([])))?,
             "browserActions": pick("browserActions", json!([])),
             "plugins": pick("plugins", json!([])),
             "memory": pick("memory", json!("readwrite")),
@@ -1634,8 +1728,16 @@ async fn background_ticket(
     };
     let delegated_tools = ["browserOrigins", "browserActions", "plugins"]
         .iter()
-        .any(|key| scope[*key].as_array().is_some_and(|items| !items.is_empty()));
-    let tier = if delegated_tools || bundle.as_ref().is_some_and(|bundle| bundle["extensionProxy"] == true) {
+        .any(|key| {
+            scope[*key]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+        });
+    let tier = if delegated_tools
+        || bundle
+            .as_ref()
+            .is_some_and(|bundle| bundle["extensionProxy"] == true)
+    {
         "A"
     } else {
         "B"
@@ -1674,13 +1776,25 @@ async fn background_job(broker: &Broker, p: Value) -> Result<Value, RpcError> {
             "BG_INVALID_TASK: task must be non-empty text up to 8192 bytes",
         ));
     }
-    let due = p["due"].as_u64().unwrap_or_else(|| js_sys::Date::now() as u64);
-    let (ticket, provision) =
-        background_ticket(broker, p["providerId"].as_str(), &Value::Null, due, false, false).await?;
-    background_command(json!({"action":p["action"],"ticket":ticket,"provision":provision,
+    let due = p["due"]
+        .as_u64()
+        .unwrap_or_else(|| js_sys::Date::now() as u64);
+    let (ticket, provision) = background_ticket(
+        broker,
+        p["providerId"].as_str(),
+        &Value::Null,
+        due,
+        false,
+        false,
+    )
+    .await?;
+    background_command(
+        json!({"action":p["action"],"ticket":ticket,"provision":provision,
         "due":due,
         "payload":{"task":task,"context":p["context"],"source":p["source"],
-                   "sessionId":p["sessionId"],"readWorkspace":p["readWorkspace"] == true}})).await
+                   "sessionId":p["sessionId"],"readWorkspace":p["readWorkspace"] == true}}),
+    )
+    .await
 }
 
 async fn background_command(p: Value) -> Result<Value, RpcError> {
@@ -1780,7 +1894,10 @@ async fn run_acp(
         let mut cwd = profile.cwd;
         if cwd.is_empty() && init["agentCapabilities"]["sessionCapabilities"]["list"].is_object() {
             let sessions = peer.request("session/list", json!({})).await?;
-            if let Some(path) = sessions["sessions"].as_array().into_iter().flatten()
+            if let Some(path) = sessions["sessions"]
+                .as_array()
+                .into_iter()
+                .flatten()
                 .filter_map(|session| session["cwd"].as_str())
                 .find(|path| path.starts_with('/') && !path.contains('\0'))
             {
@@ -1788,7 +1905,9 @@ async fn run_acp(
             }
         }
         if cwd.is_empty() {
-            return Err(error("Set the absolute workspace path for this ACP server in Settings"));
+            return Err(error(
+                "Set the absolute workspace path for this ACP server in Settings",
+            ));
         }
         let created = peer
             .request("session/new", json!({"cwd":cwd,"mcpServers":[]}))
@@ -1891,7 +2010,9 @@ impl AcpClient {
 
     #[wasm_bindgen(js_name = revokePluginSecrets)]
     pub fn revoke_plugin_secrets(&self, id: String) -> Result<(), JsValue> {
-        self.ui_broker()?.revoke_plugin_secrets(&id).map_err(js_error)
+        self.ui_broker()?
+            .revoke_plugin_secrets(&id)
+            .map_err(js_error)
     }
 
     #[wasm_bindgen(js_name = removePluginData)]
