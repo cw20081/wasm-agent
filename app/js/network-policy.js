@@ -1,26 +1,66 @@
 // Agent network grants contain origins only, never request paths or credentials.
 (() => {
   const key='wasm-agent-agent-network-grants-v1';
+  const browserKey='wasm-agent-browser-origin-grants-v1';
   const pending=new Map();
-  const read=()=>{try {const a=JSON.parse(localStorage.getItem(key)||'[]');return Array.isArray(a)?a.filter(x=>typeof x==='string'):[];}catch{return [];}};
-  let serial=Promise.resolve();
-  const save=rows=>{rows=[...new Set(rows)];localStorage.setItem(key,JSON.stringify(rows));dispatchEvent(new Event('wasm-agent-network-grants'));serial=serial.catch(()=>{}).then(async()=>{const {writeAgentNetworkGrants}=await import(new URL('pwa/network-policy.js',document.baseURI));await writeAgentNetworkGrants(rows);if(globalThis.wasmAgentBackgroundExtension?.used())await globalThis.wasmAgentBackgroundExtension.syncNetworkPolicy(rows);});return serial;};
-  const origin=value=>{const url=new URL(value,location.href);if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Error('Invalid network origin');return url.origin;};
-  globalThis.wasmAgentNetworkPolicy={list:read,add(value){return save([...read(),origin(value)]);},remove(value){return save(read().filter(x=>x!==value));}};
+  const readList=storageKey=>{try {const a=JSON.parse(localStorage.getItem(storageKey)||'[]');return Array.isArray(a)?a.filter(x=>typeof x==='string'):[];}catch{return [];}};
+  const read=()=>readList(key);
   // Browser origins the user authorized for agent navigation (the
   // stranger-domain exception to Auto mode). Separate from agent network
   // grants. Persisted until revoked in settings.
-  const browserKey='wasm-agent-browser-origin-grants-v1';
-  const readBrowser=()=>{try {const a=JSON.parse(localStorage.getItem(browserKey)||'[]');return Array.isArray(a)?a.filter(x=>typeof x==='string'):[];}catch{return [];}};
+  const readBrowser=()=>readList(browserKey);
+  // Both grant lists are synced to the background custodians (service
+  // worker queue + extension queue via pwa.js routing), which seal them
+  // and intersect ticket scope with them at execution time: revoking a
+  // domain here recalls already-issued background tickets, and
+  // re-authorizing restores the same schedule. Sync is serialized and
+  // deduped; a failed sync is retried on the next change, wake, or
+  // provision (provision also carries a snapshot). Callers that must
+  // know (settings revocation) await the returned promise.
+  let serial=Promise.resolve();
+  let lastSynced=null;
+  const snapshot=()=>({browser:readBrowser(),network:read()});
+  const sync=()=>{
+    const grants=snapshot();
+    const fingerprint=JSON.stringify(grants);
+    if(fingerprint===lastSynced)return serial;
+    serial=serial.catch(()=>{}).then(async()=>{
+      const {writeAgentNetworkGrants}=await import(new URL('pwa/network-policy.js',document.baseURI));
+      await writeAgentNetworkGrants(grants.network);
+      if(globalThis.wasmAgentBackgroundRequest)
+        await globalThis.wasmAgentBackgroundRequest(JSON.stringify({action:'origin-grants',...grants}));
+      lastSynced=fingerprint;
+    });
+    return serial;
+  };
+  globalThis.wasmAgentOriginGrantsSnapshot=snapshot;
+  globalThis.wasmAgentSyncOriginGrants=()=>sync().catch(()=>{});
+  const save=rows=>{rows=[...new Set(rows)];localStorage.setItem(key,JSON.stringify(rows));dispatchEvent(new Event('wasm-agent-network-grants'));return sync();};
+  const origin=value=>{const url=new URL(value,location.href);if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Error('Invalid network origin');return url.origin;};
+  globalThis.wasmAgentNetworkPolicy={list:read,add(value){return save([...read(),origin(value)]);},remove(value){return save(read().filter(x=>x!==value));}};
   const saveBrowser=rows=>{rows=[...new Set(rows)];localStorage.setItem(browserKey,JSON.stringify(rows));dispatchEvent(new Event('wasm-agent-network-grants'));return rows;};
   // Authorizing a domain for browsing also authorizes agent connections
   // to it (disclosed on the stranger-domain card): the companion
   // navigation path checks the agent network grant, and the user must
   // not be prompted twice for the same stranger domain (approval card,
-  // then network confirm). Revocation stays per-list, and revoking here
-  // does not recall already-issued background tickets.
-  const addBrowser=value=>{const target=origin(value);save([...read(),target]);return saveBrowser([...readBrowser(),target]);};
-  globalThis.wasmAgentBrowserOriginPolicy={list:readBrowser,add:addBrowser,remove(value){return saveBrowser(readBrowser().filter(x=>x!==value));}};
+  // then network confirm). Revocation stays per-list: revoking the
+  // browser entry blocks background browser access (and foreground asks
+  // again) while a remaining network entry still allows agent fetches,
+  // mirroring the foreground; revoke both to cut the domain off fully.
+  const addBrowser=value=>{const target=origin(value);const rows=saveBrowser([...readBrowser(),target]);save([...read(),target]).catch(()=>{});return rows;};
+  globalThis.wasmAgentBrowserOriginPolicy={list:readBrowser,
+    add(value){const rows=addBrowser(value);return sync().then(()=>rows);},
+    remove(value){saveBrowser(readBrowser().filter(x=>x!==value));return sync();}};
+  // Migrate existing grants into the custodians and pick up revocations
+  // made in another tab. Failures (service worker not controlling yet)
+  // retry via wake/provision sync.
+  sync().catch(()=>{});
+  addEventListener('storage',event=>{
+    if(event.key===key||event.key===browserKey){
+      dispatchEvent(new Event('wasm-agent-network-grants'));
+      sync().catch(()=>{});
+    }
+  });
   // Synchronous RPC for the agent worker (via the browser-client host):
   // JSON in, JSON out. Only list/add are exposed to the agent; revocation
   // is a settings-page action.
@@ -53,7 +93,9 @@
       const text=globalThis.wasmAgentTranslate?.('ui.network.agent_request_detail',{origin:target,method,warning})
         || `Allow agent connection to ${target} (${method})? This permission remains until revoked. ${warning}`;
       if(!confirm(text))throw Error('Agent network permission denied');
-      return save([...read(),target]);
+      // The grant itself is saved locally; a custodian sync failure must
+      // not undo the user's approval (wake/provision retries the sync).
+      return save([...read(),target]).catch(()=>{});
     }).finally(()=>pending.delete(target)));
     await pending.get(target);
   };

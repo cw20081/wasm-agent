@@ -818,7 +818,7 @@
   "ui.network.description": "分別管理 agent 與插件允許連線的來源。Provider、MCP、ACP 的重新導向會封鎖；套件下載的重新導向及受控網頁內部連線尚未完整攔截。變更套用於後續請求。",
   "ui.network.agent": "Agent",
   "ui.network.browser": "已授權網域（瀏覽器導覽）",
-  "ui.network.browser_description": "agent 開啟或導覽到這些網域不再詢問；陌生網域首次會跳授權卡，授權後記住在此。撤銷後下次存取會再詢問。授權網域同時允許 agent 連線至該網域，避免同一陌生網域跳兩次詢問。",
+  "ui.network.browser_description": "agent 開啟或導覽到這些網域不再詢問；陌生網域首次會跳授權卡，授權後記住在此。撤銷後下次存取會再詢問，已排程的背景工作也會被擋下、不得存取該網域，重新授權後恢復。授權網域同時允許 agent 連線至該網域，避免同一陌生網域跳兩次詢問。",
   "ui.network.origin": "允許的來源",
   "ui.network.add": "新增",
   "ui.network.invalid": "請輸入有效的 HTTP 或 HTTPS 來源。",

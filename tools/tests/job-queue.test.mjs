@@ -455,6 +455,8 @@ test('browser host: empty browserActions denies every action', async () => {
     },
   });
   await provision(queue);
+  await queue.handle({action: 'origin-grants',
+    browser: ['http://127.0.0.1:19912'], network: []}, 'owner', () => {});
   let created;
   await queue.handle({action: 'enqueue',
     ticket: await ticket({scope: scope({
@@ -508,4 +510,189 @@ test('schedule validation errors name the cause; near-due schedule is not "past"
   await queue.handle({action: 'schedule-remove', id: 'near-due'}, 'owner',
     value => { removed = value; });
   assert.equal(removed, false);
+});
+
+test('revoking a domain recalls issued tickets; re-grant restores the schedule', async () => {
+  const seen = [];
+  const queue = makeQueue('t-revoke-intersection', {
+    browserCall: async request => { seen.push(request); return {ok: true}; },
+    runtime: async (source, host) => {
+      const out = [];
+      for (const request of [
+        {op: 'open', request: {url: 'https://known.example/page'}},
+        {op: 'open', request: {url: 'https://other.example/page'}},
+        {op: 'snapshot', request: {}},
+      ]) {
+        try { await host.browser(request); out.push('ok'); }
+        catch (e) { out.push(e.message.split(':')[0]); }
+      }
+      try { await host.authorizeNetwork('https://known.example/data'); out.push('net-ok'); }
+      catch (e) { out.push(e.message.split(':')[0]); }
+      return JSON.stringify({text: out.join(' ')});
+    },
+  });
+  await provision(queue);
+  const runOnce = async () => {
+    let created;
+    await queue.handle({action: 'enqueue',
+      ticket: await ticket({scope: scope({
+        tools: ['browser_open', 'browser_snapshot'],
+        origins: ['https://known.example'],
+        browserOrigins: ['https://known.example', 'https://other.example'],
+        browserActions: []})}),
+      payload: {task: 'browse known'}}, 'owner', row => { created = row; });
+    let result;
+    await queue.handle({action: 'read', id: created.id}, 'owner', r => { result = r; });
+    return result.text;
+  };
+  const sync = grants => queue.handle(
+    {action: 'origin-grants', ...grants}, 'owner', () => {});
+  // Both domains granted: browser + network access flow, and the
+  // custodian receives the full intersection as allowedOrigins.
+  await sync({browser: ['https://known.example', 'https://other.example'],
+    network: ['https://known.example']});
+  assert.equal(await runOnce(), 'ok ok ok net-ok');
+  assert.deepEqual(seen[0].allowedOrigins,
+    ['https://known.example', 'https://other.example']);
+  assert.deepEqual(seen[0].revokedOrigins, []);
+  // Revoke known.example (both lists): the already-issued ticket shape
+  // is blocked with an explicit revocation error, other.example still
+  // works, snapshot passes only the surviving intersection down.
+  seen.length = 0;
+  await sync({browser: ['https://other.example'], network: []});
+  assert.equal(await runOnce(),
+    'BG_ORIGIN_REVOKED ok ok BG_ORIGIN_REVOKED');
+  assert.deepEqual(seen[0].allowedOrigins, ['https://other.example']);
+  assert.deepEqual(seen[0].revokedOrigins, ['https://known.example']);
+  // Per-list revocation mirrors the foreground: browser revoked but
+  // network kept -> fetch flows, browser stays blocked.
+  await sync({browser: ['https://other.example'],
+    network: ['https://known.example']});
+  assert.equal(await runOnce(), 'BG_ORIGIN_REVOKED ok ok net-ok');
+  // Re-authorize: the same ticket scope works again, no rebuild needed.
+  await sync({browser: ['https://known.example', 'https://other.example'],
+    network: ['https://known.example']});
+  assert.equal(await runOnce(), 'ok ok ok net-ok');
+  let audit;
+  await queue.handle({action: 'audit-list', limit: 100}, 'owner', rows => { audit = rows; });
+  assert.ok(audit.some(e => e.type === 'browser-origin-revoked'));
+  assert.ok(audit.some(e => e.type === 'origin-revoked'));
+  assert.ok(audit.some(e => e.type === 'origin-grants-updated'));
+});
+
+test('unsynced or tampered grant copy fails closed; provider and reminder unaffected', async () => {
+  const providerBundle = {
+    providerRef: {profileId: 'p1', credentialEpoch: 'epoch1'},
+    provider: JSON.stringify([{kind: 'openai', base_url: 'https://provider.example/v1'},
+      'sk-canary-secret']),
+    secret: true, kind: 'OpenAi', extensionProxy: true,
+  };
+  const queue = makeQueue('t-grants-unsynced', {
+    browserCall: async () => ({ok: true}),
+    runtime: async (source, host) => {
+      const out = [];
+      // Provider origin is credential-bound: no grant sync needed.
+      try { await host.authorizeNetwork('https://provider.example/v1/chat'); out.push('provider-ok'); }
+      catch (e) { out.push(e.message.split(':')[0]); }
+      try { await host.authorizeNetwork('https://api.example.com/data'); out.push('net-ok'); }
+      catch (e) { out.push(e.message.split(':')[0]); }
+      try { await host.browser({op: 'open', request: {url: 'https://known.example/'}}); out.push('browser-ok'); }
+      catch (e) { out.push(e.message.split(':')[0]); }
+      return JSON.stringify({text: out.join(' ')});
+    },
+  });
+  await provision(queue, [providerBundle]);
+  const runOnce = async () => {
+    let created;
+    await queue.handle({action: 'enqueue',
+      ticket: await ticket({scope: scope({
+        tools: ['browser_open'],
+        origins: ['https://provider.example', 'https://api.example.com'],
+        browserOrigins: ['https://known.example'], browserActions: []})}),
+      payload: {task: 'mixed'}}, 'owner', row => { created = row; });
+    let result;
+    await queue.handle({action: 'read', id: created.id}, 'owner', r => { result = r; });
+    return result.text;
+  };
+  // Never synced (ticket issued before this mechanism): grant-dependent
+  // access fails closed with an explicit unsynced error, provider runs.
+  assert.equal(await runOnce(),
+    'provider-ok BG_ORIGIN_GRANTS_UNSYNCED BG_ORIGIN_GRANTS_UNSYNCED');
+  // Reminder with no browser/network scope still fires unsynced.
+  const notifications = [];
+  const reminderQueue = makeQueue('t-grants-reminder', {notifications,
+    runtime: async () => { throw new Error('runtime must not load for reminders'); }});
+  await provision(reminderQueue, []);
+  await reminderQueue.handle({action: 'schedule-create',
+    schedule: {id: 'rem-unsynced', repeatMs: null}, due: Date.now() + 30,
+    ticket: await ticket({providerRef: null, secret: false,
+      scope: scope({tools: [], writePaths: [], readPaths: [], origins: [], memory: 'none'})}),
+    payload: {task: '喝水'}}, 'owner', () => {});
+  await new Promise(r => setTimeout(r, 80));
+  await reminderQueue.wake();
+  assert.deepEqual(notifications.map(n => n.message), ['喝水']);
+  // Synced, then the sealed copy is tampered with in storage: access
+  // fails closed (integrity), and the next app sync repairs it.
+  await queue.handle({action: 'origin-grants',
+    browser: ['https://known.example'], network: ['https://api.example.com']},
+    'owner', () => {});
+  assert.equal(await runOnce(), 'provider-ok net-ok browser-ok');
+  const custodian = dbs.get('t-grants-unsynced:custodian').get('custodian');
+  const row = custodian.rows.get('origin-grants');
+  assert.ok(row.sealed && !JSON.stringify(row).includes('known.example'),
+    'grant copy is sealed, not plaintext');
+  custodian.rows.set('origin-grants', {...row,
+    sealed: {iv: row.sealed.iv, cipher: b64(new Uint8Array(48).fill(7))}});
+  assert.equal(await runOnce(),
+    'provider-ok BG_ORIGIN_GRANTS_INVALID BG_ORIGIN_GRANTS_INVALID');
+  await queue.handle({action: 'origin-grants',
+    browser: ['https://known.example'], network: ['https://api.example.com']},
+    'owner', () => {});
+  assert.equal(await runOnce(), 'provider-ok net-ok browser-ok');
+  // Malformed grant syncs are rejected, never stored.
+  await assert.rejects(queue.handle({action: 'origin-grants',
+    browser: ['https://known.example/path'], network: []}, 'owner', () => {}),
+    e => e.message === 'BG_INVALID');
+  await assert.rejects(queue.handle({action: 'origin-grants',
+    browser: ['javascript:alert(1)'], network: []}, 'owner', () => {}),
+    e => e.message === 'BG_INVALID');
+});
+
+test('child ticket inherits revocation intersection', async () => {
+  const results = [];
+  const queue = makeQueue('t-child-revoke', {
+    browserCall: async () => ({ok: true}),
+    runtime: async (source, host) => {
+      const input = JSON.parse(source);
+      if (input.task === 'parent') {
+        await host.createSubticket({
+          task: 'child', due: Date.now() + 40, expiresAt: Date.now() + 3600000,
+          scope: scope({tools: ['browser_open'],
+            origins: [], browserOrigins: ['https://known.example'],
+            browserActions: []}),
+          budget: budget(), providerRef: 'parent',
+          schedule: {id: 'child-browser', repeatMs: null},
+        });
+        return JSON.stringify({text: 'parent-done'});
+      }
+      try {
+        await host.browser({op: 'open', request: {url: 'https://known.example/'}});
+        results.push('child-ok');
+      } catch (e) { results.push(e.message.split(':')[0]); }
+      return JSON.stringify({text: 'child-done'});
+    },
+  });
+  await provision(queue);
+  await queue.handle({action: 'origin-grants',
+    browser: ['https://known.example'], network: []}, 'owner', () => {});
+  await queue.handle({action: 'enqueue',
+    ticket: await ticket({scope: scope({tools: ['browser_open', 'manage_schedule'],
+      origins: [], browserOrigins: ['https://known.example'], browserActions: []})}),
+    payload: {task: 'parent'}}, 'owner', () => {});
+  // Revoke after the child ticket was issued, before it runs.
+  await queue.handle({action: 'origin-grants', browser: [], network: []},
+    'owner', () => {});
+  await new Promise(r => setTimeout(r, 90));
+  await queue.wake();
+  assert.deepEqual(results, ['BG_ORIGIN_REVOKED']);
 });

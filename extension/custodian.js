@@ -15,7 +15,18 @@ const api = globalThis.browser ?? globalThis.chrome;
 // and the observed tab origin is checked again below.
 const targets = new Map();
 
-async function sendToTab(tabId, owner, op, request, allowedOrigins) {
+// Explicit revocation error: the queue hands over scope ∩ current
+// grants as allowedOrigins and the revoked remainder separately, so a
+// tab that landed on a revoked origin (redirect, page-JS navigation)
+// is named as revoked/unsynced, not a generic scope denial.
+function originGateError(origin, revokedOrigins, grantsSynced) {
+  if (!revokedOrigins?.includes(origin)) return null;
+  return Error(grantsSynced === false
+    ? `BG_ORIGIN_GRANTS_UNSYNCED: 尚未同步目前網域授權清單到背景 custodian，拒絕存取 ${origin}；開啟 app 後將自動同步`
+    : `BG_ORIGIN_REVOKED: ${origin} 的網域授權已撤銷，背景 ticket 不得存取；重新授權後同一排程可恢復執行`);
+}
+
+async function sendToTab(tabId, owner, op, request, allowedOrigins, revokedOrigins, grantsSynced) {
   const deadline = Date.now() + 8000;
   while (true) {
     const tab = await api.tabs.get(tabId).catch(() => null);
@@ -27,6 +38,8 @@ async function sendToTab(tabId, owner, op, request, allowedOrigins) {
       continue;
     }
     const origin = new URL(tab.url).origin;
+    const gateError = originGateError(origin, revokedOrigins, grantsSynced);
+    if (gateError) throw gateError;
     if (!allowedOrigins?.includes(origin)) throw Error('BG_NETWORK_AUTHORIZATION_REQUIRED');
     if (['inspect', 'action'].includes(op)) {
       const {binding} = request?.request ?? {};
@@ -54,7 +67,7 @@ async function sendToTab(tabId, owner, op, request, allowedOrigins) {
 }
 
 export async function custodianBrowserCall(request) {
-  const {op, ticketId, allowedOrigins, windowOptions} = request ?? {};
+  const {op, ticketId, allowedOrigins, revokedOrigins, grantsSynced, windowOptions} = request ?? {};
   const owner = 'background-ticket:' + ticketId;
   if (op === 'capabilities') {
     return {version: 1, available: true,
@@ -62,6 +75,8 @@ export async function custodianBrowserCall(request) {
   }
   if (op === 'open' || op === 'inspect_open') {
     const url = new URL(request.request?.url);
+    const gateError = originGateError(url.origin, revokedOrigins, grantsSynced);
+    if (gateError) throw gateError;
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
         !allowedOrigins?.includes(url.origin) ||
         ['auth.openai.com', 'chatgpt.com'].includes(url.hostname)) {
@@ -95,17 +110,27 @@ export async function custodianBrowserCall(request) {
       tabId = tab.id;
       targets.set(ticketId, tabId);
     }
-    return sendToTab(tabId, owner, 'snapshot', null, allowedOrigins);
+    return sendToTab(tabId, owner, 'snapshot', null, allowedOrigins, revokedOrigins, grantsSynced);
   }
   const tabId = targets.get(ticketId);
   if (!tabId) throw Error('BG_NEEDS_ATTENTION');
-  if (op === 'snapshot') return sendToTab(tabId, owner, 'snapshot', null, allowedOrigins);
+  if (op === 'snapshot') return sendToTab(tabId, owner, 'snapshot', null, allowedOrigins, revokedOrigins, grantsSynced);
   if (op === 'action' || op === 'inspect') {
     // Tools layer wraps as {request:{version,binding,action}}; the
     // content script expects that inner object as message.request.
-    const inspection = await sendToTab(tabId, owner, 'inspect', request.request, allowedOrigins);
+    const inspection = await sendToTab(tabId, owner, 'inspect', request.request, allowedOrigins, revokedOrigins, grantsSynced);
     if (inspection.risk) throw Error('BROWSER_CONFIRMATION_REQUIRED');
-    return op === 'inspect' ? inspection : sendToTab(tabId, owner, op, request.request, allowedOrigins);
+    // Click/submit destination on a revoked origin: refuse before the
+    // action executes (the content script's scopedOrigins check is the
+    // second layer; this names the revocation).
+    if (typeof inspection.destination === 'string') {
+      let destinationOrigin = null;
+      try { destinationOrigin = new URL(inspection.destination).origin; } catch { /* content script validates */ }
+      const gateError = destinationOrigin &&
+        originGateError(destinationOrigin, revokedOrigins, grantsSynced);
+      if (gateError) throw gateError;
+    }
+    return op === 'inspect' ? inspection : sendToTab(tabId, owner, op, request.request, allowedOrigins, revokedOrigins, grantsSynced);
   }
   if (op === 'end') {
     targets.delete(ticketId);

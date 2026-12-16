@@ -161,7 +161,7 @@ flowchart TB
   management (install/uninstall), settings/memory writes, delegation,
   instruction-path writes, and risky browser actions all run without
   asking — **except a stranger browser domain**, which asks once, is
-  remembered persistently, and can be revoked in settings. Prompt
+  remembered persistently, and can be revoked in settings — revocation also blocks already-scheduled background tickets from that domain until it is authorized again. Prompt
   injection in Auto-allow therefore has no human gate except that first
   domain authorization; the risk is yours. Outside Auto, "allow always
   in this chat" covers ordinary local tools and, per plugin, an

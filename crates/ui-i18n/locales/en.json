@@ -818,7 +818,7 @@
   "ui.network.description": "Manage agent and plugin origins separately. Provider, MCP and ACP redirects are blocked. Package download redirects and connections initiated inside controlled pages are not fully intercepted. Permissions affect future requests.",
   "ui.network.agent": "Agent",
   "ui.network.browser": "Authorized domains (browser navigation)",
-  "ui.network.browser_description": "The agent opens and navigates to these domains without asking; a stranger domain asks once and is then remembered here. Revoking makes the next visit ask again. Authorizing a domain also allows agent connections to it, so the same stranger domain never prompts twice.",
+  "ui.network.browser_description": "The agent opens and navigates to these domains without asking; a stranger domain asks once and is then remembered here. Revoking makes the next visit ask again and blocks already-scheduled background tickets from that domain until you authorize it again. Authorizing a domain also allows agent connections to it, so the same stranger domain never prompts twice.",
   "ui.network.origin": "Allowed origin",
   "ui.network.add": "Add",
   "ui.network.invalid": "Enter a valid HTTP or HTTPS origin.",

@@ -55,7 +55,8 @@ async function queueFor(scope) {
         const {appOrigins=[]}=await api.storage.local.get('appOrigins');
         const reserved=new Set([...DEFAULT_APP_ORIGINS,...appOrigins,new URL(scope).origin]);
         const allowedOrigins=(request.allowedOrigins ?? []).filter(origin=>!reserved.has(origin));
-        return custodianBrowserCall({...request,allowedOrigins});
+        const revokedOrigins=(request.revokedOrigins ?? []).filter(origin=>!reserved.has(origin));
+        return custodianBrowserCall({...request,allowedOrigins,revokedOrigins});
       },
       pluginCall:custodianPluginCall,
       javascriptCall:custodianJavascriptCall,
@@ -126,10 +127,11 @@ export async function backgroundJob(sender,{scope,request,maintenance},reply) {
       !url.pathname.endsWith('/') || url.search || url.hash || url.username || url.password || scope !== url.href)
     throw Error('BG_INVALID');
   if(request.action==='network-policy') {
-    // Legacy global grant list: no longer authorizes background traffic.
-    // Per-job ticket origins are the authorization; the global list is
-    // only an upper bound captured at ticket issue time. Accept and ignore
-    // so older app builds do not break.
+    // Legacy global grant list sync from older app builds: accept and
+    // ignore so they do not break. Current builds sync both grant lists
+    // via action 'origin-grants' into the custodian (sealed), and the
+    // queue intersects ticket scope with them at execution time, so
+    // revoking a domain recalls already-issued background tickets.
     reply(true);return;
   }
   await registerScope(scope);

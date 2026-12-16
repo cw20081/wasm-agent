@@ -36,7 +36,7 @@
   secret／clipboard confirm 亦抑制；sandbox-off 於碼變更更新時
   自動恢復），僅陌生網域首次詢問（含分頁實際落地 origin 與排程
   scope origin）、授權後持久記住（設定頁可撤銷，於下一次呼叫
-  生效，已發行背景 ticket 不回收）；prompt injection 風險自負。
+  生效，已發行背景 ticket 執行時與目前授權清單取交集、撤銷即擋）；prompt injection 風險自負。
   已知網域 redirect 的第一個 GET 在陌生卡前已送出，閘門擋落地
   後的讀取與互動。非自動允許時外部呼叫先核准，「本次對話一律
   允許」適用一般本機工具與已安裝插件自有工具（方案 B，epoch

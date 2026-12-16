@@ -9,7 +9,7 @@ export function NetworkSettings({tr,packages}){
   const browserPolicy=globalThis.wasmAgentBrowserOriginPolicy;
   const [browserValue,setBrowserValue]=useState('');
   const add=async()=>{try{await policy.add(value);setValue('');setError('');}catch{setError(tr('ui.network.invalid'));}};
-  const addBrowser=()=>{try{browserPolicy.add(browserValue);setBrowserValue('');setError('');}catch{setError(tr('ui.network.invalid'));}};
+  const addBrowser=async()=>{try{await browserPolicy.add(browserValue);setBrowserValue('');setError('');}catch(error){setError(tr(error?.message==='Invalid network origin'?'ui.network.invalid':'ui.network.sync_error'));}};
   const agents=policy?.list()||[];
   const browserOrigins=browserPolicy?.list()||[];
   return <section className="settings-block" data-policy-revision={version}>
@@ -21,7 +21,7 @@ export function NetworkSettings({tr,packages}){
     <Text fw={600} size="sm">{tr('ui.network.browser')}</Text>
     <Text size="sm">{tr('ui.network.browser_description')}</Text>
     <Group><TextInput aria-label={tr('ui.network.browser')} placeholder="https://example.com" value={browserValue} onChange={e=>setBrowserValue(e.currentTarget.value)}/><Button onClick={addBrowser}>{tr('ui.network.add')}</Button></Group>
-    {browserOrigins.map(origin=><Group key={origin}><Text size="sm">{origin}</Text><Button variant="subtle" size="compact-xs" onClick={()=>browserPolicy.remove(origin)}>{tr('ui.tools.network_revoke')}</Button></Group>)}
+    {browserOrigins.map(origin=><Group key={origin}><Text size="sm">{origin}</Text><Button variant="subtle" size="compact-xs" onClick={()=>browserPolicy.remove(origin).catch(()=>setError(tr('ui.network.sync_error')))}>{tr('ui.tools.network_revoke')}</Button></Group>)}
     {packages.filter(pkg=>pkg.workspaceManifest&&networkGrants(pkg.id).length).map(pkg=><Stack key={pkg.id} gap={2}><Text fw={600} size="sm">{pkg.name}</Text>{networkGrants(pkg.id).map(origin=><Group key={origin}><Text size="sm">{origin}</Text><Button variant="subtle" size="compact-xs" onClick={()=>revokeNetworkGrant(pkg.id,origin)}>{tr('ui.tools.network_revoke')}</Button></Group>)}</Stack>)}
   </section>;
 }

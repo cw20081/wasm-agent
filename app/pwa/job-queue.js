@@ -616,6 +616,10 @@ export function createJobQueue({
         await audit('tickets-revoked', null, {revokeEpoch: message.revokeEpoch});
       }
     }
+    // Every provision carries the current domain grant lists, so a
+    // ticket created or released by this provision is judged against
+    // grants as of now, not as of some earlier settings sync.
+    if (message.originGrants) await storeOriginGrants(message.originGrants);
     // Unlock provision releases tier-C jobs whose credential just arrived.
     if (tier !== 'A' && provisioned) {
       await transactJobs((store, rows) => {
@@ -631,6 +635,100 @@ export function createJobQueue({
     }
     return {provisioned, tier, pluginStates};
   }
+
+  // ---- current origin grants (revocation intersection) ------------------
+  // A signed ticket is a standing capability, but it is not a grant that
+  // outlives the user's domain authorization: at execution time every
+  // browser origin must be in ticket.scope.browserOrigins AND in the
+  // user's current browser-origin grant list, and every non-provider
+  // network origin in ticket.scope.origins AND in the current agent
+  // network grant list. The app syncs both lists here on every grant
+  // change, on load, and piggybacked on provision; the copy is sealed
+  // under the custodian KEK (AES-GCM, AAD-bound) with a monotonic seq, so
+  // direct storage tampering is detected and fails closed instead of
+  // resurrecting a revoked origin. Tier A keeps this in the extension
+  // origin, which page scripts cannot read at all; writes arrive only
+  // through the exact-app-origin bridge. A missing list (never synced:
+  // tickets issued before this mechanism, app not opened since) also
+  // fails closed for grant-dependent origins, while reminders and
+  // provider-only schedules (credential-bound origins, below) still run.
+  const ORIGIN_GRANTS_ID = 'origin-grants';
+  function validateOriginList(list) {
+    if (!Array.isArray(list) || list.length > 1024) throw Error('BG_INVALID');
+    for (const origin of list) {
+      if (typeof origin !== 'string' || !ORIGIN.test(origin)) throw Error('BG_INVALID');
+      const url = new URL(origin);
+      if (url.origin !== origin || url.username || url.password) throw Error('BG_INVALID');
+    }
+    return [...new Set(list)].sort();
+  }
+  function normalizeOriginGrants(source) {
+    if (!source || typeof source !== 'object') throw Error('BG_INVALID');
+    return {
+      browser: validateOriginList(source.browser ?? source.browserOrigins ?? []),
+      network: validateOriginList(source.network ?? source.networkOrigins ?? []),
+    };
+  }
+  async function readOriginGrants() {
+    const row = await custodianGet(ORIGIN_GRANTS_ID);
+    if (!row) return {synced: false, browser: [], network: [], seq: 0};
+    try {
+      if (!row.sealed) throw Error('unsealed');
+      const parsed = JSON.parse(await openWith(await kek(), ORIGIN_GRANTS_ID, row.sealed));
+      const grants = normalizeOriginGrants(parsed);
+      if (!Number.isSafeInteger(parsed.seq) || parsed.seq < 1) throw Error('seq');
+      return {synced: true, ...grants, seq: parsed.seq};
+    } catch {
+      // Tampered or corrupt grant copy: never fall back to ticket scope
+      // alone. The next app sync overwrites it with the true lists.
+      throw Error('BG_ORIGIN_GRANTS_INVALID: 背景 custodian 的網域授權清單完整性檢查失敗，拒絕存取；開啟 app 重新同步後可恢復');
+    }
+  }
+  async function storeOriginGrants(source) {
+    const grants = normalizeOriginGrants(source);
+    let existing = null;
+    try { existing = await readOriginGrants(); } catch { /* repaired below */ }
+    if (existing?.synced &&
+        canonicalJson({browser: existing.browser, network: existing.network}) ===
+          canonicalJson(grants)) {
+      return {seq: existing.seq, unchanged: true};
+    }
+    const seq = (existing?.seq ?? 0) + 1;
+    const sealed = await sealWith(await kek(), ORIGIN_GRANTS_ID,
+      JSON.stringify({...grants, seq, updatedAt: Date.now()}));
+    await custodianPut({id: ORIGIN_GRANTS_ID, sealed, seq, updated: Date.now()});
+    await audit(existing && !existing.synced ? 'origin-grants-synced' : 'origin-grants-updated',
+      null, {seq, browser: grants.browser.length, network: grants.network.length,
+        hash: await sha256Hex(canonicalJson(grants))});
+    return {seq, unchanged: false};
+  }
+  // Origins the credential itself authorizes (the provider endpoint the
+  // user configured, plus the ChatGPT plan hosts). These enter
+  // ticket.scope.origins automatically at issue time and were never
+  // domain grants, so revoking a domain grant must not kill the model
+  // connection; every other scope origin is grant-dependent.
+  function providerOrigins(bundle) {
+    const origins = new Set();
+    try {
+      const tuple = JSON.parse(bundle?.provider ?? 'null');
+      const base = tuple?.[0]?.base_url;
+      if (typeof base === 'string') {
+        const url = new URL(base);
+        if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) {
+          origins.add(url.origin);
+        }
+      }
+    } catch { /* malformed bundle: no exemption, fail closed */ }
+    if (bundle?.kind === 'ChatGptPlan') {
+      for (const origin of ['https://auth.openai.com', 'https://chatgpt.com',
+        'https://api.openai.com']) origins.add(origin);
+    }
+    return origins;
+  }
+  const revokedError = origin => Error(
+    `BG_ORIGIN_REVOKED: ${origin} 的網域授權已撤銷，背景 ticket 不得存取；重新授權後同一排程可恢復執行`);
+  const unsyncedError = origin => Error(
+    `BG_ORIGIN_GRANTS_UNSYNCED: 尚未同步目前網域授權清單到背景 custodian，拒絕存取 ${origin}；開啟 app 後將自動同步`);
 
   async function credentialFor(ticket) {
     if (!ticket.providerRef) return null;
@@ -802,7 +900,7 @@ export function createJobQueue({
       try {
         runtime ??= loadRuntime();
         const run = await runtime;
-        const host = makeHost(job, payload);
+        const host = makeHost(job, payload, credential.bundle);
         pluginStates = host.pluginStates;
         try {
         result = await run(JSON.stringify({
@@ -886,9 +984,10 @@ export function createJobQueue({
     } catch (error) {
       runtime = undefined;
       const code = String(error?.message ?? error)
-        .match(/BG_(?:LOCAL_TIMEOUT|LOGIN_REQUIRED|PLAN_EXPIRED|EXTENSION_REQUIRED|USERSCRIPT_REQUIRES_PAGE|TOOL_CALLS_UNEXECUTED|TICKET_[A-Z_]+|PROVIDER_CHANGED|BUDGET_EXHAUSTED|NEEDS_ATTENTION)/)?.[0]
+        .match(/BG_(?:LOCAL_TIMEOUT|LOGIN_REQUIRED|PLAN_EXPIRED|EXTENSION_REQUIRED|USERSCRIPT_REQUIRES_PAGE|TOOL_CALLS_UNEXECUTED|TICKET_[A-Z_]+|ORIGIN_(?:REVOKED|GRANTS_[A-Z]+)|PROVIDER_CHANGED|BUDGET_EXHAUSTED|NEEDS_ATTENTION)/)?.[0]
         || 'BG_LOCAL_FAILED';
-      return fail(code, code.startsWith('BG_TICKET') ? 'needs_attention' : 'failed', error?.message ?? error);
+      return fail(code, code.startsWith('BG_TICKET') || code.startsWith('BG_ORIGIN_')
+        ? 'needs_attention' : 'failed', error?.message ?? error);
     }
   }
 
@@ -919,20 +1018,33 @@ export function createJobQueue({
     return defs;
   }
 
-  function makeHost(job, payload) {
+  function makeHost(job, payload, credentialBundle = null) {
     const ticket = job.ticket;
+    const provider = providerOrigins(credentialBundle);
     const host = {
       ticket,
       browserUsed: false,
       pluginStates: {},
-      // Per-job origins replace the old global grant list: the global list
-      // is only an upper bound captured into the ticket at issue time.
+      // Intersection, checked fresh on every access so a revocation
+      // mid-run also applies: ticket scope AND current grant list.
+      // Provider origins are credential-bound, not domain grants.
       async authorizeNetwork(value) {
         const url = new URL(value);
         if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
             !ticket.scope.origins.includes(url.origin)) {
           await audit('origin-denied', ticket.ticketId, {origin: url.origin});
           throw Error('BG_NETWORK_AUTHORIZATION_REQUIRED');
+        }
+        if (!provider.has(url.origin)) {
+          const grants = await readOriginGrants();
+          if (!grants.synced) {
+            await audit('origin-grants-unsynced', ticket.ticketId, {origin: url.origin});
+            throw unsyncedError(url.origin);
+          }
+          if (!grants.network.includes(url.origin)) {
+            await audit('origin-revoked', ticket.ticketId, {origin: url.origin});
+            throw revokedError(url.origin);
+          }
         }
         await audit('origin-connect', ticket.ticketId, {origin: url.origin});
       },
@@ -943,9 +1055,29 @@ export function createJobQueue({
         }
         const inner = request?.request?.request ?? request?.request ?? request;
         const target = request?.url ?? request?.request?.url ?? inner?.action?.url;
+        // Fresh intersection per call: allowedOrigins handed to the
+        // custodian/content script is scope ∩ current grants, so
+        // snapshot landing origins and click/submit destinations are
+        // re-checked there too; revokedOrigins lets those layers name
+        // the revocation instead of a generic scope denial.
+        const grants = await readOriginGrants();
+        const allowedOrigins = ticket.scope.browserOrigins
+          .filter(origin => grants.browser.includes(origin));
+        const revokedOrigins = ticket.scope.browserOrigins
+          .filter(origin => !grants.browser.includes(origin));
+        const known = [];
         if (target) {
-          const origin = new URL(target).origin;
-          if (!ticket.scope.browserOrigins.includes(origin)) {
+          try { known.push(new URL(target).origin); } catch { /* custodian validates */ }
+        }
+        if (typeof inner?.binding?.origin === 'string') known.push(inner.binding.origin);
+        for (const origin of known) {
+          if (revokedOrigins.includes(origin)) {
+            await audit(grants.synced ? 'browser-origin-revoked' : 'origin-grants-unsynced',
+              ticket.ticketId, {origin});
+            throw grants.synced ? revokedError(origin) : unsyncedError(origin);
+          }
+          if (target && origin === known[0] &&
+              !ticket.scope.browserOrigins.includes(origin)) {
             await audit('browser-origin-denied', ticket.ticketId, {origin});
             throw Error('BG_NETWORK_AUTHORIZATION_REQUIRED');
           }
@@ -959,7 +1091,8 @@ export function createJobQueue({
         }
         host.browserUsed = true;
         return browserCall({...request, ticketId: ticket.ticketId,
-          allowedOrigins: ticket.scope.browserOrigins, windowOptions:payload.browserWindow});
+          allowedOrigins, revokedOrigins, grantsSynced: grants.synced,
+          windowOptions: payload.browserWindow});
       },
       async plugin(request) {
         const spec = `${request?.pluginId}:${request?.tool}`;
@@ -1107,10 +1240,17 @@ export function createJobQueue({
     if (maintenance) throw Error('ui.maintenance.running');
     await migrate();
     if (['enqueue', 'hold', 'schedule-create'].includes(message.action)) {
+      if (message.originGrants) await storeOriginGrants(message.originGrants);
       const row = await enqueue(message, message.action === 'hold' ? owner : null);
       reply(row);
       if (message.action !== 'hold') await wake();
       else await scheduleWake();
+    } else if (message.action === 'origin-grants') {
+      // Grant/revoke sync from the app (exact-origin bridge tier A,
+      // same-origin service worker tier B). Stored sealed; see
+      // readOriginGrants. No wake: revocation must not start work, and
+      // the next due run reads the fresh lists.
+      reply(await storeOriginGrants(message));
     } else if (message.action === 'provision') {
       reply(await provision(message));
       await wake();

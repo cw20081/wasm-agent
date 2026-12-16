@@ -87,8 +87,11 @@ Passkey 需要 HTTPS 或 localhost。復原金鑰請存瀏覽器外；清除瀏�
   排程時 scope 內每個 origin，未授權過時跳一次卡（卡上明示
   origin、本機/私有網段警告與連帶的 agent 連線授權），授權後
   持久記住（localStorage，設定 → 網路權限 → 已授權網域可檢視／
-  撤銷，撤銷於下一次呼叫生效；已發行的背景 ticket 不因撤銷被
-  回收，移除排程才是回收路徑），之後同網域含 query 不再詢問。
+  撤銷，撤銷於下一次呼叫生效；已發行的背景 ticket 亦被回收——
+  custodian 執行時把 ticket scope 與目前授權清單取交集（清單以
+  custodian KEK 密封同步，清單缺失／竄改 fail-closed），撤銷的
+  網域以明確錯誤拒絕、重新授權後同一排程恢復；移除排程仍可
+  徹底取消），之後同網域含 query 不再詢問。
   插件／agent 網路的陌生 origin confirm 同屬此例外、保留
   （per-plugin＋method 粒度，授權後記住）；插件 artifact 下載
   redirect 後的 final origin 亦重新授權才使用。

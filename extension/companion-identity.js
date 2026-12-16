@@ -3,7 +3,7 @@
 // companionFiles lists canonical source files only; generated
 // runtime/ artifacts are excluded (their bytes vary per build and
 // are pinned per release package in the app manifest instead).
-export const companionIdentity = {kind: 'extension', version: '0.7.7', buildHash: '5d06df846d7989d9c5aa1bb2c0653de2d26edab451a78066b7f338e866b5ff0c', protocol: 1};
+export const companionIdentity = {kind: 'extension', version: '0.7.7', buildHash: 'a0fbc9d47d8e61958dace7fa677b75d89ee89302b0240d03f71b1ba4cd202451', protocol: 1};
 export const companionFiles = [
   {
     "path": "_locales/en/messages.json",
@@ -22,8 +22,8 @@ export const companionFiles = [
   },
   {
     "path": "background-jobs.js",
-    "size": 9066,
-    "sha256": "5bb44efc90e969bfae9872744d3ca54364ddedd1b4a01b464365a978ea1d22f1"
+    "size": 9269,
+    "sha256": "730dc80bb8ea866bf0b01d9e33a5476acdbc06f9023782cc6b3e6ff4b1bfcb31"
   },
   {
     "path": "background.js",
@@ -47,8 +47,8 @@ export const companionFiles = [
   },
   {
     "path": "custodian.js",
-    "size": 9065,
-    "sha256": "126d0235d0b242c48b9639f5a4bd9d022d59253e1eb198bde2d78784997388ce"
+    "size": 10752,
+    "sha256": "9c38c764278d07140f316870efb255e85ad7ba2d3de7510c9a6ddd2d20b8bb36"
   },
   {
     "path": "errors.js",
