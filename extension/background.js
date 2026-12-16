@@ -18,20 +18,11 @@ const api = globalThis.browser ?? globalThis.chrome;
 // rewrites this checking code or copies the identity strings; real
 // verification is the store signature plus the app's pre-install file
 // verifier (SHA-256 + size against the manifest built into the app).
-// AMO signing re-serializes manifest.json (JSON content identical,
-// trailing newline stripped), so manifest.json is pinned by canonical
-// JSON (parsed, keys sorted recursively, compact) instead of raw bytes:
-// formatting changes pass, semantic changes (permissions, version, id)
-// still fail. Keep in sync with canonical_manifest_bytes() in
-// tools/build-companion-manifest.py.
-function canonicalManifestBytes(bytes) {
-  const sort = value => Array.isArray(value) ? value.map(sort)
-    : value && typeof value === 'object'
-      ? Object.fromEntries(Object.keys(value).sort().map(k => [k, sort(value[k])]))
-      : value;
-  return new TextEncoder().encode(
-    JSON.stringify(sort(JSON.parse(new TextDecoder().decode(bytes)))));
-}
+// Firefox packaging uses the AMO mechanism itself (web-ext build of the
+// staged shipped tree; see tools/build-companion-manifest.py), and
+// manifest.json ships in AMO's serialization form, so the AMO-signed
+// package's files are byte-identical to this list -- raw byte pinning
+// needs no per-file special case.
 let integrityPromise;
 function selfIntegrity() {
   integrityPromise ??= (async () => {
@@ -39,8 +30,7 @@ function selfIntegrity() {
       for (const file of companionFiles) {
         const response = await fetch(api.runtime.getURL(file.path));
         if (!response.ok) return false;
-        let bytes = await response.arrayBuffer();
-        if (file.path === 'manifest.json') bytes = canonicalManifestBytes(bytes);
+        const bytes = await response.arrayBuffer();
         if (bytes.byteLength !== file.size) return false;
         const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
         const hash = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');

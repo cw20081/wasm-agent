@@ -9,11 +9,11 @@ globalThis.wasmAgentCompanionManifest = {
     "kind": "extension",
     "version": "0.7.8",
     "protocol": 1,
-    "buildHash": "7c2d7cc8abb2dd75fdc2e03cf3e9af474a15050238e793c3e02f19641bd21dd9",
+    "buildHash": "ef20c99ae654c1a70dfed4211fd44383a2404b73ec4ee77b707432618a34afb8",
     "package": {
       "file": "wasm-agent-companion-0.7.8.zip",
-      "size": 9975744,
-      "sha256": "7a7ef83fc3d708cac5ee5a8d19cf620de0f4c163089e676c179a77ec628ccc61"
+      "size": 2822676,
+      "sha256": "387131cdae746b213fd0eddf63a0627774254e7c8e25d498ef46bf756f41051f"
     },
     "files": [
       {
@@ -38,8 +38,8 @@ globalThis.wasmAgentCompanionManifest = {
       },
       {
         "path": "background.js",
-        "size": 18545,
-        "sha256": "e914e77927d669fd6333afbf76180bafad6ecd88a6c0ba41cf5b3033b1be85b8"
+        "size": 18044,
+        "sha256": "496027fbe2d4e7bb0350776d4d34b7e78a7d4d83d05edd0136a4e1348e48c851"
       },
       {
         "path": "browser-page.js",
@@ -78,8 +78,8 @@ globalThis.wasmAgentCompanionManifest = {
       },
       {
         "path": "manifest.json",
-        "size": 948,
-        "sha256": "d5ab47ee11a7e568a1e4c23271de009ed9697b083a973b5b976f1fb3c492f44e"
+        "size": 1248,
+        "sha256": "76ce7d8b69dbc2eb0a89f628e312166cfc5997159b75deea76903f48f2cc38f2"
       },
       {
         "path": "options.html",
@@ -169,11 +169,11 @@ globalThis.wasmAgentCompanionManifest = {
     ],
     "variants": {
       "firefox": {
-        "buildHash": "7c2d7cc8abb2dd75fdc2e03cf3e9af474a15050238e793c3e02f19641bd21dd9",
+        "buildHash": "ef20c99ae654c1a70dfed4211fd44383a2404b73ec4ee77b707432618a34afb8",
         "package": {
           "file": "wasm-agent-companion-0.7.8.xpi",
-          "size": 9975744,
-          "sha256": "7a7ef83fc3d708cac5ee5a8d19cf620de0f4c163089e676c179a77ec628ccc61"
+          "size": 2822676,
+          "sha256": "387131cdae746b213fd0eddf63a0627774254e7c8e25d498ef46bf756f41051f"
         },
         "files": [
           {
@@ -198,8 +198,8 @@ globalThis.wasmAgentCompanionManifest = {
           },
           {
             "path": "background.js",
-            "size": 18545,
-            "sha256": "e914e77927d669fd6333afbf76180bafad6ecd88a6c0ba41cf5b3033b1be85b8"
+            "size": 18044,
+            "sha256": "496027fbe2d4e7bb0350776d4d34b7e78a7d4d83d05edd0136a4e1348e48c851"
           },
           {
             "path": "browser-page.js",
@@ -238,8 +238,8 @@ globalThis.wasmAgentCompanionManifest = {
           },
           {
             "path": "manifest.json",
-            "size": 948,
-            "sha256": "d5ab47ee11a7e568a1e4c23271de009ed9697b083a973b5b976f1fb3c492f44e"
+            "size": 1248,
+            "sha256": "76ce7d8b69dbc2eb0a89f628e312166cfc5997159b75deea76903f48f2cc38f2"
           },
           {
             "path": "options.html",
@@ -329,11 +329,11 @@ globalThis.wasmAgentCompanionManifest = {
         ]
       },
       "chrome": {
-        "buildHash": "b754ed930132663825f8d567a30c2c6a76a66f86f12b977b6fb70d43049ceb3c",
+        "buildHash": "bf7b266379f6ed7cdfd69dc7d90dcb7a531da759122ce35173e2c4178971b96c",
         "package": {
           "file": "wasm-agent-companion-chrome-0.7.8.zip",
-          "size": 9975571,
-          "sha256": "dbdedece0757b3ded7b563c6019f0a6cab68f66f9421b05a77ce62df43647765"
+          "size": 9975069,
+          "sha256": "273b26ba77c0f2b2376948d9a00bdfd26de6276c2ea458fa799a83fb78a2345e"
         },
         "files": [
           {
@@ -358,8 +358,8 @@ globalThis.wasmAgentCompanionManifest = {
           },
           {
             "path": "background.js",
-            "size": 18545,
-            "sha256": "e914e77927d669fd6333afbf76180bafad6ecd88a6c0ba41cf5b3033b1be85b8"
+            "size": 18044,
+            "sha256": "496027fbe2d4e7bb0350776d4d34b7e78a7d4d83d05edd0136a4e1348e48c851"
           },
           {
             "path": "browser-page.js",
@@ -398,8 +398,8 @@ globalThis.wasmAgentCompanionManifest = {
           },
           {
             "path": "manifest.json",
-            "size": 827,
-            "sha256": "ff3b706e9478cb8f19c32916d20d14cd29bf3c48a3aee16fd6e29b99f56851ee"
+            "size": 1075,
+            "sha256": "ef0a81e5ca494544b6ad89767728639b1fd69b74b1a55118e8b2b21aed461de0"
           },
           {
             "path": "options.html",

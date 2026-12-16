@@ -200,20 +200,23 @@ test('one tampered byte in a shipped file flips integrity to false -> unknown', 
   assert.equal(context.wasmAgentClassifyCompanion('extension', value), 'unknown');
 });
 
-test('AMO re-serialized manifest.json still passes self-integrity', async () => {
-  // AMO signing re-serializes manifest.json (observed signed 0.7.4/0.7.7:
-  // same JSON, trailing newline stripped). Byte-pinning it made every
-  // signed build report integrity false -> unknown. manifest.json is
-  // pinned by canonical JSON, so reformatting must pass...
+test('manifest.json ships in AMO serialization form; byte changes fail', async () => {
+  // Firefox packaging uses the AMO mechanism (web-ext build of the staged
+  // shipped tree) and manifest.json ships as JSON.stringify(..., 2) with
+  // no trailing newline -- the exact bytes AMO signing emits -- so the
+  // signed package passes raw-byte self-integrity with no special case.
+  // Any byte change after packaging, formatting or semantic, must fail.
+  const shipped = await readFile(new URL('../manifest.json', import.meta.url), 'utf8');
+  assert.equal(shipped, JSON.stringify(JSON.parse(shipped), null, 2));
   const value = await probeExtension('manifest.json', bytes =>
-    Buffer.from(JSON.stringify(JSON.parse(bytes.toString())) + '\n'));
-  assert.equal(value.identity.integrity, true);
+    Buffer.concat([bytes, Buffer.from('\n')]));
+  assert.equal(value.identity.integrity, false);
   const {context} = await loadApp({});
-  assert.equal(context.wasmAgentClassifyCompanion('extension', value), 'native');
+  assert.equal(context.wasmAgentClassifyCompanion('extension', value), 'unknown');
 });
 
 test('semantic manifest.json change still fails self-integrity', async () => {
-  // ...but adding a permission is a semantic change and must fail.
+  // Adding a permission is a semantic change and must fail.
   const value = await probeExtension('manifest.json', bytes => {
     const manifest = JSON.parse(bytes.toString());
     manifest.permissions.push('cookies');

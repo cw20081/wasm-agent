@@ -26,20 +26,6 @@ export function normalizeUserscript(text) {
   return {normalized: text.replace(MASK_RE, '$1/* masked by verifier */;'), origins};
 }
 
-// AMO signing re-serializes manifest.json (JSON content identical,
-// trailing newline stripped), so manifest.json is pinned by canonical
-// JSON (parsed, keys sorted recursively, compact) instead of raw bytes.
-// Keep in sync with canonical_manifest_bytes() in
-// tools/build-companion-manifest.py.
-export function canonicalManifestBytes(bytes) {
-  const sort = value => Array.isArray(value) ? value.map(sort)
-    : value && typeof value === 'object'
-      ? Object.fromEntries(Object.keys(value).sort().map(k => [k, sort(value[k])]))
-      : value;
-  return new TextEncoder().encode(
-    JSON.stringify(sort(JSON.parse(new TextDecoder().decode(bytes)))));
-}
-
 // Verify a dropped companion file against the manifest built into the app.
 // Extension packages (.xpi/.zip) are checked per shipped file inside the
 // archive (store signature files under META-INF/ are ignored; the signature
@@ -84,10 +70,7 @@ export async function verifyCompanionFile(file, manifest = globalThis.wasmAgentC
     const mismatches = [];
     const expectedPaths = new Set(candidate.files.map(entry => entry.path));
     for (const entry of candidate.files) {
-      let data = archive[entry.path];
-      if (data && entry.path === 'manifest.json') {
-        try { data = canonicalManifestBytes(data); } catch { data = null; }
-      }
+      const data = archive[entry.path];
       if (!data || data.length !== entry.size || await sha256Hex(data) !== entry.sha256)
         mismatches.push(entry.path);
     }
@@ -101,9 +84,12 @@ export async function verifyCompanionFile(file, manifest = globalThis.wasmAgentC
       best = {candidate, mismatches};
     if (mismatches.length === 0) break;
   }
-  // A store-signed package is re-packed (deflated, META-INF/ signature
-  // files added), so its whole-file size/SHA-256 never equals the pinned
-  // unsigned package; native is decided per shipped file above.
+  // A store-signed package is re-packed by AMO (deflated, META-INF/
+  // signature files added), so its whole-file size/SHA-256 never equals
+  // the pinned unsigned package; native is decided per shipped file
+  // above. The Firefox package itself is a web-ext build and
+  // manifest.json ships in AMO's serialization form, so signed shipped
+  // files are byte-identical to the pins.
   const signed = Object.keys(archive).some(path => path.startsWith('META-INF/'));
   return {kind: 'extension', native: best.mismatches.length === 0, signed,
     mismatches: best.mismatches, detail: detailFor(best.candidate)};
