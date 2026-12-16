@@ -72,9 +72,13 @@ Passkey 需要 HTTPS 或 localhost。復原金鑰請存瀏覽器外；清除瀏�
 
 工具呼叫依模式與風險決定是否跳核准卡，重點規則（`crates/agent/src/tools.rs`）：
 
-- **外部呼叫逐次核准**：插件工具（`wasm_ui_*`）、`mcp_call_tool`、
-  `delegate_acp`、排程管理、設定寫入、記憶寫入等，每次呼叫一張卡；
-  「永遠允許」不適用於這些。
+- **外部呼叫先核准**：插件工具（`wasm_ui_*`）、`mcp_call_tool`、
+  `delegate_acp`、排程管理、設定寫入、記憶寫入等，在所有模式
+  （含自動執行）都先跳卡，不是全放行。唯一放寬是方案 B：已安裝
+  插件自有工具（`wasm_ui_<plugin>__<tool>`，不含 host 管理的
+  `wasm_ui_plugin__*`）選「本次對話一律允許」後，以 plugin 為單位
+  在本 session epoch 內記住；host 管理／MCP／委派／排程／設定／
+  記憶寫入仍逐次，卡片也不提供「一律允許」。
 - 一般本機工具可選「永遠允許」並在 session 內記住；但寫入指令類路徑
   （`SKILL.md`、`.goose/`、recipes 等）永遠不被記住，且卡片顯示內容預覽。
 - 網頁操作：高風險動作（個資輸入、訂單、支付等）需核准；核准只適用當次
@@ -82,9 +86,10 @@ Passkey 需要 HTTPS 或 localhost。復原金鑰請存瀏覽器外；清除瀏�
   的同 origin 開啟不重問；帶 query 每次問）。
 - 背景執行沒有前景 UI：ticket scope 就是事前核准，超出 scope 直接拒絕並
   寫入 audit，不會偷偷放行（見[背景執行](background.md)）。
-- 核准疲勞是已知取捨：插件工具逐次核准可能誘使盲按。方案 B
-  （session 內記住已安裝插件自有工具；host 管理／設定／排程／委派／
-  MCP 仍逐次）已備 patch、尚未決策；在決策前維持逐次，不宣稱已解決。
+- 核准疲勞是已知取捨：方案 B 以「每個 plugin 每 epoch 一次明確
+  授權」換取不再逐工具跳卡；代價是該 epoch 內該 plugin 的後續呼叫
+  不再逐次確認，prompt injection 若能驅動已授權 plugin，人工閘門
+  只剩首次授權與 epoch 切換（模式／workspace 變更、重載）後的重問。
 
 ## Companion 驗證（誠實定位）
 

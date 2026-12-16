@@ -391,12 +391,16 @@ impl agent::Approver for Approval {
         self.counter.set(n);
         let mut params = json!({"sessionId":self.session,"toolCall":{"toolCallId":r.request_id,"title":r.summary,"status":"pending","rawInput":{"tool":r.tool}},"options":[{"optionId":"once","name":"ui.allow_once.14c936b6","kind":"allow_once"},{"optionId":"always","name":"本次一律允許","kind":"allow_always"},{"optionId":"deny","name":"ui.deny.0f7e826a","kind":"reject_once"}]});
         // Only offer "allow always in this chat" when the policy will
-        // actually remember it. The hand-maintained tool list that used
-        // to live here missed plugin tools (wasm_ui_*) and
-        // instruction-path writes, so the card promised a memory that
-        // was silently discarded and the next call asked again.
+        // actually remember it (`rememberable` is the policy's single
+        // source of truth; a hand-maintained tool list here once missed
+        // plugin tools and instruction-path writes, so the card
+        // promised a memory that was silently discarded). When the
+        // grant covers a whole installed plugin, pass its id so the
+        // card labels the real scope instead of implying one tool.
         if !r.rememberable {
             params["options"].as_array_mut().unwrap().remove(1);
+        } else if let Some(plugin) = &r.remember_plugin {
+            params["rememberPlugin"] = json!(plugin);
         }
         match self
             .peer

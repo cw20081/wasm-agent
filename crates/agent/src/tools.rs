@@ -89,10 +89,17 @@ pub struct ApprovalRequest {
     pub args: Value,
     /// Whether "allow always in this chat" would actually be remembered
     /// for this call. Approvers must only offer that option when true:
-    /// external calls, browser actions, and instruction-path writes ask
+    /// host plugin management, MCP, delegation, schedules, settings /
+    /// memory writes, browser actions, and instruction-path writes ask
     /// every time, so offering it there promises a memory that the
-    /// policy deliberately does not keep.
+    /// policy deliberately does not keep. An installed plugin's own
+    /// tools are the one external exception (scheme B).
     pub rememberable: bool,
+    /// When the remembered grant covers a whole installed plugin rather
+    /// than just this tool, the plugin id, so the card can say so
+    /// instead of implying a per-tool grant. `None` for ordinary local
+    /// tools (grant is that tool) and for non-rememberable calls.
+    pub remember_plugin: Option<String>,
 }
 
 /// Hard scope gate checked for EVERY tool call before approval logic.
@@ -191,9 +198,11 @@ pub fn is_instruction_path(path: &str) -> bool {
 
 /// Calls that leave the local tool set (installed plugin tools, MCP,
 /// delegation to a remote agent, schedules, settings/memory writes).
-/// These ask on every call in every mode, including Auto: "run
-/// automatically" covers ordinary local tools only. Widening this is a
-/// product decision (approval scheme B), not a bug fix.
+/// These ask before running in every mode, including Auto: "run
+/// automatically" covers ordinary local tools only, it is not a blanket
+/// external pass-through. The single relaxation is scheme B below: an
+/// installed plugin's own tools may be remembered for the session after
+/// the user explicitly picks "allow always" once.
 fn external_call(tool: &str) -> bool {
     tool.starts_with("wasm_ui_")
         || matches!(
@@ -209,11 +218,62 @@ fn external_call(tool: &str) -> bool {
         )
 }
 
+/// Session "allow always" key for an installed plugin's own tools
+/// (`wasm_ui_<plugin-id>__<tool>`; plugin ids cannot contain `__`, see
+/// tool-registry.js `identifier`). One explicit grant then covers the
+/// rest of that plugin's calls in this policy epoch instead of one card
+/// per call. The reserved `plugin` id is host plugin management
+/// (install / update / uninstall / file exchange), not a plugin: it
+/// returns `None` and keeps asking every time, as do the other
+/// sensitive external calls. Malformed names (empty id or tool, id not
+/// matching the registry identifier shape) also return `None`, so a
+/// grant can never be minted for a name the registry cannot produce;
+/// the real call path additionally verifies the exact tool exists in
+/// the host listing before approval is even considered.
+fn ui_plugin_session_key(tool: &str) -> Option<String> {
+    let (plugin_id, tool_name) = tool.strip_prefix("wasm_ui_")?.split_once("__")?;
+    let valid_id = !plugin_id.is_empty()
+        && plugin_id.len() <= 24
+        && plugin_id != "plugin"
+        && plugin_id
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase())
+        && plugin_id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if !valid_id || tool_name.is_empty() {
+        return None;
+    }
+    Some(format!("ui-plugin-session:{plugin_id}"))
+}
+
+/// The key under which an "allow always" answer for this call is stored
+/// and honoured for later calls in the same session epoch, if any.
+/// Single source of truth for the policy check, the remembered-grant
+/// lookup, the grant write, and the approval card's options:
+/// - installed plugin's own tools: one key per plugin (scheme B);
+/// - ordinary local tools: the tool name itself;
+/// - everything else (host plugin management, MCP, delegation,
+///   schedules, settings/memory writes, browser actions,
+///   instruction-path writes): `None`, asks every time.
+fn allow_always_key(tool: &str, args: &JsonObject) -> Option<String> {
+    if browser_requires_approval(tool) || sensitive_write(tool, args) {
+        return None;
+    }
+    if let Some(key) = ui_plugin_session_key(tool) {
+        return Some(key);
+    }
+    if external_call(tool) {
+        return None;
+    }
+    Some(tool.to_owned())
+}
+
 /// Whether an "allow always" answer for this call is stored and honoured
-/// for later calls in the same session epoch. Single source of truth for
-/// both the policy check and the approval card's options.
+/// for later calls in the same session epoch.
 fn allow_always_remembered(tool: &str, args: &JsonObject) -> bool {
-    !external_call(tool) && !browser_requires_approval(tool) && !sensitive_write(tool, args)
+    allow_always_key(tool, args).is_some()
 }
 
 fn sensitive_write(tool: &str, args: &JsonObject) -> bool {
@@ -848,6 +908,7 @@ impl FileTools {
                 return Ok(false);
             }
         }
+        let remember_key = allow_always_key(tool, args);
         let (mode, remembered, browser_gate) = {
             let p = self.policy.lock().unwrap();
             if p.epoch != epoch {
@@ -855,14 +916,21 @@ impl FileTools {
             }
             (
                 p.mode,
-                p.always.contains(tool),
+                remember_key
+                    .as_deref()
+                    .is_some_and(|key| p.always.contains(key)),
                 browser_target.is_some_and(|target| {
                     browser_url_needs_approval(p.mode, &p.browser_origins, target)
                 }),
             )
         };
         let external_call = external_call(tool);
-        let rememberable = allow_always_remembered(tool, args);
+        let rememberable = remember_key.is_some();
+        debug_assert_eq!(rememberable, allow_always_remembered(tool, args));
+        let remember_plugin = remember_key
+            .as_deref()
+            .and_then(|key| key.strip_prefix("ui-plugin-session:"))
+            .map(str::to_owned);
         let requires_approval = external_call
             || browser_risk.is_some()
             || browser_gate
@@ -903,6 +971,7 @@ impl FileTools {
                             summary: summary.clone(),
                             args: Value::Object(args.clone()),
                             rememberable,
+                            remember_plugin,
                         })
                         .await,
                     "user",
@@ -933,8 +1002,10 @@ impl FileTools {
         if policy.epoch != epoch {
             return Ok(false);
         }
-        if decision == Decision::AllowAlways && rememberable {
-            policy.always.insert(tool.into());
+        if decision == Decision::AllowAlways {
+            if let Some(key) = remember_key {
+                policy.always.insert(key);
+            }
         }
         // A user-approved navigation remembers its origin for this epoch, so
         // later no-query opens to the same origin do not re-ask. Query URLs
@@ -2624,14 +2695,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auto_mode_covers_local_tools_but_external_calls_ask_every_time() {
+    async fn auto_mode_covers_local_tools_but_external_calls_ask_first() {
         // Dirk's 2026-12-16 report: Auto selected, yet every command
-        // asked, and "allow always in this chat" did not stick. Root
-        // cause: plugin/MCP/schedule calls are external and ask in
-        // every mode, while the card still offered a remembered
-        // "always" that the policy discards. Pin both halves: local
-        // tools run card-free in Auto; external calls ask each time
-        // and must report rememberable=false so no card offers it.
+        // asked, and "allow always in this chat" did not stick. Scheme B
+        // is not an Auto pass-through: external calls still ask first
+        // in Auto, but an installed plugin's own tools remember an
+        // explicit AllowAlways for the rest of the epoch. MCP,
+        // schedules, and instruction-path writes stay per-call and must
+        // report rememberable=false so no card offers a discarded
+        // "always".
         let (t, fs) = tools(); // Auto
         let a = scripted(vec![Decision::AllowAlways; 8]);
         t.set_approver(a.clone());
@@ -2659,10 +2731,12 @@ mod tests {
         assert!(call("write_file", json!({"path":"a.txt","content":"1"})).await);
         assert!(call("write_file", json!({"path":"b.txt","content":"2"})).await);
         assert_eq!(a.asked.lock().unwrap().len(), 0);
-        // Plugin command twice, even answering AllowAlways: asks twice.
+        // Plugin command: asks once even in Auto; AllowAlways is then
+        // remembered, so the second command does not ask.
         assert!(call("wasm_ui_unkernel__exec", json!({"command":"ls"})).await);
         assert!(call("wasm_ui_unkernel__exec", json!({"command":"pwd"})).await);
-        // MCP and schedule management: same per-call rule.
+        assert_eq!(a.asked.lock().unwrap().len(), 1);
+        // MCP and schedule management: per-call rule unchanged.
         assert!(call("mcp_call_tool", json!({"server":"s","name":"x"})).await);
         assert!(call("manage_schedule", json!({"action":"list"})).await);
         // Instruction-path writes ask every time too.
@@ -2670,12 +2744,214 @@ mod tests {
         assert!(call("write_file", skill.clone()).await);
         assert!(call("write_file", skill).await);
         let asked = a.asked.lock().unwrap();
-        assert_eq!(asked.len(), 6);
+        assert_eq!(asked.len(), 5);
+        assert!(asked[0].rememberable);
+        assert_eq!(asked[0].remember_plugin.as_deref(), Some("unkernel"));
         assert!(
-            asked.iter().all(|r| !r.rememberable),
+            asked[1..]
+                .iter()
+                .all(|r| !r.rememberable && r.remember_plugin.is_none()),
             "no card may offer a remembered always it will not keep: {:?}",
             asked.iter().map(|r| &r.tool).collect::<Vec<_>>()
         );
+    }
+
+    #[tokio::test]
+    async fn plugin_allow_always_covers_that_plugin_for_the_epoch_only() {
+        // Scheme B granularity is per plugin: one grant covers that
+        // plugin's other tools, never another plugin, never host
+        // management or the other sensitive external calls, and a mode
+        // change (new epoch) asks again.
+        let (t, fs) = tools(); // Auto: still asks first, no pass-through
+        let a = scripted(vec![
+            Decision::AllowAlways, // photocraft first call
+            Decision::AllowOnce,   // a different plugin
+            Decision::AllowAlways, // host catalog: discarded, asks again
+            Decision::Deny,        // host uninstall: asked, denied
+            Decision::AllowAlways, // mcp: discarded
+            Decision::AllowAlways, // mcp again: still asked
+            Decision::AllowAlways, // schedule: discarded
+            Decision::AllowAlways, // schedule again: still asked
+            Decision::AllowAlways, // settings write: discarded
+            Decision::AllowAlways, // settings write again: still asked
+            Decision::AllowOnce,   // photocraft after epoch change
+        ]);
+        t.set_approver(a.clone());
+        let args = JsonObject::new();
+        let epoch = t.policy_epoch();
+        let ask = |tool: &'static str, epoch: u64| {
+            let t = &t;
+            let fs = &fs;
+            let args = &args;
+            async move {
+                t.allowed("r", tool, args, tool.into(), None, None, fs.as_ref(), epoch)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert!(ask("wasm_ui_photocraft__js_doc_new", epoch).await);
+        assert!(ask("wasm_ui_photocraft__js_preview", epoch).await); // same plugin: not asked
+        assert!(ask("wasm_ui_other__js_echo", epoch).await);
+        assert!(ask("wasm_ui_plugin__catalog", epoch).await);
+        assert!(!ask("wasm_ui_plugin__uninstall", epoch).await);
+        assert!(ask("mcp_call_tool", epoch).await);
+        assert!(ask("mcp_call_tool", epoch).await);
+        assert!(ask("manage_schedule", epoch).await);
+        assert!(ask("manage_schedule", epoch).await);
+        assert!(ask("goose_settings_write", epoch).await);
+        assert!(ask("goose_settings_write", epoch).await);
+        assert_eq!(a.asked.lock().unwrap().len(), 10);
+        {
+            let asked = a.asked.lock().unwrap();
+            assert!(asked[0].rememberable);
+            assert_eq!(asked[0].remember_plugin.as_deref(), Some("photocraft"));
+            assert!(
+                asked[2..]
+                    .iter()
+                    .all(|r| !r.rememberable && r.remember_plugin.is_none()),
+                "host/mcp/schedule/settings cards must not offer allow-always"
+            );
+        }
+        t.set_mode(GooseMode::Auto); // new epoch clears the session grant
+        assert!(ask("wasm_ui_photocraft__js_preview", t.policy_epoch()).await);
+        assert_eq!(a.asked.lock().unwrap().len(), 11);
+    }
+
+    #[tokio::test]
+    async fn sensitive_external_calls_stay_per_call_after_allow_always() {
+        // Every category that must never be session-remembered, called
+        // twice answering AllowAlways both times: two cards each, and
+        // neither card may offer the option. Includes malformed plugin
+        // names the registry cannot produce.
+        let per_call = [
+            "wasm_ui_plugin__catalog",
+            "wasm_ui_plugin__inspect",
+            "wasm_ui_plugin__install",
+            "wasm_ui_plugin__update",
+            "wasm_ui_plugin__send_file",
+            "wasm_ui_plugin__receive_file",
+            "wasm_ui_plugin__describe",
+            "wasm_ui_plugin__stop",
+            "wasm_ui_plugin__uninstall",
+            "mcp_call_tool",
+            "manage_schedule",
+            "goose_settings_write",
+            "goose_settings_mcp_write",
+            "goose_remote_settings",
+            "remember",
+            "forget",
+            "delegate_acp",
+            "wasm_ui___exec",
+            "wasm_ui_Foo__exec",
+            "wasm_ui_foo__",
+            "wasm_ui_foo",
+        ];
+        for tool in per_call {
+            let (t, fs) = tools();
+            let a = scripted(vec![Decision::AllowAlways, Decision::AllowAlways]);
+            t.set_approver(a.clone());
+            let args = JsonObject::new();
+            let epoch = t.policy_epoch();
+            for _ in 0..2 {
+                assert!(
+                    t.allowed("r", tool, &args, tool.into(), None, None, fs.as_ref(), epoch)
+                        .await
+                        .unwrap(),
+                    "{tool}"
+                );
+            }
+            let asked = a.asked.lock().unwrap();
+            assert_eq!(asked.len(), 2, "{tool} must ask every time");
+            assert!(
+                asked
+                    .iter()
+                    .all(|r| !r.rememberable && r.remember_plugin.is_none()),
+                "{tool} card must not offer allow-always"
+            );
+        }
+        // Browser actions and instruction-path writes: same rule.
+        let (t, fs) = tools();
+        let a = scripted(vec![Decision::AllowAlways; 4]);
+        t.set_approver(a.clone());
+        let epoch = t.policy_epoch();
+        let empty = JsonObject::new();
+        for _ in 0..2 {
+            assert!(t
+                .allowed(
+                    "r",
+                    "browser_action",
+                    &empty,
+                    "browser".into(),
+                    Some("transaction"),
+                    None,
+                    fs.as_ref(),
+                    epoch,
+                )
+                .await
+                .unwrap());
+        }
+        let skill: JsonObject =
+            serde_json::from_value(json!({"path":".agents/skills/x/SKILL.md","content":"hi"}))
+                .unwrap();
+        for _ in 0..2 {
+            assert!(t
+                .allowed(
+                    "r",
+                    "write_file",
+                    &skill,
+                    "write".into(),
+                    None,
+                    None,
+                    fs.as_ref(),
+                    epoch,
+                )
+                .await
+                .unwrap());
+        }
+        let asked = a.asked.lock().unwrap();
+        assert_eq!(asked.len(), 4);
+        assert!(asked
+            .iter()
+            .all(|r| !r.rememberable && r.remember_plugin.is_none()));
+    }
+
+    #[test]
+    fn allow_always_card_option_matches_policy_table() {
+        // The card offers allow-always exactly where the policy keeps
+        // it: ordinary local tools and an installed plugin's own tools.
+        let empty = JsonObject::new();
+        for (tool, rememberable) in [
+            ("write_file", true),
+            ("wasm_ui_photocraft__js_preview", true),
+            ("wasm_ui_unkernel__exec", true),
+            ("wasm_ui_text_editor__open", true),
+            ("wasm_ui_plugin__install", false),
+            ("wasm_ui_plugin__uninstall", false),
+            ("mcp_call_tool", false),
+            ("manage_schedule", false),
+            ("goose_settings_write", false),
+            ("goose_settings_mcp_write", false),
+            ("goose_remote_settings", false),
+            ("remember", false),
+            ("forget", false),
+            ("delegate_acp", false),
+            ("browser_open", false),
+            ("browser_action", false),
+        ] {
+            assert_eq!(
+                allow_always_remembered(tool, &empty),
+                rememberable,
+                "{tool}"
+            );
+        }
+        let skill: JsonObject =
+            serde_json::from_value(json!({"path":".agents/skills/x/SKILL.md"})).unwrap();
+        assert!(!allow_always_remembered("write_file", &skill));
+        assert_eq!(
+            ui_plugin_session_key("wasm_ui_photocraft__js_preview").as_deref(),
+            Some("ui-plugin-session:photocraft")
+        );
+        assert_eq!(ui_plugin_session_key("wasm_ui_plugin__catalog"), None);
     }
 
     #[tokio::test]

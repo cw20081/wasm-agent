@@ -42,7 +42,14 @@ function Activity({details, labels}) {
 }
 function Permission({frame, labels, onSelect}) {
   if (!frame) return null;
-  return <><h2>{frame.params.backend === 'goose' ? 'ACP · ' : 'Local · '}{frame.params.toolCall.title}</h2>{frame.params.options.map(option => <button key={option.optionId} data-kind={option.kind} onClick={() => onSelect(option)}>{labels[option.kind] || option.name}</button>)}</>;
+  // A remembered grant for an installed plugin covers all of that
+  // plugin's tools in this chat; the runtime names the plugin in
+  // rememberPlugin so the button states that scope. The UI never
+  // decides rememberability itself.
+  const label = option => option.kind === 'allow_always' && frame.params.rememberPlugin && labels.allow_always_plugin
+    ? labels.allow_always_plugin.replace('{}', frame.params.rememberPlugin)
+    : labels[option.kind] || option.name;
+  return <><h2>{frame.params.backend === 'goose' ? 'ACP · ' : 'Local · '}{frame.params.toolCall.title}</h2>{frame.params.options.map(option => <button key={option.optionId} data-kind={option.kind} onClick={() => onSelect(option)}>{label(option)}</button>)}</>;
 }
 
 export {Sessions, Transcript, Activity, Permission};

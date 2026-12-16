@@ -138,8 +138,10 @@ flowchart TB
   金鑰經 HKDF-SHA-256 派生的金鑰包裝；對話、憑證、設定、記憶以
   per-purpose XChaCha20-Poly1305 加密。一般工作區檔案刻意明文；送往
   模型或遠端工具的資料在使用時解密並送往該服務。
-- **核准卡。** 外部呼叫（插件工具、MCP、委派、排程、設定寫入）逐次
-  詢問；「永遠允許」只適用一般本機工具，指令類路徑寫入永遠逐次。
+- **核准卡。** 外部呼叫在所有模式（含自動執行）都先詢問；「本次對話
+  一律允許」適用一般本機工具，以及已安裝插件自有工具（以 plugin 為
+  單位、本 session epoch 內）；host 插件管理、MCP、委派、排程、
+  設定／記憶寫入、browser 動作與指令類路徑寫入永遠逐次。
 - **Companion 驗證，誠實版。** Runtime identity 只能分辨 native／
   outdated／unknown／unverified，不能證明防偽。真驗證在安裝前：
   SHA-256 + 大小釘選、app 內檔案驗證器、商店／AMO 簽章。非 native

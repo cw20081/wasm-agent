@@ -155,9 +155,12 @@ flowchart TB
   XChaCha20-Poly1305 encryption for conversations, credentials, settings,
   and memory. Workspace files are plaintext by design; data sent to a
   model or remote tool is decrypted at use time and sent to that service.
-- **Approval cards.** External calls (plugin tools, MCP, delegation,
-  schedules, settings writes) ask every time; "allow always" only covers
-  ordinary local tools, never instruction-path writes.
+- **Approval cards.** External calls ask first in every mode, including
+  Auto. "Allow always in this chat" covers ordinary local tools and,
+  per plugin, an installed plugin's own tools for the rest of the
+  session epoch; host plugin management, MCP, delegation, schedules,
+  settings/memory writes, browser actions, and instruction-path writes
+  ask every time.
 - **Companion verification, honestly.** Runtime identity only separates
   native / outdated / unknown / unverified — it cannot prove authenticity.
   Real verification is before install: SHA-256 + size pinning, the in-app

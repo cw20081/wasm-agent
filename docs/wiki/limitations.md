@@ -31,10 +31,11 @@
   WebSocket、經典 worker 未涵蓋；沙箱停用 = 受信任模式。
 - Companion runtime 分級不能證明防偽；真驗證在安裝前（hash／簽章／
   驗證器）。
-- 核准卡：外部呼叫（插件／MCP／委派／排程／設定寫入）逐次核准，
-  「永遠允許」只適用一般本機工具；指令類路徑寫入永遠逐次。插件
-  工具逐次核准有核准疲勞（盲按）風險；「session 內記住已安裝插件
-  自有工具」的方案 B 已備 patch 但尚未決策，現行行為即逐次。
+- 核准卡：外部呼叫在所有模式都先核准；「本次對話一律允許」適用
+  一般本機工具與已安裝插件自有工具（以 plugin 為單位、session
+  epoch 內，方案 B），host 插件管理／MCP／委派／排程／設定／記憶
+  寫入與指令類路徑寫入永遠逐次。記憶只在記憶體 epoch 內，重載或
+  切換模式／workspace 後重問。
 - 插件：Component async／resource、WASI Preview 2、WASIX、通用串流／
   backpressure 未完成；任意套件不保證相容。PhotoCraft／DeckCraft 關閉
   面板結束 session、偏好不持久化、指令無進度／取消；跨來源大套件下載
