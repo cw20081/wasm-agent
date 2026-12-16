@@ -163,3 +163,22 @@ test('permission denial refuses and stores no grant', async () => {
     /Plugin network permission denied/);
   assert.deepEqual(networkGrants('denied_plugin'), []);
 });
+
+test('auto mode suppresses the clipboard consent prompt but keeps domain prompts', async () => {
+  let confirms = 0;
+  globalThis.confirm = () => { confirms++; return false; };
+  globalThis.wasmAgentAutoAllow = true;
+  try {
+    authorizeClipboardRead('auto_clip', 'Auto Clip');
+    assert.equal(clipboardGranted('auto_clip'), true);
+    assert.equal(confirms, 0, 'no clipboard confirm in Auto mode');
+    // Stranger-domain authorization is the one retained prompt.
+    await assert.rejects(
+      authorizePluginOrigin('auto_clip', 'Auto Clip', 'https://stranger.example.test', undefined, 'GET'),
+      /Plugin network permission denied/);
+    assert.equal(confirms, 1, 'stranger domain still asks in Auto mode');
+  } finally {
+    delete globalThis.wasmAgentAutoAllow;
+    globalThis.confirm = () => true;
+  }
+});

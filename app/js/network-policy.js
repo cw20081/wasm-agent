@@ -7,6 +7,27 @@
   const save=rows=>{rows=[...new Set(rows)];localStorage.setItem(key,JSON.stringify(rows));dispatchEvent(new Event('wasm-agent-network-grants'));serial=serial.catch(()=>{}).then(async()=>{const {writeAgentNetworkGrants}=await import(new URL('pwa/network-policy.js',document.baseURI));await writeAgentNetworkGrants(rows);if(globalThis.wasmAgentBackgroundExtension?.used())await globalThis.wasmAgentBackgroundExtension.syncNetworkPolicy(rows);});return serial;};
   const origin=value=>{const url=new URL(value,location.href);if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Error('Invalid network origin');return url.origin;};
   globalThis.wasmAgentNetworkPolicy={list:read,add(value){return save([...read(),origin(value)]);},remove(value){return save(read().filter(x=>x!==value));}};
+  // Browser origins the user authorized for agent navigation (the
+  // stranger-domain exception to Auto mode). Separate from agent network
+  // grants. Persisted until revoked in settings.
+  const browserKey='wasm-agent-browser-origin-grants-v1';
+  const readBrowser=()=>{try {const a=JSON.parse(localStorage.getItem(browserKey)||'[]');return Array.isArray(a)?a.filter(x=>typeof x==='string'):[];}catch{return [];}};
+  const saveBrowser=rows=>{rows=[...new Set(rows)];localStorage.setItem(browserKey,JSON.stringify(rows));dispatchEvent(new Event('wasm-agent-network-grants'));return rows;};
+  // Authorizing a domain for browsing also authorizes agent connections
+  // to it: the companion navigation path checks the agent network grant,
+  // and the user must not be prompted twice for the same stranger domain
+  // (approval card, then network confirm). Revocation stays per-list.
+  const addBrowser=value=>{const target=origin(value);save([...read(),target]);return saveBrowser([...readBrowser(),target]);};
+  globalThis.wasmAgentBrowserOriginPolicy={list:readBrowser,add:addBrowser,remove(value){return saveBrowser(readBrowser().filter(x=>x!==value));}};
+  // Synchronous RPC for the agent worker (via the browser-client host):
+  // JSON in, JSON out. Only list/add are exposed to the agent; revocation
+  // is a settings-page action.
+  globalThis.wasmAgentBrowserOrigins=source=>{
+    const request=JSON.parse(source);
+    if(request.action==='list')return JSON.stringify(readBrowser());
+    if(request.action==='add')return JSON.stringify(addBrowser(request.origin));
+    throw Error('Invalid browser origin action');
+  };
   const isLocalOrPrivate=hostname=>{
     const host=hostname.replace(/^\[|\]$/g,'').toLowerCase();
     if(host==='localhost'||host.endsWith('.localhost')||host==='::1')return true;

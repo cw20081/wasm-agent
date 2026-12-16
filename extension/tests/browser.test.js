@@ -236,10 +236,12 @@ test('Chrome keeps ordinary target=_blank result links in its controlled tab', a
     window:{addEventListener() {}},
   };
   vm.runInNewContext(script,sandbox);
-  const page = sandbox.createWasmAgentBrowserPage({crossOrigin:true});
+  const page = sandbox.createWasmAgentBrowserPage({crossOrigin:true,describeNavigation:true});
   const {binding} = page(42,'snapshot');
   const req = {request:{version:1,request_id:'r',binding,action:{type:'click',node:'n1'}}};
-  assert.equal(page(42,'inspect',req).risk,null);
+  // Inspect describes the click destination so the agent-side
+  // stranger-origin gate can check it before approval.
+  const inspected=page(42,'inspect',req);assert.equal(inspected.risk,null);assert.equal(inspected.destination,'https://site.example/');
   assert.equal(page(42,'action',req).success,true);
   assert.equal(el.getAttribute('target'),'_blank');
 });

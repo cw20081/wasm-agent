@@ -16,8 +16,8 @@ userscript）補上跨來源代理、網頁控制，以及關閉分頁後繼續�
 | 給它工具 | Skill、recipe、子代理、Streamable HTTP MCP 工具、`run_javascript` 沙盒、經你審核的長期記憶。 |
 | 工作區 | OPFS 或授權資料夾的檔案，在內建 CodeMirror 面板編輯。 |
 | 安裝 WASM 插件 | Core WASM、WASI Preview 1、WIT Component、Extism、Web UI 套件——含 Linux VM（[unkernel](examples/unkernel-workspace/README.md)）、Tailscale 節點，以及 PhotoCraft／DeckCraft 原介面 + agent 工具操作同一文件。 |
-| 連遠端 agent | 具名 ACP v1 端點（含原生 Goose server）；委派逐次核准。 |
-| 操作網頁 | 經 extension 或 userscript 開啟／快照／操作頁面，高風險動作跳核准卡。 |
+| 連遠端 agent | 具名 ACP v1 端點（含原生 Goose server）；委派是否核准依模式而定（見安全段）。 |
+| 操作網頁 | 經 extension 或 userscript 開啟／快照／操作頁面，核准卡依模式而定；自動允許僅陌生網域詢問。 |
 | 背景工作 | 排程 recipe、提醒、未完成回合接續，分頁關閉（瀏覽器還開著）時執行，受簽章 ticket 約束。 |
 | 資料自己管 | 加密 Vault 以 WebAuthn PRF passkey 或復原金鑰解鎖；加密備份匯出／還原。介面英文／正體中文。 |
 
@@ -138,10 +138,15 @@ flowchart TB
   金鑰經 HKDF-SHA-256 派生的金鑰包裝；對話、憑證、設定、記憶以
   per-purpose XChaCha20-Poly1305 加密。一般工作區檔案刻意明文；送往
   模型或遠端工具的資料在使用時解密並送往該服務。
-- **核准卡。** 外部呼叫在所有模式（含自動執行）都先詢問；「本次對話
-  一律允許」適用一般本機工具，以及已安裝插件自有工具（以 plugin 為
-  單位、本 session epoch 內）；host 插件管理、MCP、委派、排程、
-  設定／記憶寫入、browser 動作與指令類路徑寫入永遠逐次。
+- **核准卡。** 模式：智慧（修改前詢問）、每次詢問、僅聊天。
+  **自動允許不跳任何授權卡**——插件工具、MCP、排程、host 插件管理
+  （含安裝／移除）、設定／記憶寫入、委派、指令檔寫入、高風險
+  browser 動作全不詢問——**唯一例外是陌生網域**：首次跳一次授權卡，
+  授權後持久記住，可在設定頁撤銷。自動允許下 prompt injection 除
+  首次網域授權外無人工閘門，風險自負。非自動允許時，「本次對話
+  一律允許」適用一般本機工具與已安裝插件自有工具（以 plugin 為
+  單位、本 session epoch 內）；host 管理、MCP、委派、排程、
+  設定／記憶寫入、browser 動作與指令類路徑寫入逐次詢問。
 - **Companion 驗證，誠實版。** Runtime identity 只能分辨 native／
   outdated／unknown／unverified，不能證明防偽。真驗證在安裝前：
   SHA-256 + 大小釘選、app 內檔案驗證器、商店／AMO 簽章。非 native

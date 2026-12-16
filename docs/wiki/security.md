@@ -70,26 +70,46 @@ Passkey 需要 HTTPS 或 localhost。復原金鑰請存瀏覽器外；清除瀏�
 
 ## 核准卡（approval）
 
-工具呼叫依模式與風險決定是否跳核准卡，重點規則（`crates/agent/src/tools.rs`）：
+工具呼叫依模式決定是否跳核准卡，決策點在
+`crates/agent/src/tools.rs` 的 `FileTools::allowed()`：
 
-- **外部呼叫先核准**：插件工具（`wasm_ui_*`）、`mcp_call_tool`、
-  `delegate_acp`、排程管理、設定寫入、記憶寫入等，在所有模式
-  （含自動執行）都先跳卡，不是全放行。唯一放寬是方案 B：已安裝
-  插件自有工具（`wasm_ui_<plugin>__<tool>`，不含 host 管理的
-  `wasm_ui_plugin__*`）選「本次對話一律允許」後，以 plugin 為單位
+- **自動允許（Auto）不跳任何授權卡**：插件工具、host 插件管理
+  （安裝／更新／移除／檔案交換）、`mcp_call_tool`、排程、設定／記憶
+  寫入、`delegate_acp`、本機子代理、指令檔（`SKILL.md`、`.goose/`、
+  recipes）寫入、browser 高風險動作（交易／個資／表單提交／back）
+  全部直接執行。插件 secret 授權、sandbox-off 保留、clipboard
+  讀取的 confirm 在自動允許下亦抑制（secret 直接授權、sandbox
+  維持關閉、clipboard 直接授權並記錄）。**唯一例外是陌生網域**：
+  browser 開頁／導覽／click／submit 的目的地 origin 未授權過時跳
+  一次卡（卡上明示 origin），授權後持久記住（localStorage，設定
+  → 網路權限 → 已授權網域可檢視／撤銷，撤銷即時生效），之後同
+  網域含 query 不再詢問。插件／agent 網路的陌生 origin confirm
+  同屬此例外、保留（per-plugin＋method 粒度，授權後記住）。
+  自動允許下 prompt injection 除首次網域授權外無人工閘門：
+  被注入的內容可無卡安裝插件並取得 secret 存取、建背景排程、
+  寫指令檔、改長期記憶、經 MCP／ACP 外送資料，風險自負。
+- **智慧（SmartApprove）**：外部呼叫（插件工具、`mcp_call_tool`、
+  `delegate_acp`、排程、設定／記憶寫入）先跳卡；唯一放寬是方案
+  B——已安裝插件自有工具選「本次對話一律允許」後以 plugin 為單位
   在本 session epoch 內記住；host 管理／MCP／委派／排程／設定／
-  記憶寫入仍逐次，卡片也不提供「一律允許」。
-- 一般本機工具可選「永遠允許」並在 session 內記住；但寫入指令類路徑
-  （`SKILL.md`、`.goose/`、recipes 等）永遠不被記住，且卡片顯示內容預覽。
-- 網頁操作：高風險動作（個資輸入、訂單、支付等）需核准；核准只適用當次
-  操作與頁面目標。使用者核准過的導覽 origin 在本 epoch 內記住（無 query
-  的同 origin 開啟不重問；帶 query 每次問）。
-- 背景執行沒有前景 UI：ticket scope 就是事前核准，超出 scope 直接拒絕並
-  寫入 audit，不會偷偷放行（見[背景執行](background.md)）。
+  記憶寫入逐次，卡片不提供「一律允許」。一般本機工具可選「永遠
+  允許」並在 epoch 內記住；指令類路徑寫入不被記住且卡片顯示內容
+  預覽。網頁操作高風險動作需核准；導覽到陌生 origin 或帶 query
+  的 URL 每次問（已授權 origin 無 query 不問）。
+- **每次詢問（Approve）**：全部逐次問。**僅聊天（Chat）**：無工具。
+- 限制：`back` 目的地 companion 不知道，自動允許下直接放行、無法
+  做陌生檢查；fill／select／scroll 無導覽目的地不問。click／submit
+  目的地靠 companion inspect 回報（extension 已開
+  `describeNavigation`，userscript 本來就有），agent 側重新 parse
+  驗證；過舊 companion 不回報目的地時 click／submit 無法檢查。
+  遠端 Goose（ACP backend）的 permission 由遠端 server 決定，本機
+  自動允許管不到，遠端跳卡照舊。
+- 背景執行沒有前景 UI：ticket scope 就是事前核准，超出 scope 直接
+  拒絕並寫入 audit，不會偷偷放行（見[背景執行](background.md)）；
+  自動允許不擴大 ticket scope。
 - 核准疲勞是已知取捨：方案 B 以「每個 plugin 每 epoch 一次明確
-  授權」換取不再逐工具跳卡；代價是該 epoch 內該 plugin 的後續呼叫
-  不再逐次確認，prompt injection 若能驅動已授權 plugin，人工閘門
-  只剩首次授權與 epoch 切換（模式／workspace 變更、重載）後的重問。
+  授權」換取不再逐工具跳卡；自動允許則是使用者明示的全放行，
+  只保留陌生網域這一道。
 
 ## Companion 驗證（誠實定位）
 

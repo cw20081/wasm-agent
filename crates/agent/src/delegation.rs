@@ -57,6 +57,7 @@ pub(crate) struct Execution {
     pub remaining: Arc<AtomicUsize>,
     pub services: Arc<crate::services::Services>,
     pub javascript: Mutex<Option<Arc<dyn crate::JavaScript>>>,
+    pub browser_origin_grants: Mutex<Option<Arc<dyn crate::BrowserOriginGrants>>>,
     index_lock: futures::lock::Mutex<()>,
 }
 impl Execution {
@@ -71,6 +72,7 @@ impl Execution {
                 cipher.clone(),
             )),
             javascript: Mutex::new(None),
+            browser_origin_grants: Mutex::new(None),
             backend,
             store,
             cipher,

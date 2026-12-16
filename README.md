@@ -18,8 +18,8 @@ proxying, web-page control, and work that continues after you close the tab.
 | Give it tools | Skills, recipes, sub-agents, Streamable HTTP MCP tools, a `run_javascript` sandbox, long-term memory you approve. |
 | Workspace | Files in OPFS or an authorized folder, edited in the built-in CodeMirror panel. |
 | Install WASM plugins | Core WASM, WASI Preview 1, WIT Component, Extism, and Web UI packages — including a Linux VM ([unkernel](examples/unkernel-workspace/README.md)), a Tailscale node, and the PhotoCraft / DeckCraft editors with their original interfaces plus agent tools on the same document. |
-| Connect remote agents | Named ACP v1 endpoints (including a native Goose server); delegate tasks with per-call approval. |
-| Control web pages | Open / snapshot / act on pages through the extension or userscript, with approval cards for risky actions. |
+| Connect remote agents | Named ACP v1 endpoints (including a native Goose server); delegate tasks (approval depends on mode; see Security). |
+| Control web pages | Open / snapshot / act on pages through the extension or userscript, approval cards depend on mode; Auto-allow asks only for stranger domains. |
 | Background work | Scheduled recipes, reminders, and resumed turns that run with the tab closed (browser still open), bounded by signed tickets. |
 | Own your data | Encrypted vault unlocked by a WebAuthn PRF passkey or a recovery key; encrypted backup export / restore. English and Traditional Chinese UI. |
 
@@ -155,12 +155,19 @@ flowchart TB
   XChaCha20-Poly1305 encryption for conversations, credentials, settings,
   and memory. Workspace files are plaintext by design; data sent to a
   model or remote tool is decrypted at use time and sent to that service.
-- **Approval cards.** External calls ask first in every mode, including
-  Auto. "Allow always in this chat" covers ordinary local tools and,
-  per plugin, an installed plugin's own tools for the rest of the
-  session epoch; host plugin management, MCP, delegation, schedules,
-  settings/memory writes, browser actions, and instruction-path writes
-  ask every time.
+- **Approval cards.** Modes: Smart asks before changes, Approve asks
+  every time, Chat is read-only conversation. **Auto-allow shows no
+  approval cards at all** — plugin tools, MCP, schedules, host plugin
+  management (install/uninstall), settings/memory writes, delegation,
+  instruction-path writes, and risky browser actions all run without
+  asking — **except a stranger browser domain**, which asks once, is
+  remembered persistently, and can be revoked in settings. Prompt
+  injection in Auto-allow therefore has no human gate except that first
+  domain authorization; the risk is yours. Outside Auto, "allow always
+  in this chat" covers ordinary local tools and, per plugin, an
+  installed plugin's own tools for the session epoch; host management,
+  MCP, delegation, schedules, settings/memory writes, browser actions,
+  and instruction-path writes ask every time.
 - **Companion verification, honestly.** Runtime identity only separates
   native / outdated / unknown / unverified — it cannot prove authenticity.
   Real verification is before install: SHA-256 + size pinning, the in-app

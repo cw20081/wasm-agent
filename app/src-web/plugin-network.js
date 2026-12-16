@@ -68,10 +68,14 @@ export const clipboardGranted=id=>{
 };
 export function authorizeClipboardRead(id,name){
   if(clipboardGranted(id))return;
+  // Auto mode （自動允許） suppresses this consent prompt like every other
+  // non-domain approval; the grant is still recorded and revocable.
+  if(globalThis.wasmAgentAutoAllow!==true){
   const tr=globalThis.wasmAgentTranslate;
   const text=tr?.('ui.tools.clipboard_request',{plugin:name}) ||
     `Allow ${name} to read your clipboard? This grant persists until the plugin is removed.`;
   if(!confirm(text))throw Error('Plugin clipboard permission denied');
+  }
   let grants={};
   try {grants=JSON.parse(localStorage.getItem(clipboardKey)||'{}');}catch{}
   grants[id]=true;localStorage.setItem(clipboardKey,JSON.stringify(grants));

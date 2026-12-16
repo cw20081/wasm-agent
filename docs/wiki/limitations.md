@@ -31,11 +31,15 @@
   WebSocket、經典 worker 未涵蓋；沙箱停用 = 受信任模式。
 - Companion runtime 分級不能證明防偽；真驗證在安裝前（hash／簽章／
   驗證器）。
-- 核准卡：外部呼叫在所有模式都先核准；「本次對話一律允許」適用
-  一般本機工具與已安裝插件自有工具（以 plugin 為單位、session
-  epoch 內，方案 B），host 插件管理／MCP／委派／排程／設定／記憶
-  寫入與指令類路徑寫入永遠逐次。記憶只在記憶體 epoch 內，重載或
-  切換模式／workspace 後重問。
+- 核准卡：自動允許不跳任何授權卡（插件／MCP／排程／host 管理／
+  設定／記憶／委派／指令檔寫入／高風險 browser 動作全放行，
+  secret／sandbox-off／clipboard confirm 亦抑制），僅陌生網域
+  首次詢問、授權後持久記住（設定頁可撤銷）；prompt injection
+  風險自負。非自動允許時外部呼叫先核准，「本次對話一律允許」
+  適用一般本機工具與已安裝插件自有工具（方案 B，epoch 記憶），
+  host 管理／MCP／委派／排程／設定／記憶／指令類路徑逐次。
+  `back` 目的地未知無法做陌生檢查；遠端 Goose backend 的
+  permission 由遠端決定，本機自動允許管不到。
 - 插件：Component async／resource、WASI Preview 2、WASIX、通用串流／
   backpressure 未完成；任意套件不保證相容。PhotoCraft／DeckCraft 關閉
   面板結束 session、偏好不持久化、指令無進度／取消；跨來源大套件下載

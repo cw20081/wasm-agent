@@ -21,6 +21,8 @@ extern "C" {
         signal: &web_sys::AbortSignal,
         workspace_folder: &JsValue,
     ) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = wasmAgentBrowserOrigins)]
+    fn browser_origins(source: &str) -> Result<String, JsValue>;
     #[wasm_bindgen(catch, js_name = wasmAgentRunJavaScript)]
     fn run_javascript(
         source: &str,
@@ -335,6 +337,16 @@ impl Host {
                     return Err(error("host locked"));
                 }
                 Ok(json!({"transport":broker::browser_controller_transport()}))
+            }
+            "_wasm_agent/browser_origins" => {
+                if self.closing.get() {
+                    return Err(error("host locked"));
+                }
+                // Persistent stranger-domain grants live in host
+                // localStorage (network-policy.js), revocable in settings.
+                let text = browser_origins(&p.to_string())
+                    .map_err(|e| error(format!("{e:?}")))?;
+                serde_json::from_str(&text).map_err(error)
             }
             "_wasm_agent/browser" => {
                 if self.closing.get() {

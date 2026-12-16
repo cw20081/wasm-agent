@@ -1,6 +1,8 @@
 (() => {
   const api = globalThis.browser ?? globalThis.chrome;
-  const page = globalThis.createWasmAgentBrowserPage({crossOrigin:true});
+  // describeNavigation: inspect reports click/submit destinations so the
+  // agent-side stranger-origin gate can check them before approval.
+  const page = globalThis.createWasmAgentBrowserPage({crossOrigin:true,describeNavigation:true});
   const {mark, clear, owns} = globalThis.createWasmAgentBrowserFrame();
   api.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== api.runtime.id || message?.type !== 'wasm-agent-browser-target-v1' ||

@@ -85,6 +85,23 @@ impl agent::UiTools for Remote {
         .await
     }
 }
+#[async_trait(?Send)]
+impl agent::BrowserOriginGrants for Remote {
+    async fn list(&self) -> Result<Vec<String>, String> {
+        let value = self
+            .call("_wasm_agent/browser_origins", json!({"action":"list"}))
+            .await?;
+        serde_json::from_value(value).map_err(|e| e.to_string())
+    }
+    async fn add(&self, origin: &str) -> Result<(), String> {
+        self.call(
+            "_wasm_agent/browser_origins",
+            json!({"action":"add","origin":origin}),
+        )
+        .await?;
+        Ok(())
+    }
+}
 struct BrowserTurnState {
     id: String,
     session: String,
@@ -605,6 +622,7 @@ impl Runtime {
         )
         .await;
         a.set_browser(Arc::new(self.remote.clone()));
+        a.set_browser_origin_grants(Arc::new(self.remote.clone()));
         a.set_mcp(Arc::new(self.remote.clone()));
         a.set_javascript(Arc::new(self.remote.clone()));
         a.set_ui_tools(Arc::new(self.remote.clone()));

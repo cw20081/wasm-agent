@@ -126,6 +126,20 @@ pub trait Approver: MaybeSend + MaybeSync {
     async fn approve(&self, request: ApprovalRequest) -> Decision;
 }
 
+/// Persistent store for browser origins the user has authorized (the
+/// stranger-domain exception to Auto mode). The host owns the list
+/// (localStorage, revocable in settings); the policy consults it on every
+/// navigation-target call so a revocation takes effect immediately, and
+/// writes a newly approved origin back before the tool runs. Without a
+/// store (background tickets, unit tests) approvals are remembered only
+/// for the policy epoch.
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+pub trait BrowserOriginGrants: MaybeSend + MaybeSync {
+    async fn list(&self) -> Result<Vec<String>, String>;
+    async fn add(&self, origin: &str) -> Result<(), String>;
+}
+
 pub fn browser_requires_approval(tool: &str) -> bool {
     matches!(tool, "browser_open" | "browser_action")
 }
@@ -147,13 +161,14 @@ impl BrowserTarget {
     }
 }
 
-/// SmartApprove navigation gate (prompt-injection exfiltration break point):
-/// opening a tab / navigating to an origin the user has not approved in this
-/// policy epoch, or to any URL carrying a query string (the classic
-/// `/collect?x=<secret>` channel), always asks first. An already-approved
-/// origin with no query may proceed. `Approve` asks for everything anyway;
-/// `Auto` is the user's explicit opt-out and keeps only the companion's
-/// risk classification (transaction / personal-data / submission) as a gate.
+/// Navigation gate. `SmartApprove`: opening a tab / navigating to an
+/// origin the user has not approved, or to any URL carrying a query string
+/// (the classic `/collect?x=<secret>` channel), asks first; an
+/// already-approved origin with no query may proceed. `Auto`
+/// (自動允許) asks nothing except this: a stranger origin — one the user
+/// has not authorized before — asks once, is then remembered
+/// persistently, and afterwards proceeds even with a query. `Approve`
+/// asks for everything anyway; `Chat` has no tools.
 pub fn browser_url_needs_approval(
     mode: GooseMode,
     approved_origins: &HashSet<String>,
@@ -162,7 +177,34 @@ pub fn browser_url_needs_approval(
     match mode {
         GooseMode::Approve => true,
         GooseMode::SmartApprove => target.has_query || !approved_origins.contains(&target.origin),
-        GooseMode::Auto | GooseMode::Chat => false,
+        GooseMode::Auto => !approved_origins.contains(&target.origin),
+        GooseMode::Chat => false,
+    }
+}
+
+/// The destination a companion `inspect` reported for a click / submit /
+/// navigate action, re-parsed and validated agent-side: the companion's
+/// word is never trusted as an origin string. `Ok(None)` means the action
+/// has no known destination (fill / scroll / back, or an outdated
+/// companion that does not describe navigation); a present but invalid
+/// destination is an error, never a silent pass.
+fn inspected_browser_target(
+    inspection: &Value,
+) -> Result<Option<(BrowserTarget, url::Url)>, String> {
+    match inspection.get("destination") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(destination)) => {
+            let url = url::Url::parse(destination)
+                .map_err(|_| "Invalid browser destination".to_owned())?;
+            if !matches!(url.scheme(), "http" | "https")
+                || !url.username().is_empty()
+                || url.password().is_some()
+            {
+                return Err("Invalid browser destination".into());
+            }
+            Ok(Some((BrowserTarget::from_url(&url), url)))
+        }
+        Some(_) => Err("Invalid browser destination".into()),
     }
 }
 
@@ -198,11 +240,12 @@ pub fn is_instruction_path(path: &str) -> bool {
 
 /// Calls that leave the local tool set (installed plugin tools, MCP,
 /// delegation to a remote agent, schedules, settings/memory writes).
-/// These ask before running in every mode, including Auto: "run
-/// automatically" covers ordinary local tools only, it is not a blanket
-/// external pass-through. The single relaxation is scheme B below: an
-/// installed plugin's own tools may be remembered for the session after
-/// the user explicitly picks "allow always" once.
+/// Outside Auto these ask before running; the single relaxation is
+/// scheme B below: an installed plugin's own tools may be remembered
+/// for the session after the user explicitly picks "allow always" once.
+/// Auto （自動允許） is the user's explicit blanket pass-through for all
+/// of these — its only remaining card is a stranger browser origin
+/// (see `browser_url_needs_approval`).
 fn external_call(tool: &str) -> bool {
     tool.starts_with("wasm_ui_")
         || matches!(
@@ -643,6 +686,7 @@ pub struct FileTools {
     todo: Mutex<String>,
     audit: Mutex<Option<Arc<dyn AuditSink>>>,
     browser: Mutex<Option<Arc<dyn crate::browser::Browser>>>,
+    browser_origin_grants: Mutex<Option<Arc<dyn BrowserOriginGrants>>>,
     proposals: Mutex<Option<Vec<(String, String, String)>>>,
     javascript: Mutex<Option<Arc<dyn JavaScript>>>,
     ui_tools: Mutex<Option<Arc<dyn UiTools>>>,
@@ -656,7 +700,10 @@ struct Policy {
     mode: GooseMode,
     always: HashSet<String>,
     /// Origins the user approved for browser navigation in this epoch.
-    /// Cleared with `always` on mode/workspace change.
+    /// Cleared with `always` on mode/workspace change. Only the fallback
+    /// when no persistent `BrowserOriginGrants` store is installed; with
+    /// a store, the store's list is authoritative so settings revocation
+    /// takes effect immediately.
     browser_origins: HashSet<String>,
     fs: Arc<dyn Fs>,
     epoch: u64,
@@ -717,6 +764,7 @@ impl FileTools {
             todo: Mutex::new(String::new()),
             audit: Mutex::new(None),
             browser: Mutex::new(None),
+            browser_origin_grants: Mutex::new(None),
             remote_delegate: Mutex::new(None),
             javascript: Mutex::new(None),
             ui_tools: Mutex::new(None),
@@ -774,6 +822,12 @@ impl FileTools {
     }
     pub fn set_remote_delegate(&self, remote: Arc<dyn RemoteDelegate>) {
         *self.remote_delegate.lock().unwrap() = Some(remote);
+    }
+    pub fn set_browser_origin_grants(&self, grants: Arc<dyn BrowserOriginGrants>) {
+        *self.browser_origin_grants.lock().unwrap() = Some(grants);
+    }
+    pub(crate) fn browser_origin_grants(&self) -> Option<Arc<dyn BrowserOriginGrants>> {
+        self.browser_origin_grants.lock().unwrap().clone()
     }
     pub fn set_browser(&self, browser: Arc<dyn crate::browser::Browser>) {
         *self.browser.lock().unwrap() = Some(browser);
@@ -881,7 +935,7 @@ impl FileTools {
         request_id: &str,
         tool: &str,
         args: &JsonObject,
-        summary: String,
+        mut summary: String,
         browser_risk: Option<&str>,
         browser_target: Option<&BrowserTarget>,
         fs: &dyn Fs,
@@ -909,21 +963,53 @@ impl FileTools {
             }
         }
         let remember_key = allow_always_key(tool, args);
-        let (mode, remembered, browser_gate) = {
+        // Authorized browser origins: the persistent host store when one
+        // is installed (consulted fresh, so a settings revocation applies
+        // to the very next call), else this epoch's approvals. A store
+        // read failure fails closed into asking, never into passing.
+        let grants = self.browser_origin_grants();
+        let persistent_origins = match (&grants, browser_target) {
+            (Some(grants), Some(_)) => Some(
+                grants
+                    .list()
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect::<HashSet<String>>(),
+            ),
+            _ => None,
+        };
+        let (mode, remembered, browser_gate, stranger_origin) = {
             let p = self.policy.lock().unwrap();
             if p.epoch != epoch {
                 return Ok(false);
             }
+            let approved = persistent_origins.as_ref().unwrap_or(&p.browser_origins);
             (
                 p.mode,
                 remember_key
                     .as_deref()
                     .is_some_and(|key| p.always.contains(key)),
                 browser_target.is_some_and(|target| {
-                    browser_url_needs_approval(p.mode, &p.browser_origins, target)
+                    browser_url_needs_approval(p.mode, approved, target)
                 }),
+                browser_target
+                    .filter(|target| !approved.contains(&target.origin))
+                    .map(|target| target.origin.clone()),
             )
         };
+        if let Some(origin) = &stranger_origin {
+            // The card (and audit) must name the domain being authorized
+            // and that the grant is remembered and revocable.
+            summary.push_str(&format!(
+                "\n陌生網域：{origin}——授權後將記住此網域{}，可在設定頁撤銷",
+                if mode == GooseMode::Auto {
+                    "，之後不再詢問"
+                } else {
+                    ""
+                }
+            ));
+        }
         let external_call = external_call(tool);
         let rememberable = remember_key.is_some();
         debug_assert_eq!(rememberable, allow_always_remembered(tool, args));
@@ -931,15 +1017,25 @@ impl FileTools {
             .as_deref()
             .and_then(|key| key.strip_prefix("ui-plugin-session:"))
             .map(str::to_owned);
-        let requires_approval = external_call
-            || browser_risk.is_some()
-            || browser_gate
-            || sensitive_write(tool, args)
-            || (if browser_requires_approval(tool) {
-                mode == GooseMode::Approve
-            } else {
-                needs_approval(mode, tool)
-            });
+        // Auto （自動允許）: no approval card for anything — plugin tools,
+        // MCP, schedules, host management, settings/memory writes,
+        // delegation, instruction-path writes, companion risk — except a
+        // stranger browser origin (`browser_gate`). Chat deny, read-only
+        // deny, the ticket gate above, and audit still apply; none of
+        // those is an approval request. Other modes keep the full rule.
+        let requires_approval = if mode == GooseMode::Auto {
+            browser_gate
+        } else {
+            external_call
+                || browser_risk.is_some()
+                || browser_gate
+                || sensitive_write(tool, args)
+                || (if browser_requires_approval(tool) {
+                    mode == GooseMode::Approve
+                } else {
+                    needs_approval(mode, tool)
+                })
+        };
         let (mut decision, mut source) = if mode == GooseMode::Chat {
             (Decision::Deny, "chat")
         } else if fs.read_only()
@@ -998,21 +1094,41 @@ impl FileTools {
             at_ms: crate::index::now_ms(),
         })
         .await?;
-        let mut policy = self.policy.lock().unwrap();
-        if policy.epoch != epoch {
-            return Ok(false);
-        }
-        if decision == Decision::AllowAlways {
-            if let Some(key) = remember_key {
-                policy.always.insert(key);
+        {
+            let mut policy = self.policy.lock().unwrap();
+            if policy.epoch != epoch {
+                return Ok(false);
+            }
+            if decision == Decision::AllowAlways {
+                if let Some(key) = remember_key {
+                    policy.always.insert(key);
+                }
+            }
+            if decision != Decision::Deny && source == "user" {
+                if let Some(target) = browser_target {
+                    policy.browser_origins.insert(target.origin.clone());
+                }
             }
         }
-        // A user-approved navigation remembers its origin for this epoch, so
-        // later no-query opens to the same origin do not re-ask. Query URLs
-        // still ask every time (see browser_url_needs_approval).
-        if decision != Decision::Deny && source == "user" {
-            if let Some(target) = browser_target {
-                policy.browser_origins.insert(target.origin.clone());
+        // A user-approved navigation remembers its origin: in the
+        // persistent store when one is installed (so Auto/Smart do not
+        // re-ask in later sessions; Smart still asks for query URLs),
+        // and in this epoch as the no-store fallback. Persisting happens
+        // before the tool runs; if it fails the tool does not run, so
+        // "授權後記住" is never silently broken. The policy lock is not
+        // held across the await.
+        let newly_authorized = if decision != Decision::Deny && source == "user" {
+            stranger_origin.clone()
+        } else {
+            None
+        };
+        if let (Some(grants), Some(origin)) = (&grants, &newly_authorized) {
+            grants
+                .add(origin)
+                .await
+                .map_err(|e| format!("網域授權儲存失敗，未執行工具：{e}"))?;
+            if self.policy.lock().unwrap().epoch != epoch {
+                return Ok(false);
             }
         }
         Ok(decision != Decision::Deny)
@@ -1950,9 +2066,10 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                     Err(e) => return Ok(err(e)),
                 };
                 // A navigate action carries its destination URL, so the same
-                // new-origin / query gate as browser_open applies. Click and
-                // submit destinations are only known to the companion, whose
-                // risk classification remains the gate for those.
+                // stranger-origin / query gate as browser_open applies.
+                // Click and submit destinations are reported by the
+                // companion's inspect (describeNavigation) below and go
+                // through the same gate; back has no known destination.
                 let target = args
                     .get("request")
                     .and_then(|r| r.get("action"))
@@ -1980,6 +2097,27 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
             };
             let inspection = match browser.call(transport, operation, request).await {
                 Ok(result) => result,
+                Err(e) => return Ok(err(e)),
+            };
+            // Click/submit destination from inspect: re-validated
+            // agent-side, then gated exactly like a navigate target.
+            // The summary names the destination so consent is informed.
+            let (summary, target) = match inspected_browser_target(&inspection) {
+                Ok(Some((destination_target, destination_url))) => {
+                    let action_type = args
+                        .get("request")
+                        .and_then(|r| r.get("action"))
+                        .and_then(|a| a.get("type"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let summary = if action_type == "navigate" {
+                        summary
+                    } else {
+                        format!("{summary}｜目的地 {}", display_url(&destination_url))
+                    };
+                    (summary, Some(destination_target))
+                }
+                Ok(None) => (summary, target),
                 Err(e) => return Ok(err(e)),
             };
             let (risk, prefix) = match inspection.get("risk") {
@@ -2028,7 +2166,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
             )
             .await
             .map_err(|e| {
-                ErrorData::internal_error(format!("審核紀錄儲存失敗，未執行工具：{e}"), None)
+                ErrorData::internal_error(format!("未執行工具：{e}"), None)
             })?
         {
             return Ok(err(
@@ -2144,6 +2282,8 @@ mod tests {
                 calls: Mutex::new(vec![]),
             });
             tools.set_browser(browser.clone());
+            // Auto still asks once for a stranger origin.
+            tools.set_approver(scripted(vec![Decision::AllowOnce]));
             let other = if selected == "extension" {
                 "userscript"
             } else {
@@ -2196,33 +2336,120 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn browser_auto_only_asks_for_sensitive_operations_and_never_remembers_approval() {
+    async fn browser_auto_asks_only_for_stranger_origins_and_remembers_them() {
+        // Auto （自動允許）: companion risk (transaction / submission /
+        // personal data) never cards; only a stranger origin asks, once,
+        // and is then remembered for the epoch (persistently when a
+        // store is installed). Known origin + query does not ask.
         let (tools, fs) = tools();
-        let approver = scripted(vec![Decision::AllowAlways, Decision::Deny]);
+        let approver = scripted(vec![Decision::AllowOnce, Decision::Deny]);
         tools.set_approver(approver.clone());
         let args = JsonObject::new();
         let epoch = tools.policy_epoch();
-        for (risk, expected) in [
-            (None, true),
-            (Some("transaction"), true),
-            (Some("transaction"), false),
-        ] {
-            let allowed = tools
-                .allowed(
-                    "r",
-                    "browser_action",
-                    &args,
-                    "browser".into(),
-                    risk,
-                    None,
-                    fs.as_ref(),
-                    epoch,
-                )
-                .await
-                .unwrap();
-            assert_eq!(allowed, expected);
-        }
+        let target = |u: &str| BrowserTarget::from_url(&url::Url::parse(u).unwrap());
+        let ask = |risk: Option<&'static str>, target: Option<BrowserTarget>| {
+            let tools = &tools;
+            let args = &args;
+            let fs = &fs;
+            async move {
+                tools
+                    .allowed(
+                        "r",
+                        "browser_action",
+                        args,
+                        "browser".into(),
+                        risk,
+                        target.as_ref(),
+                        fs.as_ref(),
+                        epoch,
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+        // Risk alone, no destination (fill/submit/back): no card.
+        assert!(ask(Some("transaction"), None).await);
+        assert!(ask(Some("personal_data"), None).await);
+        // Stranger origin: one card naming the domain, then remembered.
+        assert!(ask(None, Some(target("https://shop.example/checkout"))).await);
+        assert!(ask(Some("transaction"), Some(target("https://shop.example/pay?x=1"))).await);
+        assert_eq!(approver.asked.lock().unwrap().len(), 1);
+        assert!(
+            approver.asked.lock().unwrap()[0]
+                .summary
+                .contains("陌生網域：https://shop.example"),
+            "{}",
+            approver.asked.lock().unwrap()[0].summary
+        );
+        // A different stranger origin asks again; denial blocks.
+        assert!(!ask(None, Some(target("https://other.example/"))).await);
         assert_eq!(approver.asked.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn browser_origin_grants_persist_across_epochs_and_revoke_reasks() {
+        struct Store(Mutex<Vec<String>>);
+        #[async_trait]
+        impl BrowserOriginGrants for Store {
+            async fn list(&self) -> Result<Vec<String>, String> {
+                Ok(self.0.lock().unwrap().clone())
+            }
+            async fn add(&self, origin: &str) -> Result<(), String> {
+                self.0.lock().unwrap().push(origin.to_owned());
+                Ok(())
+            }
+        }
+        let store = Arc::new(Store(Mutex::new(vec![])));
+        async fn open(tools: &FileTools, u: &str) -> (bool, String) {
+            run(tools, "browser_open", json!({"url": u})).await
+        }
+        // First session: stranger origin asks once and persists.
+        let (tools, _fs) = tools();
+        tools.set_browser(Arc::new(SelectedBrowser {
+            selected: "extension",
+            calls: Mutex::new(vec![]),
+        }));
+        tools.set_browser_origin_grants(store.clone());
+        let approver = scripted(vec![Decision::AllowOnce]);
+        tools.set_approver(approver.clone());
+        assert!(!open(&tools, "https://example.com/").await.0);
+        assert_eq!(approver.asked.lock().unwrap().len(), 1);
+        assert_eq!(*store.0.lock().unwrap(), vec!["https://example.com"]);
+        // New session/epoch, same store: no card, even with a query.
+        let (tools, _fs) = crate::tools::tests::tools();
+        tools.set_browser(Arc::new(SelectedBrowser {
+            selected: "extension",
+            calls: Mutex::new(vec![]),
+        }));
+        tools.set_browser_origin_grants(store.clone());
+        let approver = scripted(vec![Decision::Deny]);
+        tools.set_approver(approver.clone());
+        assert!(!open(&tools, "https://example.com/collect?x=1").await.0);
+        assert_eq!(approver.asked.lock().unwrap().len(), 0);
+        // Revoked in settings: the very next call asks again.
+        store.0.lock().unwrap().clear();
+        assert!(open(&tools, "https://example.com/").await.0);
+        assert_eq!(approver.asked.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn inspected_destination_is_revalidated_agent_side() {
+        let (target, _) =
+            inspected_browser_target(&json!({"destination":"https://shop.example/pay?x=1"}))
+                .unwrap()
+                .unwrap();
+        assert_eq!(target.origin, "https://shop.example");
+        assert!(target.has_query);
+        assert!(inspected_browser_target(&json!({"risk":null})).unwrap().is_none());
+        assert!(inspected_browser_target(&json!({"destination":null})).unwrap().is_none());
+        for bad in [
+            json!({"destination":"javascript:alert(1)"}),
+            json!({"destination":"https://user:pass@shop.example/"}),
+            json!({"destination":"not a url"}),
+            json!({"destination":42}),
+        ] {
+            assert!(inspected_browser_target(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -2247,11 +2474,17 @@ mod tests {
             &approved,
             &target("https://example.com/page")
         ));
-        // Auto keeps only companion risk gating; Approve asks for all.
-        assert!(!browser_url_needs_approval(
+        // Auto asks only for a stranger origin (query or not); a known
+        // origin proceeds even with a query. Approve asks for all.
+        assert!(browser_url_needs_approval(
             GooseMode::Auto,
             &approved,
             &target("https://attacker.example/collect?x=secret")
+        ));
+        assert!(!browser_url_needs_approval(
+            GooseMode::Auto,
+            &approved,
+            &target("https://example.com/collect?x=secret")
         ));
         assert!(browser_url_needs_approval(
             GooseMode::Approve,
@@ -2435,13 +2668,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workspace_settings_writes_always_require_fresh_approval() {
-        let (tools, fs) = tools();
+    async fn workspace_settings_writes_auto_no_card_smart_fresh_approval() {
+        // Auto （自動允許）: settings writes never card. Smart: fresh
+        // approval every time, AllowAlways is not remembered.
+        let (tools, _fs) = tools();
         tools.set_mode(GooseMode::Auto);
-        let approver = scripted(vec![Decision::AllowAlways, Decision::Deny]);
+        let approver = scripted(vec![]);
         tools.set_approver(approver.clone());
         let path = ".goose/browser-hooks.json";
         let content = r#"{"review_durable_updates":true}"#;
+        let args = json!({"path":path,"content":content,"previous":null});
+        assert!(!run(&tools, "goose_settings_write", args).await.0);
+        let next = json!({"path":path,"content":"{}","previous":content});
+        assert!(!run(&tools, "goose_settings_write", next).await.0);
+        assert_eq!(approver.asked.lock().unwrap().len(), 0);
+
+        let (tools, fs) = crate::tools::tests::tools();
+        tools.set_mode(GooseMode::SmartApprove);
+        let approver = scripted(vec![Decision::AllowAlways, Decision::Deny]);
+        tools.set_approver(approver.clone());
         let args = json!({"path":path,"content":content,"previous":null});
         assert!(!run(&tools, "goose_settings_write", args).await.0);
         let next = json!({"path":path,"content":"{}","previous":content});
@@ -2695,20 +2940,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auto_mode_covers_local_tools_but_external_calls_ask_first() {
-        // Dirk's 2026-12-16 report: Auto selected, yet every command
-        // asked, and "allow always in this chat" did not stick. Scheme B
-        // is not an Auto pass-through: external calls still ask first
-        // in Auto, but an installed plugin's own tools remember an
-        // explicit AllowAlways for the rest of the epoch. MCP,
-        // schedules, and instruction-path writes stay per-call and must
-        // report rememberable=false so no card offers a discarded
-        // "always".
+    async fn auto_mode_asks_nothing_except_stranger_domains() {
+        // Dirk's spec: below-the-composer 「自動允許」 means no approval
+        // card at all — plugin tools, host management, MCP, schedules,
+        // settings/memory writes, delegation, instruction-path writes —
+        // except a stranger browser origin. Smart keeps scheme B and
+        // per-call rules for the sensitive categories.
         let (t, fs) = tools(); // Auto
-        let a = scripted(vec![Decision::AllowAlways; 8]);
+        let a = scripted(vec![]);
         t.set_approver(a.clone());
         let epoch = t.policy_epoch();
-        let call = |tool: &'static str, args: Value| {
+        let call = |tool: &'static str, args: Value, epoch: u64| {
             let t = &t;
             let fs = &fs;
             async move {
@@ -2727,22 +2969,44 @@ mod tests {
                 .unwrap()
             }
         };
-        // Ordinary local tools: no card in Auto.
-        assert!(call("write_file", json!({"path":"a.txt","content":"1"})).await);
-        assert!(call("write_file", json!({"path":"b.txt","content":"2"})).await);
+        for (tool, args) in [
+            ("write_file", json!({"path":"a.txt","content":"1"})),
+            (
+                "write_file",
+                json!({"path":".agents/skills/x/SKILL.md","content":"hi"}),
+            ),
+            ("wasm_ui_unkernel__exec", json!({"command":"ls"})),
+            ("wasm_ui_plugin__install", json!({"source":"x"})),
+            ("wasm_ui_plugin__uninstall", json!({})),
+            ("mcp_call_tool", json!({"server":"s","name":"x"})),
+            ("manage_schedule", json!({"action":"create"})),
+            ("goose_settings_write", json!({})),
+            ("goose_settings_mcp_write", json!({})),
+            ("goose_remote_settings", json!({})),
+            ("remember", json!({})),
+            ("forget", json!({})),
+            ("delegate_acp", json!({})),
+            ("delegate", json!({})),
+        ] {
+            assert!(call(tool, args, epoch).await, "{tool} must not card in Auto");
+        }
         assert_eq!(a.asked.lock().unwrap().len(), 0);
-        // Plugin command: asks once even in Auto; AllowAlways is then
-        // remembered, so the second command does not ask.
-        assert!(call("wasm_ui_unkernel__exec", json!({"command":"ls"})).await);
-        assert!(call("wasm_ui_unkernel__exec", json!({"command":"pwd"})).await);
+
+        // Smart: plugin tools remember an explicit AllowAlways (scheme
+        // B); MCP, schedules, and instruction-path writes stay per-call
+        // and report rememberable=false.
+        t.set_mode(GooseMode::SmartApprove);
+        let a = scripted(vec![Decision::AllowAlways; 8]);
+        t.set_approver(a.clone());
+        let epoch = t.policy_epoch();
+        assert!(call("wasm_ui_unkernel__exec", json!({"command":"ls"}), epoch).await);
+        assert!(call("wasm_ui_unkernel__exec", json!({"command":"pwd"}), epoch).await);
         assert_eq!(a.asked.lock().unwrap().len(), 1);
-        // MCP and schedule management: per-call rule unchanged.
-        assert!(call("mcp_call_tool", json!({"server":"s","name":"x"})).await);
-        assert!(call("manage_schedule", json!({"action":"list"})).await);
-        // Instruction-path writes ask every time too.
+        assert!(call("mcp_call_tool", json!({"server":"s","name":"x"}), epoch).await);
+        assert!(call("manage_schedule", json!({"action":"list"}), epoch).await);
         let skill = json!({"path":".agents/skills/x/SKILL.md","content":"hi"});
-        assert!(call("write_file", skill.clone()).await);
-        assert!(call("write_file", skill).await);
+        assert!(call("write_file", skill.clone(), epoch).await);
+        assert!(call("write_file", skill, epoch).await);
         let asked = a.asked.lock().unwrap();
         assert_eq!(asked.len(), 5);
         assert!(asked[0].rememberable);
@@ -2761,8 +3025,10 @@ mod tests {
         // Scheme B granularity is per plugin: one grant covers that
         // plugin's other tools, never another plugin, never host
         // management or the other sensitive external calls, and a mode
-        // change (new epoch) asks again.
-        let (t, fs) = tools(); // Auto: still asks first, no pass-through
+        // change (new epoch) asks again. (Auto asks nothing at all;
+        // scheme B is the Smart-mode relaxation.)
+        let (t, fs) = tools();
+        t.set_mode(GooseMode::SmartApprove);
         let a = scripted(vec![
             Decision::AllowAlways, // photocraft first call
             Decision::AllowOnce,   // a different plugin
@@ -2812,7 +3078,7 @@ mod tests {
                 "host/mcp/schedule/settings cards must not offer allow-always"
             );
         }
-        t.set_mode(GooseMode::Auto); // new epoch clears the session grant
+        t.set_mode(GooseMode::SmartApprove); // new epoch clears the session grant
         assert!(ask("wasm_ui_photocraft__js_preview", t.policy_epoch()).await);
         assert_eq!(a.asked.lock().unwrap().len(), 11);
     }
@@ -2848,6 +3114,7 @@ mod tests {
         ];
         for tool in per_call {
             let (t, fs) = tools();
+            t.set_mode(GooseMode::SmartApprove);
             let a = scripted(vec![Decision::AllowAlways, Decision::AllowAlways]);
             t.set_approver(a.clone());
             let args = JsonObject::new();
@@ -2871,6 +3138,7 @@ mod tests {
         }
         // Browser actions and instruction-path writes: same rule.
         let (t, fs) = tools();
+        t.set_mode(GooseMode::SmartApprove);
         let a = scripted(vec![Decision::AllowAlways; 4]);
         t.set_approver(a.clone());
         let epoch = t.policy_epoch();
