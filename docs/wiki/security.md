@@ -81,36 +81,59 @@ Passkey 需要 HTTPS 或 localhost。復原金鑰請存瀏覽器外；清除瀏�
   自動允許下亦抑制（secret 直接授權、clipboard 直接授權並記錄）；
   sandbox-off 不在自動允許下靜默保留——碼變更的更新一律恢復
   sandbox（同源碼可改寫授權清單本身），需要時再於設定頁關閉。
-  **唯一例外是陌生網域**：browser 開頁／導覽／click／submit 的
-  目的地、目前分頁實際落地的 origin（redirect／頁面 JS 導轉／
-  back／既有分頁，snapshot 內容在核准前不進 model）、以及建立
-  排程時 scope 內每個 origin，未授權過時跳一次卡（卡上明示
-  origin、本機/私有網段警告與連帶的 agent 連線授權），授權後
-  持久記住（localStorage，設定 → 網路權限 → 已授權網域可檢視／
-  撤銷，撤銷於下一次呼叫生效；已發行的背景 ticket 亦被回收——
-  custodian 執行時把 ticket scope 與目前授權清單取交集（清單以
-  custodian KEK 密封同步，清單缺失／竄改 fail-closed），撤銷的
-  網域以明確錯誤拒絕、重新授權後同一排程恢復；移除排程仍可
-  徹底取消），之後同網域含 query 不再詢問。
-  插件／agent 網路的陌生 origin confirm 同屬此例外、保留
-  （per-plugin＋method 粒度，授權後記住）；插件 artifact 下載
-  redirect 後的 final origin 亦重新授權才使用。
+  **唯一例外是陌生網域**（術語：你未曾為該用途授權過的 origin；
+  瀏覽與 agent 連線是兩份分開的清單、各自同意，不連帶）：browser
+  開頁／導覽／click／submit 的目的地、目前分頁實際落地的 origin
+  （redirect／頁面 JS 導轉／back／既有分頁，snapshot 內容在核准前
+  不進 model）、建立排程時 scope 內每個 origin（`browserOrigins`
+  入瀏覽清單、`origins` 入 agent 連線清單，卡上分別明示），未授權
+  過時跳卡。卡提供**「僅本次允許（不記住）」**與**「允許並記住此
+  網域」**：只有後者寫入持久授權（localStorage，設定 → 網路權限
+  可檢視／分別撤銷兩份清單；要完全切斷一個網域兩份都要撤）。
+  「僅本次」在任何模式（包括每次詢問）都不偷寫持久授權，下一次
+  再問；排程選僅本次可建立，但背景執行該網域時會被封鎖
+  （`BG_ORIGIN_REVOKED`），卡上明示。撤銷於下一次呼叫生效；已發行
+  的背景 ticket 亦被回收——custodian 執行時把 ticket scope 與目前
+  授權清單取交集（清單以 custodian KEK 密封同步並帶單調版本，
+  舊版本快照拒絕、不能復活撤銷；清單缺失／竄改 fail-closed），
+  撤銷的網域以明確錯誤拒絕、重新授權後同一排程恢復；移除排程仍
+  可徹底取消。撤銷的背景同步若失敗，設定頁明示「背景同步未
+  確認」，不假裝已回收，之後喚醒／變更時重試。記住後同網域含
+  query 不再詢問。
+  插件／agent 網路的陌生 origin confirm **同屬此唯一例外、保留**
+  （per-plugin＋method 粒度，授權後記住）——「只問陌生網域」與
+  保留 confirm 是同一句話，不是兩條規則。插件 artifact 下載
+  redirect 後的 final origin 亦重新授權才使用：轉址請求已送出、
+  授權是事後的（bytes 使用前確認、拒絕即丟棄並立即中止，不換
+  transport 重下載再問；收不回已送出的請求）。
   自動允許下 prompt injection 除首次網域授權外無人工閘門：
   被注入的內容可無卡安裝插件並取得 secret 存取、建背景排程、
   寫指令檔、改長期記憶、經 MCP／ACP 外送資料，風險自負。
-- **智慧（SmartApprove）**：外部呼叫（插件工具、`mcp_call_tool`、
+- **智慧審核（修改前詢問，SmartApprove）**：新對話的**預設模式**，
+  模式選擇依對話持久保存。外部呼叫（插件工具、`mcp_call_tool`、
   `delegate_acp`、排程、設定／記憶寫入）先跳卡；唯一放寬是方案
-  B——已安裝插件自有工具選「本次對話一律允許」後以 plugin 為單位
-  在本 session epoch 內記住；host 管理／MCP／委派／排程／設定／
-  記憶寫入逐次，卡片不提供「一律允許」。一般本機工具可選「永遠
-  允許」並在 epoch 內記住；指令類路徑寫入不被記住且卡片顯示內容
-  預覽。網頁操作高風險動作需核准；導覽到陌生 origin 或帶 query
-  的 URL 每次問（已授權 origin 無 query 不問）。
-- **每次詢問（Approve）**：全部逐次問。**僅聊天（Chat）**：無工具。
+  B——已安裝插件自有工具選「本次對話一律允許」後以 plugin **目前
+  revision** 為單位在本 session epoch 內記住（卡上列出該 plugin
+  全部工具名；plugin 更新／重裝／sandbox 變更換 revision 後重新
+  詢問）；host 管理／MCP／委派／排程／設定／記憶寫入逐次，卡片不
+  提供「一律允許」。一般本機工具可選「本次對話一律允許」並在
+  epoch 內記住（不跨對話／重載）；指令類路徑寫入不被記住且卡片
+  顯示內容預覽。網頁操作高風險動作需核准；導覽到陌生 origin 或
+  帶 query 的 URL 每次問（已授權 origin 無 query 不問）。排程卡
+  顯示展開後的 **effective scope**（省略欄位的預設很寬：全部背景
+  工具、整個工作區讀寫、記憶 readwrite、provider origins），不
+  只顯示 agent 原文。
+- **每次詢問（Approve）**：全部逐次問，且「允許一次」不寫任何持久
+  授權（陌生網域要記住必須選「允許並記住」）。**僅聊天（Chat）**：
+  無工具。
 - 限制：已知網域的 redirect／頁面 JS 導轉發出的第一個 GET 在
   陌生卡出現前已送出（URL 含 query 時資料可能已外送），閘門擋的
   是落地後的讀取與互動；頁面子資源／XHR 不在檢查範圍（既有限
-  制）。fill／select／scroll 在已授權頁面不問。click／submit 目的
+  制）。前景 click／back 本身在自動允許不跳卡，頁面 JS 之後導轉
+  到陌生 origin 也只在下一次 snapshot 閘門——是否為此跳卡是產品
+  決策（待維護者決定），現況如上明示、不假裝有卡。背景
+  （ticket-scoped）則相反：目的地不明的 click 與 back 一律拒絕，
+  不能驗證落地就不執行。fill／select／scroll 在已授權頁面不問。click／submit 目的
   地靠 companion inspect 回報（extension／userscript 皆開
   `describeNavigation`），agent 側重新 parse 驗證；companion 不
   回報 destination 欄位（過舊）時 click／submit 直接拒絕並要求
@@ -132,7 +155,7 @@ unverified**，**不能證明防偽**——仿造者可以複製字串。分工�
 | --- | --- | --- |
 | 安裝前真驗證 | SHA-256 + 大小釘選、app 設定頁檔案驗證器、商店／AMO 簽章 | 下載到假的或被竄改的封包 |
 | Runtime 分級 | probe 回 `identity:{kind,version,buildHash,protocol,integrity}`；extension 另做 self-integrity（fetch canonical source 算 SHA-256 比對內嵌清單） | 過舊版本、naive 竄改；擋不住改 hashing 邏輯本身的仿造者 |
-| 能力兜底 | 非 native 禁背景 provision、guest-http、browser submit；http／login 顯示警告 | 仿造／過舊 companion 的影響面 |
+| 能力兜底 | 非 native 禁背景 provision、guest-http、browser click/submit（點 submit 按鈕即表單提交、閘門分不出，代價是非 native 連 click 一併停用）、origin-grants 寫入；http／login 顯示警告 | 仿造／過舊 companion 的影響面 |
 
 Userscript 無法自證完整性（`integrity: null` 明示）；真驗證是安裝前用檔案
 驗證器比對 SHA-256 + 大小。Extension buildHash 只涵蓋 repo 內 canonical
@@ -148,8 +171,10 @@ HTTP、插件下載的初始網域、browser controller 的明確 open／navigat
 可撤銷，設定在「設定 → 應用程式 → 網路權限」。未授權的背景請求等待授權
 而非放行。
 
-**不能聲稱已有全域防火牆**。未涵蓋處：artifact 下載跟隨的重新導向、受控
-頁面的連結／重新導向及子資源、XHR、WebSocket、經典 worker。沙箱插件的
+**不能聲稱已有全域防火牆**。未涵蓋／事後授權處：artifact 下載跟隨的
+重新導向（請求已送出，final origin 在 bytes 使用前才授權，拒絕丟棄
+下載但收不回請求）、受控頁面的連結／重新導向及子資源、XHR、
+WebSocket、經典 worker。沙箱插件的
 這些外連由 CSP 阻擋；停用沙箱（同源模式）則插件可存取 app 同源資料並
 繞過網域管制，設定頁會明示，屬受信任模式。細節見
 [plugin host 深規格](../wasm-agent-plugin-host.md#插件網域授權與網路防火牆)。

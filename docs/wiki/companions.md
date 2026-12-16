@@ -4,15 +4,16 @@ Companion 是瀏覽器端的選用放大器：跨來源 HTTP 代理（繞 CORS�
 OAuth 登入、artifact 下載、guest-http（unkernel／插件網路橋）、網頁控制。
 不用 companion 也能用：直連 provider（受 CORS 約束）+ PWA 背景 tier。
 
-現行版本：**Extension 0.7.7**、**Userscript 1.5.1**。Userscript 1.5.x 補齊
-guest-http 並修復 Safari Userscripts app 的導轉配對，前景**功能**與
-extension 對齊（安全保證不對齊：轉址只能事後偵測、無自我完整性，
-見下表）；剩下的落差是平台天花板，不是未實作。iPad Safari 實機
-尚未驗證，該路徑屬實驗性。
+現行版本：**Extension 0.7.8**、**Userscript 1.5.2**。Userscript 1.5.x 補齊
+guest-http 並修復 Safari Userscripts app 的導轉配對，**主要前景功能**
+與 extension 對齊（不是全部：網頁控制 https-only、OAuth callback
+手動貼、無既有分頁列舉；安全保證不對齊：轉址只能事後偵測、無自我
+完整性，見下表）；剩下的落差是平台天花板，不是未實作。iPad Safari
+實機尚未驗證，該路徑屬實驗性。
 
 ## 對照表
 
-| 能力 | Extension 0.7.7 | Userscript 1.5.1 |
+| 能力 | Extension 0.7.8 | Userscript 1.5.2 |
 | --- | --- | --- |
 | Provider／OAuth HTTP 代理 | fetch，轉址事前拒絕（`redirect: error`） | GM XHR；Safari 忽略 redirect／anonymous，只能事後以 final URL 偵測拒絕（轉址請求已送出） |
 | ChatGPT OAuth 登入 | webRequest 攔 loopback callback 自動完成；裝置碼 | 手動貼 callback；裝置碼 |
@@ -37,7 +38,7 @@ extension 對齊（安全保證不對齊：轉址只能事後偵測、無自我�
 - **iPad／iPhone Safari、或不能裝 extension 的環境**：選 userscript。
   先裝管理器：桌面 Tampermonkey／Violentmonkey；iPad／iPhone Safari
   用 [Userscripts app](https://apps.apple.com/us/app/userscripts/id1463298887)
-  （另裝的第三方 app；實機未驗證，實驗性）。前景能力齊全；背景工作
+  （另裝的第三方 app；實機未驗證，實驗性）。主要前景功能齊全；背景工作
   需保持 app 分頁開啟，或改用直連 + PWA tier。ChatGPT callback 需
   手動貼回 loopback 網址，或用裝置碼。
 - 兩者可同時安裝：app 依能力探測與設定選擇；guest HTTP／插件網路在無
@@ -56,7 +57,9 @@ extension 對齊（安全保證不對齊：轉址只能事後偵測、無自我�
   extension 資料夾（同一路徑、勿只複製部分檔案、勿先刪 `runtime/`），
   再重新載入 extension 與 app；userscript 重新安裝完整官方檔。
 - 非 native companion（outdated／unknown／unverified）被禁背景 provision、
-  guest-http、browser submit；更新後重新整理 app 與受控頁。
+  guest-http、browser click/submit（點 submit 按鈕即提交、閘門分不出
+  與一般 click，代價是連 click 停用）、origin-grants 寫入；更新後
+  重新整理 app 與受控頁。
 - 安裝前用 app 設定頁檔案驗證器比對 SHA-256 + 大小；runtime 分級不能
   證明防偽（見[安全模型](security.md#companion-驗證誠實定位)）。
 

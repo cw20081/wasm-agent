@@ -487,7 +487,7 @@ const b64 = (text) => btoa(text);
             bodyB64:btoa(bin), text:new TextDecoder().decode(buf)};
         }
       });`);
-    fs.writeFileSync(ext+'/shim.js', `
+    fs.writeFileSync(ext+'/shim.js', (`
       (() => {
         const xhr=(details)=>{
           const bytes=details.data instanceof ArrayBuffer?new Uint8Array(details.data)
@@ -504,7 +504,7 @@ const b64 = (text) => btoa(text);
           p.abort=()=>{}; return p;
         };
         globalThis.GM={
-          info:{scriptHandler:'Userscripts',version:'4.8.2',script:{version:'1.5.1',name:'wasm-agent provider bridge'}},
+          info:{scriptHandler:'Userscripts',version:'4.8.2',script:{version:'__BUNDLE_VERSION__',name:'wasm-agent provider bridge'}},
           getValue:async(k,f)=>{const r=await browser.storage.local.get(k);return k in r?r[k]:f;},
           setValue:(k,v)=>browser.storage.local.set({[k]:v}),
           deleteValue:k=>browser.storage.local.remove(k),
@@ -516,7 +516,7 @@ const b64 = (text) => btoa(text);
         };
         globalThis.GM_info=globalThis.GM.info;
         globalThis.GM_xmlhttpRequest=d=>{const p=xhr(d);p.catch(()=>{});return{abort:()=>{}};};
-      })();`);
+      })();`).replace('__BUNDLE_VERSION__', (fs.readFileSync(path.join(REPO,'userscript/wasm-agent.user.js'),'utf8').match(/@version\s+(\S+)/)||[])[1]||'0.0.0'));
     fs.copyFileSync(path.join(REPO,'userscript/wasm-agent.user.js'), ext+'/bundle.js');
     execFileSync('python3',['-c',`
 import zipfile,os,sys

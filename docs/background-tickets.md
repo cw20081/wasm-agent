@@ -117,7 +117,20 @@ credential provision/rotation, sub-ticket issue/deny, usage. Readable via
   explicit allowlists (empty `browserActions` denies every action) and
   are re-checked by the custodian and controlled page. Redirected pages
   outside the allowlist cannot be read or acted on, and sensitive actions
-  require the foreground approval UI.
+  require the foreground approval UI. Unknown-destination click and
+  back are refused in ticket scope (the landing origin cannot be
+  verified). Scope origins are normalized before signing; at execution
+  the custodian intersects ticket scope with the user's current grant
+  lists (browsing and agent-network are separate lists, synced sealed
+  with a monotonic version — stale snapshots are rejected with
+  `BG_ORIGIN_GRANTS_STALE`, missing/tampered copies fail closed), so
+  revoking a domain recalls issued tickets (`BG_ORIGIN_REVOKED`) and
+  re-authorizing restores the same schedule. Default scope when the
+  agent does not narrow it is wide (all background tools, whole
+  workspace read/write, memory readwrite, provider origins); the
+  foreground card shows the expanded effective scope, Auto-allow
+  shows no card (its only exception is a stranger domain at schedule
+  creation).
 - Tier A workspace: the app snapshots files under `readPaths` into the
   ticket payload (bounded) and applies returned `workspaceWrites` to
   OPFS once when the result is read.

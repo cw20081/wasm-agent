@@ -10,7 +10,7 @@
 - **Userscript 沒有背景環境**：無 tier A custodian／ticket／密封 secret／
   alarms、無背景插件 host、無系統通知、無 OAuth callback 自動攔截、無
   tabs 列舉、無視窗尺寸／焦點／無痕保證、無自我完整性
-  （`integrity: null`）。前景功能與 extension 對齊（1.5.1；安全保證不對齊，見下），網頁控制
+  （`integrity: null`）。主要前景功能與 extension 對齊（1.5.2；不是全部——https-only、callback 手動貼、轉址事後偵測；安全保證不對齊，見下），網頁控制
   目標限 https。
 - **Safari 轉址只能事後偵測**：Userscripts 管理器忽略 `redirect: error`
   與 `anonymous`，轉址請求已送出才偵測得到並拒絕結果；extension 事前拒絕。
@@ -27,22 +27,32 @@
   exchange、sandbox-off 同源、內建編輯器、超上限 bundle（binary 8 MiB、
   workspace 24 MiB）——排程時明確拒絕。MCP host 背景不可用
   （`needs_attention`）。
-- 網路授權不是全域防火牆：artifact 轉址、受控頁面子資源、XHR、
-  WebSocket、經典 worker 未涵蓋；沙箱停用 = 受信任模式。
+- 網路授權不是全域防火牆：artifact 轉址請求已送出、final origin
+  事後授權（bytes 使用前，拒絕丟棄）；受控頁面子資源、XHR、
+  WebSocket、經典 worker 未涵蓋；沙箱停用 = 受信任模式。前景
+  click／back 後頁面 JS 導轉只在下一次 snapshot 閘門落地 origin，
+  自動允許不為 click 跳卡（是否跳卡待維護者決策）；背景目的地
+  不明的 click／back 一律拒絕。
 - Companion runtime 分級不能證明防偽；真驗證在安裝前（hash／簽章／
   驗證器）。
 - 核准卡：自動允許不跳任何授權卡（插件／MCP／排程／host 管理／
   設定／記憶／委派／指令檔寫入／高風險 browser 動作全放行，
-  secret／clipboard confirm 亦抑制；sandbox-off 於碼變更更新時
-  自動恢復），僅陌生網域首次詢問（含分頁實際落地 origin 與排程
-  scope origin）、授權後持久記住（設定頁可撤銷，於下一次呼叫
-  生效，已發行背景 ticket 執行時與目前授權清單取交集、撤銷即擋）；prompt injection 風險自負。
-  已知網域 redirect 的第一個 GET 在陌生卡前已送出，閘門擋落地
-  後的讀取與互動。非自動允許時外部呼叫先核准，「本次對話一律
-  允許」適用一般本機工具與已安裝插件自有工具（方案 B，epoch
-  記憶），host 管理／MCP／委派／排程／設定／記憶／指令類路徑
-  逐次。遠端 Goose backend 的 permission 由遠端決定，本機自動
-  允許管不到。
+  secret／clipboard 直接授權並記錄；sandbox-off 於碼變更更新時
+  自動恢復），唯一例外是陌生網域（含分頁實際落地 origin、排程
+  scope origin 與保留的插件／agent 網路 stranger confirm，同一
+  例外）。陌生卡可選「僅本次（不記住）」或「允許並記住」；瀏覽
+  與 agent 連線兩份清單分開、分別撤銷才完全切斷；撤銷於下一次
+  呼叫生效，已發行背景 ticket 執行時與目前清單取交集、撤銷即
+  擋；撤銷背景同步失敗時設定頁明示未確認。prompt injection
+  風險自負。已知網域 redirect 的第一個 GET 在陌生卡前已送出，
+  閘門擋落地後的讀取與互動。預設模式是智慧審核（修改前詢問），
+  模式依對話保存。非自動允許時外部呼叫先核准，「本次對話一律
+  允許」適用一般本機工具與已安裝插件自有工具（方案 B，綁
+  plugin revision、卡列全部工具、epoch 記憶），host 管理／MCP／
+  委派／排程／設定／記憶／指令類路徑逐次。排程預設 scope 很寬
+  （全部背景工具、整個工作區、記憶 readwrite），卡顯示展開後
+  effective scope；自動允許無卡。遠端 Goose backend 的
+  permission 由遠端決定，本機自動允許管不到。
 - 插件：Component async／resource、WASI Preview 2、WASIX、通用串流／
   backpressure 未完成；任意套件不保證相容。PhotoCraft／DeckCraft 關閉
   面板結束 session、偏好不持久化、指令無進度／取消；跨來源大套件下載
@@ -58,7 +68,7 @@
 
 ## 未驗證／待實機確認
 
-- iPad Safari 實機：userscript 1.5.1 的導轉配對修復以開源碼推理 +
+- iPad Safari 實機：userscript 1.5.2 的導轉配對修復以原始碼推理 +
   Firefox 等效環境 E2E 驗證，Safari 特有行為（BFCache、
   window.open 分頁、event page 喚醒延遲、back／snapshot 延遲）仍需
   實機確認；在此之前 iPad 路徑標示為實驗性。

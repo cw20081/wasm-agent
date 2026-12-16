@@ -1,6 +1,6 @@
 # wasm-agent userscript
 
-1. 先裝 userscript 管理器：桌面 [Tampermonkey](https://www.tampermonkey.net/) 或 [Violentmonkey](https://violentmonkey.github.io/)；iPad／iPhone Safari 用 [Userscripts app](https://apps.apple.com/us/app/userscripts/id1463298887)（另裝的第三方 app；**iPad 實機尚未驗證，此路徑為實驗性**）。再在管理器安裝 `wasm-agent.user.js`（現行 1.5.1）。預設只接受 `http://localhost:8080` 與 `http://127.0.0.1:8080`；部署到其他網址時，用腳本選單指令「wasm-agent: set app origins」設定完整的可信任 HTTPS origin（含必要的 port）；沒有選單指令的管理器（Safari 的 Userscripts）改開 app 網址加上 `#wasm-agent-userscript-config` fragment，依提示編輯。設定存 GM 儲存，不要編輯檔案（官方檔內容固定，才能 hash 驗證）。管理器需允許腳本在該網站執行以及對供應商網域的跨來源請求。
+1. 先裝 userscript 管理器：桌面 [Tampermonkey](https://www.tampermonkey.net/) 或 [Violentmonkey](https://violentmonkey.github.io/)；iPad／iPhone Safari 用 [Userscripts app](https://apps.apple.com/us/app/userscripts/id1463298887)（另裝的第三方 app；**iPad 實機尚未驗證，此路徑為實驗性**）。再在管理器安裝 `wasm-agent.user.js`（現行 1.5.2）。預設只接受 `http://localhost:8080` 與 `http://127.0.0.1:8080`；部署到其他網址時，用腳本選單指令「wasm-agent: set app origins」設定完整的可信任 HTTPS origin（含必要的 port）；沒有選單指令的管理器（Safari 的 Userscripts）改開 app 網址加上 `#wasm-agent-userscript-config` fragment，依提示編輯。設定存 GM 儲存，不要編輯檔案（官方檔內容固定，才能 hash 驗證）。管理器需允許腳本在該網站執行以及對供應商網域的跨來源請求。
    插件資源下載需要支援 `artifact` 路由的版本（1.4.0 起）；guest HTTP（unkernel/插件網路橋）需要 1.5.0 起的 `guest-http` 路由，且 app 會要求原生驗證通過。舊版可能能登入和推論，但不支援二進位插件下載與 guest HTTP。更新後請重新整理 app。
 2. 重新整理 wasm-agent，進入 provider 設定，選擇 **Userscript**；一般 API provider 輸入 API key，ChatGPT-plan 可選 OAuth callback 或裝置碼。儲存並重新解鎖。
 3. 首次查詢模型或傳送訊息會啟動授權。callback 流程開啟授權頁後，將 loopback 錯誤頁網址列的完整網址貼回 app 的 callback 欄位；裝置碼流程則在授權頁輸入畫面顯示的代碼。
@@ -43,6 +43,7 @@ Userscript 沒有 extension 的背景執行環境，以下能力在平台上做�
 密封 secret、alarms 喚醒）、背景插件 host（headless/view/canvas 插件在隱藏頁
 執行）、系統通知、OAuth callback 自動攔截（需手動貼 callback 或用裝置碼）、
 列舉既有分頁、真正的無痕視窗保證、自我完整性驗證（`integrity:null`）。
-前景能力（provider/OAuth 代理、artifact 下載、guest HTTP、瀏覽器控制
-open/snapshot/action）與 extension 對齊；瀏覽器控制目標限 HTTPS（extension
+主要前景功能（provider/OAuth 代理、artifact 下載、guest HTTP、瀏覽器控制
+open/snapshot/action）與 extension 對齊（不是全部：轉址只能事後偵測、
+callback 手動貼）；瀏覽器控制目標限 HTTPS（extension
 另允許 HTTP）。背景工作在 userscript 環境走 app 分頁/PWA tier（分頁需保持開啟）。

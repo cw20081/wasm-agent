@@ -172,7 +172,7 @@ version/buildHash 只能分辨原生（native）/過舊（outdated）/未知（u
    逐檔比對封包內容，忽略 `META-INF/` 簽章檔；userscript 過渡期遮罩手改的
    allowedOrigins/targetOrigins 行並明示自訂 origin）。
 4. **能力分級兜底**：非 native 禁 background-job provision、guest-http、
-   browser submit；http/login 顯示警告橫幅。legacy 無 identity 標
+   browser click/submit、origin-grants 寫入；http/login 顯示警告橫幅。legacy 無 identity 標
    unverified 降級不直接拒絕。
 
 每次 release 必做：

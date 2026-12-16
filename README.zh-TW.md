@@ -17,7 +17,7 @@ userscript）補上跨來源代理、網頁控制，以及關閉分頁後繼續�
 | 工作區 | OPFS 或授權資料夾的檔案，在內建 CodeMirror 面板編輯。 |
 | 安裝 WASM 插件 | Core WASM、WASI Preview 1、WIT Component、Extism、Web UI 套件——含 Linux VM（[unkernel](examples/unkernel-workspace/README.md)）、Tailscale 節點，以及 PhotoCraft／DeckCraft 原介面 + agent 工具操作同一文件。 |
 | 連遠端 agent | 具名 ACP v1 端點（含原生 Goose server）；委派是否核准依模式而定（見安全段）。 |
-| 操作網頁 | 經 extension 或 userscript 開啟／快照／操作頁面，核准卡依模式而定；自動允許僅陌生網域詢問。 |
+| 操作網頁 | 經 extension 或 userscript 開啟／快照／操作頁面，核准卡依模式而定；自動允許不跳授權卡，唯一例外是陌生網域（見安全段）。 |
 | 背景工作 | 排程 recipe、提醒、未完成回合接續，分頁關閉（瀏覽器還開著）時執行，受簽章 ticket 約束。 |
 | 資料自己管 | 加密 Vault 以 WebAuthn PRF passkey 或復原金鑰解鎖；加密備份匯出／還原。介面英文／正體中文。 |
 
@@ -38,16 +38,22 @@ extension 封包。完整清單在[限制誠實清單](docs/wiki/limitations.md)
 
 第一次開啟的實際順序：
 
-1. 按「建立新 Vault」→ 先出現 **Provider 設定表單**（這是建立流程的
-   一部分，不是走錯）。表單上方二選一：「我有 ChatGPT 訂閱」或
-   「我有 API key」。沒有訂閱也沒有 key 就還不能聊天——本 app 沒有
-   內建 demo 模型；API 用量由供應商依用量收費，ChatGPT 訂閱不含
-   API 額度。取得 key 的連結就在表單裡。
+1. **要用 ChatGPT 訂閱的話，先裝好並配對 companion**（下節）：
+   ChatGPT 訂閱登入經 companion 進行，先填表單會走進死路。API key
+   使用者可直接開始。按「建立新 Vault」→ 先出現 **Provider 設定
+   表單**（這是建立流程的一部分，不是走錯）。表單上方二選一：
+   「我有 ChatGPT 訂閱」或「我有 API key」。API key 只需要兩樣：
+   **key 與 model id**，表單其他欄位都有可用預設。沒有訂閱也沒有
+   key 就還不能聊天——本 app 沒有內建 demo 模型；API 用量由供應商
+   依用量收費，ChatGPT 訂閱不含 API 額度。取得 key 的連結就在
+   表單裡。
 2. 儲存後顯示**復原金鑰（只顯示一次）**：存進密碼管理器或寫在紙上、
    放在瀏覽器外。遺失且沒有 Passkey 時 Vault 資料無法復原。確認後
    本次自動解鎖，不用再貼回去。裝置不支援 Passkey PRF 時可建
    「僅復原金鑰」Vault，每次解鎖都要輸入復原金鑰。
-3. 問第一句（例如「今天天氣如何？」）。直連受 provider 的 CORS
+3. 第一句問確定性的，例如「只回覆這句：wasm-agent works」——原句
+   回來就代表 provider、key、model 都通（天氣需要本 app 預設沒有的
+   網路查詢）。直連受 provider 的 CORS
    政策約束；ChatGPT 訂閱登入或跨來源代理請先裝 companion（下節）。
 
 Vault 綁定**這個 origin + 這個瀏覽器**：換瀏覽器、換網址（連
@@ -63,7 +69,7 @@ Vault 綁定**這個 origin + 這個瀏覽器**：換瀏覽器、換網址（連
 | `wasm-agent.zip` | 自架靜態站：解壓後以 HTTPS 或 localhost 提供。 |
 | `wasm-agent-companion-<version>.xpi` | Firefox。未簽章：正式版常駐安裝需 AMO 簽章版；此檔可暫時載入，或在 ESR／Developer／Nightly 安裝。 |
 | `wasm-agent-companion-chrome-<version>.zip` | Chrome／Edge：解壓後開發者模式 Load unpacked。 |
-| `wasm-agent-<version>.user.js` | Safari／iPad 或不能裝 extension：在 userscript 管理器安裝（桌面 [Tampermonkey](https://www.tampermonkey.net/)／[Violentmonkey](https://violentmonkey.github.io/)；iPad／iPhone Safari 用 [Userscripts app](https://apps.apple.com/us/app/userscripts/id1463298887)，實驗性、未實機驗證）。前景能力與 extension 對齊；背景執行做不到（平台限制）。 |
+| `wasm-agent-<version>.user.js` | Safari／iPad 或不能裝 extension：在 userscript 管理器安裝（桌面 [Tampermonkey](https://www.tampermonkey.net/)／[Violentmonkey](https://violentmonkey.github.io/)；iPad／iPhone Safari 用 [Userscripts app](https://apps.apple.com/us/app/userscripts/id1463298887)，實驗性、未實機驗證）。主要前景功能與 extension 對齊（不是全部：網頁控制限 https、OAuth callback 需手動貼回、轉址只能在請求送出後偵測）；背景執行做不到（平台限制）。 |
 
 App 與 companion 請同版：app 釘選 companion 雜湊，版本不符會降級敏感
 能力而不是靜默失敗。詳見[部署與資產](docs/wiki/deployment.md)、
@@ -99,7 +105,9 @@ Passkey 需要 HTTPS 或 localhost。建立 Vault（順序同上）、建 **Loca
 對話、輸入 `/` 看指令。插件在**設定 → 擴充功能 → WASM Plugin**
 安裝：畫面有範例清單可一鍵填入，或自己貼 manifest URL，例如
 `https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/photocraft/manifest.json`
-（PhotoCraft，約 32 MB；關閉面板結束 session、偏好不保存）。遠端
+（PhotoCraft，約 32 MB；關閉面板結束 session、偏好不保存）。
+安裝前會跳確認並列出插件宣告（工具、網路／secret／剪貼簿能力）——
+這是預期流程、不是錯誤；自動允許模式下不會出現（見安全段）。遠端
 端點在**設定 → 代理 → ACP 伺服器**。乾淨機器從原始碼跑還需要
 Node.js、Rust stable 與 vendor 準備，見
 [部署與資產](docs/wiki/deployment.md#本機開發)。
@@ -112,8 +120,8 @@ flowchart TB
   Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose 迴圈 (GDK 0.1.0-alpha.13)"]
   Client --> Vault[("Vault：加密<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI 插件<br/>Worker / sandbox iframe"]
-  Client <-->|"origin allowlist"| Ext["Extension 0.7.7<br/>代理 / 網頁控制 / tier A 背景"]
-  Client <-->|"GM 信箱"| US["Userscript 1.5.1<br/>代理 / 網頁控制 / guest-http"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.8<br/>代理 / 網頁控制 / tier A 背景"]
+  Client <-->|"GM 信箱"| US["Userscript 1.5.2<br/>代理 / 網頁控制 / guest-http"]
   Client --> Provider["模型 / MCP / ACP<br/>直連，受 CORS 約束"]
   Ext --> Provider
   US --> Provider
@@ -128,9 +136,19 @@ flowchart TB
   收窄。憑證密封在 extension custodian，永不以快照進佇列。插件與網頁
   控制在 tier A 的 ticket scope 內執行；需要 guest network、file
   exchange 或 sandbox-off 的套件在排程時明確拒絕並給理由。
+- **排程怎麼用、預設 scope 風險。** 直接用自然語言說（「每個平日
+  早上 9 點整理我的筆記」），agent 會建排程；先到**設定 → 代理**
+  開背景執行（提醒另開通知），否則建立失敗 `BG_DISABLED`。結果與
+  排程狀態在**設定 → 代理 → 背景工作**看；提醒只是通知。**agent
+  若不收窄 scope，預設 ticket scope 很寬**：全部背景工具、整個
+  工作區讀寫、記憶讀寫、provider origins（browser／插件 origin
+  仍預設為空）。非自動允許時核准卡會顯示展開後的 effective
+  scope；自動允許沒有卡，請要求 agent 說明它用了什麼 scope。
 - **插件就是 WASM 插件。** Default-deny 能力、opaque sandbox iframe 或
   隔離 Worker、SHA-256 釘選 manifest。`examples/` 只放可直接安裝的
-  manifest + README + 釘選 archive。
+  manifest + README + 釘選 archive（歷史例外——unkernel／tailscale／
+  canvas 形狀參考——在[插件 wiki](docs/wiki/plugins.md) 明列，新範例
+  不要抄）。
 
 ## 安全一頁看懂
 
@@ -138,23 +156,39 @@ flowchart TB
   金鑰經 HKDF-SHA-256 派生的金鑰包裝；對話、憑證、設定、記憶以
   per-purpose XChaCha20-Poly1305 加密。一般工作區檔案刻意明文；送往
   模型或遠端工具的資料在使用時解密並送往該服務。
-- **核准卡。** 模式：智慧（修改前詢問）、每次詢問、僅聊天。
-  **自動允許不跳任何授權卡**——插件工具、MCP、排程、host 插件管理
-  （含安裝／移除）、設定／記憶寫入、委派、指令檔寫入、高風險
-  browser 動作全不詢問——**唯一例外是陌生網域**：首次跳一次授權卡，
-  授權後持久記住，可在設定頁撤銷；撤銷亦會擋下已排程背景工作存取該網域，重新授權後恢復。自動允許下 prompt injection 除
+- **核准卡。** 模式（與 UI 名稱一致）：**智慧審核（修改前詢問）**
+  ——新對話的預設，選擇會依對話記住——**每次詢問**、**僅聊天**、
+  **自動允許**。**自動允許不跳任何授權卡**——插件工具、MCP、排程、
+  host 插件管理（含安裝／移除）、設定／記憶寫入、委派、指令檔
+  寫入、高風險 browser 動作全不詢問；插件 secret 存取與剪貼簿
+  讀取亦直接授權（並記錄），碼變更的插件更新會恢復 sandbox-off、
+  不靜默保留同源信任。**唯一例外是陌生網域**——你未曾授權過的
+  browser／agent／插件網路 origin；保留的陌生 origin 網路 confirm
+  就是同一個例外，不是第二條規則。陌生卡提供**「僅本次允許
+  （不記住）」**與**「允許並記住此網域」**，只有後者寫入持久
+  授權；瀏覽與 agent 連線是兩份分開的清單、各自同意（要完全切斷
+  一個網域，兩份都要在設定 → 網路權限分別撤銷）。撤銷亦會擋下已
+  排程背景工作存取該網域，重新授權後恢復；撤銷的背景同步若無法
+  確認，設定頁會明示、不假裝成功。自動允許下 prompt injection 除
   首次網域授權外無人工閘門，風險自負。非自動允許時，「本次對話
-  一律允許」適用一般本機工具與已安裝插件自有工具（以 plugin 為
-  單位、本 session epoch 內）；host 管理、MCP、委派、排程、
-  設定／記憶寫入、browser 動作與指令類路徑寫入逐次詢問。
+  一律允許」適用一般本機工具與已安裝插件自有工具（以 plugin 目前
+  revision 為單位、卡上列全部工具、本 session epoch 內）；host
+  管理、MCP、委派、排程、設定／記憶寫入、browser 動作與指令類
+  路徑寫入逐次詢問。
 - **Companion 驗證，誠實版。** Runtime identity 只能分辨 native／
   outdated／unknown／unverified，不能證明防偽。真驗證在安裝前：
   SHA-256 + 大小釘選、app 內檔案驗證器、商店／AMO 簽章。非 native
-  companion 被禁背景 provision、guest HTTP 與 browser submit。
+  companion 被禁背景 provision、guest HTTP 與 browser click/submit
+  （點 submit 按鈕就是表單提交，閘門分不出與一般 click 的差別，
+  非 native 因此連 click 一併停用，更新後恢復）。
 - **網路授權不是防火牆。** 經 broker 的請求（模型、MCP／ACP、插件
-  fetch、guest HTTP）過逐 origin、可撤銷的授權。Artifact 轉址、受控
-  頁面子資源、XHR／WebSocket、經典 worker 未涵蓋；沙箱插件由 CSP
-   containment（圍堵），sandbox-off 是受信任模式。
+  fetch、guest HTTP）過逐 origin、可撤銷的授權。Artifact 下載會
+  跟隨轉址：轉址請求在 final origin 授權前**已送出**，授權是事後
+  的——在 bytes 被使用前確認，拒絕會丟棄下載（但收不回已送出的
+  請求）。受控頁面子資源、XHR／WebSocket、經典 worker 未涵蓋；
+  沙箱插件由 CSP containment（圍堵），sandbox-off 是受信任模式。
+  前景 click／back 後頁面 JS 再導轉到別處 也一樣：只在下一次
+  snapshot 閘門落地 origin，自動允許不為 click 本身跳卡。
 - **信任邊界。** App origin 是信任根：部署在專屬 origin，不要共享
   origin。官方 Pages 試用版是共享 origin（見開始使用警告），這是
   已知落差，不是安全模型的一部分；正式使用請自架專屬 origin。Guest HTTPS 路徑刻意在插件內終止 guest TLS（每次掛載的 CA、
@@ -180,6 +214,7 @@ flowchart TB
 | tier A／B／C | 背景執行位置：A = extension 背景（鎖定也能跑）；B = 本站背景（提醒／無 secret）；C = 本站排隊等解鎖 |
 | ticket／custodian | 背景工作拿簽章「票」而非你的金鑰；金鑰密封在 custodian（保管庫），佇列裡沒有憑證快照 |
 | manifest | 插件的說明檔（JSON）：宣告工具、資產與 SHA-256，貼它的 URL 就能安裝 |
+| 陌生網域 | 你未曾為該用途授權過的 origin（scheme + host + port）；瀏覽與 agent 連線分開算，是自動允許唯一還會問的事 |
 
 ## 疑難排解
 
@@ -187,7 +222,7 @@ flowchart TB
 | --- | --- |
 | Companion「未偵測到」 | 多半是 origin 未加入允許清單（見配對步驟）；未允許時 companion 靜默，與沒裝無法區分 |
 | Companion「未知（unknown）」／完整性失敗 | 常見原因：只複製部分檔案。以完整 release 封包**覆蓋**整個 extension 資料夾（同一路徑、**不要先刪資料夾或 `runtime/`**），再重新載入 extension 與 app。設定頁檔案驗證器會列出不符的檔案 |
-| Companion「過舊（outdated）」 | 更新到與 app 同版的 companion 後重新整理；舊版敏感能力（背景、guest HTTP、browser submit）會被降級 |
+| Companion「過舊（outdated）」 | 更新到與 app 同版的 companion 後重新整理；舊版敏感能力（背景、guest HTTP、browser click/submit）會被降級 |
 | Firefox 裝不了 `.xpi` | 未經 AMO 簽章：Firefox 正式版**暫不支援常駐安裝**，需 AMO 簽章版（維護者簽章中），或 ESR／Developer／Nightly 暫時載入（重啟失效）。userscript 是替代路徑 |
 | 第一問網路／CORS 錯誤 | 直連被 provider 擋：裝 companion 並把連線方式改 Extension／Userscript；401 是 key 錯誤或無額度 |
 | 排程錯誤碼 | `BG_SCHEDULE_PAST` 時間已過（改未來時間）；`BG_SCHEDULE_INVALID_START_AT` 格式需含時區（如 `2026-12-16T09:00:00+08:00`）；`BG_SCHEDULE_INVALID_REPEAT` 間隔 1–525600 分鐘；`BG_SCHEDULE_TOO_FAR` 超過一年；`BG_DISABLED` 先到設定→代理開背景執行；`BG_PROVIDER_CHANGED` provider 已變更，重新授權排程 |

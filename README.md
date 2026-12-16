@@ -19,7 +19,7 @@ proxying, web-page control, and work that continues after you close the tab.
 | Workspace | Files in OPFS or an authorized folder, edited in the built-in CodeMirror panel. |
 | Install WASM plugins | Core WASM, WASI Preview 1, WIT Component, Extism, and Web UI packages — including a Linux VM ([unkernel](examples/unkernel-workspace/README.md)), a Tailscale node, and the PhotoCraft / DeckCraft editors with their original interfaces plus agent tools on the same document. |
 | Connect remote agents | Named ACP v1 endpoints (including a native Goose server); delegate tasks (approval depends on mode; see Security). |
-| Control web pages | Open / snapshot / act on pages through the extension or userscript, approval cards depend on mode; Auto-allow asks only for stranger domains. |
+| Control web pages | Open / snapshot / act on pages through the extension or userscript, approval cards depend on mode; Auto-allow shows no approval cards — the only exception is a stranger domain (see Security). |
 | Background work | Scheduled recipes, reminders, and resumed turns that run with the tab closed (browser still open), bounded by signed tickets. |
 | Own your data | Encrypted vault unlocked by a WebAuthn PRF passkey or a recovery key; encrypted backup export / restore. English and Traditional Chinese UI. |
 
@@ -44,18 +44,26 @@ any summary, including this one.
 
 First-run order, as it actually happens:
 
-1. **Create vault** opens the **provider form** first (it is part of
-   setup, not a wrong turn). Pick "I have a ChatGPT subscription" or
-   "I have an API key" at the top. With neither, you cannot chat yet —
-   there is no built-in demo model; API usage is billed by the provider
-   per use, and a ChatGPT subscription does not include API credit.
-   Get-a-key links are in the form.
+1. **If you will use a ChatGPT subscription, install and pair a
+   companion first** (next section): ChatGPT plan sign-in goes through
+   the companion, so doing it after the provider form dead-ends. API-key
+   users can start directly. **Create vault** opens the **provider
+   form** first (it is part of setup, not a wrong turn). Pick "I have a
+   ChatGPT subscription" or "I have an API key" at the top. For an API
+   key you only need two things: **the key and a model id** (the form's
+   other fields have working defaults). With neither, you cannot chat
+   yet — there is no built-in demo model; API usage is billed by the
+   provider per use, and a ChatGPT subscription does not include API
+   credit. Get-a-key links are in the form.
 2. Saving shows the **recovery key (once only)**: store it in a password
    manager or on paper, outside the browser. Lose it with no passkey and
    the vault data is unrecoverable. Confirming unlocks this session
    automatically. Devices without passkey PRF get a recovery-key-only
    vault (type the key at every unlock).
-3. Ask something ("What's the weather today?"). Direct connections are
+3. Ask something deterministic first, e.g. "Reply with exactly:
+   wasm-agent works" — if that exact text comes back, provider, key and
+   model are all wired correctly (weather needs web access this app
+   does not have by default). Direct connections are
    subject to the provider's CORS policy; for ChatGPT plan sign-in or
    cross-origin proxying, install a companion first (next section).
 
@@ -72,7 +80,7 @@ four independent assets:
 | `wasm-agent.zip` | You self-host the static site (serve the unzipped folder over HTTPS or localhost). |
 | `wasm-agent-companion-<version>.xpi` | You use Firefox. Unsigned: release Firefox needs an AMO-signed build for permanent install; this file installs temporarily or on ESR/Developer/Nightly. |
 | `wasm-agent-companion-chrome-<version>.zip` | You use Chrome/Edge: unzip, then Developer mode → Load unpacked. |
-| `wasm-agent-<version>.user.js` | You are on Safari/iPad or cannot install extensions: install in a userscript manager ([Tampermonkey](https://www.tampermonkey.net/) / [Violentmonkey](https://violentmonkey.github.io/) on desktop; the [Userscripts app](https://apps.apple.com/us/app/userscripts/id1463298887) on iPad/iPhone Safari — experimental, not yet verified on a real device). Foreground features match the extension; background execution does not (platform limit). |
+| `wasm-agent-<version>.user.js` | You are on Safari/iPad or cannot install extensions: install in a userscript manager ([Tampermonkey](https://www.tampermonkey.net/) / [Violentmonkey](https://violentmonkey.github.io/) on desktop; the [Userscripts app](https://apps.apple.com/us/app/userscripts/id1463298887) on iPad/iPhone Safari — experimental, not yet verified on a real device). Main foreground features match the extension (not all: https-only page control, manual OAuth callback paste, redirect detection only after the request was sent); background execution does not (platform limit). |
 
 Keep app and companion on the same release: the app pins companion hashes,
 and a version mismatch downgrades sensitive capabilities instead of failing
@@ -114,7 +122,10 @@ Passkeys need HTTPS or localhost. Create a vault (order above), create a
 can fill in with one tap, or paste a manifest URL such as
 `https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/photocraft/manifest.json`
 (PhotoCraft, ~32 MB; closing its panel ends the session and preferences
-are not saved). Remote endpoints live in **Settings → Agent → ACP
+are not saved). Installing asks for confirmation first and lists what
+the plugin declares (tools, network/secret/clipboard capabilities) —
+that confirm is expected, not an error; in Auto-allow mode it does not
+appear (see Security). Remote endpoints live in **Settings → Agent → ACP
 Servers**. A clean machine also needs Node.js, Rust stable and the
 vendor preparation; see [deployment](docs/wiki/deployment.md).
 
@@ -126,8 +137,8 @@ flowchart TB
   Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose loop (GDK 0.1.0-alpha.13)"]
   Client --> Vault[("Vault: encrypted<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI plugins<br/>Worker / sandbox iframe"]
-  Client <-->|"origin allowlist"| Ext["Extension 0.7.7<br/>proxy / page control / tier-A background"]
-  Client <-->|"GM mailbox"| US["Userscript 1.5.1<br/>proxy / page control / guest-http"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.8<br/>proxy / page control / tier-A background"]
+  Client <-->|"GM mailbox"| US["Userscript 1.5.2<br/>proxy / page control / guest-http"]
   Client --> Provider["Model providers / MCP / ACP<br/>direct, CORS-bound"]
   Ext --> Provider
   US --> Provider
@@ -144,9 +155,24 @@ flowchart TB
   never snapshotted into the queue. Plugins and page control run in tier A
   within ticket scope; guest-network / file-exchange / sandbox-off packages
   are refused at schedule time with a reason.
+- **Schedules: how, and the default-scope risk.** Just ask in natural
+  language ("every weekday at 9, summarize my notes") — the agent
+  creates the schedule; first enable background execution (and
+  notifications for reminders) in **Settings → Agent**, or creation
+  fails with `BG_DISABLED`. Results and schedule state are in
+  **Settings → Agent → Background jobs**; a reminder is a notification
+  only. **If the agent does not narrow the scope, the default ticket
+  scope is wide**: all background tools, whole-workspace read/write,
+  memory read/write, provider origins (browser/plugin origins still
+  default to none). The approval card (outside Auto) shows the
+  expanded effective scope; in Auto there is no card, so ask the agent
+  to state the scope it used.
 - **Plugins are WASM plugins.** Default-deny capabilities, opaque sandbox
   iframes or isolated workers, SHA-256-pinned manifests. `examples/` holds
-  only directly installable manifest + README + pinned archive.
+  only directly installable manifest + README + pinned archive
+  (historical exceptions — unkernel/tailscale/canvas reference shape —
+  are named in the [plugin wiki](docs/wiki/plugins.md); do not copy
+  them for new examples).
 
 ## Security in one page
 
@@ -155,29 +181,54 @@ flowchart TB
   XChaCha20-Poly1305 encryption for conversations, credentials, settings,
   and memory. Workspace files are plaintext by design; data sent to a
   model or remote tool is decrypted at use time and sent to that service.
-- **Approval cards.** Modes: Smart asks before changes, Approve asks
-  every time, Chat is read-only conversation. **Auto-allow shows no
-  approval cards at all** — plugin tools, MCP, schedules, host plugin
-  management (install/uninstall), settings/memory writes, delegation,
+- **Approval cards.** Modes (names as in the UI): **Smart review
+  (ask before changes)** — the default for a new chat; the choice is
+  remembered per conversation — **Ask every time**, **Chat only**, and
+  **Auto-allow**. **Auto-allow shows no approval cards at all** —
+  plugin tools, MCP, schedules, host plugin management
+  (install/uninstall), settings/memory writes, delegation,
   instruction-path writes, and risky browser actions all run without
-  asking — **except a stranger browser domain**, which asks once, is
-  remembered persistently, and can be revoked in settings — revocation also blocks already-scheduled background tickets from that domain until it is authorized again. Prompt
-  injection in Auto-allow therefore has no human gate except that first
-  domain authorization; the risk is yours. Outside Auto, "allow always
-  in this chat" covers ordinary local tools and, per plugin, an
-  installed plugin's own tools for the session epoch; host management,
-  MCP, delegation, schedules, settings/memory writes, browser actions,
-  and instruction-path writes ask every time.
+  asking; plugin secret access and clipboard reads are also granted
+  directly (and recorded), and a code-changing plugin update restores
+  sandbox-off instead of silently keeping same-origin trust. **The
+  single exception is a stranger domain** — a browser/agent/plugin
+  network origin you have not authorized before. The retained network
+  confirms for stranger origins are that same exception, not a second
+  rule. The stranger card offers **"allow only this time (do not
+  remember)"** and **"allow and remember this domain"**; only the
+  latter writes a persistent grant, and browsing vs agent-network are
+  separate lists with separate consents (revoke each list separately
+  in Settings → Network permissions to cut a domain off fully).
+  Revocation also blocks already-scheduled background tickets from
+  that domain until it is authorized again; if the background sync of
+  a revocation cannot be confirmed, settings says so instead of
+  pretending. Prompt injection in Auto-allow therefore has no human
+  gate except that first domain authorization; the risk is yours.
+  Outside Auto, "always allow in this chat" covers ordinary local
+  tools and, per plugin at its current revision, an installed
+  plugin's own tools (the card lists them all) for the session epoch;
+  host management, MCP, delegation, schedules, settings/memory
+  writes, browser actions, and instruction-path writes ask every
+  time.
 - **Companion verification, honestly.** Runtime identity only separates
   native / outdated / unknown / unverified — it cannot prove authenticity.
   Real verification is before install: SHA-256 + size pinning, the in-app
   file verifier, store/AMO signatures. Non-native companions are denied
-  background provisioning, guest HTTP, and browser submit.
+  background provisioning, guest HTTP, and browser click/submit (a
+  click on a submit button is a submission the gate cannot tell apart
+  from a plain click, so non-native companions lose click until
+  updated).
 - **Network authorization is not a firewall.** Brokered requests (models,
   MCP/ACP, plugin fetch, guest HTTP) pass per-origin, revocable grants.
-  Artifact redirects, controlled-page subresources, XHR/WebSocket, and
-  classic workers are not covered; sandboxed plugins are contained by CSP,
-  sandbox-off is a trusted mode.
+  Artifact downloads follow redirects: the redirect request is already
+  sent before the final origin is authorized — authorization happens
+  after the fact, before the bytes are used, and denying discards the
+  download (it does not un-send the request). Controlled-page
+  subresources, XHR/WebSocket, and classic workers are not covered;
+  sandboxed plugins are contained by CSP, sandbox-off is a trusted
+  mode. A foreground click/back whose page JS then navigates elsewhere
+  is likewise only gated at the next snapshot (the landing origin);
+  Auto-allow shows no card for the click itself.
 - **Trust boundary.** The app origin is the trust root: deploy on a
   dedicated origin, not a shared one. The official Pages trial is a
   shared origin (see the warning under Get started) — a known gap, not
@@ -205,6 +256,7 @@ Full model: [security](docs/wiki/security.md) ·
 | Tier A/B/C | Where background jobs run: A = extension background (runs locked); B = this site's background (reminders / no secrets); C = this site, queued until unlock |
 | Ticket / custodian | Background jobs carry a signed ticket, not your key; credentials stay sealed in the custodian, never snapshotted into the queue |
 | Manifest | A plugin's JSON description (tools, assets, SHA-256); paste its URL to install |
+| Stranger domain | An origin (scheme + host + port) you have not authorized before for that purpose (browsing vs agent network are separate); the one thing Auto-allow still asks about |
 
 ## Troubleshooting
 
@@ -212,7 +264,7 @@ Full model: [security](docs/wiki/security.md) ·
 | --- | --- |
 | Companion "Not detected" | Usually the origin is not allowlisted (see pairing); an unallowed origin gets silence, indistinguishable from not installed |
 | Companion "Unknown" / integrity failed | Often only some files were copied. **Overwrite** the whole extension folder with the complete release package at the same path — **do not delete the folder or `runtime/` first** — then reload the extension and the app. The Settings file verifier lists mismatched files |
-| Companion "Outdated" | Update to the companion matching the app release and reload; sensitive capabilities (background, guest HTTP, browser submit) are downgraded meanwhile |
+| Companion "Outdated" | Update to the companion matching the app release and reload; sensitive capabilities (background, guest HTTP, browser click/submit) are downgraded meanwhile |
 | Firefox refuses the `.xpi` | It is not AMO-signed: release Firefox **cannot permanently install it yet**; use an AMO-signed build when available, or temporary loading on ESR/Developer/Nightly (gone after restart). The userscript is the alternative |
 | First question fails with network/CORS | Direct connection blocked by the provider: install a companion and switch Connection to Extension/Userscript. 401 means a wrong key or no credit |
 | Schedule error codes | `BG_SCHEDULE_PAST` pick a future time; `BG_SCHEDULE_INVALID_START_AT` needs a timezone (e.g. `2026-12-16T09:00:00+08:00`); `BG_SCHEDULE_INVALID_REPEAT` 1–525600 minutes; `BG_SCHEDULE_TOO_FAR` over one year; `BG_DISABLED` enable background execution in Settings → Agent first; `BG_PROVIDER_CHANGED` re-authorize after a provider change |

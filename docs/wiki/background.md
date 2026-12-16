@@ -84,7 +84,16 @@ worker，所以 tier B/C 沒有背景插件 host；userscript 也沒有（見
   custodian 轉到 ticket 擁有的 popup 分頁。`browserOrigins` 與
   `browserActions` 都是明確 allowlist（空 `browserActions` 拒絕所有
   action），custodian 與受控頁重查；轉址到 allowlist 外的頁面不能讀、
-  不能操作；敏感動作需要前景核准 UI。
+  不能操作；敏感動作需要前景核准 UI。目的地不明的 click（頁面 JS
+  可能導轉任意處）與 back 在背景一律拒絕——不能驗證落地就不執行。
+- 排程怎麼建：自然語言交代 agent 即可；先在設定 → 代理開背景執行
+  （提醒另開通知），結果在設定 → 代理 → 背景工作看。**預設 scope
+  風險**：agent 不收窄時 ticket 預設全部背景工具、整個工作區
+  讀寫、記憶 readwrite、provider origins（browser／插件 origin
+  預設空）；核准卡顯示展開後 effective scope，自動允許無卡。
+  scope origin 在簽 ticket 前正規化，卡、授權清單、ticket 三者
+  同一寫法；陌生 scope origin 在建立時跳陌生卡（僅本次則背景
+  執行時封鎖），建立失敗會撤回本次新記住的授權。
 - Tier A 工作區：app 把 `readPaths` 下檔案快照進 ticket payload（有界），
   結果的 `workspaceWrites` 在讀結果時一次性套用到 OPFS。FSA 掛載的外部
   資料夾 Service Worker 摸不到；tier B 用 OPFS。
