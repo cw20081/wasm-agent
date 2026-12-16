@@ -8,10 +8,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: pages
-  cancel-in-progress: false
-
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -66,31 +62,6 @@ jobs:
             --dist app/dist-release \
             --companion-dir "$RUNNER_TEMP" \
             --out "$RUNNER_TEMP/release-assets"
-      - name: Sign Firefox extension with AMO (unlisted)
-        if: github.event_name == 'push'
-        env:
-          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
-          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
-        run: |
-          if [ -z "$AMO_JWT_ISSUER" ] || [ -z "$AMO_JWT_SECRET" ]; then
-            echo "::warning::AMO secrets not set; skipping signing"
-            exit 0
-          fi
-          assets_dir="$RUNNER_TEMP/release-assets"
-          unsigned_xpi=$(ls "$assets_dir"/wasm-agent-companion-*.xpi)
-          version=$(basename "$unsigned_xpi" .xpi | sed 's/^wasm-agent-companion-//')
-          mkdir -p "$RUNNER_TEMP/amo-sign-src" "$RUNNER_TEMP/amo-sign-out"
-          unzip -q "$unsigned_xpi" -d "$RUNNER_TEMP/amo-sign-src"
-          if npx --yes web-ext@10 sign --channel=unlisted \
-              --source-dir "$RUNNER_TEMP/amo-sign-src" \
-              --artifacts-dir "$RUNNER_TEMP/amo-sign-out" \
-              --api-key "$AMO_JWT_ISSUER" \
-              --api-secret "$AMO_JWT_SECRET"; then
-            cp "$RUNNER_TEMP"/amo-sign-out/*.xpi \
-              "$assets_dir/wasm-agent-companion-${version}-signed.xpi"
-          else
-            echo "::warning::AMO signing failed; shipping unsigned .xpi only"
-          fi
       - name: Upload release build
         if: github.event_name == 'push'
         uses: actions/upload-artifact@v4
@@ -136,9 +107,53 @@ jobs:
           else
             gh release create "$tag" "${assets[@]}" --target "$COMMIT_SHA" --prerelease --title "$tag" --generate-notes --notes "$notes"
           fi
+  firefox-sign:
+    if: github.event_name == 'push'
+    needs: [build, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-build
+          path: ${{ runner.temp }}/release-assets
+      - name: Sign Firefox extension with AMO (unlisted)
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ -z "$AMO_JWT_ISSUER" ] || [ -z "$AMO_JWT_SECRET" ]; then
+            echo "::warning::AMO secrets not set; release contains the unsigned XPI"
+            exit 0
+          fi
+          assets_dir="$RUNNER_TEMP/release-assets"
+          unsigned_xpi=$(ls "$assets_dir"/wasm-agent-companion-*.xpi)
+          companion_version=$(basename "$unsigned_xpi" .xpi | sed 's/^wasm-agent-companion-//')
+          mkdir -p "$RUNNER_TEMP/amo-sign-src" "$RUNNER_TEMP/amo-sign-out"
+          unzip -q "$unsigned_xpi" -d "$RUNNER_TEMP/amo-sign-src"
+          npx --yes web-ext@10 sign --channel=unlisted \
+            --source-dir "$RUNNER_TEMP/amo-sign-src" \
+            --artifacts-dir "$RUNNER_TEMP/amo-sign-out" \
+            --api-key "$AMO_JWT_ISSUER" \
+            --api-secret "$AMO_JWT_SECRET"
+          signed_xpi="$RUNNER_TEMP/wasm-agent-companion-${companion_version}-signed.xpi"
+          cp "$RUNNER_TEMP"/amo-sign-out/*.xpi "$signed_xpi"
+          version=$(node -e 'const fs=require("fs"); const text=fs.readFileSync("Cargo.toml","utf8"); const section=text.match(/\[workspace\.package\]([^\[]*)/); const version=section?.[1].match(/^version\s*=\s*"(\d+\.\d+\.\d+)"/m)?.[1]; if (!version) process.exit(1); console.log(version)')
+          gh release upload "v${version}-build.${RUN_NUMBER}" "$signed_xpi" --clobber
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     permissions:
       pages: write
       id-token: write

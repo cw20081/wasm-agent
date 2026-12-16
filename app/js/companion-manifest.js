@@ -7,13 +7,13 @@ globalThis.wasmAgentCompanionManifest = {
   "protocol": 1,
   "extension": {
     "kind": "extension",
-    "version": "0.7.6",
+    "version": "0.7.7",
     "protocol": 1,
-    "buildHash": "625b52b14f766988720576941e37f2ca70b11896fdf3065a84dd23b68986dbff",
+    "buildHash": "1a9b49698eb3c2c6aab69c8c573aa70d94b635d175ec8dda9f34e7df39e448ce",
     "package": {
-      "file": "wasm-agent-companion-0.7.6.zip",
+      "file": "wasm-agent-companion-0.7.7.zip",
       "size": 9842113,
-      "sha256": "ac86570e7dae830dba7a6f50b0372142ded4a09e0f5c84179504a5fa317f39df"
+      "sha256": "655a7bbeb994870d9265d161aa331c8df20623f31e046f56804d32bf8269636d"
     },
     "files": [
       {
@@ -79,7 +79,7 @@ globalThis.wasmAgentCompanionManifest = {
       {
         "path": "manifest.json",
         "size": 1249,
-        "sha256": "1e63203bf1709298eb55cdb819f5bb4de70fe6d402c0b1c558aaeb5764855d44"
+        "sha256": "2d41c708880fbbf613ad961ba7af36a8c2e77517429ac79fead6957369f04df4"
       },
       {
         "path": "options.html",
