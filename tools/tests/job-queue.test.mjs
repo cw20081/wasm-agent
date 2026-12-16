@@ -464,7 +464,7 @@ test('browser host: empty browserActions denies every action', async () => {
   let result;
   await queue.handle({action: 'read', id: created.id}, 'owner', r => { result = r; });
   assert.equal(result.text,
-    'ok BG_NETWORK_AUTHORIZATION_REQUIRED ok BG_NEEDS_ATTENTION');
+    'ok BG_NETWORK_AUTHORIZATION_REQUIRED: http://127.0.0.1:19913 (background browser ticket) ok BG_NEEDS_ATTENTION');
   // Two allowed calls plus the run-end cleanup that closes the popup.
   assert.equal(seen.length, 3);
   assert.equal(seen[2].op, 'end');

@@ -9,11 +9,11 @@ globalThis.wasmAgentCompanionManifest = {
     "kind": "extension",
     "version": "0.7.6",
     "protocol": 1,
-    "buildHash": "05c744f9d856c609cb0a6b3616d200ba222c0f144791f948ea14f4c63991b58d",
+    "buildHash": "625b52b14f766988720576941e37f2ca70b11896fdf3065a84dd23b68986dbff",
     "package": {
       "file": "wasm-agent-companion-0.7.6.zip",
-      "size": 9842033,
-      "sha256": "907d9c2b875a28c6fcd7f1aa9e6af5bbaca711a850be8431a59da4ab6eb4531e"
+      "size": 9842113,
+      "sha256": "ac86570e7dae830dba7a6f50b0372142ded4a09e0f5c84179504a5fa317f39df"
     },
     "files": [
       {
@@ -58,8 +58,8 @@ globalThis.wasmAgentCompanionManifest = {
       },
       {
         "path": "custodian.js",
-        "size": 9057,
-        "sha256": "745eb2fd7575c43b72297f172c252781257e2289d4a8e423c098bf008d9e5241"
+        "size": 9098,
+        "sha256": "ba83bc1b2c246805842b800043c4704b31f983e5cc1e9b6b29da595ddaeae4d8"
       },
       {
         "path": "errors.js",
@@ -138,8 +138,8 @@ globalThis.wasmAgentCompanionManifest = {
       },
       {
         "path": "runtime/job-queue.js",
-        "size": 62794,
-        "sha256": "eff04af813242b17f7e3d90b80399801eb12754cf3e775da3a26afed20453b5f"
+        "size": 62833,
+        "sha256": "a24df8a9ad788f59d7e637e9438ba558bda6c9c2155402c54eebe6186bffc5a4"
       },
       {
         "path": "runtime/locales/en.json",

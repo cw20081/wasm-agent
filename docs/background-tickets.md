@@ -116,6 +116,12 @@ credential provision/rotation, sub-ticket issue/deny, usage. Readable via
   are re-checked by the custodian and controlled page. Redirected pages
   outside the allowlist cannot be read or acted on, and sensitive actions
   require the foreground approval UI.
+  When a recipe schedule is created, HTTP(S) URLs explicitly present in its
+  resolved prompt are added to the browser scope after network authorization;
+  existing signed schedules must be recreated to pick up changed scopes.
+  Dynamically discovered domains and cross-origin redirects still require a
+  new explicitly scoped schedule; extension host permissions alone do not
+  grant a ticket access to arbitrary origins.
 - Tier A workspace: the app snapshots files under `readPaths` into the
   ticket payload (bounded) and applies returned `workspaceWrites` to
   OPFS once when the result is read.

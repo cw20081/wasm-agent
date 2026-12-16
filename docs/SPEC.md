@@ -15,6 +15,19 @@
 - 預設工作區在 OPFS。可匯入檔案，並於支援時授權外部目錄。右側編輯器限 2 MiB 純文字，支援 UTF-8／UTF-8 BOM／帶 BOM 的 UTF-16，保留換行及編碼，並檢查外部編輯衝突。可用 `wasm_ui_text_editor__open` 開啟檔案。
 - 外掛的 ABI、manifest、安裝及權限另見 [WASM Plugin 規格](wasm-agent-plugin-host.md)。A2UI 尚未接入正式對話流程。
 
+
+### System 1 與 System 2
+
+在「設定 → 模型」管理兩者。**System 2 必須設定**，沿用現有的 Goose Provider profiles，包含 ChatGPT 訂閱方案。**System 1 預設停用**。先新增決策模型 provider 設定檔，再於 System 1 勾選啟用並選擇該設定檔。連線方式和加密憑證沿用選定的 provider。Cloudflare 可選「Cloudflare Workers AI · System 1」，將 Base URL 的 `ACCOUNT_ID` 換成帳戶 ID，模型預設為 `@cf/cloudflare/clef-2`，API key 填 Workers AI token。Base URL 的 `/ai/v1` 與 `/ai/run` 皆會轉為 Workers AI 決策端點。也可填提供相同決策 API 的其他服務網址。支援 SystemOne choice API 的模型可透過「測試 System 1 相容性」送出兩個簡單問題，檢查選項、機率及答案。測試通過代表測試請求的格式與結果符合要求，實際任務的品質仍取決於模型。一般 SystemOne 服務的 Base URL 填完整端點，例如 `https://example.com/v1/systemone`。服務回傳格式不符時回退 System 2。新增 Cloudflare System 1 設定檔時保留目前的 LLM Provider。
+
+本機一般對話、`/recipe` 和工作區配方快捷指令共用同一套回合路由。配方先由 Goose 驗證並展開參數，再以展開後的 prompt 分類。候選包括工作區讀檔、檔案資訊、列目錄，以及沒有必填參數的已提供唯讀工具與已連線 MCP 工具；MCP 的唯讀標記只供選擇參考；有副作用或未標記的工具仍可列入，只有使用者明確要求相應操作才可選擇，且所有 MCP 呼叫都須經既有審核。MCP 工具透過 `tools/list` 發現，呼叫時仍走 `mcp_call_tool` 和既有審核。檔案路徑須出現在 prompt 中。決策服務會收到本輪 prompt 和候選工具名稱、描述與目標 MCP 伺服器名稱，不會收到其憑證。簡單的本機工具結果可直接顯示；MCP 的結構化結果交由 System 2 根據原問題整理回答，不直接將不可信資料包裝顯示給使用者。需要推斷參數、skill 指令、多步驟操作、信心不足、格式錯誤或工具失敗時交給 System 2。使用者拒絕工具時結束該次嘗試。選項機率須至少 0.85 且領先第二名至少 0.20。
+
+助理回覆會顯示 `System 1`、`System 2` 或 `System 1 → System 2`，標記保存於加密對話紀錄。這個快速路徑不會自動從整個工作區挑選配方，也不需要 Clairic。多步驟任務由 System 2 規劃。純指令由本機程式處理，規劃模式、無可用工具的回合、背景票券與遠端 ACP 維持各自原有的推論流程。
+
+有發現 MCP 工具時，先由 System 1 根據伺服器名稱和工具名稱選擇伺服器，再根據工具描述選擇操作；第一步不確定時保留所有已發現的伺服器供第二步選擇。這是有限的兩次分類，不是可任意規劃、產生參數和反覆執行的 agent 迴圈。
+
+用 mock 驗證可執行 `cargo test -p agent system_one_routes`。瀏覽器測試可先用 `cd app && trunk build --release --public-url /local/wasm-agent/ --dist ./dist-background-e2e` 建置，再從 repo 根目錄執行 `node tools/system-one-browser-smoke.cjs`。測試使用 Chromium 和 Playwright，可用 `CHROMIUM_EXECUTABLE`、`PLAYWRIGHT_PACKAGE` 指定環境，Cloudflare 與一般模型均由 mock 回覆。
+
 ## 遠端 ACP
 
 - 本機和遠端對話可共存。設定內可儲存多個具名端點，側欄選擇要瀏覽的 ACP 伺服器，並依握手能力顯示功能。 `delegate_acp` 使用同一份端點清單，逐次審核，每次委派建立獨立 session。
@@ -32,5 +45,6 @@
 - 開啟背景工作後，Agent 可安排單次或固定間隔 Recipe。排程每次執行建立獨立本機 session，保留原始 prompt 與結果。完成或失敗的通知可回到該 session。合格的未完成本機文字回合以保存的上下文重新執行，結果寫回原 session。子代理屬於父回合。
 - Provider 直連使用網站 Service Worker。Extension 使用自身背景環境及同一份 Agent WASM，與 App 的 OPFS 分屬不同 origin。Userscript 需保留頁面。瀏覽器喚醒時間、互動審核與瀏覽器控制等限制見 [部署指南](deploy/README.md#本機-agent-背景工作)。
 - Passkey 的 WebAuthn PRF 或復原金鑰可解包 Vault 資料金鑰。Vault 保護本機對話及索引、Provider／OAuth／ACP／MCP 憑證與設定、密碼庫和記憶。一般工作區檔、快取與遠端資料有各自的儲存邊界。背景佇列使用獨立的瀏覽器 AES-GCM 金鑰。解鎖及發送請求時仍會處理明文，應信任目前站點與已安裝的 companion。
+- 使用 `localhost`、`localhost.`、`127.0.0.1` 或 `[::1]` 開發時，companion 的版本狀態仍如實顯示，但不因版本未驗證而阻擋背景工作、guest HTTP 或 browser submit。相關功能仍須由 companion 提供，背景工作須支援對應協定版本。
 - 加密備份可分別選本機對話、設定與工作區資料。還原從登入頁進行，需要空白環境與備份金鑰。版本檢查、清除靜態快取和清除整份本機資料為不同操作。
 - 「應用程式 → 網路權限」管理 Agent 網域與插件各自的授權。只涵蓋經 broker 的路徑，包含 Agent 的模型、ACP、MCP 及明確的頁面導覽。插件的預設 sandbox、CSP 及導向／子資源缺口依 [WASM Plugin 規格](wasm-agent-plugin-host.md#插件網域授權與網路防火牆)。

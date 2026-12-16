@@ -1,0 +1,68 @@
+import React, {useEffect, useState} from 'react';
+import {Button, Checkbox, NativeSelect, Stack, Text} from '@mantine/core';
+
+const endpoint = '_wasm_agent/settings/system-one';
+
+export function SystemOneSettings({request, tr}) {
+  const [settings, setSettings] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const errorMessage = failure => {
+    const message = String(failure?.message || failure);
+    return message.match(/ui\.system_one\.(?:test_format|test_answer|invalid_url|invalid)/)?.[0] || message;
+  };
+  const [tested, setTested] = useState(false);
+  useEffect(() => {
+    let active = true;
+    request(endpoint, {action:'get'}).then(value => {
+      if (active) setSettings(value);
+    }, failure => {
+      if (active) setError(errorMessage(failure));
+    });
+    return () => { active = false; };
+  }, []);
+  const save = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      setSettings(await request(endpoint, {action:'save', enabled:settings.enabled, profile:settings.profile}));
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const test = async () => {
+    setBusy(true);
+    setError('');
+    setTested(false);
+    try {
+      await request(endpoint, {action:'test', profile:settings.profile});
+      setTested(true);
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const selected = settings?.profiles.find(profile => profile.id === settings.profile);
+  return <section className="settings-block">
+    <h3>{tr('ui.system_one.title')}</h3>
+    <Text size="sm">{tr('ui.system_one.description')}</Text>
+    {error && <Text size="sm" role="alert">{tr(error)}</Text>}
+    {settings && <Stack gap="xs">
+      <Checkbox label={tr('ui.system_one.use')} checked={settings.enabled}
+        onChange={event => setSettings({...settings, enabled:event.currentTarget.checked})} disabled={busy}/>
+      <NativeSelect label={tr('ui.system_one.profile')} value={settings.profile} disabled={busy}
+        onChange={event => {setTested(false); setError(''); setSettings({...settings, profile:event.currentTarget.value});}}
+        data={[{value:'', label:tr('ui.system_one.select_profile')}, ...settings.profiles.map(profile => ({
+          value:profile.id, label:profile.name
+        }))]}/>
+      <Text size="sm">{tr('ui.system_one.compatibility')}</Text>
+      <Button variant="default" onClick={test} disabled={busy || !selected}>{tr('ui.system_one.test')}</Button>
+      {tested && <Text size="sm" role="status">{tr('ui.system_one.test_success')}</Text>}
+      {settings.enabled && !selected && <Text size="sm" role="alert">{tr('ui.system_one.invalid')}</Text>}
+      <Button onClick={save} disabled={busy || (settings.enabled && !selected)}>{tr('ui.save.dba44ed3')}</Button>
+    </Stack>}
+  </section>;
+}

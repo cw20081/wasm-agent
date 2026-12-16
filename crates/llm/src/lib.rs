@@ -75,6 +75,9 @@ pub struct ProviderConfig {
     pub kind: ProviderKind,
     pub base_url: String,
     pub model: String,
+    /// Optional decision API profile; chat providers leave this unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_api: Option<String>,
     /// Required by Anthropic; ignored for OpenAI-style (some newer OpenAI models
     /// reject the legacy `max_tokens` field, so it is simply not sent).
     #[serde(default = "default_max_tokens")]
@@ -109,6 +112,7 @@ impl ProviderConfig {
             kind,
             base_url: kind.default_base_url().to_owned(),
             model: model.into(),
+            decision_api: None,
             max_tokens: default_max_tokens(),
             context_limit: None,
             system: None,

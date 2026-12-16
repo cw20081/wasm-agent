@@ -52,7 +52,7 @@ async function main() {
   let context, agent, witness, popup;
   let clickCount = 0, handlerError;
   const invoked = [];
-  const task = 'Check the WASM tools and click the browser test button, then report the results.';
+  let task;
   const complete = 'Background complete: binary WASM 42, workspace WASM 42, canvas image and browser click verified.';
   const reminderText = 'PWA service worker reminder received';
   const server = http.createServer((req,res) => void handle(req,res).catch(error=>{
@@ -88,7 +88,7 @@ async function main() {
         ['manage_schedule',{action:'create',id:'background-tools-e2e',
         recipe:'.goose/recipes/background-e2e.yaml',start_at:new Date(Date.now()+15000).toISOString(),
         scope:{tools:['browser_open','browser_snapshot','browser_action'],
-          browserOrigins:[controlledOrigin],browserActions:['click'],
+          browserActions:['click'],
           plugins:['test_math:add','test_view:js_read','test_view:canvas_snapshot','test_view:canvas_click']}}];
       let next, reply;
       if (!background) {
@@ -167,6 +167,7 @@ async function main() {
   await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
   const origin='http://127.0.0.1:'+server.address().port;
   const controlledOrigin='http://localhost:'+server.address().port;
+  task = 'Check the WASM tools and click the browser test button at '+controlledOrigin+'/controlled, then report the results.';
   const app=origin+prefix;
   const fixture=JSON.parse(execFileSync('cargo',['run','--quiet','--offline','-p','broker','--example','ui_fixture','--',app+'v1'],
     {encoding:'utf8'}));

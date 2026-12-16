@@ -66,6 +66,31 @@ jobs:
             --dist app/dist-release \
             --companion-dir "$RUNNER_TEMP" \
             --out "$RUNNER_TEMP/release-assets"
+      - name: Sign Firefox extension with AMO (unlisted)
+        if: github.event_name == 'push'
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          if [ -z "$AMO_JWT_ISSUER" ] || [ -z "$AMO_JWT_SECRET" ]; then
+            echo "::warning::AMO secrets not set; skipping signing"
+            exit 0
+          fi
+          assets_dir="$RUNNER_TEMP/release-assets"
+          unsigned_xpi=$(ls "$assets_dir"/wasm-agent-companion-*.xpi)
+          version=$(basename "$unsigned_xpi" .xpi | sed 's/^wasm-agent-companion-//')
+          mkdir -p "$RUNNER_TEMP/amo-sign-src" "$RUNNER_TEMP/amo-sign-out"
+          unzip -q "$unsigned_xpi" -d "$RUNNER_TEMP/amo-sign-src"
+          if npx --yes web-ext@10 sign --channel=unlisted \
+              --source-dir "$RUNNER_TEMP/amo-sign-src" \
+              --artifacts-dir "$RUNNER_TEMP/amo-sign-out" \
+              --api-key "$AMO_JWT_ISSUER" \
+              --api-secret "$AMO_JWT_SECRET"; then
+            cp "$RUNNER_TEMP"/amo-sign-out/*.xpi \
+              "$assets_dir/wasm-agent-companion-${version}-signed.xpi"
+          else
+            echo "::warning::AMO signing failed; shipping unsigned .xpi only"
+          fi
       - name: Upload release build
         if: github.event_name == 'push'
         uses: actions/upload-artifact@v4

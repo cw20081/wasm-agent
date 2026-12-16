@@ -309,6 +309,10 @@ impl ModelBackend for Backend {
     fn model_override(&self) -> Option<String> {
         Some(self.config.borrow().model.clone())
     }
+    async fn system_one(&self, body: &Value) -> Result<Option<Value>, String> {
+        let response = self.remote.call("_wasm_agent/model/system-one", body.clone()).await?;
+        Ok((!response.is_null()).then_some(response))
+    }
     async fn open(&self, b: &Value) -> Result<LineStream, String> {
         self.open_for_model(b, None).await
     }
@@ -549,6 +553,7 @@ impl Runtime {
                 .collect(),
             active,
             transcript: agent.as_ref().map(|a| a.transcript()).unwrap_or_default(),
+            transcript_systems: agent.as_ref().map(|a| a.transcript_systems()).unwrap_or_default(),
             mode: agent
                 .as_ref()
                 .map(|a| mode(a.mode()).into())

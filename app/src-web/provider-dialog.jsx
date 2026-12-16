@@ -13,9 +13,10 @@ export function ProviderDialog({opened, close, save, provider:p, set, setKind, c
         <TextInput id="provider-name" label={tr('ui.profile_name.8fc6a95a')} required value={p.name??''} onChange={e=>set('name',e.currentTarget.value)} />
         <SimpleGrid cols={{base:1,sm:2}} spacing="md">
           <NativeSelect id="provider-catalog" label={tr('ui.goose_provider_catalog.f8288e1d')} data={[{value:'',label:tr('ui.custom.1fe98839')},...catalog.map((x,i)=>({value:String(i),label:x.name}))]} value={p.catalog??''} onChange={e=>chooseCatalog(e.currentTarget.value)} />
-          <NativeSelect id="provider-kind" label="Provider" data={[{value:'openai',label:tr('ui.openai_compatible.f2a86ff0')},{value:'anthropic',label:'Anthropic'},{value:'chatgptplan',label:tr('ui.chatgpt_subscription.2f6c7d96')},{value:'google',label:'Google Gemini'},{value:'openrouter',label:'OpenRouter'},{value:'responses',label:'OpenAI Responses'}]} value={p.kind||'openai'} onChange={e=>setKind(e.currentTarget.value)} />
+          <NativeSelect id="provider-kind" label="Provider" data={[{value:'openai',label:tr('ui.openai_compatible.f2a86ff0')},{value:'cloudflaredecision',label:'Cloudflare Workers AI · System 1'},{value:'anthropic',label:'Anthropic'},{value:'chatgptplan',label:tr('ui.chatgpt_subscription.2f6c7d96')},{value:'google',label:'Google Gemini'},{value:'openrouter',label:'OpenRouter'},{value:'responses',label:'OpenAI Responses'}]} value={p.kind||'openai'} onChange={e=>setKind(e.currentTarget.value)} />
         </SimpleGrid>
         <TextInput id="provider-url" label="Base URL" type="url" required value={p.url??''} onChange={e=>set('url',e.currentTarget.value)} />
+        {p.kind==='cloudflaredecision' && <Text size="sm">{tr('ui.system_one.cloudflare_hint')}</Text>}
         <TextInput id="provider-model" label={tr('ui.model.c98e118e')} required value={p.model??''} onChange={e=>set('model',e.currentTarget.value)} />
         <PasswordInput id="provider-secret" label={tr('ui.api_key_extension_id_leave_blank.3feab37c')} autoComplete="off" value={p.secret??''} onChange={e=>set('secret',e.currentTarget.value)} />
         <SimpleGrid cols={{base:1,sm:2}} spacing="md">
