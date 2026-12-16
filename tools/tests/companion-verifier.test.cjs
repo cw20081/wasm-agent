@@ -39,7 +39,7 @@ test('hand-edited origin line verifies via normalization and reports custom orig
   assert.deepEqual(result.customOrigins, ['https://agent.example.com']);
 });
 
-test('deterministic extension packages verify native; tampered copy does not', async () => {
+test('web-ext Firefox package and simulated AMO-signed copy verify native', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'companion-pkg-'));
   execFileSync('python3', [path.join(root, 'tools/build-companion-manifest.py'),
     '--package-dir', dir], {stdio: 'pipe'});
@@ -54,12 +54,44 @@ test('deterministic extension packages verify native; tampered copy does not', a
     assert.equal((await verifyCompanionFile(asFile(pkg.file, bytes), manifest)).native,
       true, pkg.file);
   }
-  const zip = fs.readFileSync(path.join(dir, manifest.extension.package.file));
-  const tampered = Buffer.from(zip);
-  tampered[1000] ^= 1; // inside the first stored file's data
-  const result = await verifyCompanionFile(asFile('pkg.zip', tampered), manifest);
-  assert.equal(result.native, false);
-  assert.ok(result.mismatches.length >= 1);
+  // Simulate AMO signing of the Firefox package: re-pack deflated in a
+  // different entry order, re-serialize manifest.json the AMO way
+  // (JSON.stringify(..., 2), no trailing newline -- already the shipped
+  // form), and add META-INF/ signature files. Shipped files stay
+  // byte-identical, so the signed copy must verify native + signed.
+  const signedPath = path.join(dir, 'simulated-signed.xpi');
+  const tamperedPath = path.join(dir, 'simulated-signed-tampered.xpi');
+  execFileSync('python3', ['-c', `
+import json, sys, zipfile
+src, signed, tampered = sys.argv[1:4]
+with zipfile.ZipFile(src) as archive:
+    contents = {name: archive.read(name) for name in archive.namelist()}
+def write(path, files):
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for name in reversed(sorted(files)):
+            archive.writestr(name, files[name])
+        for name in ('META-INF/manifest.mf', 'META-INF/mozilla.sf',
+                     'META-INF/mozilla.rsa', 'META-INF/cose.manifest',
+                     'META-INF/cose.sig'):
+            archive.writestr(name, b'simulated signature')
+manifest = json.loads(contents['manifest.json'])
+contents['manifest.json'] = json.dumps(
+    manifest, indent=2, ensure_ascii=False).encode()
+write(signed, contents)
+manifest['permissions'].append('cookies')
+contents['manifest.json'] = json.dumps(
+    manifest, indent=2, ensure_ascii=False).encode()
+write(tampered, contents)
+`, path.join(dir, manifest.extension.variants.firefox.package.file),
+    signedPath, tamperedPath], {stdio: 'pipe'});
+  const signed = await verifyCompanionFile(
+    asFile('signed.xpi', fs.readFileSync(signedPath)), manifest);
+  assert.equal(signed.native, true);
+  assert.equal(signed.signed, true);
+  const tampered = await verifyCompanionFile(
+    asFile('tampered.xpi', fs.readFileSync(tamperedPath)), manifest);
+  assert.equal(tampered.native, false);
+  assert.ok(tampered.mismatches.includes('manifest.json'));
 });
 
 test('signed 0.7.4 xpi is not native for the current manifest', async (t) => {
