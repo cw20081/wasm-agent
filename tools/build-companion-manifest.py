@@ -67,6 +67,23 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def canonical_manifest_bytes(data: bytes) -> bytes:
+    """Semantic canonical form of manifest.json for integrity pinning.
+
+    AMO signing re-serializes manifest.json (observed on the signed
+    0.7.4/0.7.7 xpi: JSON content identical, trailing newline stripped),
+    so byte-pinning manifest.json makes every AMO-signed build fail
+    self-integrity and the app file verifier even though nothing
+    semantic changed. Pin the canonical JSON instead: parsed, keys
+    sorted recursively, compact separators. Formatting changes pass;
+    any semantic change (permissions, host_permissions, version, id)
+    still changes the hash. Keep in sync with canonicalManifestBytes()
+    in extension/background.js and app/src-web/companions.jsx.
+    """
+    return json.dumps(json.loads(data), sort_keys=True,
+                      separators=(",", ":"), ensure_ascii=False).encode()
+
+
 def build_hash(entries) -> str:
     canonical = "".join(f"{e['path']}:{e['size']}:{e['sha256']}\n" for e in entries)
     return sha256(canonical.encode())
@@ -80,6 +97,8 @@ def _entries(base, paths):
     entries = []
     for rel in sorted(paths):
         data = (base / rel).read_bytes()
+        if rel == "manifest.json":
+            data = canonical_manifest_bytes(data)
         entries.append({"path": rel, "size": len(data), "sha256": sha256(data)})
     return entries
 
@@ -172,10 +191,14 @@ def chrome_manifest_bytes():
     manifest.pop("browser_specific_settings", None)
     if "service_worker" not in background:
         raise ValueError("extension manifest missing background.service_worker")
-    return (json.dumps(manifest, indent=2) + "\n").encode()
+    # No trailing newline: AMO re-serializes manifest.json that way when
+    # signing, so ship the signed form from the start.
+    return json.dumps(manifest, indent=2).encode()
 
 
 def entries_with_override(entries, path, data):
+    if path == "manifest.json":
+        data = canonical_manifest_bytes(data)
     return [
         {"path": entry["path"], "size": len(data), "sha256": sha256(data)}
         if entry["path"] == path else dict(entry)

@@ -870,6 +870,7 @@
   "ui.companion.verify_hint": "將 extension 套件（.xpi/.zip）或 userscript（.user.js）拖到這裡，或選擇檔案。SHA-256 與大小在本機計算並與 app 內建清單比對，不會上傳。",
   "ui.companion.verify_choose": "選擇檔案",
   "ui.companion.verify_native": "原生：與 app 內建清單相符。",
+  "ui.companion.verify_native_signed": "原生（商店簽章套件）：套件內每個出貨檔案都與 app 內建清單相符。下方整檔大小/SHA-256 與釘選的未簽章套件不同，是因為簽章會重新打包，屬正常現象。",
   "ui.companion.verify_mismatch": "與 app 內建清單不符。除非你清楚原因，否則不要安裝。",
   "ui.companion.verify_custom_origins": "遮罩手改的 origin 行後相符。檔案中的自訂 origin：{origins}。建議改用 userscript 選單設定 origin，讓官方檔保持 byte-identical。",
   "ui.companion.verify_detail": "{file}：大小 {size}（期望 {expectedSize}），SHA-256 {sha256}（期望 {expectedSha256}）",
