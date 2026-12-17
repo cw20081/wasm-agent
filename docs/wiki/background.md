@@ -1,13 +1,13 @@
 # 背景執行
 
-定義先講清楚：**背景 = wasm-agent 分頁關閉、瀏覽器還開著**，工作繼續執行
+**背景執行**指 wasm-agent 分頁關閉、瀏覽器還開著時，工作繼續執行
 （排程 recipe、未完成回合接續、提醒、插件工具、網頁控制）。瀏覽器完全
 關閉時什麼都不跑；喚醒時機（alarm／periodic sync）由瀏覽器決定，best-effort，
 晚到的排程在下一次可用喚醒執行一次、然後跳到下一個未來時段。
 
-## Ticket + custodian（不再存憑證快照）
+## Ticket 與 custodian
 
-舊設計把 provider 憑證快照放進 job 佇列；現行設計交換成簽章 ticket，
+背景工作不把 provider 憑證放進 job 佇列，而是交換成簽章 ticket；
 佇列拆成 custodian（金鑰、憑證、audit）與 executor（同一份 agent 組裝，
 受 ticket 約束）。
 
@@ -38,9 +38,9 @@ flowchart LR
   結果整體密封、64 KiB 分塊、分页讀取，沒有 16K 截斷。Segment 到期 =
   `yielded`：checkpoint 密封後在 budget 內重新排隊。寫入以
   (ticketId, content hash) 冪等。
-- **舊 v1 rows**：含快照的列失效（payload／key 清除、留下可見的
+- **舊版 job 列**：含憑證快照的舊列失效（payload／key 清除，保留可見的
   `expired` 紀錄）；提醒轉成無 provider 的 ticket（`tools=[]`）。備份匯出
-  只帶 ticket metadata（匯入後需重新授權）與提醒文字，永不帶含憑證 payload。
+  只帶 ticket metadata（匯入後需重新授權）與提醒文字，不含憑證 payload。
 - **Audit**：custodian DB 內 append-only hash-chained log（ticket
   核發／撤銷、run start／yield／complete／blocked、被拒工具、origin
   連線／拒絕、憑證 provision／輪替、子 ticket、用量），`audit-list`／
@@ -54,7 +54,7 @@ flowchart LR
 | B PWA | app origin Service Worker | 提醒 + 無 secret 工作 | 不落地；provision 只在記憶體 |
 | C unlock-required | app origin Service Worker | 排隊等解鎖 + provision | 只有 ticket + sealed payload，永無快照、永不靜默刪除 |
 
-敏感 provision 只在 companion probe 回報 native 時進行；extension 仍在每個
+敏感 provision 只在 companion 分級為 native 時進行（userscript 的分級依其自報 identity，見[安全模型](security.md#companion-驗證)）；extension 仍在每個
 請求驗證 sender origin／scope。排程若宣告 browser／plugin grant，即使
 provider 設直連也走 extension runtime——provider 連線設定與背景 executor
 互相獨立。
@@ -98,7 +98,7 @@ worker，所以 tier B/C 沒有背景插件 host；userscript 也沒有（見
   結果的 `workspaceWrites` 在讀結果時一次性套用到 OPFS。FSA 掛載的外部
   資料夾 Service Worker 摸不到；tier B 用 OPFS。
 
-## 平台天花板（誠實）
+## 平台限制
 
 - 瀏覽器完全關閉：不執行。Alarm／periodic sync 只在瀏覽器存活時喚醒。
 - Service Worker 可能在 segment 中途被殺；lease 到期 + checkpoint 接續把
@@ -107,8 +107,7 @@ worker，所以 tier B/C 沒有背景插件 host；userscript 也沒有（見
   仍可能競態。
 - 通知：extension 用 notifications API；直連／PWA 用網站通知權限；
   userscript 無系統通知。
-- Chrome MV3 offscreen 路徑已接線；其完整驗證狀態見
-  [限制誠實清單](limitations.md)。
+- Chrome MV3 offscreen 路徑已接線；驗證狀態見[限制](limitations.md)。
 
 ## 排程錯誤碼（可修正 vs 安全驗證）
 

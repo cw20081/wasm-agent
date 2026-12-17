@@ -1,7 +1,7 @@
 # Plugin 標準
 
-「插件」在 wasm-agent 指 **WASM 插件**（含 Web UI workspace package），不是
-JS-bridge 假插件。能用 skill／recipe 達成的事不寫插件；需要新能力時才用
+「插件」在 wasm-agent 指 **WASM 插件**（含 Web UI workspace package）。
+能用 skill／recipe 達成的事不寫插件；需要新能力時才用
 插件擴充，且 host 不依插件名稱寫專屬程式碼——通用固定橋接、manifest 與
 能力機制只依宣告和介面運作。
 
@@ -37,10 +37,10 @@ Host 下載 manifest、相對解析 archive、驗 SHA-256 後安裝。不需要
 GitHub release 上傳步驟。開發工具（adapter 原始碼、build script、測試）
 放 `tools/`，不冒充範例。
 
-例外形狀（歷史）：unkernel 與 tailscale 範例的 manifest 另引用釘選 commit
+例外形狀：unkernel 與 tailscale 範例的 manifest 另引用釘選 commit
 的絕對 URL 資產與上游 release 資產（同樣 SHA-256 釘選）；unkernel 目錄還
 含 `terminal.html` 與 `guest-tls/` 原始碼，tailscale 目錄含 `bridge/`
-建置原始碼與面板檔案。這些是可安裝的，但不是新範例應複製的形狀。
+建置原始碼與面板檔案。這些範例可安裝，但新範例應採用上述標準形狀。
 
 ## 安全與生命週期
 
@@ -87,7 +87,7 @@ PhotoCraft 釘選 explicit spec 凍結 16 工具面。面板是原編輯器介�
    這是形狀參考，不是可直接安裝的標準封包。
 2. 複製標準形狀：`examples/<你的插件>/manifest.json` + README +
    SHA-256 釘選的 archive 放在 manifest 旁（資產 URL 相對 manifest
-   目錄）。新範例不要抄 unkernel／tailscale 的例外形狀。
+   目錄）。
 3. 本機先試：把 manifest + 檔案放工作區專用目錄，在
    設定 → 擴充功能 → WASM Plugin 貼 `/workspace/<目錄>/manifest.json`
    安裝；或部署到靜態來源後貼 HTTPS manifest URL。

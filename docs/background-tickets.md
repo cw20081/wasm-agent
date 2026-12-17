@@ -2,10 +2,10 @@
 
 > Overview in the [Wiki: background execution](wiki/background.md) (Traditional Chinese); this document is the deep specification.
 
-Background work no longer stores a provider credential snapshot in the job
-queue. Credentials are exchanged for signed tickets; the queue is split
-into a **custodian** (keys, credentials, audit) and an **executor** (the
-same Agent assembly as the foreground, bounded by the ticket).
+Background work never stores a provider credential snapshot in the job
+queue. The unlocked app exchanges credentials for signed tickets; execution
+is split into a **custodian** (keys, credentials, audit) and an **executor**
+(the same Agent assembly as the foreground, bounded by the ticket).
 
 ```mermaid
 flowchart LR
@@ -91,7 +91,7 @@ credential provision/rotation, sub-ticket issue/deny, usage. Readable via
   `workspaceWrites` in the result for the app to apply. Tier B uses OPFS.
 - MCP hosts are unavailable in the background executor: denied with
   `needs_attention` in the audit log, never silently dropped.
-- Plugins DO run in tier A with no app tab open: the ticket scope names
+- Plugins run in tier A with no app tab open: the ticket scope names
   exact `plugins:["pluginId:tool"]` grants, the unlocked app provisions
   the hash-verified bundle to the custodian (native companion only,
   sealed under the KEK), and the executor's plugin tools call back
@@ -143,20 +143,11 @@ credential provision/rotation, sub-ticket issue/deny, usage. Readable via
   ticket payload (bounded) and applies returned `workspaceWrites` to
   OPFS once when the result is read.
 
-## End-to-end check
+## Verification
 
-Build the extension ZIP and app from the same checkout. With Playwright,
-Chromium, ffmpeg and unzip available, run:
-
-```sh
-sh tools/build-extension.sh
-python3 tools/build-companion-manifest.py --package-dir app/verification
-(cd app && trunk build --release --public-url /local/wasm-agent/ --dist ./dist-background-e2e)
-node tools/background-tools-browser-e2e.cjs
-```
-
-The test installs the generated ZIP, uses a local deterministic provider
-fixture, schedules through the UI, closes the app tab, and checks the
-actual WASM results, canvas operations, browser click, notification and
-reopened session. It writes the recording to
-`app/verification/background-tools-e2e.mp4`.
+`tools/background-tools-browser-e2e.cjs` exercises this specification end
+to end: it builds the extension package and app from the same checkout,
+installs the package in Chromium, schedules through the UI against a local
+deterministic provider fixture, closes the app tab, and checks the WASM
+results, canvas operations, browser click, notification, and reopened
+session.

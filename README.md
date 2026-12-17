@@ -25,10 +25,9 @@ proxying, web-page control, and work that continues after you close the tab.
 
 Honest limits up front: nothing runs while the browser is fully closed;
 the userscript has no background environment, notifications, or automatic
-OAuth callback capture; Firefox release builds cannot install the unsigned
-extension package. The full list is in the
-[limitations page](docs/wiki/limitations.md) — read it before trusting
-any summary, including this one.
+OAuth callback capture; release Firefox requires the AMO-signed extension
+package. See the [limitations page](docs/wiki/limitations.md) for the
+complete list.
 
 ## Get started
 
@@ -73,12 +72,13 @@ clearing browser data or moving origins, export an encrypted backup in
 **Settings → App**; keep the backup key and recovery key separately.
 
 **Which release asset?** Each push to `main` publishes a prerelease with
-four independent assets:
+four assets, plus an AMO-signed Firefox package when signing is
+configured:
 
 | Asset | Pick it if |
 | --- | --- |
 | `wasm-agent.zip` | You self-host the static site (serve the unzipped folder over HTTPS or localhost). |
-| `wasm-agent-companion-<version>.xpi` | You use Firefox. Unsigned: release Firefox needs an AMO-signed build for permanent install; this file installs temporarily or on ESR/Developer/Nightly. |
+| `wasm-agent-companion-<version>-signed.xpi` | You use Firefox: the AMO-signed package (signed unlisted in CI) for permanent install on release Firefox. The unsigned `wasm-agent-companion-<version>.xpi` installs only temporarily, or on ESR/Developer/Nightly with signature enforcement disabled. |
 | `wasm-agent-companion-chrome-<version>.zip` | You use Chrome/Edge: unzip, then Developer mode → Load unpacked. |
 | `wasm-agent-<version>.user.js` | You are on Safari/iPad or cannot install extensions: install in a userscript manager ([Tampermonkey](https://www.tampermonkey.net/) / [Violentmonkey](https://violentmonkey.github.io/) on desktop; the [Userscripts app](https://apps.apple.com/us/app/userscripts/id1463298887) on iPad/iPhone Safari — experimental, not yet verified on a real device). Main foreground features match the extension (not all: https-only page control, manual OAuth callback paste, redirect detection only after the request was sent); background execution does not (platform limit). |
 
@@ -87,10 +87,11 @@ and a version mismatch downgrades sensitive capabilities instead of failing
 silently. Details: [deployment](docs/wiki/deployment.md),
 [companion comparison](docs/wiki/companions.md).
 
-**Pairing the companion (required, or it shows "Not detected"):** a
-companion only answers `http://localhost:8080` and
-`http://127.0.0.1:8080` by default. If the app lives elsewhere (e.g. the
-Pages build), add the app's **origin** (scheme + host + port, no path;
+**Pairing the companion:** only the local dev origins
+`http://localhost:8080` / `http://127.0.0.1:8080` are allowed by default.
+HTTPS alone is not authorization (any website could otherwise use the
+companion with your credentials), so for the official Pages build or a
+self-hosted app, add its exact **origin** (scheme + host + port, no path;
 for Pages that is `https://cw20081.github.io`, without `/wasm-agent/`)
 to the companion's allowlist:
 
@@ -98,14 +99,14 @@ to the companion's allowlist:
   app. Chrome install: `chrome://extensions` → enable Developer mode
   (top right) → Load unpacked → pick the unzipped folder.
 - Userscript: use the manager menu command "wasm-agent: set app
-  origins"; Safari Userscripts has no menu, so open the app URL with
-  `#wasm-agent-userscript-config` appended and edit there. Reload the
-  app afterwards. Do not hand-edit the script file (the official file
-  stays byte-identical so it can be hash-verified).
+  origins"; where the manager has no menu (iPad/iPhone Safari), open the
+  app URL with `#wasm-agent-userscript-config` appended and enter the
+  origin in the prompt. Do not hand-edit the script file: verify the
+  official file before installing (Settings file verifier), and note that
+  the app cannot detect later edits — see Security.
 
-An unallowed origin gets silence by design (so sites cannot probe
-whether you installed it), which is why "installed but not detected"
-usually means this step. Only allow origins you control.
+Ordinary unallowed websites get no bridge access. Only allow origins you
+control: every page on an allowed origin can use the proxy.
 
 **Run from source:**
 
@@ -170,11 +171,10 @@ flowchart TB
 - **Plugins are WASM plugins.** Default-deny capabilities, opaque sandbox
   iframes or isolated workers, SHA-256-pinned manifests. `examples/` holds
   only directly installable manifest + README + pinned archive
-  (historical exceptions — unkernel/tailscale/canvas reference shape —
-  are named in the [plugin wiki](docs/wiki/plugins.md); do not copy
-  them for new examples).
+  (exceptions — unkernel, tailscale, and the canvas reference shape —
+  are named in the [plugin wiki](docs/wiki/plugins.md)).
 
-## Security in one page
+## Security summary
 
 - **Vault.** Random 256-bit data key wrapped by HKDF-SHA-256 keys derived
   from a WebAuthn PRF passkey or a recovery key; per-purpose
@@ -210,10 +210,16 @@ flowchart TB
   host management, MCP, delegation, schedules, settings/memory
   writes, browser actions, and instruction-path writes ask every
   time.
-- **Companion verification, honestly.** Runtime identity only separates
+- **Companion verification.** Runtime identity only separates
   native / outdated / unknown / unverified — it cannot prove authenticity.
-  Real verification is before install: SHA-256 + size pinning, the in-app
-  file verifier, store/AMO signatures. Non-native companions are denied
+  The extension additionally checks its own files one by one against an
+  embedded hash list (self-integrity). The userscript has no equivalent:
+  its identity, including `buildHash`, is self-reported by the script, and
+  the app cannot read the installed script to hash it — a modified script
+  that reports the same `buildHash` is still classified native. Treat
+  userscript identity as a version label, not verification; verify the
+  file before installing (SHA-256 + size pinning, the in-app file
+  verifier, store/AMO signatures). Non-native companions are denied
   background provisioning, guest HTTP, and browser click/submit (a
   click on a submit button is a submission the gate cannot tell apart
   from a plain click, so non-native companions lose click until
@@ -231,8 +237,8 @@ flowchart TB
   Auto-allow shows no card for the click itself.
 - **Trust boundary.** The app origin is the trust root: deploy on a
   dedicated origin, not a shared one. The official Pages trial is a
-  shared origin (see the warning under Get started) — a known gap, not
-  part of the security model; self-host a dedicated origin for real use. The guest-HTTPS path deliberately
+  shared origin (see the warning under Get started); self-host a
+  dedicated origin for real use. The guest-HTTPS path deliberately
   terminates guest TLS inside the plugin (per-mount CA, private key never
   leaves WASM memory) because socket-speaking guests cannot otherwise use
   a fetch-only host; every origin still needs your grant.
@@ -241,7 +247,7 @@ Full model: [security](docs/wiki/security.md) ·
 [background execution](docs/wiki/background.md) ·
 [plugin standard](docs/wiki/plugins.md)
 
-## Glossary, plainly
+## Glossary
 
 | Term | Meaning |
 | --- | --- |
@@ -265,17 +271,16 @@ Full model: [security](docs/wiki/security.md) ·
 | Companion "Not detected" | Usually the origin is not allowlisted (see pairing); an unallowed origin gets silence, indistinguishable from not installed |
 | Companion "Unknown" / integrity failed | Often only some files were copied. **Overwrite** the whole extension folder with the complete release package at the same path — **do not delete the folder or `runtime/` first** — then reload the extension and the app. The Settings file verifier lists mismatched files |
 | Companion "Outdated" | Update to the companion matching the app release and reload; sensitive capabilities (background, guest HTTP, browser click/submit) are downgraded meanwhile |
-| Firefox refuses the `.xpi` | It is not AMO-signed: release Firefox **cannot permanently install it yet**; use an AMO-signed build when available, or temporary loading on ESR/Developer/Nightly (gone after restart). The userscript is the alternative |
+| Firefox refuses the `.xpi` | Release Firefox requires an AMO-signed package: install `wasm-agent-companion-<version>-signed.xpi` from the same release. The unsigned `.xpi` loads only temporarily (gone after restart) or on ESR/Developer/Nightly with signature enforcement disabled |
 | First question fails with network/CORS | Direct connection blocked by the provider: install a companion and switch Connection to Extension/Userscript. 401 means a wrong key or no credit |
 | Schedule error codes | `BG_SCHEDULE_PAST` pick a future time; `BG_SCHEDULE_INVALID_START_AT` needs a timezone (e.g. `2026-12-16T09:00:00+08:00`); `BG_SCHEDULE_INVALID_REPEAT` 1–525600 minutes; `BG_SCHEDULE_TOO_FAR` over one year; `BG_DISABLED` enable background execution in Settings → Agent first; `BG_PROVIDER_CHANGED` re-authorize after a provider change |
 | Reminder never fired | Nothing runs while the browser is fully closed; both the background and notification switches must be on, and wake timing is the browser's |
 | Vault gone after switching browser / clearing data | Vaults are per origin + browser; export an encrypted backup before moving. Clearing the static cache keeps the vault; "Reset all local app data" deletes it |
 | Passkey unavailable | Needs HTTPS or localhost; without PRF support you get a recovery-key-only vault |
 
-Version numbers (extension/userscript/GDK) are a snapshot and go stale on
-the next bump; the authoritative sources are `extension/manifest.json`,
-the userscript `@version`, and `Cargo.toml`. Compatible combinations are
-in the [wiki version table](docs/wiki/README.md).
+Authoritative version sources: `extension/manifest.json`, the userscript
+`@version`, and `Cargo.toml`. Compatible combinations are in the
+[wiki version table](docs/wiki/README.md).
 
 ## Documentation
 

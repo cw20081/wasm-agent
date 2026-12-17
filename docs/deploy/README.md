@@ -51,9 +51,9 @@ Pages 的 `_headers` 套用於靜態資產；如果由 Pages Functions 或 Worke
 2. 將 `.github/workflows/pages.yml` 合併並推送到 `main`。每次推送 `main` 時，Actions 會安裝依賴、以 Trunk release 建置，再發布 `app/dist`。也可從 Actions 頁面手動執行 workflow。
 3. 在 Actions 的部署紀錄開啟 Pages 網址。工作流程會依 Pages 設定自動帶入路徑，例如 `/wasm-agent/`。建置失敗時可在 Actions 的 build job 查看日誌。
 
-推送至 `main` 且建置成功後，工作流程也會建立 Git tag 與 GitHub 預發行版本。版本基準取自根目錄 `Cargo.toml` 的 `[workspace.package] version`，再加上 workflow 執行編號，例如 `v0.1.0-build.12`。每次推送都會產生新版本；重跑同一次 workflow 會更新相同 Release 的附件。手動執行 workflow 只建置及部署 Pages，不會發版。Release 附件共四個（`tools/package-release.py` 以 allowlist 打包並驗證靜態 zip 不含 extension／userscript／examples／tools 內容）：`wasm-agent.zip`（靜態網站，根目錄相對路徑建置，解壓後以靜態主機提供；部署到子路徑需以對應 `--public-url` 重新建置）、`wasm-agent-companion-<version>.xpi`（Firefox，未經 AMO 簽章，見下）、`wasm-agent-companion-chrome-<version>.zip`（Chrome，manifest 在 zip 根目錄）、`wasm-agent-<userscript-version>.user.js`（userscript）。選哪個見 [Wiki：部署與資產](../wiki/deployment.md)。
+推送至 `main` 且建置成功後，工作流程也會建立 Git tag 與 GitHub 預發行版本。版本基準取自根目錄 `Cargo.toml` 的 `[workspace.package] version`，再加上 workflow 執行編號，例如 `v0.1.0-build.12`。每次推送都會產生新版本；重跑同一次 workflow 會更新相同 Release 的附件。手動執行 workflow 只建置及部署 Pages，不會發版。Release 附件由 `tools/package-release.py` 以 allowlist 打包，並驗證靜態 zip 不含 extension／userscript／examples／tools 內容：`wasm-agent.zip`（靜態網站，根目錄相對路徑建置，解壓後以靜態主機提供；部署到子路徑需以對應 `--public-url` 重新建置）、`wasm-agent-companion-<version>.xpi`（Firefox 未簽章套件，供暫時載入）、`wasm-agent-companion-chrome-<version>.zip`（Chrome，manifest 在 zip 根目錄）、`wasm-agent-<userscript-version>.user.js`（userscript）。repository 設定 `AMO_JWT_ISSUER`／`AMO_JWT_SECRET` secrets 時，workflow 另以 `web-ext sign --channel=unlisted` 簽章並上傳 `wasm-agent-companion-<version>-signed.xpi`，供正式版 Firefox 常駐安裝；secrets 未設定時 Release 只有未簽章 `.xpi`。各資產的選擇見 [Wiki：部署與資產](../wiki/deployment.md)。
 
-Release job 使用內建 `GITHUB_TOKEN` 的 `contents: write` 權限，不需要另建個人存取權杖；若 repository 的 Actions 政策或 tag 保護規則禁止寫入，必須調整相關設定。此功能須先將 workflow 合併至 `main` 才會在 GitHub 生效；沒有設定 GitHub Pages 的 repository 須先完成上方的 Pages 設定。
+Release job 使用內建 `GITHUB_TOKEN` 的 `contents: write` 權限，不需要另建個人存取權杖；若 repository 的 Actions 政策或 tag 保護規則禁止寫入，必須調整相關設定。沒有設定 GitHub Pages 的 repository 須先完成上方的 Pages 設定。
 
 GitHub Pages 不能由 repository 設定自訂回應標頭。需要跨來源隔離時，請在自有網域前的反向代理或 CDN 設定上述三個標頭，並對入口文件、Worker 與 plugin frame 的回應檢查標頭。直接使用 Pages 時請在 Console 檢查 `crossOriginIsolated`。若為 `false`，需要 SharedArrayBuffer 的多執行緒 plugin 無法使用。
 
@@ -121,12 +121,12 @@ cd app
 trunk serve
 ```
 
-如果已完成 App 的 release build，可用 `REUSE_AGENT_RUNTIME=1 sh tools/build-extension.sh` 將相同的 WASM 放入擴充功能套件。Chrome／Edge 載入 `extension/`，Firefox 從 `about:debugging#/runtime/this-firefox` 暫時載入 `extension/manifest.json`。允許 App 來源後重新整理。舊版擴充功能可繼續用於前景；舊版背景 Extension 排程需要重建。
+如果已完成 App 的 release build，可用 `REUSE_AGENT_RUNTIME=1 sh tools/build-extension.sh` 將相同的 WASM 放入擴充功能套件。Chrome／Edge 載入 `extension/`，Firefox 從 `about:debugging#/runtime/this-firefox` 暫時載入 `extension/manifest.json`。允許 App 來源後重新整理。
 
 1. 啟用 **設定 → 代理 → 背景工作**，使用支援 CORS 的 Provider 選直連，或使用啟用網站存取權的新版 Extension。
 2. 請 Agent 建立排程，或在本機文字回合進行中關閉唯一的 App 分頁。重新開啟 App 後檢查背景工作與原 Session。
 3. 啟用「背景工作結束時發送通知」。直連使用網站通知權限，Extension 使用擴充功能的通知權限。通知只回報成功或失敗。點擊可打開 App。
-4. 驗證程式 `node tools/extension-background-smoke.cjs` 會確認靜態站台、零 App 分頁推論、排程、加密存放與通知。可設定 `BACKGROUND_DIST=app/dist`、`PLAYWRIGHT_PACKAGE` 和 `CHROMIUM_EXECUTABLE`。Firefox 可設定 `FIREFOX_EXECUTABLE` 與 `GECKODRIVER`。
+4. 自動驗證：`node tools/extension-background-smoke.cjs` 確認靜態站台、零 App 分頁推論、排程、加密存放與通知（環境變數 `BACKGROUND_DIST`、`PLAYWRIGHT_PACKAGE`、`CHROMIUM_EXECUTABLE`；Firefox 另用 `FIREFOX_EXECUTABLE` 與 `GECKODRIVER`）。
 
 ### 文字編輯器與資料維護
 
@@ -140,11 +140,15 @@ React 是唯一登入／Agent 介面；`editor.html` 內使用 CodeMirror 文字
 
 ## Companion 原生驗證與 release 流程
 
-Companion（extension / userscript）的驗證分四層，誠實定位：runtime 自報的
-version/buildHash 只能分辨原生（native）/過舊（outdated）/未知（unknown）/
-未驗證（unverified，pre-probe 的 0.5.2 相容路徑），**不能證明防偽**——仿造者
-可以複製字串。真驗證在安裝前：SHA-256 + 大小釘選、商店簽章、app 設定頁的
-檔案驗證器。MD5 不用（碰撞已實用化），用 SHA-256，成本相同。
+Companion（extension／userscript）的驗證分四層。runtime 自報的
+version／buildHash 只能分辨原生（native）／過舊（outdated）／未知
+（unknown）／未驗證（unverified，無 identity 的舊版相容路徑），**不能證明
+防偽**——仿造者可以複製字串。userscript 沒有自我完整性檢查
+（`integrity:null`）：改過的 script 只要保留 version／buildHash 常數，
+仍會被判為 native，app 無法分辨。extension 另有逐檔自我完整性檢查（見
+下），但同樣擋不住改動檢查邏輯本身的仿造者。真正的驗證在安裝前：
+SHA-256 + 大小釘選、商店簽章、app 設定頁的檔案驗證器。雜湊一律使用
+SHA-256，不使用 MD5。
 
 1. **發布完整性清單**：`python3 tools/build-companion-manifest.py` 產出
    `app/js/companion-manifest.js`（app 內建 allowlist，信任根；extension 與
@@ -169,31 +173,33 @@ version/buildHash 只能分辨原生（native）/過舊（outdated）/未知（u
    app 以 `extensionStatus`/`userscriptStatus` 顯示分級與更新指引。
 3. **檔案驗證器**：設定 → 擴充功能 → Companion 驗證，拖入 `.xpi`/`.zip`/
    `.user.js`，本機 SubtleCrypto 算 SHA-256 + 大小比對內建清單（extension
-   逐檔比對封包內容，忽略 `META-INF/` 簽章檔；userscript 過渡期遮罩手改的
-   allowedOrigins/targetOrigins 行並明示自訂 origin）。
-4. **能力分級兜底**：非 native 禁 background-job provision、guest-http、
-   browser click/submit、origin-grants 寫入；http/login 顯示警告橫幅。legacy 無 identity 標
-   unverified 降級不直接拒絕。
+   逐檔比對封包內容，忽略 `META-INF/` 簽章檔；userscript 比對時遮罩
+   origin 預設行，並明示檔案內含自訂 origin）。
+4. **能力分級**：非 native 禁止 background-job provision、guest-http、
+   browser click/submit 與 origin-grants 寫入；http／login 顯示警告橫幅。
+   無 identity 的舊版標示 unverified 並降級，不直接拒絕。
 
-每次 release 必做：
+Release 流程：
 
-- bump extension `manifest.json` 與 userscript `@version`，跑
-  `build-companion-manifest.py --package-dir <release-dir>`，把產出的
-  Firefox `.xpi`、Chrome zip 與 `wasm-agent.user.js` 的 **SHA-256 + 大小**
-  公告在 release
-  說明；app 與 companion 同版發布（清單在 app 內，舊 app 會把新 companion
-  判為 unknown）。
-- Firefox：`.xpi` 送 AMO **重新簽章**（簽章後 xpi 的整檔 hash 會變，驗證器改以
-  逐檔比對為準；Firefox 本身驗簽章，竄改一 byte 即拒裝）。不要把舊簽章
-  套件改名冒充新版。
-- Chrome：release 另附 `wasm-agent-companion-chrome-<version>.zip`
+- 更新 extension `manifest.json` 與 userscript `@version`，執行
+  `build-companion-manifest.py --package-dir <release-dir>`，並在 Release
+  說明公告 Firefox `.xpi`、Chrome zip 與 userscript 的 **SHA-256 + 大小**。
+  app 與 companion 同版發布：完整性清單內建於 app，舊版 app 會將新版
+  companion 判為 unknown。
+- Firefox：`pages.yml` 的 firefox-sign job 以 `web-ext sign
+  --channel=unlisted` 向 AMO 簽章，憑證取自 repository secrets
+  `AMO_JWT_ISSUER`／`AMO_JWT_SECRET`，簽章版以
+  `wasm-agent-companion-<version>-signed.xpi` 上傳同一 Release。AMO 拒絕
+  同一版本重複簽章，重新簽章必須先 bump extension 版本。簽章後整檔 hash
+  改變，檔案驗證器以逐檔比對為準（忽略 `META-INF/`）；Firefox 本身驗證
+  簽章，竄改即拒絕安裝。不要把舊版套件改名冒充新版。
+- Chrome：Release 附 `wasm-agent-companion-chrome-<version>.zip`
   （manifest.json 在 zip 根目錄），可上傳 Chrome Web Store，或解壓後在
-  `chrome://extensions` 開發者模式 Load unpacked。評估上架 CWS 取得
-  **固定 extension ID**（目前 unpacked ID 隨路徑變，無法釘選）；上架前以
-  Chrome zip hash 公告 + 驗證器為準。
-- 中期評估（不在本輪硬上）：`externally_connectable` 可讓 app 直接以固定 ID
-  連 extension、免 content script 橋樑，但 Firefox 不支援網站
-  externally_connectable，需雙軌維護；等 CWS 固定 ID 定案後再評估。
-- userscript `@downloadURL`/`@updateURL` 已釘官方 repo raw HTTPS，push 後才
-  生效；origin 設定走 GM 儲存（選單指令，或無選單管理器如 Safari
-  Userscripts 用 app URL 加 `#wasm-agent-userscript-config`），官方檔內容固定可驗證。
+  `chrome://extensions` 開發者模式 Load unpacked。尚未上架 Chrome Web
+  Store，unpacked 的 extension ID 隨載入路徑而變、無法釘選；完整性以
+  zip 的 SHA-256 公告與檔案驗證器為準。
+- 通訊不使用 `externally_connectable`：Firefox 不支援網站
+  externally_connectable，雙瀏覽器共用 content script 橋樑。
+- userscript 的 `@downloadURL`／`@updateURL` 指向官方 repo 的 raw HTTPS，
+  管理器可自動更新。origin 設定存於 GM 儲存（選單指令或 hash config），
+  官方檔案內容固定，可用檔案驗證器比對；app 無法偵測安裝後的修改。

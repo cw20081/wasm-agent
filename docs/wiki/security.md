@@ -1,9 +1,9 @@
 # 安全模型
 
-先講結論與邊界：wasm-agent 的設計是「資料留在本機、加密保存、用時才解密
-送往你指定的服務」。它防的是本機儲存被讀走、插件越權、companion 被仿造
-降級；它防不了你信任的站點本身被攻破（XSS）、已解鎖狀態下同 origin 的
-惡意腳本、或你主動送往模型／遠端工具的內容。以下逐層說明。
+wasm-agent 的設計是「資料留在本機、加密保存、用時才解密送往你指定的
+服務」。它防的是本機儲存被讀走、插件越權、companion 被仿造降級；
+它防不了你信任的站點本身被攻破（XSS）、已解鎖狀態下同 origin 的
+惡意腳本，或你主動送往模型／遠端工具的內容。以下逐層說明。
 
 ## 信任邊界
 
@@ -32,14 +32,13 @@ flowchart LR
   不是路徑：同 origin 的任何頁面都能呼叫 companion 橋樑。請部署在專屬
   origin（專屬子網域），不要放在共享 origin（如 `user.github.io` 下與其他
   repo 同 origin）；本機同理，8080 埠被其他服務占用時該頁面即持有 app 權限。
-- **官方 Pages 試用版的已知落差**：<https://cw20081.github.io/wasm-agent/>
-  就在共享 origin `https://cw20081.github.io` 上，與上一條建議直接
-  衝突——這是試用便利與安全模型的取捨，已明示而非隱藏。風險是同
-  origin 其他頁面若被攻破或惡意，能呼叫你授權給該 origin 的
-  companion 橋樑；Vault 本身仍加密、解鎖仍需 Passkey／復原金鑰。
-  建議：試用可以；長期使用自架專屬 origin，且不要把無法控制的
-  origin 加入 companion allowlist。綁自訂網域可消除此落差（待維護者
-  決定）。
+- **官方 Pages 試用版**：<https://cw20081.github.io/wasm-agent/> 位於
+  共享 origin `https://cw20081.github.io`，與上一條建議不一致。
+  風險是同 origin 其他頁面若被攻破或惡意，能呼叫已授權該 origin 的
+  companion 橋樑；Vault
+  本身仍加密，解鎖仍需 Passkey／復原金鑰。試用可以；長期使用請
+  自架專屬 origin，且不要把無法控制的 origin 加入 companion
+  allowlist。
 - **插件 default-deny**：能力由 host 明確授權，不信任插件自報權限；見
   [Plugin 標準](plugins.md)。
 - **網頁內容是不可信資料**：browser snapshot 與工具輸出以 untrusted fence
@@ -65,7 +64,7 @@ Passkey 需要 HTTPS 或 localhost。復原金鑰請存瀏覽器外；清除瀏�
 換 origin 前先匯出加密備份。解密失敗會停止、不覆蓋舊憑證；refresh 輪替
 先加密提交再發推論。
 
-誠實上限：解鎖後明文存在於 JS／Rust 執行期記憶體與請求傳輸中；無法承諾
+上限：解鎖後明文存在於 JS／Rust 執行期記憶體與請求傳輸中；無法承諾
 清除 JS GC、瀏覽器歷史或 OS swap。請勿把憑證貼入聊天、工作檔案或 devtools。
 
 ## 核准卡（approval）
@@ -111,8 +110,8 @@ Passkey 需要 HTTPS 或 localhost。復原金鑰請存瀏覽器外；清除瀏�
   寫指令檔、改長期記憶、經 MCP／ACP 外送資料，風險自負。
 - **智慧審核（修改前詢問，SmartApprove）**：新對話的**預設模式**，
   模式選擇依對話持久保存。外部呼叫（插件工具、`mcp_call_tool`、
-  `delegate_acp`、排程、設定／記憶寫入）先跳卡；唯一放寬是方案
-  B——已安裝插件自有工具選「本次對話一律允許」後以 plugin **目前
+  `delegate_acp`、排程、設定／記憶寫入）先跳卡；唯一放寬是已安裝
+  插件自有工具選「本次對話一律允許」後，以 plugin **目前
   revision** 為單位在本 session epoch 內記住（卡上列出該 plugin
   全部工具名；plugin 更新／重裝／sandbox 變更換 revision 後重新
   詢問）；host 管理／MCP／委派／排程／設定／記憶寫入逐次，卡片不
@@ -130,8 +129,7 @@ Passkey 需要 HTTPS 或 localhost。復原金鑰請存瀏覽器外；清除瀏�
   陌生卡出現前已送出（URL 含 query 時資料可能已外送），閘門擋的
   是落地後的讀取與互動；頁面子資源／XHR 不在檢查範圍（既有限
   制）。前景 click／back 本身在自動允許不跳卡，頁面 JS 之後導轉
-  到陌生 origin 也只在下一次 snapshot 閘門——是否為此跳卡是產品
-  決策（待維護者決定），現況如上明示、不假裝有卡。背景
+  到陌生 origin 也只在下一次 snapshot 閘門。背景
   （ticket-scoped）則相反：目的地不明的 click 與 back 一律拒絕，
   不能驗證落地就不執行。fill／select／scroll 在已授權頁面不問。click／submit 目的
   地靠 companion inspect 回報（extension／userscript 皆開
@@ -142,23 +140,27 @@ Passkey 需要 HTTPS 或 localhost。復原金鑰請存瀏覽器外；清除瀏�
 - 背景執行沒有前景 UI：ticket scope 就是事前核准，超出 scope 直接
   拒絕並寫入 audit，不會偷偷放行（見[背景執行](background.md)）；
   自動允許不擴大 ticket scope。
-- 核准疲勞是已知取捨：方案 B 以「每個 plugin 每 epoch 一次明確
-  授權」換取不再逐工具跳卡；自動允許則是使用者明示的全放行，
+- 核准疲勞是已知取捨：插件工具以「每個 plugin 每 epoch 一次明確
+  授權」換取不再逐工具跳卡；自動允許是使用者明示的全放行，
   只保留陌生網域這一道。
 
-## Companion 驗證（誠實定位）
+## Companion 驗證
 
 Runtime 自報的 version／buildHash 只能分辨 **native／outdated／unknown／
 unverified**，**不能證明防偽**——仿造者可以複製字串。分工如下：
 
 | 層 | 機制 | 能擋什麼 |
 | --- | --- | --- |
-| 安裝前真驗證 | SHA-256 + 大小釘選、app 設定頁檔案驗證器、商店／AMO 簽章 | 下載到假的或被竄改的封包 |
-| Runtime 分級 | probe 回 `identity:{kind,version,buildHash,protocol,integrity}`；extension 另做 self-integrity（fetch canonical source 算 SHA-256 比對內嵌清單） | 過舊版本、naive 竄改；擋不住改 hashing 邏輯本身的仿造者 |
+| 安裝前驗證 | SHA-256 + 大小釘選、app 設定頁檔案驗證器、商店／AMO 簽章（Firefox 簽章版由 `pages.yml` 以 `web-ext sign --channel=unlisted` 產生） | 下載到假的或被竄改的封包 |
+| Runtime 分級 | probe 回 `identity:{kind,version,buildHash,protocol,integrity}`；extension 另逐檔做自我完整性檢查（讀取自身檔案算 SHA-256，比對內嵌清單） | 過舊版本、naive 竄改；擋不住改 hashing 邏輯本身的仿造者 |
 | 能力兜底 | 非 native 禁背景 provision、guest-http、browser click/submit（點 submit 按鈕即表單提交、閘門分不出，代價是非 native 連 click 一併停用）、origin-grants 寫入；http／login 顯示警告 | 仿造／過舊 companion 的影響面 |
 
-Userscript 無法自證完整性（`integrity: null` 明示）；真驗證是安裝前用檔案
-驗證器比對 SHA-256 + 大小。Extension buildHash 只涵蓋 repo 內 canonical
+Userscript 的 identity 是 script 自報，無法自證完整性
+（`integrity: null`）：app 無法讀取已安裝的 script 計算雜湊，改過的
+script 只要回報相同 `buildHash`，仍會被判為 native。因此 userscript
+分級只是版本標示，不是驗證；驗證在安裝前進行，用檔案驗證器比對
+SHA-256 + 大小。逐檔自我完整性檢查僅 extension 有。Extension
+buildHash 只涵蓋 repo 內 canonical
 source，不含產生的 `runtime/` 建置產物（bytes 每 build 不同，含入會讓
 Load unpacked 的 source tree 永遠對不上）；runtime 仍在逐檔清單與 package
 雜湊內供驗證器檢查。Release 流程見[部署與資產](deployment.md)。

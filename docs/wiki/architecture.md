@@ -64,8 +64,9 @@ flowchart TB
   （2 MiB 純文字上限，保留編碼與換行，檢查外部衝突）。
 - **插件**：Core WASM、WASI Preview 1、WIT Component、Extism、Web UI
   （v2 workspace package）。見 [Plugin 標準](plugins.md)。
-- **遠端 agent**：具名 ACP v1 端點（含原生 Goose），本機與遠端 session 共存，
-  `delegate_acp` 逐次審核委派。跨端接續不代表工作區／附件／程序狀態同步。
+- **遠端 agent**：具名 ACP v1 端點（含原生 Goose），本機與遠端 session 共存；
+  `delegate_acp` 委派是否需核准依核准模式而定（自動允許不跳卡，見
+  [安全模型](security.md)）。跨端接續不代表工作區／附件／程序狀態同步。
 - **MCP**：本機 Streamable HTTP tools 與文字 prompts；具名密碼 `!secret.name`
   使用時解析。MCP OAuth 探索與自動換票尚未支援。
 - **網頁控制**：`browser_open`／`browser_snapshot`／`browser_action`，經
@@ -77,7 +78,7 @@ flowchart TB
 
 不在範圍／未完成：原生 Goose 的 shell extensions、完整 Open Plugins、
 進階 Recipe（sub-recipes、response schema、settings／retry）、A2UI 接線、
-儲存同步（S3／R2）。完整清單見[限制誠實清單](limitations.md) 與
+儲存同步（S3／R2）。完整清單見[限制](limitations.md) 與
 [TODO](../TODO.md)。
 
 ## 原始碼地圖

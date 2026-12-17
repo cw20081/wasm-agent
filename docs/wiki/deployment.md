@@ -1,22 +1,25 @@
 # 部署與資產
 
-## Release 四資產，選哪個
+## Release 資產
 
 每次 push `main`，workflow 建置並發布一個預發行版本
-（`v0.1.0-build.<編號>`），附件四個，互相獨立：
+（`v0.1.0-build.<編號>`），含以下資產：
 
 | 資產 | 是什麼 | 誰需要 |
 | --- | --- | --- |
 | `wasm-agent.zip` | 靜態網站（allowlist 打包，只有 web 需要的檔案；不含 extension／userscript／examples／tools） | 自架 app 的人：解壓後以靜態主機提供（HTTPS 或 localhost） |
-| `wasm-agent-companion-<version>.xpi` | Firefox extension 封包（**未經 AMO 簽章**） | Firefox 使用者：**正式版暫不支援常駐安裝**（需 AMO 簽章版，簽章流程由維護者以其 AMO 帳號／secrets 執行，尚未自動化進 workflow）；此檔可暫時載入（about:debugging，重啟失效）或 ESR／Developer／Nightly 關閉簽章要求時安裝。替代路徑：userscript |
+| `wasm-agent-companion-<version>-signed.xpi` | Firefox extension 封包，AMO 簽章版（`pages.yml` 以 `web-ext sign --channel=unlisted` 簽章後上傳同一 release；未設定 AMO secrets 時不產生） | Firefox 使用者：正式版常駐安裝用此檔 |
+| `wasm-agent-companion-<version>.xpi` | Firefox extension 封包（未簽章） | 暫時載入（about:debugging，重啟失效），或 ESR／Developer／Nightly 關閉簽章要求時安裝 |
 | `wasm-agent-companion-chrome-<version>.zip` | Chrome extension 封包（manifest 在 zip 根目錄） | Chrome 使用者：解壓後開發者模式 Load unpacked，或上傳 Chrome Web Store |
 | `wasm-agent-<version>.user.js` | Userscript bundle | Safari／iPad 或不能裝 extension 的環境：在 userscript 管理器安裝 |
 
 只想試用、不自架：用專案的 GitHub Pages 部署
 <https://cw20081.github.io/wasm-agent/>（push `main` 自動部署），
 再依需要加裝 companion。注意這是共享 origin 試用，與安全模型的
-專屬 origin 建議不一致，見[安全模型](security.md)；companion 需把
-`https://cw20081.github.io` 加入 allowlist 才連得上。App 與 companion 要同版：驗證清單在 app 內，舊
+專屬 origin 建議不一致，見[安全模型](security.md)；companion 預設只
+允許本機開發 origin，使用 Pages 版需先把 `https://cw20081.github.io`
+加入 companion 允許清單（見[Companion 對照](companions.md)）。
+App 與 companion 要同版：驗證清單在 app 內，舊
 app 會把新 companion 判為 unknown，新 app 會把舊 companion 判為 outdated
 並降級敏感能力。
 
@@ -75,12 +78,14 @@ Cargo 建置／測試前先 `sh tools/setup-vendor.sh`（需 `curl`、`tar`、
    驗證產出未過期。
 3. Release 說明公告 `.xpi`、Chrome zip、`wasm-agent.user.js` 的
    SHA-256 + 大小；app 與 companion 同版發布。
-4. Firefox：`.xpi` 送 AMO 重新簽章（簽章後整檔 hash 改變，驗證器改以逐檔
-   比對為準；AMO 拒絕同版重傳，重新簽章需 bump 版本）。不要把舊簽章
-   套件改名冒充新版。
-5. Chrome：評估上架 CWS 取得固定 extension ID（目前 unpacked ID 隨路徑
-   變、無法釘選）；上架前以 zip hash 公告 + 驗證器為準。
+4. Firefox：`pages.yml` 的簽章 job 以 `web-ext sign --channel=unlisted`
+   簽章 `.xpi`，產出 `wasm-agent-companion-<version>-signed.xpi` 上傳
+   同一 release（需設定 AMO secrets；未設定時 release 僅含未簽章
+   `.xpi`）。簽章後整檔 hash 改變，驗證器以逐檔比對為準；AMO 拒絕
+   同版重傳，重新簽章需 bump 版本。
+5. Chrome：unpacked 安裝的 extension ID 隨路徑而變、無法釘選；
+   以 zip hash 公告 + 驗證器為準。
 6. Userscript `@downloadURL`／`@updateURL` 釘官方 repo raw HTTPS，push 後
    管理器可自動更新。
 
-驗證分級的誠實定位見[安全模型](security.md#companion-驗證誠實定位)。
+驗證分級的定位見[安全模型](security.md#companion-驗證)。

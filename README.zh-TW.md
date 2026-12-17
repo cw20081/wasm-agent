@@ -21,10 +21,9 @@ userscript）補上跨來源代理、網頁控制，以及關閉分頁後繼續�
 | 背景工作 | 排程 recipe、提醒、未完成回合接續，分頁關閉（瀏覽器還開著）時執行，受簽章 ticket 約束。 |
 | 資料自己管 | 加密 Vault 以 WebAuthn PRF passkey 或復原金鑰解鎖；加密備份匯出／還原。介面英文／正體中文。 |
 
-先講限制：瀏覽器完全關閉時什麼都不跑；userscript 沒有背景環境、系統
-通知與 OAuth callback 自動攔截；Firefox 正式版不能安裝未簽章的
-extension 封包。完整清單在[限制誠實清單](docs/wiki/limitations.md)——
-相信任何摘要之前先讀它，包括這份 README。
+主要限制：瀏覽器完全關閉時什麼都不跑；userscript 沒有背景環境、系統
+通知與 OAuth callback 自動攔截；Firefox 正式版需安裝 AMO 簽章的
+extension 封包。完整清單見[限制](docs/wiki/limitations.md)。
 
 ## 開始使用
 
@@ -61,13 +60,13 @@ Vault 綁定**這個 origin + 這個瀏覽器**：換瀏覽器、換網址（連
 資料或換 origin 前，先到**設定 → 應用程式**匯出加密備份；備份金鑰
 與復原金鑰都要另外保存。
 
-**Release 資產選哪個？** 每次 push `main` 發布一個預發行版本，四個
-互相獨立的資產：
+**Release 資產選哪個？** 每次 push `main` 發布一個預發行版本，含四個
+資產；設定 AMO 簽章時另附簽章版 Firefox 封包：
 
 | 資產 | 適合誰 |
 | --- | --- |
 | `wasm-agent.zip` | 自架靜態站：解壓後以 HTTPS 或 localhost 提供。 |
-| `wasm-agent-companion-<version>.xpi` | Firefox。未簽章：正式版常駐安裝需 AMO 簽章版；此檔可暫時載入，或在 ESR／Developer／Nightly 安裝。 |
+| `wasm-agent-companion-<version>-signed.xpi` | Firefox：AMO 簽章版（CI 以 unlisted channel 簽章），正式版可常駐安裝。未簽章的 `wasm-agent-companion-<version>.xpi` 只能暫時載入，或在 ESR／Developer／Nightly 關閉簽章要求時安裝。 |
 | `wasm-agent-companion-chrome-<version>.zip` | Chrome／Edge：解壓後開發者模式 Load unpacked。 |
 | `wasm-agent-<version>.user.js` | Safari／iPad 或不能裝 extension：在 userscript 管理器安裝（桌面 [Tampermonkey](https://www.tampermonkey.net/)／[Violentmonkey](https://violentmonkey.github.io/)；iPad／iPhone Safari 用 [Userscripts app](https://apps.apple.com/us/app/userscripts/id1463298887)，實驗性、未實機驗證）。主要前景功能與 extension 對齊（不是全部：網頁控制限 https、OAuth callback 需手動貼回、轉址只能在請求送出後偵測）；背景執行做不到（平台限制）。 |
 
@@ -75,22 +74,23 @@ App 與 companion 請同版：app 釘選 companion 雜湊，版本不符會降�
 能力而不是靜默失敗。詳見[部署與資產](docs/wiki/deployment.md)、
 [Companion 對照](docs/wiki/companions.md)。
 
-**Companion 配對（裝完還要這一步，否則顯示「未偵測到」）**：companion
-預設只認 `http://localhost:8080` 與 `http://127.0.0.1:8080`。app 在
-其他位址（例如上面的 Pages 版）時，要把 app 的 **origin**（scheme +
-host + port，不含路徑；Pages 版是 `https://cw20081.github.io`，不要加
-`/wasm-agent/`）加入 companion 的允許清單：
+**Companion 配對**：預設只允許本機開發 origin
+`http://localhost:8080`、`http://127.0.0.1:8080`。HTTPS 本身不是授權，
+否則任何網站都能用你的憑證呼叫 companion。官方 Pages 版或自架 app
+需把確切 **origin**（scheme + host + port，不含路徑；Pages 版是
+`https://cw20081.github.io`，不要加 `/wasm-agent/`）加入允許清單：
 
 - Extension：點工具列的 extension 圖示，在清單加入 origin、儲存，
   重新整理 app 頁。Chrome 安裝：`chrome://extensions` 開啟右上
   「開發人員模式」→「載入未封裝項目」選解壓後的資料夾。
-- Userscript：用管理器選單指令「wasm-agent: set app origins」；
-  Safari Userscripts 無選單，改開 app 網址加上
-  `#wasm-agent-userscript-config` 依提示編輯。存好後重新整理 app。
-  不要手改腳本檔案（官方檔固定內容才能 hash 驗證）。
+- Userscript：用管理器選單指令「wasm-agent: set app origins」設定；
+  管理器無選單時（iPad／iPhone Safari），在 app 網址後加
+  `#wasm-agent-userscript-config`，於 prompt 輸入 origin。不要手改腳本
+  檔案：安裝前以設定頁檔案驗證器核對官方檔；app 無法偵測安裝後的
+  修改，見安全段。
 
-未允許的 origin 連橋樑時 companion 刻意完全靜默（防網站探測你是否
-安裝），所以「裝了卻未偵測到」先查這一步。只加入你控制的 origin。
+一般未允許網站不能使用橋樑。只加入你控制的 origin：
+該 origin 上任何頁面都能使用代理。
 
 **從原始碼跑：**
 
@@ -146,11 +146,10 @@ flowchart TB
   scope；自動允許沒有卡，請要求 agent 說明它用了什麼 scope。
 - **插件就是 WASM 插件。** Default-deny 能力、opaque sandbox iframe 或
   隔離 Worker、SHA-256 釘選 manifest。`examples/` 只放可直接安裝的
-  manifest + README + 釘選 archive（歷史例外——unkernel／tailscale／
-  canvas 形狀參考——在[插件 wiki](docs/wiki/plugins.md) 明列，新範例
-  不要抄）。
+  manifest + README + 釘選 archive（例外——unkernel、tailscale 與
+  canvas 形狀參考——見[插件 wiki](docs/wiki/plugins.md)）。
 
-## 安全一頁看懂
+## 安全模型摘要
 
 - **Vault。** 隨機 256-bit 資料金鑰，由 WebAuthn PRF passkey 或復原
   金鑰經 HKDF-SHA-256 派生的金鑰包裝；對話、憑證、設定、記憶以
@@ -175,9 +174,14 @@ flowchart TB
   revision 為單位、卡上列全部工具、本 session epoch 內）；host
   管理、MCP、委派、排程、設定／記憶寫入、browser 動作與指令類
   路徑寫入逐次詢問。
-- **Companion 驗證，誠實版。** Runtime identity 只能分辨 native／
-  outdated／unknown／unverified，不能證明防偽。真驗證在安裝前：
-  SHA-256 + 大小釘選、app 內檔案驗證器、商店／AMO 簽章。非 native
+- **Companion 驗證。** Runtime identity 只能分辨 native／outdated／
+  unknown／unverified，不能證明防偽。Extension 另逐檔檢查自身檔案
+  與內嵌雜湊清單是否相符（自我完整性檢查）。Userscript 沒有對應
+  機制：其 identity（含 `buildHash`）由 script 自行回報，app 無法
+  讀取已安裝的 script 計算雜湊——改過的 script 只要回報相同
+  `buildHash`，仍會被判為 native。因此 userscript identity 只是
+  版本標示，不是驗證；驗證在安裝前進行（SHA-256 + 大小釘選、
+  app 內檔案驗證器、商店／AMO 簽章）。非 native
   companion 被禁背景 provision、guest HTTP 與 browser click/submit
   （點 submit 按鈕就是表單提交，閘門分不出與一般 click 的差別，
   非 native 因此連 click 一併停用，更新後恢復）。
@@ -190,8 +194,8 @@ flowchart TB
   前景 click／back 後頁面 JS 再導轉到別處 也一樣：只在下一次
   snapshot 閘門落地 origin，自動允許不為 click 本身跳卡。
 - **信任邊界。** App origin 是信任根：部署在專屬 origin，不要共享
-  origin。官方 Pages 試用版是共享 origin（見開始使用警告），這是
-  已知落差，不是安全模型的一部分；正式使用請自架專屬 origin。Guest HTTPS 路徑刻意在插件內終止 guest TLS（每次掛載的 CA、
+  origin。官方 Pages 試用版是共享 origin（見開始使用警告）；
+  正式使用請自架專屬 origin。Guest HTTPS 路徑刻意在插件內終止 guest TLS（每次掛載的 CA、
   私鑰不出 WASM 記憶體），因為講 socket 的 guest 無法直接用只有 fetch
   的宿主；每個 origin 仍需你的授權。
 
@@ -199,9 +203,9 @@ flowchart TB
 [背景執行](docs/wiki/background.md) ·
 [Plugin 標準](docs/wiki/plugins.md)
 
-## 術語白話版
+## 術語表
 
-| 詞 | 白話 |
+| 詞 | 說明 |
 | --- | --- |
 | Vault | 加密金庫：對話、金鑰、設定加密存在這台裝置的瀏覽器裡，Passkey 或復原金鑰解鎖 |
 | origin | 網址的「門牌」：scheme + host + port（如 `https://cw20081.github.io`），不含路徑。Vault 與 companion 授權都以它為單位 |
@@ -223,16 +227,15 @@ flowchart TB
 | Companion「未偵測到」 | 多半是 origin 未加入允許清單（見配對步驟）；未允許時 companion 靜默，與沒裝無法區分 |
 | Companion「未知（unknown）」／完整性失敗 | 常見原因：只複製部分檔案。以完整 release 封包**覆蓋**整個 extension 資料夾（同一路徑、**不要先刪資料夾或 `runtime/`**），再重新載入 extension 與 app。設定頁檔案驗證器會列出不符的檔案 |
 | Companion「過舊（outdated）」 | 更新到與 app 同版的 companion 後重新整理；舊版敏感能力（背景、guest HTTP、browser click/submit）會被降級 |
-| Firefox 裝不了 `.xpi` | 未經 AMO 簽章：Firefox 正式版**暫不支援常駐安裝**，需 AMO 簽章版（維護者簽章中），或 ESR／Developer／Nightly 暫時載入（重啟失效）。userscript 是替代路徑 |
+| Firefox 裝不了 `.xpi` | Firefox 正式版需 AMO 簽章封包：安裝同一 release 的 `wasm-agent-companion-<version>-signed.xpi`。未簽章 `.xpi` 只能暫時載入（重啟失效），或在 ESR／Developer／Nightly 關閉簽章要求時安裝 |
 | 第一問網路／CORS 錯誤 | 直連被 provider 擋：裝 companion 並把連線方式改 Extension／Userscript；401 是 key 錯誤或無額度 |
 | 排程錯誤碼 | `BG_SCHEDULE_PAST` 時間已過（改未來時間）；`BG_SCHEDULE_INVALID_START_AT` 格式需含時區（如 `2026-12-16T09:00:00+08:00`）；`BG_SCHEDULE_INVALID_REPEAT` 間隔 1–525600 分鐘；`BG_SCHEDULE_TOO_FAR` 超過一年；`BG_DISABLED` 先到設定→代理開背景執行；`BG_PROVIDER_CHANGED` provider 已變更，重新授權排程 |
 | 提醒沒響 | 瀏覽器完全關閉時不執行；背景開關與通知開關都要開，喚醒時間由瀏覽器決定 |
 | 換瀏覽器／清快取後 Vault 不見 | Vault 綁 origin + 瀏覽器；先匯出加密備份再搬。靜態快取清除不刪 Vault，「完整清除本機資料」才刪 |
 | Passkey 不能用 | 需要 HTTPS 或 localhost；裝置不支援 PRF 時用僅復原金鑰 Vault |
 
-版本數字（extension／userscript／GDK）是撰寫時快照，會隨升版過時；
-權威來源是 `extension/manifest.json`、userscript `@version` 與
-`Cargo.toml`，相容組合見 [Wiki 版本表](docs/wiki/README.md)。
+版本權威來源：`extension/manifest.json`、userscript `@version` 與
+`Cargo.toml`；相容組合見 [Wiki 版本表](docs/wiki/README.md)。
 
 ## 文件
 

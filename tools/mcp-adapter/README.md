@@ -40,7 +40,7 @@ That is the per-app Rust glue. Everything else is generated.
 
 1. Build the app's web wasm package (wasm-bindgen `--target web` output:
    glue JS + `_bg.wasm`, plus any snippets).
-2. Write a small `config.json` (see `demo-notes/config.json` — 8 lines):
+2. Write a small `config.json` (see `demo-notes/config.json`):
    `id` (host rule: `/^[a-z][a-z0-9_]*$/`, ≤24 chars, no `__`), `name`,
    `namespace` (shell global), `pkgDir`, and spec options below.
    `canvas: true` + `canvasSelector` additionally exposes the host's
@@ -93,15 +93,13 @@ with every property required, no free-form object type.
   the JSON once. Image content crosses as `{pngBase64, byteLength, note}`
   (tools matching `/preview|render|screenshot/`, or `spec.previewTools`)
   and the host lifts it into an image content block — base64 never enters
-  the text history (a 640px preview as text measured ~32k tokens, resent
-  every round; as an image block it is a few hundred vision tokens). The
-  host does the same for any plugin/MCP result carrying named image
+  the text history. The host does the same for any plugin/MCP result carrying named image
   fields or MCP image content, and omits other long base64 payloads with
   a size note (files belong in the file exchange). Older tool images are
   pruned from inference history, keeping the newest two.
 - Descriptions come from `tools/list`, truncated to the host limit.
 - Registry-style list results (arrays of >120 `{id, …}` entries, e.g. an
-  unfiltered `command_list` with ~960 commands / 362k chars) are
+  unfiltered `command_list`) are
   summarized to `{count, truncated, groups, sampleIds}`; a filtered or
   by-id query still returns full entries.
 - File composites: a `*_bytes` tool with a required base64 argument and a
@@ -118,7 +116,7 @@ with every property required, no free-form object type.
 
 When an app wants exact control — which tools get slots, sentinel choices
 (`index -1` vs `0`), omission reasons, frozen names/schemas — it writes a
-spec module (see `apps/photocraft/web/adapter.mjs`, now only the
+spec module (see `apps/photocraft/web/adapter.mjs`, which holds only the
 decisions) and points `spec: {"mode": "module", "path": ...}` at it, or
 calls `generateAdapter(tools, spec)` directly. Drift vs `tools/list`
 (renamed/removed tool, property added/removed/retyped, required-ness
