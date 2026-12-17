@@ -15,15 +15,13 @@ fn decision_endpoint(cfg: &ProviderConfig) -> Result<(String, String), BrokerErr
     }
     if cloudflare {
         let path = parsed.path().trim_end_matches('/');
-        let root = path.strip_suffix("/ai/v1").or_else(|| path.strip_suffix("/ai/run"));
+        let root = path.strip_suffix("/ai/v1").or_else(|| path.strip_suffix("/ai/run"))
+            .or_else(|| path.split_once("/ai/run/").map(|(root, _)| root));
         if let Some(root) = root {
             let model = cfg.model.trim();
             let model_path = if model.contains('/') { model.to_owned() } else { format!("@cf/cloudflare/{model}") };
             return Ok((format!("{}://{}{}{}{}", parsed.scheme(), parsed.host_str().unwrap(), root, "/ai/run/", model_path),
                 model.rsplit('/').next().unwrap_or(model).to_owned()));
-        }
-        if path.contains("/ai/run/") {
-            return Ok((base, cfg.model.rsplit('/').next().unwrap_or(&cfg.model).to_owned()));
         }
         return Err(BrokerError::Agent("ui.system_one.invalid_url".into()));
     }
@@ -52,6 +50,8 @@ fn compatibility_test_body() -> Value {
 struct Settings {
     enabled: bool,
     profile: String,
+    #[serde(default)]
+    model: String,
 }
 
 // Validate the choice response consumed by the router.
@@ -97,16 +97,20 @@ impl Broker {
                 cfg.userscript_proxy = transport == "userscript";
                 catalog.entries.push(profiles::Profile { id: id.clone(), name: "Clef 2".into() });
                 profiles::put(&self.vault, &mut file, &mut catalog, &id, "Clef 2", &cfg, token)?;
-                let settings = Zeroizing::new(serde_json::to_vec(&Settings { enabled: true, profile: id })?);
+                let settings = Zeroizing::new(serde_json::to_vec(&Settings { enabled: true, profile: id, model: String::new() })?);
                 file.blobs.insert(LABEL.into(), self.vault.seal(LABEL, &settings)?);
                 storage::set(STORAGE_KEY, &file.to_json()?)?;
             }
         }
         if params["action"] == "get" {
             let settings = self.system_one_settings()?;
-            let entries: Vec<_> = catalog.entries.iter().map(|entry| json!({"id":entry.id,"name":entry.name})).collect();
+            let entries = catalog.entries.iter().map(|entry| {
+                let cfg = self.read_provider_config(&file, &entry.id)?;
+                Ok(json!({"id":entry.id,"name":entry.name,"model":cfg.model}))
+            }).collect::<Result<Vec<_>, BrokerError>>()?;
             return Ok(json!({"enabled":settings.as_ref().is_some_and(|s| s.enabled),
-                "profile":settings.map(|s| s.profile).unwrap_or_default(), "profiles":entries}));
+                "profile":settings.as_ref().map(|s| s.profile.as_str()).unwrap_or_default(),
+                "model":settings.map(|s| s.model).unwrap_or_default(), "profiles":entries}));
         }
         if params["action"] != "save" { return Err(invalid()); }
         let enabled = params["enabled"].as_bool().ok_or_else(invalid)?;
@@ -114,16 +118,18 @@ impl Broker {
         if enabled {
             if !catalog.entries.iter().any(|p| p.id == profile) { return Err(invalid()); }
         }
-        let bytes = Zeroizing::new(serde_json::to_vec(&Settings { enabled, profile: profile.into() })?);
+        let model = params["model"].as_str().unwrap_or_default().trim();
+        validate_model(model)?;
+        let bytes = Zeroizing::new(serde_json::to_vec(&Settings { enabled, profile: profile.into(), model: model.into() })?);
         file.blobs.insert(LABEL.into(), self.vault.seal(LABEL, &bytes)?);
         storage::set(STORAGE_KEY, &file.to_json()?)?;
         self.configure_system_one(&json!({"action":"get"}))
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub async fn test_system_one(&self, profile: &str) -> Result<Value, BrokerError> {
+    pub async fn test_system_one(&self, profile: &str, model: &str) -> Result<Value, BrokerError> {
         let body = compatibility_test_body();
-        let response = self.request_system_one(profile, &body).await?;
+        let response = self.request_system_one(profile, model, &body).await?;
         if !valid_choice(&response, "color", &["blue", "red"])
             || !valid_choice(&response, "fruit", &["apple", "banana"]) {
             return Err(BrokerError::Agent("ui.system_one.test_format".into()));
@@ -141,16 +147,18 @@ impl Broker {
         if body.get("_wasm_agent_check_enabled") == Some(&json!(true)) {
             return Ok(Some(json!({"enabled":true})));
         }
-        self.request_system_one(&settings.profile, body).await.map(Some)
+        self.request_system_one(&settings.profile, &settings.model, body).await.map(Some)
     }
 
     #[cfg(target_arch = "wasm32")]
-    async fn request_system_one(&self, profile: &str, body: &Value) -> Result<Value, BrokerError> {
+    async fn request_system_one(&self, profile: &str, model: &str, body: &Value) -> Result<Value, BrokerError> {
         let (file, catalog) = self.profile_file()?;
         if !catalog.entries.iter().any(|entry| entry.id == profile) { return Err(BrokerError::Agent("ui.system_one.invalid".into())); }
-        let config_key = profiles::config_key(profile);
         let secret_key = profiles::secret_key(profile);
-        let cfg: ProviderConfig = serde_json::from_slice(&self.vault.open(&config_key, file.blobs.get(&config_key).ok_or(BrokerError::Corrupt("profile config"))?)?)?;
+        let mut cfg = self.read_provider_config(&file, profile)?;
+        let model = model.trim();
+        validate_model(model)?;
+        if !model.is_empty() { cfg.model = model.into(); }
         let secret = self.vault.open(&secret_key, file.blobs.get(&secret_key).ok_or(BrokerError::Corrupt("profile key"))?)?;
         let secret = std::str::from_utf8(&secret).map_err(|_| BrokerError::Corrupt("profile key encoding"))?;
         let (url, payload) = decision_payload(&cfg, body)?;
@@ -171,6 +179,14 @@ impl Broker {
         };
         crate::network::timed(response, std::time::Duration::from_secs(15), "System 1").await?
     }
+}
+
+fn validate_model(model: &str) -> Result<(), BrokerError> {
+    if model.len() > 256 || model.split('/').any(|part| matches!(part, "." | ".."))
+        || !model.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:/@+".contains(&b)) {
+        return Err(BrokerError::Agent("ui.system_one.invalid".into()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

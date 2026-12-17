@@ -10,6 +10,7 @@ const base = '/local/wasm-agent/';
 const types = {'.html':'text/html','.js':'text/javascript','.json':'application/json','.css':'text/css','.wasm':'application/wasm'};
 const loads = [];
 const delegations = [];
+const rpcRoutes = [];
 const server = http.createServer(async (req,res) => {
   res.setHeader('Cross-Origin-Embedder-Policy','require-corp');
   res.setHeader('Cross-Origin-Opener-Policy','same-origin');
@@ -22,6 +23,7 @@ const server = http.createServer(async (req,res) => {
   }
   if (req.method === 'DELETE') return res.writeHead(204).end();
   if (req.method === 'GET' && pathname.startsWith('/acp/')) {
+    rpcRoutes.push([pathname.split('/').at(-1), req.headers['x-fixture-route'] || 'direct', 'GET']);
     res.writeHead(200,{'Content-Type':'text/event-stream'});
     res.write(': connected\n\n');
     return;
@@ -49,8 +51,18 @@ const server = http.createServer(async (req,res) => {
     }
     return res.end('data: [DONE]\n\n');
   }
+  if (pathname==='/mcp') {
+    rpcRoutes.push(['mcp',req.headers['x-fixture-route'] || 'direct']);
+    const {id,method}=JSON.parse(body);
+    if (id==null) return res.writeHead(202).end();
+    const result=method==='initialize'
+      ? {protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1'}}
+      : {tools:[{name:'fixture_status',inputSchema:{type:'object'}}]};
+    return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({jsonrpc:'2.0',id,result}));
+  }
   if (!pathname.startsWith('/acp/')) return res.writeHead(404).end();
   const serverName = pathname.split('/').at(-1);
+  rpcRoutes.push([serverName, req.headers['x-fixture-route'] || 'direct']);
   const {id,method,params} = JSON.parse(body);
   const header = req.headers['x-secret-key'];
   if (header !== 'test-acp-'+serverName) return res.writeHead(401).end();
@@ -59,10 +71,13 @@ const server = http.createServer(async (req,res) => {
     res.setHeader('Content-Type','application/json');
     res.end(JSON.stringify({jsonrpc:'2.0',id,result}));
   };
-  if (method === 'initialize') return answer({
-    protocolVersion:1,agentInfo:{name:'test-acp',version:'1'},
-    agentCapabilities:{loadSession:true,sessionCapabilities:{list:{}}},
-  });
+  if (method === 'initialize') {
+    if (serverName==='three') res.setHeader('Acp-Connection-Id','fixture-connection');
+    return answer({
+      protocolVersion:1,agentInfo:{name:'test-acp',version:'1'},
+      agentCapabilities:{loadSession:true,sessionCapabilities:{list:{}}},
+    });
+  }
   if (method === 'session/list') return answer({sessions:[{sessionId:'same-id',cwd:'/test',title:'Session '+serverName}]});
   if (method === 'session/load') {
     loads.push(serverName);
@@ -100,7 +115,63 @@ const server = http.createServer(async (req,res) => {
     page.on('pageerror',error=>errors.push(error.message));
     await page.addInitScript(vault=>{
       if(location.protocol.startsWith('http')&&!localStorage.getItem('wasm-agent/vault/v1'))localStorage.setItem('wasm-agent/vault/v1',vault);
+      addEventListener('message',event=>{
+        const kind = event.data?.type==='wasm-agent-plan-connect-v1' ? 'extension' : null;
+        const port = event.ports[0];
+        if (!kind || !port || event.origin!==location.origin) return;
+        const controller = new AbortController();
+        let reader;
+        port.onmessage = async ({data})=>{
+          try {
+            if(data.type==='probe') return port.postMessage({type:'result',value:{http:true,rpcHttp:true}});
+            if(data.type==='cancel'){ controller.abort(); return port.close(); }
+            if(data.type==='pull'){
+              const {done,value}=await reader.read();
+              return port.postMessage({type:'chunk',done,bytes:value ? Array.from(value) : []});
+            }
+            if(data.type!=='http' || data.payload.route!=='agent-rpc')return;
+            const {url,method,body,headers}=data.payload;
+            const response=await fetch(url,{method,body:method==='POST'?body:undefined,
+              headers:[...headers,['X-Fixture-Route',kind]],signal:controller.signal});
+            reader=(response.body || new Response('').body).getReader();
+            port.postMessage({type:'ready',url:response.url,status:response.status,headers:[...response.headers]});
+          } catch (error) {
+            if (!controller.signal.aborted) port.postMessage({error:error.message});
+          }
+        };
+        port.postMessage({type:'connected'});
+      });
     },fixture.vault);
+    const userscript=fs.readFileSync('userscript/wasm-agent.user.js','utf8');
+    const mockManager = () => {
+      window.GM_getValue = name => name==='wasm-agent:allowedOrigins' ? [location.origin] : undefined;
+      window.GM_xmlhttpRequest = options => {
+        const controller = new AbortController();
+        void (async ()=>{
+          const response = await fetch(options.url, {
+            method:options.method, body:options.data, redirect:options.redirect,
+            headers:{...options.headers,'X-Fixture-Route':'userscript'},
+            signal:controller.signal, credentials:'omit',
+          });
+          const state = {
+            status:response.status, finalUrl:response.url, responseText:'',
+            responseHeaders:Array.from(response.headers, pair=>pair.join(': ')).join('\r\n'),
+          };
+          if (response.body) {
+            const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
+            while (true) {
+              const chunk=await reader.read();
+              if (chunk.done) break;
+              state.responseText+=chunk.value;
+              options.onprogress?.(state);
+            }
+          }
+          options.onload?.(state);
+        })().catch(()=>{if(!controller.signal.aborted)options.onerror?.();});
+        return {abort:()=>controller.abort()};
+      };
+    };
+    await page.addInitScript({content:`(${mockManager})();\n${userscript}`});
     await page.goto(origin+base);
     const unlock=async()=>{
       await page.waitForSelector('html[data-client-ready=true]');
@@ -132,7 +203,18 @@ const server = http.createServer(async (req,res) => {
       await tab('代理').click();
     };
     await agentSettings();
+    const connection=settings.getByRole('textbox',{name:'連線方式',exact:true});
+    const selectConnection=async name=>{
+      await connection.click();
+      await settings.getByRole('option',{name,exact:true}).click();
+    };
+    await settings.getByRole('textbox',{name:'ACP 伺服器',exact:true}).click();
+    await settings.getByRole('option',{name:'Delegation ACP',exact:true}).click();
+    await selectConnection('Userscript');
+    await settings.getByRole('button',{name:'儲存',exact:true}).click();
+    await settings.getByText('已儲存',{exact:true}).waitFor();
     await settings.getByRole('button',{name:'新增伺服器',exact:true}).click();
+    await selectConnection('Extension');
     await settings.getByLabel('伺服器名稱',{exact:true}).fill('Third');
     await settings.getByLabel('ACP 端點網址').fill(origin+'/acp/three');
     await settings.getByLabel(/絕對路徑/).fill('/test');
@@ -155,6 +237,10 @@ const server = http.createServer(async (req,res) => {
     const task=[{type:'text',text:'Synthetic subtask'}];
     assert.deepEqual(delegations,[['two','delegate-id',task],['three','delegate-id',task]]);
     assert.equal(await acp.inputValue(),'legacy-chat');
+    assert.ok(rpcRoutes.some(([name,route])=>name==='one' && route==='direct'));
+    assert.ok(rpcRoutes.some(([name,route])=>name==='two' && route==='userscript'));
+    assert.ok(rpcRoutes.some(([name,route])=>name==='three' && route==='extension'));
+    assert.ok(rpcRoutes.some(([name,route,method])=>name==='three' && route==='extension' && method==='GET'));
     await page.reload();
     await unlock();
     await page.getByRole('button',{name:'Session one',exact:true}).click();
@@ -165,12 +251,20 @@ const server = http.createServer(async (req,res) => {
     await memory.getByRole('textbox',{name:'加密記憶項目',exact:true}).click();
     await memory.getByRole('option',{name:'from-agent',exact:true}).click();
     assert.equal(await memory.getByLabel('記憶內容').inputValue(),'remembered before opening settings');
+    await tab('擴充功能').click();
+    const mcp=settings.locator('details').filter({has:page.locator('summary').getByText('MCP',{exact:true})});
+    await mcp.locator('summary').click();
+    await mcp.getByLabel('Streamable HTTP (JSON)').fill(JSON.stringify([{name:'fixture',type:'http',url:origin+'/mcp',connection:'userscript'}]));
+    await mcp.getByRole('button',{name:'儲存',exact:true}).click();
+    await mcp.getByRole('button',{name:'測試連線',exact:true}).click();
+    await mcp.getByText('fixture_status',{exact:true}).waitFor();
+    assert.ok(rpcRoutes.some(([name,route])=>name==='mcp' && route==='userscript'));
     const encrypted=await page.evaluate(()=>localStorage.getItem('wasm-agent/vault/v1'));
     assert(!encrypted.includes('test-acp-three'));
     const vault=JSON.parse(encrypted);
     assert(vault.blobs.acp_servers && !vault.blobs.remote_goose && !vault.blobs.acp_delegate);
     assert.deepEqual(errors,[]);
-    console.log('PASS settings, ACP migration, two isolated remote sessions, named delegation, and memory after unlock');
+    console.log('PASS ACP direct/extension/userscript routing, streamed delegation, MCP userscript request, session isolation and migration');
   } catch (error) {
     console.error('Visible settings tabs:',await page?.getByRole('tab').allTextContents());
     console.error('Open dialogs:',await page?.locator('dialog[open]').evaluateAll(nodes=>nodes.map(node=>node.id)));

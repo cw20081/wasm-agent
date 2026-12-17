@@ -391,7 +391,7 @@ impl Host {
                 Ok(json!(broker.current_config()))
             }
             "_wasm_agent/model/system-one" => {
-                if self.closing.get() || p.to_string().len() > 32 * 1024 {
+                if self.closing.get() || p.to_string().len() > 256 * 1024 {
                     return Err(RpcError::invalid("Invalid System 1 request"));
                 }
                 let (abort, registration) = futures::future::AbortHandle::new_pair();
@@ -665,7 +665,7 @@ impl RuntimeClient {
         let remote_cwd = remote.enabled.then(|| remote.cwd.clone());
         let worker = if remote.enabled {
             Transport::Remote(
-                RemoteHttp::new(&remote.endpoint, &remote.secret).map_err(BrokerError::Agent)?,
+                RemoteHttp::new(&remote.endpoint, &remote.secret, remote.connection).map_err(BrokerError::Agent)?,
             )
         } else {
             let url = web_sys::Url::new_with_base("runtime/worker.js", &base)?;
@@ -773,14 +773,35 @@ impl RuntimeClient {
                         if c.is_remote() {
                             crate::remote_state::apply_update(&mut snapshot, &v["params"]);
                         }
+                        if matches!(u["sessionUpdate"].as_str(),
+                            Some("_wasm_agent_route" | "tool_call" | "tool_call_update" | "agent_message_chunk"))
+                            && let Some(detail) = snapshot.details.last_mut()
+                            && detail.kind == "thought" && detail.status == "in_progress"
+                        {
+                            detail.status = "completed".into();
+                        }
                         match u["sessionUpdate"].as_str() {
+                            Some("_wasm_agent_turn_start") if !c.is_remote() => {
+                                snapshot.turn_details_start = snapshot.details.len();
+                            }
+                            Some("_wasm_agent_route") if !c.is_remote() => {
+                                if let Some(detail) = agent_wire::Detail::route(&u["step"]) {
+                                    if !snapshot.details.iter().any(|existing| existing.id == detail.id) {
+                                        snapshot.details.push(detail);
+                                    }
+                                }
+                            }
+                            Some("_wasm_agent_task_plan") if !c.is_remote() => {
+                                snapshot.task_plan = u["plan"].clone();
+                            }
                             Some("agent_thought_chunk") => {
-                                let id = "live-thought";
-                                if snapshot.details.last().is_none_or(|d| d.id != id) {
+                                if snapshot.details.last().is_none_or(|d| d.kind != "thought" || d.status != "in_progress") {
+                                    let id = format!("live-thought-{}", snapshot.details.len());
                                     snapshot.details.push(agent_wire::Detail {
-                                        id: id.into(),
+                                        id,
                                         title: "ui.reasoning_summary.c71d5942".into(),
                                         kind: "thought".into(),
+                                        status: "in_progress".into(),
                                         ..Default::default()
                                     });
                                 }
@@ -963,6 +984,8 @@ impl RuntimeClient {
             transcript: s.transcript.clone(),
             transcript_systems: s.transcript_systems.clone(),
             details: s.details.clone(),
+            turn_details_start: s.turn_details_start,
+            task_plan: s.task_plan.clone(),
             mode: s.mode.clone(),
             read_only: s.read_only,
             local_read_only: s.local_read_only,
@@ -1254,11 +1277,14 @@ impl AcpClient {
         config: String,
         secret: String,
         create: bool,
+        profile_id: Option<String>,
     ) -> Result<(), JsValue> {
         let cfg: broker::ProviderConfig = serde_json::from_str(&config).map_err(js_error)?;
         let b = self.ui_broker()?;
         if create {
             b.add_profile(&name, cfg, secret)
+        } else if let Some(id) = profile_id {
+            b.update_provider(&id, &name, cfg, secret)
         } else {
             b.save_named_provider(&name, cfg, secret)
         }
@@ -1452,8 +1478,13 @@ impl AcpClient {
         self.inner.handoff_to_goose().await.map_err(js_error)
     }
     #[wasm_bindgen(js_name=publicConfig)]
-    pub fn public_config(&self) -> Result<String, JsValue> {
-        Ok(json!(self.ui_broker()?.current_config()).to_string())
+    pub fn public_config(&self, profile_id: Option<String>) -> Result<String, JsValue> {
+        let broker = self.ui_broker()?;
+        let cfg = match profile_id {
+            Some(id) => broker.provider_config(&id).map_err(js_error)?,
+            None => broker.current_config(),
+        };
+        Ok(json!(cfg).to_string())
     }
     pub fn preferences(&self) -> Result<String, JsValue> {
         let prefs = self.ui_broker()?.ui_preferences().map_err(js_error)?;
@@ -1722,7 +1753,7 @@ async fn run_acp(
         return Err(RpcError::invalid("Remote task must contain 1–8192 bytes"));
     }
     profile.validate().map_err(error)?;
-    let transport = RemoteHttp::new(&profile.endpoint, &profile.secret).map_err(error)?;
+    let transport = RemoteHttp::new(&profile.endpoint, &profile.secret, profile.connection).map_err(error)?;
     let outbound = transport.clone();
     let peer = Peer::new("delegate", move |frame| outbound.post(&frame));
     transport.attach(&peer);
@@ -1815,7 +1846,7 @@ async fn run_acp(
                 json!({"sessionId":id,"prompt":[{"type":"text","text":task}]}),
             )
             .await?;
-        Ok(json!({"text":text.borrow().as_str(),"stopReason":result["stopReason"]}))
+        Ok(json!({"sessionId":id,"text":text.borrow().as_str(),"stopReason":result["stopReason"]}))
     };
     let timer = gloo_timers::future::TimeoutFuture::new(timeout_ms);
     match futures::future::select(Box::pin(run), timer).await {

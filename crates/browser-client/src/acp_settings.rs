@@ -92,6 +92,10 @@ impl SessionClient {
                 }
                 let mut profile = broker::RemoteGoose {
                     enabled: true,
+                    connection: match params.get("connection") {
+                        Some(value) => serde_json::from_value(value.clone())?,
+                        None => old.map(|server| server.profile.connection).unwrap_or_default(),
+                    },
                     endpoint,
                     cwd,
                     secret,

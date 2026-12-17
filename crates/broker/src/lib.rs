@@ -18,7 +18,7 @@ mod profiles;
 mod remote;
 mod system_one;
 mod security;
-pub use remote::{AcpServer, AcpServers, RemoteGoose, RemoteMcp, RemoteWorkspaceOptions};
+pub use remote::{AcpServer, AcpServers, RemoteGoose, RemoteMcp, RemoteWorkspaceOptions, RpcConnection};
 pub use security::{UiPreferences, now_ms, set_document_locale};
 mod provision;
 pub use llm::catalog;
@@ -38,6 +38,8 @@ use zeroize::Zeroizing;
 
 pub use error::BrokerError;
 pub use fetch::{ByteStream, authorize_network};
+#[cfg(target_arch = "wasm32")]
+pub use fetch::rpc_fetch;
 pub use llm::{ChatMessage, ProviderConfig, ProviderKind, Role};
 
 pub const STORAGE_KEY: &str = "wasm-agent/vault/v1";
@@ -246,18 +248,32 @@ impl Broker {
         cfg: ProviderConfig,
         secret: String,
     ) -> Result<(), BrokerError> {
+        self.update_provider(&self.profile_id, name, cfg, secret)
+    }
+    pub fn provider_config(&self, id: &str) -> Result<ProviderConfig, BrokerError> {
+        let (file, _) = self.profile_file()?;
+        self.read_provider_config(&file, id)
+    }
+    fn read_provider_config(&self, file: &VaultFile, id: &str) -> Result<ProviderConfig, BrokerError> {
+        let key = profiles::config_key(id);
+        Ok(serde_json::from_slice(&self.vault.open(&key,
+            file.blobs.get(&key).ok_or(BrokerError::Corrupt("unknown profile"))?)?)?)
+    }
+    pub fn update_provider(&self, id: &str, name: &str, cfg: ProviderConfig, secret: String) -> Result<(), BrokerError> {
+        let (mut file, mut profiles) = self.profile_file()?;
+        let original = self.read_provider_config(&file, id)?;
         let mut secret = Zeroizing::new(secret);
-        if secret.is_empty() && cfg.kind == self.cfg.kind && cfg.base_url == self.cfg.base_url {
+        if secret.is_empty() && cfg.kind == original.kind && cfg.base_url == original.base_url {
+            let key = profiles::secret_key(id);
             *secret =
-                String::from_utf8(self.vault.open(BLOB_API_KEY, &self.api_key_blob)?.to_vec())
+                String::from_utf8(self.vault.open(&key, file.blobs.get(&key).ok_or(BrokerError::Corrupt("provider key"))?)?.to_vec())
                     .map_err(|_| BrokerError::Corrupt("provider credential"))?;
         }
-        let (mut file, mut profiles) = self.profile_file()?;
         profiles::put(
             &self.vault,
             &mut file,
             &mut profiles,
-            &self.profile_id,
+            id,
             name,
             &cfg,
             &secret,

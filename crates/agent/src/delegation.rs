@@ -146,6 +146,71 @@ struct Job {
     fs: Arc<dyn Fs>,
     mode: GooseMode,
     approver: Option<Arc<dyn Approver>>,
+    gate: Option<Arc<dyn crate::ToolGate>>,
+    research: bool,
+}
+#[derive(Clone)]
+pub(crate) struct PlanTracker {
+    state: Arc<Mutex<Option<crate::TaskPlan>>>,
+    lock: Arc<futures::lock::Mutex<()>>,
+    events: Arc<Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::AgentEvent>>>>,
+    log: Arc<SessionLog>,
+}
+impl PlanTracker {
+    pub(crate) fn restore_plan(&self, plan: Option<crate::TaskPlan>) {
+        *self.state.lock().unwrap() = plan;
+    }
+
+    pub(crate) fn task_plan(&self) -> Option<crate::TaskPlan> {
+        self.state.lock().unwrap().clone()
+    }
+
+    pub(crate) fn plan_events(&self, events: Option<tokio::sync::mpsc::UnboundedSender<crate::AgentEvent>>) {
+        *self.events.lock().unwrap() = events;
+    }
+
+    async fn save_plan(&self, plan: Option<crate::TaskPlan>) -> Result<(), String> {
+        self.log.append(&[crate::Event::TaskPlan { plan: plan.clone() }]).await?;
+        if let Some(events) = self.events.lock().unwrap().as_ref() {
+            let mut metadata = goose_provider_types::conversation::message::MessageMetadata::agent_only();
+            metadata.agent_visible = false;
+            metadata.set_operation_note("wasm-agent.plan", "snapshot", serde_json::json!(&plan));
+            let _ = events.send(crate::AgentEvent::Message(Message::assistant().with_metadata(metadata)));
+        }
+        self.restore_plan(plan);
+        Ok(())
+    }
+
+    pub(crate) async fn interrupt_plan(&self) -> Result<(), String> {
+        let _guard = self.lock.lock().await;
+        if let Some(mut plan) = self.task_plan() {
+            if plan.interrupt() { self.save_plan(Some(plan)).await?; }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn start_remote(&self, id: &str) -> Result<(), String> {
+        let _guard = self.lock.lock().await;
+        let mut plan = self.task_plan().ok_or("Create a plan first.")?;
+        plan.edit("start", id, None)?;
+        self.save_plan(Some(plan)).await
+    }
+
+    pub(crate) async fn finish_remote(&self, id: &str, server: &str, receipt: Result<&serde_json::Value, &str>) -> Result<(), String> {
+        let _guard = self.lock.lock().await;
+        let mut plan = self.task_plan().ok_or("No active task plan.")?;
+        plan.complete_remote(id, server, receipt);
+        self.save_plan(Some(plan)).await
+    }
+
+    async fn record_plan_child(&self, id: &str, status: crate::task_plan::Status, output: Option<&str>) -> Result<(), String> {
+        let _guard = self.lock.lock().await;
+        if let Some(mut plan) = self.task_plan() {
+            if plan.update_child(id, status, output) { self.save_plan(Some(plan)).await?; }
+        }
+        Ok(())
+    }
+
 }
 pub(crate) struct Delegations {
     pub execution: Arc<Execution>,
@@ -156,6 +221,7 @@ pub(crate) struct Delegations {
     default_model: String,
     selection: Mutex<WorkerSelection>,
     jobs: Mutex<HashMap<String, Job>>,
+    pub(crate) plan: PlanTracker,
 }
 impl Delegations {
     pub fn new(
@@ -171,11 +237,12 @@ impl Delegations {
             execution,
             depth,
             parent,
-            log,
+            log: log.clone(),
             tools,
             default_model,
             selection: Mutex::new(selection),
             jobs: Mutex::new(HashMap::new()),
+            plan: PlanTracker { state: Arc::default(), lock: Arc::default(), events: Arc::default(), log },
         })
     }
     pub fn selection(&self) -> WorkerSelection {
@@ -190,6 +257,61 @@ impl Delegations {
             self.execution.reset();
         }
     }
+    pub(crate) async fn plan_command(
+        &self, args: &serde_json::Map<String, serde_json::Value>, fs: Arc<dyn Fs>, epoch: u64
+    ) -> Result<String, String> {
+        use serde_json::{Value, json};
+        if self.depth != 0 { return Err("Only the lead agent can change a task plan.".into()); }
+        let action = args.get("action").and_then(Value::as_str).ok_or("Missing plan action.")?;
+        let _guard = self.plan.lock.lock().await;
+        let existing = self.plan.task_plan();
+        if action == "inspect" { return Ok(json!({"plan":existing}).to_string()); }
+        if action == "create" || action == "replace" {
+            if action == "create" && existing.as_ref().is_some_and(crate::TaskPlan::active) {
+                return Err("A plan is already active. Inspect it before resuming or explicitly replacing it.".into());
+            }
+            if action == "replace" && !self.jobs.lock().unwrap().is_empty() {
+                return Err("Finish this turn's child work before replacing its plan.".into());
+            }
+            let title = args.get("title").and_then(Value::as_str).ok_or("Missing plan title.")?;
+            let items = serde_json::from_value(args.get("items").cloned().ok_or("Missing plan objectives.")?)
+                .map_err(|e| format!("Invalid plan objectives: {e}"))?;
+            let plan = crate::TaskPlan::new(title, items)?;
+            self.plan.save_plan(Some(plan.clone())).await?;
+            return Ok(json!({"plan":plan}).to_string());
+        }
+        let mut plan = existing.ok_or("Create a plan first.")?;
+        if action == "dispatch" {
+            let capacity = MAX_JOBS.saturating_sub(self.jobs.lock().unwrap().len());
+            let ready = plan.ready_research(capacity.min(2));
+            let mut ids = Vec::new();
+            let mut error = None;
+            for (id, prompt) in ready {
+                let read_only = Arc::new(crate::fs::ReadOnlyFs(fs.clone()));
+                let job = match self.enqueue_job(&prompt, None, read_only, epoch, true).await {
+                    Ok(job) => job,
+                    Err(reason) => { error = Some(reason); break; }
+                };
+                plan.queue(&id, job.clone());
+                ids.push(job);
+            }
+            if ids.is_empty() {
+                return Ok(json!({"plan":plan, "status":"no_ready_research", "error":error}).to_string());
+            }
+            if let Err(error) = self.plan.save_plan(Some(plan.clone())).await {
+                let mut jobs = self.jobs.lock().unwrap();
+                for id in &ids { jobs.remove(id); }
+                return Err(error);
+            }
+            return Ok(json!({"plan":plan,"wasm_agent_delegate_batch_v1":ids,"error":error}).to_string());
+        }
+        let id = args.get("id").and_then(Value::as_str).ok_or("Missing objective ID.")?;
+        let evidence = args.get("evidence").and_then(Value::as_str);
+        plan.edit(action, id, evidence)?;
+        self.plan.save_plan(Some(plan.clone())).await?;
+        Ok(json!({"plan":plan}).to_string())
+    }
+
     pub fn available(&self) -> bool {
         self.depth < MAX_DEPTH
     }
@@ -199,6 +321,18 @@ impl Delegations {
         model: Option<&str>,
         fs: Arc<dyn Fs>,
         epoch: u64,
+    ) -> Result<String, String> {
+        let id = self.enqueue_job(prompt, model, fs, epoch, false).await?;
+        Ok(serde_json::json!({"wasm_agent_delegate_v1":id,"status":"queued","delivery":"Goose delivers the child result before the next parent inference"}).to_string())
+    }
+
+    async fn enqueue_job(
+        &self,
+        prompt: &str,
+        model: Option<&str>,
+        fs: Arc<dyn Fs>,
+        epoch: u64,
+        research: bool,
     ) -> Result<String, String> {
         if !self.available() {
             return Err("已達子代理深度上限 2".into());
@@ -233,6 +367,8 @@ impl Delegations {
             }),
             mode: tools.mode(),
             approver: tools.approver(),
+            gate: tools.gate(),
+            research,
         };
         // Reserve synchronously before I/O: parallel delegate calls share the same cap.
         {
@@ -256,7 +392,7 @@ impl Delegations {
             self.jobs.lock().unwrap().remove(&id);
             return Err(e);
         }
-        Ok(serde_json::json!({"wasm_agent_delegate_v1":id,"status":"queued","delivery":"Goose delivers the child result before the next parent inference"}).to_string())
+        Ok(id)
     }
 }
 
@@ -328,10 +464,12 @@ impl<S: MachineSession + MaybeSend + MaybeSync + 'static> SubagentRunner<S> for 
             .iter()
             .filter_map(|c| c.as_tool_response_text())
             .filter_map(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .filter_map(|v| {
-                v.get("wasm_agent_delegate_v1")
-                    .and_then(|s| s.as_str())
-                    .map(str::to_owned)
+            .flat_map(|v| {
+                if let Some(id) = v["wasm_agent_delegate_v1"].as_str() {
+                    return vec![id.to_owned()];
+                }
+                v["wasm_agent_delegate_batch_v1"].as_array().into_iter().flatten()
+                    .filter_map(|id| id.as_str().map(str::to_owned)).collect()
             })
             .filter(|id| self.jobs.lock().unwrap().contains_key(id))
             .collect()
@@ -347,18 +485,31 @@ impl<S: MachineSession + MaybeSend + MaybeSync + 'static> SubagentRunner<S> for 
         let depth = self.depth + 1;
         let parent = self.parent.clone();
         let parent_log = self.log.clone();
+        let plan = self.plan.clone();
         Box::pin(futures::stream::once(async move {
             let Some(job) = job else {
                 return SubagentUpdate::Finished(SubagentOutcome::Failed(
                     "missing delegation".into(),
                 ));
             };
+            use crate::task_plan::Status;
+            if let Err(error) = plan.record_plan_child(&job.id, Status::Running, None).await {
+                return SubagentUpdate::Finished(SubagentOutcome::Failed(error));
+            }
             let result = run_child(execution, depth, &parent, &job, &cancel).await;
             let outcome = match result {
                 Ok(text) => SubagentOutcome::Completed(text),
                 Err(_) if cancel.is_cancelled() => SubagentOutcome::Cancelled,
                 Err(e) => SubagentOutcome::Failed(e),
             };
+            let (status, output) = match &outcome {
+                SubagentOutcome::Completed(text) => (Status::Review, Some(text.as_str())),
+                SubagentOutcome::Failed(error) => (Status::Failed, Some(error.as_str())),
+                SubagentOutcome::Cancelled => (Status::Cancelled, None),
+            };
+            if let Err(error) = plan.record_plan_child(&job.id, status, output).await {
+                return SubagentUpdate::Finished(SubagentOutcome::Failed(error));
+            }
             let state = match &outcome {
                 SubagentOutcome::Completed(_) => "completed",
                 SubagentOutcome::Cancelled => "cancelled",
@@ -382,6 +533,17 @@ impl<S: MachineSession + MaybeSend + MaybeSync + 'static> SubagentRunner<S> for 
         }))
     }
 }
+struct ResearchGate(Option<Arc<dyn crate::ToolGate>>);
+impl crate::ToolGate for ResearchGate {
+    fn check(&self, tool: &str, args: &serde_json::Value) -> Result<(), String> {
+        if !matches!(tool, "read_file" | "file_info" | "list_dir" | "glob" | "grep" | "todo_read" | "list_skills" | "load_skill" | "run_javascript") {
+            return Err("Plan research workers can only inspect the workspace.".into());
+        }
+        if let Some(parent) = &self.0 { parent.check(tool, args)?; }
+        Ok(())
+    }
+}
+
 async fn run_child(
     execution: Arc<Execution>,
     depth: usize,
@@ -424,6 +586,11 @@ async fn run_child(
             inner: approver.clone(),
             id: job.id.clone(),
         }));
+    }
+    if job.research {
+        child.set_tool_gate(Arc::new(ResearchGate(job.gate.clone())));
+    } else if let Some(gate) = &job.gate {
+        child.set_tool_gate(gate.clone());
     }
     child.record_origin(parent).await?;
     let work = std::pin::pin!(child.send(&job.prompt));
@@ -625,6 +792,70 @@ mod tests {
             Some("worker-test")
         );
     }
+    #[tokio::test]
+    async fn plan_parent_cancel_marks_both_overlapping_workers_and_reopens() {
+        struct Planned {
+            step: AtomicUsize,
+            active: AtomicUsize,
+            both_started: tokio::sync::Notify,
+            dropped: Arc<AtomicUsize>,
+        }
+        struct ChildDrop(Arc<AtomicUsize>);
+        impl Drop for ChildDrop {
+            fn drop(&mut self) { self.0.fetch_add(1, Ordering::SeqCst); }
+        }
+        #[async_trait]
+        impl ModelBackend for Planned {
+            fn kind(&self) -> llm::ProviderKind { llm::ProviderKind::Anthropic }
+            async fn open(&self, request: &Value) -> Result<crate::LineStream, String> {
+                if request.to_string().contains("Research this objective using read-only workspace tools")
+                    && !request.to_string().contains("Check those two files in parallel")
+                {
+                    if self.active.fetch_add(1, Ordering::SeqCst) == 1 { self.both_started.notify_one(); }
+                    let guard = ChildDrop(self.dropped.clone());
+                    return Ok(Box::pin(futures::stream::once(async move {
+                        let _guard = guard;
+                        futures::future::pending().await
+                    })));
+                }
+                let step = self.step.fetch_add(1, Ordering::SeqCst);
+                let args = match step {
+                    0 => json!({"action":"create","title":"Cancellation fixture","items":[
+                        {"id":"one","goal":"Inspect file A","accept":"Report facts","execution":"research"},
+                        {"id":"two","goal":"Inspect file B","accept":"Report facts","execution":"research"}
+                    ]}),
+                    1 => json!({"action":"dispatch"}),
+                    _ => panic!("the lead should be waiting for children"),
+                };
+                use futures::StreamExt;
+                Ok(Box::pin(stream(Some(("task_plan", args)), "").map(move |line|
+                    line.map(|line| line.replace("tool_1", &format!("plan-step-{step}"))))))
+            }
+        }
+        let backend = Arc::new(Planned {
+            step: AtomicUsize::new(0), active: AtomicUsize::new(0),
+            both_started: tokio::sync::Notify::new(), dropped: Arc::new(AtomicUsize::new(0)),
+        });
+        let store = Arc::new(MemoryStore::default());
+        let fs = Arc::new(MemFs::default());
+        let (agent, _) = Agent::open(backend.clone(), Arc::new(FakeCipher), store.clone(), fs.clone(), "m", "plan-cancel").await;
+        agent.set_mode(GooseMode::Auto);
+        let cancel_after_dispatch = async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), backend.both_started.notified()).await.unwrap();
+            agent.cancel();
+        };
+        let (result, ()) = tokio::join!(agent.send("Check those two files in parallel."), cancel_after_dispatch);
+        assert!(result.unwrap_err().downcast_ref::<crate::TurnCancelled>().is_some());
+        assert_eq!(backend.dropped.load(Ordering::SeqCst), 2);
+        let (reopened, warning) = Agent::open(backend, Arc::new(FakeCipher), store, fs, "m", "plan-cancel").await;
+        assert!(warning.is_none());
+        let plan = serde_json::to_value(reopened.task_plan()).unwrap();
+        for item in plan["items"].as_array().unwrap() {
+            assert_eq!(item["status"], "cancelled");
+            assert!(item["child_session"].as_str().is_some());
+        }
+    }
+
     #[tokio::test]
     async fn readonly_parent_cannot_be_bypassed_by_child_auto_mode() {
         let (agent, _, _, fs) = setup(false).await;

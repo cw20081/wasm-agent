@@ -48,6 +48,7 @@ impl Drop for Registration<'_> {
 }
 pub struct RemoteHttp {
     endpoint: String,
+    transport: broker::RpcConnection,
     secret: RefCell<Zeroizing<String>>,
     connection: RefCell<String>,
     closed: Cell<bool>,
@@ -59,13 +60,14 @@ pub struct RemoteHttp {
     next: Cell<u64>,
 }
 impl RemoteHttp {
-    pub fn new(endpoint: &str, secret: &str) -> Result<Rc<Self>, String> {
+    pub fn new(endpoint: &str, secret: &str, transport: broker::RpcConnection) -> Result<Rc<Self>, String> {
         if secret.contains(['\r', '\n']) {
             return Err("Invalid remote ACP credential".into());
         }
         let (tx, mut rx) = mpsc::unbounded();
         let this = Rc::new(Self {
             endpoint: endpoint.into(),
+            transport,
             secret: RefCell::new(Zeroizing::new(secret.into())),
             connection: RefCell::new(String::new()),
             closed: Cell::new(false),
@@ -156,7 +158,6 @@ impl RemoteHttp {
         body: Option<&str>,
         controller: &AbortController,
     ) -> Result<(Response, u64), String> {
-        broker::authorize_network(&self.endpoint).await.map_err(|e| e.to_string())?;
         if self.closed.get() {
             return Err("Remote connection closed".into());
         }
@@ -215,22 +216,13 @@ impl RemoteHttp {
         let n = self.next.get() + 1;
         self.next.set(n);
         self.controllers.borrow_mut().insert(n, controller.clone());
-        let global = js_sys::global();
-        let fetch: js_sys::Function = js_sys::Reflect::get(&global, &"fetch".into())
-            .and_then(JsCast::dyn_into)
-            .map_err(browser_error)?;
-        let promise: js_sys::Promise = fetch
-            .call1(&global, &request)
-            .and_then(JsCast::dyn_into)
-            .map_err(browser_error)?;
-        let work = std::pin::pin!(JsFuture::from(promise));
+        let signal = controller.signal();
+        let work = std::pin::pin!(broker::rpc_fetch(self.transport, &request, &signal));
         let timeout = std::pin::pin!(gloo_timers::future::TimeoutFuture::new(
             if method == "GET" { 120000 } else { 30000 }
         ));
         let result = match futures::future::select(work, timeout).await {
-            futures::future::Either::Left((result, _)) => result
-                .map_err(browser_error)
-                .and_then(|v| v.dyn_into::<Response>().map_err(browser_error)),
+            futures::future::Either::Left((result, _)) => result.map_err(|error| error.to_string()),
             futures::future::Either::Right(_) => {
                 controller.abort();
                 Err(format!("Remote timeout: ACP {method}"))

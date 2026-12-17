@@ -1,12 +1,13 @@
 import React, {useEffect, useState} from 'react';
 import {Button, Code, FileButton, Group, Select, Stack, Switch, Tabs, Text, Textarea, TextInput} from '@mantine/core';
+import {rpcTransportNotice, rpcTransports} from './companions.jsx';
 
 const WORKSPACE = '_wasm_agent/settings/workspace';
 const MEMORY = '_wasm_agent/settings/memory';
 const REMOTE = '_wasm_agent/settings/remote';
 const LIMIT = 128 * 1024;
 
-export function WorkspaceSettings({request, remoteSession, acpServer, insertCommand, category, tr}) {
+export function WorkspaceSettings({request, remoteSession, acpServer, insertCommand, category, tr, companions}) {
   const scoped = (local, remote) => !acpServer ? local : <Tabs defaultValue="local" keepMounted={false}>
     <Tabs.List><Tabs.Tab value="local">Local</Tabs.Tab><Tabs.Tab value="acp">ACP · {acpServer.name}</Tabs.Tab></Tabs.List>
     <Tabs.Panel value="local" pt="md">{local}</Tabs.Panel><Tabs.Panel value="acp" pt="md">{remote}</Tabs.Panel>
@@ -22,7 +23,7 @@ export function WorkspaceSettings({request, remoteSession, acpServer, insertComm
       [tr('ui.recipe.aec69352'), () => scoped(local('recipe'), <RemoteRecipes key={acpServer?.id} {...{request,tr}}/>)],
     ],
     extensions: [
-      ['MCP', () => scoped(<LocalMcp {...{request,tr}}/>, <RemoteWorkspace key={acpServer?.id} {...{request,tr}} kind="mcp"/>)],
+      ['MCP', () => scoped(<LocalMcp {...{request,tr,companions}}/>, <RemoteWorkspace key={acpServer?.id} {...{request,tr}} kind="mcp"/>)],
       [tr('ui.settings.extension_skills'), () => scoped(local('plugin'), remoteSession ? <RemoteExtensions key={remoteSession} {...{request,tr,remoteSession}}/> : needSession)],
     ],
     agent: [
@@ -290,7 +291,7 @@ function RemoteRecipes({request, tr}) {
   </Stack>;
 }
 
-function LocalMcp({request,tr}) {
+function LocalMcp({request,tr,companions}) {
   const {busy, notice, setNotice, run}=useOperation();
   const [servers,setServers]=useState([]);
   const [config,setConfig]=useState('[]');
@@ -299,18 +300,35 @@ function LocalMcp({request,tr}) {
     const saved=await request('_wasm_agent/settings/mcp');
     setServers(saved);
     setConfig(JSON.stringify(saved,null,2));
+    setServer(saved[0]?.name ?? null);
   });},[]);
+  const profile = servers.find(item=>item.name===server);
+  const transports = rpcTransports(companions, tr);
+  const transportNotice = rpcTransportNotice(companions, tr);
+  const connection = profile?.connection || 'direct';
+  const transportAvailable = transports.some(option=>option.value===connection);
+  const save = async entries=>{
+    const saved=await request('_wasm_agent/settings/mcp',{action:'save',servers:entries});
+    setServers(saved);
+    setConfig(JSON.stringify(saved,null,2));
+    setServer(current=>saved.some(item=>item.name===current) ? current : saved[0]?.name ?? null);
+    setNotice(tr('ui.saved.2a4c3223'));
+  };
   return <Stack gap="sm">
-    <Text size="sm">{tr('ui.the_browser_connects_directly_to_local.b64b7a67')}</Text>
+    <Text size="sm">{tr('ui.mcp.connection_description')}</Text>
     <Textarea label="Streamable HTTP (JSON)" description={tr('ui.secrets.mcp_example')}
       value={config} disabled={busy} rows={6} onChange={e=>setConfig(e.currentTarget.value)}/>
     <Button disabled={busy} onClick={()=>run(async()=>{
-      const saved=await request('_wasm_agent/settings/mcp',{action:'save',servers:JSON.parse(config)});
-      setServers(saved);setConfig(JSON.stringify(saved,null,2));setServer(null);setNotice(tr('ui.saved.2a4c3223'));
+      await save(JSON.parse(config));
     })}>{tr('ui.save.dba44ed3')}</Button>
+    <Text size="sm"><Code>connection</Code> {tr('ui.mcp.connection_values')}</Text>
+    {transportNotice && <Text size="sm" c="dimmed">{transportNotice}</Text>}
     <Group align="end">
       <Select comboboxProps={{withinPortal:false}} label={tr('ui.select_a_saved_mcp_server_to.3782d0af')} data={servers.map(item=>item.name)} value={server} disabled={busy} onChange={setServer}/>
-      <Button variant="default" disabled={busy||!server} onClick={()=>run(async()=>{
+      {profile && <Select comboboxProps={{withinPortal:false}} label={tr('ui.connection.14970c1f')} data={transports} value={transportAvailable ? connection : null}
+        placeholder={tr('ui.proxy.unavailable')} allowDeselect={false}
+        disabled={busy || config!==JSON.stringify(servers,null,2)} onChange={connection=>run(()=>save(servers.map(item=>item.name===server?{...item,connection}:item)))}/>}
+      <Button variant="default" disabled={busy||!profile||!transportAvailable} onClick={()=>run(async()=>{
         const reply=await request('_wasm_agent/settings/mcp-test',{server});
         setNotice((reply.tools||[]).map(tool=>tool.name).join(', ')||tr('ui.no_tools_available.281d8c87'));
       })}>{tr('ui.test_connection.565432cb')}</Button>

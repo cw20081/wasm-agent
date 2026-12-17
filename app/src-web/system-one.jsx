@@ -1,5 +1,5 @@
 import React, {useEffect, useState} from 'react';
-import {Button, Checkbox, NativeSelect, Stack, Text} from '@mantine/core';
+import {Autocomplete, Button, Checkbox, NativeSelect, Stack, Text} from '@mantine/core';
 
 const endpoint = '_wasm_agent/settings/system-one';
 
@@ -25,7 +25,7 @@ export function SystemOneSettings({request, tr}) {
     setBusy(true);
     setError('');
     try {
-      setSettings(await request(endpoint, {action:'save', enabled:settings.enabled, profile:settings.profile}));
+      setSettings(await request(endpoint, {action:'save', enabled:settings.enabled, profile:settings.profile, model:settings.model}));
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {
@@ -37,7 +37,7 @@ export function SystemOneSettings({request, tr}) {
     setError('');
     setTested(false);
     try {
-      await request(endpoint, {action:'test', profile:settings.profile});
+      await request(endpoint, {action:'test', profile:settings.profile, model:settings.model});
       setTested(true);
     } catch (failure) {
       setError(errorMessage(failure));
@@ -54,10 +54,13 @@ export function SystemOneSettings({request, tr}) {
       <Checkbox label={tr('ui.system_one.use')} checked={settings.enabled}
         onChange={event => setSettings({...settings, enabled:event.currentTarget.checked})} disabled={busy}/>
       <NativeSelect label={tr('ui.system_one.profile')} value={settings.profile} disabled={busy}
-        onChange={event => {setTested(false); setError(''); setSettings({...settings, profile:event.currentTarget.value});}}
+        onChange={event => {setTested(false); setError(''); setSettings({...settings, profile:event.currentTarget.value,model:''});}}
         data={[{value:'', label:tr('ui.system_one.select_profile')}, ...settings.profiles.map(profile => ({
           value:profile.id, label:profile.name
         }))]}/>
+      {selected && <Autocomplete label={tr('ui.model.c98e118e')} placeholder={selected.model}
+        value={settings.model} data={selected.model ? [selected.model] : []} disabled={busy}
+        onChange={model => {setTested(false); setError(''); setSettings({...settings,model});}}/>}
       <Text size="sm">{tr('ui.system_one.compatibility')}</Text>
       <Button variant="default" onClick={test} disabled={busy || !selected}>{tr('ui.system_one.test')}</Button>
       {tested && <Text size="sm" role="status">{tr('ui.system_one.test_success')}</Text>}

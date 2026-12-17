@@ -78,6 +78,25 @@ pub struct Detail {
     #[serde(default)]
     pub output: Option<String>,
 }
+impl Detail {
+    pub fn route(step: &Value) -> Option<Self> {
+        let phase = step["phase"].as_str()?;
+        let outcome = step["outcome"].as_str()?;
+        let source = step["source"].as_str().unwrap_or_default();
+        let body = match step["confidence"].as_f64() {
+            Some(probability) => format!("{source} · {:.0}%", probability * 100.0),
+            None => source.to_owned(),
+        };
+        Some(Self {
+            id: step["id"].as_str()?.into(),
+            title: format!("ui.system_one.phase.{phase}"),
+            body,
+            status: format!("ui.system_one.outcome.{outcome}"),
+            kind: "route".into(),
+            ..Default::default()
+        })
+    }
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Snapshot {
     #[serde(default)]
@@ -111,6 +130,10 @@ pub struct Snapshot {
     pub transcript_systems: Vec<Option<String>>,
     #[serde(default)]
     pub details: Vec<Detail>,
+    #[serde(default)]
+    pub turn_details_start: usize,
+    #[serde(default)]
+    pub task_plan: Value,
     pub mode: String,
     pub read_only: bool,
     #[serde(default)]

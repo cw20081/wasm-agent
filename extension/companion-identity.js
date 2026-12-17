@@ -3,7 +3,7 @@
 // companionFiles lists canonical source files only; generated
 // runtime/ artifacts are excluded (their bytes vary per build and
 // are pinned per release package in the app manifest instead).
-export const companionIdentity = {kind: 'extension', version: '0.7.7', buildHash: 'f3618caf0259528639072573f215b27310a7a24176e8793a598dfe65d7b78a1e', protocol: 1};
+export const companionIdentity = {kind: 'extension', version: '0.7.8', buildHash: '88a38025d614298387ad08d02bb99045058de2da6da17f2888b6b0e28d372c16', protocol: 1};
 export const companionFiles = [
   {
     "path": "_locales/en/messages.json",
@@ -27,8 +27,8 @@ export const companionFiles = [
   },
   {
     "path": "background.js",
-    "size": 17727,
-    "sha256": "7d55990da6ebb764fe905ab1b592d8102f68c18f555fc0092d1d8b9fca344a9b"
+    "size": 18107,
+    "sha256": "b133d3dee21a550da18ac1689439bc3d2af4d908e28d41763cec438ead54ca51"
   },
   {
     "path": "browser-page.js",
@@ -68,7 +68,7 @@ export const companionFiles = [
   {
     "path": "manifest.json",
     "size": 1249,
-    "sha256": "2d41c708880fbbf613ad961ba7af36a8c2e77517429ac79fead6957369f04df4"
+    "sha256": "f809213cd70999196c4b85e429f79fbd4fb2dd0166b7838a846805513fbeceb4"
   },
   {
     "path": "options.html",
@@ -112,7 +112,7 @@ export const companionFiles = [
   },
   {
     "path": "transport.js",
-    "size": 4765,
-    "sha256": "5109b57979e9ba8e8b83dcfd5174d34efe665bd0029b065c34fc3d0b683ca316"
+    "size": 5161,
+    "sha256": "cd32027bb1c998f0c10b5ca26e47d93feaf1faca078f2fc01de2a3c4e299ee9c"
   }
 ];

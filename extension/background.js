@@ -288,7 +288,7 @@ api.runtime.onConnect.addListener(port => {
       }
       if (started) throw new Error('auth.bridge.duplicate_provider_request');
       started = true;
-      if (message.type === 'probe') { send({type:'result',value:{http:true,artifact:true,guestHttp:true,browser:true,background:backgroundJobsAvailable() ? 3 : 0,identity:{...companionIdentity,integrity:await selfIntegrity()}}}); return; }
+      if (message.type === 'probe') { send({type:'result',value:{http:true,rpcHttp:true,artifact:true,guestHttp:true,browser:true,background:backgroundJobsAvailable() ? 3 : 0,identity:{...companionIdentity,integrity:await selfIntegrity()}}}); return; }
       if (message.type === 'background-job') {
         await backgroundJob(port.sender,message.payload,value=>send({type:'result',value}));
         return;
@@ -300,6 +300,10 @@ api.runtime.onConnect.addListener(port => {
       if (message.payload.route === 'guest-http') {
         reader = (response.body ?? new ReadableStream({start: controller => controller.close()})).getReader();
         send({type:'ready',url:response.url,status:response.status,headers:guestResponseHeaders(response)});
+      } else if (message.payload.route === 'agent-rpc') {
+        reader = (response.body ?? new ReadableStream({start: controller => controller.close()})).getReader();
+        send({type:'ready',url:response.url,status:response.status,headers:
+          [...response.headers].filter(([name])=>['content-type','acp-connection-id','mcp-session-id'].includes(name))});
       } else if (['responses','chat','codex_responses','artifact'].includes(message.payload.route) || (message.payload.route === 'provider' && message.payload.stream === true)) { reader = response.body.getReader(); send({type: 'ready', ...(message.payload.route === 'artifact' ? {url:response.url} : {})}); }
       else send({type: 'result', value: await response.json()});
     })().catch(error => {
