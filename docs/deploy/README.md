@@ -51,8 +51,7 @@ Pages 的 `_headers` 套用於靜態資產；如果由 Pages Functions 或 Worke
 2. 將 `.github/workflows/pages.yml` 合併並推送到 `main`。每次推送 `main` 時，Actions 會安裝依賴、以 Trunk release 建置，再發布 `app/dist`。也可從 Actions 頁面手動執行 workflow。
 3. 在 Actions 的部署紀錄開啟 Pages 網址。工作流程會依 Pages 設定自動帶入路徑，例如 `/wasm-agent/`。建置失敗時可在 Actions 的 build job 查看日誌。
 
-推送至 `main` 且建置成功後，工作流程也會建立 Git tag 與 GitHub 預發行版本。版本基準取自根目錄 `Cargo.toml` 的 `[workspace.package] version`，再加上 workflow 執行編號，例如 `v0.1.0-build.12`。每次推送都會產生新版本；重跑同一次 workflow 會更新相同 Release 的附件。手動執行 workflow 只建置及部署 Pages，不會發版。Release 附件由 `tools/package-release.py` 以 allowlist 打包，並驗證靜態 zip 不含 extension／userscript／examples／tools 內容：`wasm-agent.zip`（靜態網站，根目錄相對路徑建置，解壓後以靜態主機提供；部署到子路徑需以對應 `--public-url` 重新建置）、`wasm-agent-companion-<version>.xpi`（Firefox 未簽章套件，供暫時載入）、`wasm-agent-companion-chrome-<version>.zip`（Chrome，manifest 在 zip 根目錄）、`wasm-agent-<userscript-version>.user.js`（userscript）。repository 設定 `AMO_JWT_ISSUER`／`AMO_JWT_SECRET` secrets 時，workflow 另以 `web-ext sign --channel=unlisted` 簽章並上傳 `wasm-agent-companion-<version>-signed.xpi`，供正式版 Firefox 常駐安裝（已知問題：AMO 重新打包目前可能使 app 判
-unknown 並降級敏感能力）；secrets 未設定時 Release 只有未簽章 `.xpi`。各資產的選擇見 [Wiki：部署與資產](../wiki/deployment.md)。
+推送至 `main` 且建置成功後，工作流程也會建立 Git tag 與 GitHub 預發行版本。版本基準取自根目錄 `Cargo.toml` 的 `[workspace.package] version`，再加上 workflow 執行編號，例如 `v0.1.0-build.12`。每次推送都會產生新版本；重跑同一次 workflow 會更新相同 Release 的附件。手動執行 workflow 只建置及部署 Pages，不會發版。Release 附件由 `tools/package-release.py` 以 allowlist 打包，並驗證靜態 zip 不含 extension／userscript／examples／tools 內容：`wasm-agent.zip`（靜態網站，根目錄相對路徑建置，解壓後以靜態主機提供；部署到子路徑需以對應 `--public-url` 重新建置）、`wasm-agent-companion-<version>.xpi`（Firefox 未簽章套件，供暫時載入）、`wasm-agent-companion-chrome-<version>.zip`（Chrome，manifest 在 zip 根目錄）、`wasm-agent-<userscript-version>.user.js`（userscript）。repository 設定 `AMO_JWT_ISSUER`／`AMO_JWT_SECRET` secrets 時，workflow 另以 `web-ext sign --channel=unlisted` 簽章並上傳 `wasm-agent-companion-<version>-signed.xpi`，供正式版 Firefox 常駐安裝（封包以 `web-ext build` 產出，與 AMO 簽章同一機制，簽章版判 native）；secrets 未設定時 Release 只有未簽章 `.xpi`。各資產的選擇見 [Wiki：部署與資產](../wiki/deployment.md)。
 
 Release job 使用內建 `GITHUB_TOKEN` 的 `contents: write` 權限，不需要另建個人存取權杖；若 repository 的 Actions 政策或 tag 保護規則禁止寫入，必須調整相關設定。沒有設定 GitHub Pages 的 repository 須先完成上方的 Pages 設定。
 
@@ -164,11 +163,19 @@ SHA-256，不使用 MD5。
    app 釘選的 hash 與 source tree Load unpacked 的 extension 永遠對不上而
    判 unknown）；runtime 仍在逐檔清單與 package 雜湊內供驗證器檢查。
    `--check` 驗證產出未過期；`--package-dir DIR` 另外寫出清單釘選的
-   確定性 extension 套件：canonical shared zip、Firefox `.xpi`（同 bytes），
-   以及 Chrome zip（manifest 只留 `background.service_worker`，移除 Firefox
+   extension 套件。Firefox `.xpi`（與 canonical shared zip 同 bytes）用與
+   AMO 提交相同的機制產出：stage 出貨檔案樹（`manifest.json` 寫成 AMO
+   簽章序列化形態 `JSON.stringify(..., 2)`、無結尾換行，repo 副本同步
+   此形態）後跑 `web-ext build`（`web-ext sign` 內部即先跑同一 build 再
+   上傳；AMO 重打包 deflate、加 `META-INF/`、重序列化 manifest，其餘
+   出貨檔案 bytes 不變），逐檔清單與 package 釘選直接取自該產物，未來
+   新增出貨檔案自動跟上，不需逐檔修補。僅 zip container 的 entry
+   順序/時間戳正規化以保持未簽章 package 釘選可重現。Chrome zip 為
+   確定性 zip（manifest 只留 `background.service_worker`，移除 Firefox
    的 `background.scripts` 與 `browser_specific_settings`，並有自己的
    buildHash/逐檔清單 variant，buildHash 同樣只涵蓋 source 檔案、僅
-   manifest.json 換成 Chrome 形狀）。
+   manifest.json 換成 Chrome 形狀）。產 Firefox 包需 Node.js + npx
+   （web-ext@10，與 CI 簽章 job 同 major；CI 已備 Node）。
 2. **Runtime 分辨分級**：probe 回 `identity:{kind,version,buildHash,
    protocol:1,integrity}`；extension 另做 self-integrity（fetch canonical source 檔案算
    SHA-256 比對內嵌清單，擋 naive 竄改，擋不住改 hashing 邏輯本身的仿造者）。
@@ -195,11 +202,12 @@ Release 流程：
   --channel=unlisted` 向 AMO 簽章，憑證取自 repository secrets
   `AMO_JWT_ISSUER`／`AMO_JWT_SECRET`，簽章版以
   `wasm-agent-companion-<version>-signed.xpi` 上傳同一 Release。AMO 拒絕
-  同一版本重複簽章，重新簽章必須先 bump extension 版本。簽章後整檔 hash
-  改變，AMO 亦會重新打包並重新序列化 `manifest.json`；目前檔案驗證器
-  逐檔比對（忽略 `META-INF/`）因此可能將簽章版判 unknown 並降級敏感
-  能力，打包對齊完成前不應宣稱簽章版必為 native。Firefox 本身驗證
-  簽章，竄改即拒絕安裝。不要把舊版套件改名冒充新版。
+  同一版本重複簽章，重新簽章必須先 bump extension 版本。Firefox
+  `.xpi` 由產生器以 `web-ext build` 產出，與 AMO 簽章使用同一打包
+  機制：manifest 以 AMO 形態出貨，釘選清單取自該產物，簽章後出貨
+  檔案與釘選 byte-identical，檔案驗證器逐檔比對（忽略 `META-INF/`）
+  判 native。簽章後整檔 hash 改變屬正常。Firefox 本身驗證簽章，
+  竄改即拒絕安裝。不要把舊版套件改名冒充新版。
 - Chrome：Release 附 `wasm-agent-companion-chrome-<version>.zip`
   （manifest.json 在 zip 根目錄），可上傳 Chrome Web Store，或解壓後在
   `chrome://extensions` 開發者模式 Load unpacked。尚未上架 Chrome Web

@@ -146,7 +146,7 @@ test('non-loopback hostnames cannot enable the development exception', async () 
 
 // Exercise the real extension background probe + self-integrity check with a
 // mocked extension API and fetch backed by the shipped files.
-async function probeExtension(tamperPath) {
+async function probeExtension(tamperPath, transform) {
   const listeners = {};
   const event = {addListener() {}};
   globalThis.chrome = new Proxy({}, {get: (_target, key) => {
@@ -162,7 +162,8 @@ async function probeExtension(tamperPath) {
   globalThis.fetch = async url => {
     const path = String(url).replace('ext://', '');
     let bytes = await readFile(new URL('../' + path, import.meta.url));
-    if (path === tamperPath) { bytes = Buffer.from(bytes); bytes[0] ^= 1; }
+    if (path === tamperPath && transform) bytes = transform(bytes);
+    else if (path === tamperPath) { bytes = Buffer.from(bytes); bytes[0] ^= 1; }
     return {ok: true, arrayBuffer: async () =>
       bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)};
   };
@@ -197,6 +198,33 @@ test('extension probe reports native identity with integrity true', async () => 
 
 test('one tampered byte in a shipped file flips integrity to false -> unknown', async () => {
   const value = await probeExtension('transport.js');
+  assert.equal(value.identity.integrity, false);
+  const {context} = await loadApp({});
+  assert.equal(context.wasmAgentClassifyCompanion('extension', value), 'unknown');
+});
+
+test('manifest.json ships in AMO serialization form; byte changes fail', async () => {
+  // Firefox packaging uses the AMO mechanism (web-ext build of the staged
+  // shipped tree) and manifest.json ships as JSON.stringify(..., 2) with
+  // no trailing newline -- the exact bytes AMO signing emits -- so the
+  // signed package passes raw-byte self-integrity with no special case.
+  // Any byte change after packaging, formatting or semantic, must fail.
+  const shipped = await readFile(new URL('../manifest.json', import.meta.url), 'utf8');
+  assert.equal(shipped, JSON.stringify(JSON.parse(shipped), null, 2));
+  const value = await probeExtension('manifest.json', bytes =>
+    Buffer.concat([bytes, Buffer.from('\n')]));
+  assert.equal(value.identity.integrity, false);
+  const {context} = await loadApp({});
+  assert.equal(context.wasmAgentClassifyCompanion('extension', value), 'unknown');
+});
+
+test('semantic manifest.json change still fails self-integrity', async () => {
+  // Adding a permission is a semantic change and must fail.
+  const value = await probeExtension('manifest.json', bytes => {
+    const manifest = JSON.parse(bytes.toString());
+    manifest.permissions.push('cookies');
+    return Buffer.from(JSON.stringify(manifest, null, 2));
+  });
   assert.equal(value.identity.integrity, false);
   const {context} = await loadApp({});
   assert.equal(context.wasmAgentClassifyCompanion('extension', value), 'unknown');

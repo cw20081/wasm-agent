@@ -1,7 +1,7 @@
 # wasm-agent companion extension
 
 Chrome／Edge（121+）及 Firefox（140+）共用的 MV3 extension，現行版本
-**0.7.8**。它為 wasm-agent 提供 provider HTTP 代理（繞過 CORS）、ChatGPT
+**0.7.9**。它為 wasm-agent 提供 provider HTTP 代理（繞過 CORS）、ChatGPT
 訂閱登入、瀏覽器分頁控制、插件資源下載（`artifact` 路由）、guest HTTP，
 以及關閉 app 分頁後仍可執行的背景工作（custodian 與 ticket 見
 [背景工作規格](../docs/background-tickets.md)）。執行環境由套件自帶；
@@ -17,8 +17,8 @@ Provider 設定可明確選「Broker 直連」或「Extension 代理（CORS 時�
 Release 附未簽章的 `wasm-agent-companion-<version>.xpi`（供暫時載入）；
 repository 設定 AMO secrets 時，CI 另以 `web-ext sign --channel=unlisted`
 簽章並附上 `wasm-agent-companion-<version>-signed.xpi`，供正式版 Firefox
-常駐安裝（已知問題：AMO 重新打包目前可能使 app 判 unknown 並降級
-敏感能力，打包對齊完成前不保證 native；見
+常駐安裝（封包以 `web-ext build` 產出，與 AMO 簽章同一機制，
+簽章版判 native；見
 [部署文件](../docs/deploy/README.md#companion-原生驗證與-release-流程)）。
 AMO 拒絕同一版本重複簽章，重新簽章必須先更新版本；不要把舊版套件改名
 冒充新版。無法安裝 extension 時，可改用 userscript（現行 1.5.2，前景
@@ -51,9 +51,9 @@ AMO 拒絕同一版本重複簽章，重新簽章必須先更新版本；不要�
 
 ## Firefox 載入
 
-正式版 Firefox 使用 AMO 簽章版 `.xpi` 常駐安裝；目前 AMO 重新打包
-可能使 app 將簽章版判 unknown 並降級敏感能力，打包對齊完成前不保證
-native。從原始碼或未簽章套件
+正式版 Firefox 使用 AMO 簽章版 `.xpi` 常駐安裝；封包以
+`web-ext build` 產出，與 AMO 簽章同一打包機制，簽章版判 native。
+從原始碼或未簽章套件
 測試時：
 
 1. Firefox 開啟 `about:debugging#/runtime/this-firefox`。

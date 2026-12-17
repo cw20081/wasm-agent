@@ -69,7 +69,6 @@ Vault 綁定**這個 origin + 這個瀏覽器**：換瀏覽器、換網址（連
 | `wasm-agent-companion-<version>-signed.xpi` | Firefox：AMO 簽章版（CI 以 unlisted channel 簽章），正式版可常駐安裝。未簽章的 `wasm-agent-companion-<version>.xpi` 只能暫時載入，或在 ESR／Developer／Nightly 關閉簽章要求時安裝。 |
 | `wasm-agent-companion-chrome-<version>.zip` | Chrome／Edge：解壓後開發者模式 Load unpacked。 |
 
-> **已知問題：**目前 AMO 簽章版 Firefox 封包經 AMO 重新打包（包含重新序列化 `manifest.json`），此版 app 可能將其判為 **unknown** 並降級敏感能力，即使 Firefox 接受簽章。打包對齊尚未完成，在此之前不要預期簽章版會判 native。未簽章版暫時載入、或同版 unpacked 資料夾，仍可判 native。
 | `wasm-agent-<version>.user.js` | Safari／iPad 或不能裝 extension：在 userscript 管理器安裝（桌面 [Tampermonkey](https://www.tampermonkey.net/)／[Violentmonkey](https://violentmonkey.github.io/)；iPad／iPhone Safari 用 [Userscripts app](https://apps.apple.com/us/app/userscripts/id1463298887)，實驗性、未實機驗證）。主要前景功能與 extension 對齊（不是全部：網頁控制限 https、OAuth callback 需手動貼回、轉址只能在請求送出後偵測）；背景執行做不到（平台限制）。 |
 
 App 與 companion 請同版：app 釘選 companion 雜湊，版本不符會降級敏感
@@ -122,7 +121,7 @@ flowchart TB
   Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose 迴圈 (GDK 0.1.0-alpha.13)"]
   Client --> Vault[("Vault：加密<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI 插件<br/>Worker / sandbox iframe"]
-  Client <-->|"origin allowlist"| Ext["Extension 0.7.8<br/>代理 / 網頁控制 / tier A 背景"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.9<br/>代理 / 網頁控制 / tier A 背景"]
   Client <-->|"GM 信箱"| US["Userscript 1.5.2<br/>代理 / 網頁控制 / guest-http"]
   Client --> Provider["模型 / MCP / ACP<br/>直連，受 CORS 約束"]
   Ext --> Provider
@@ -230,7 +229,7 @@ flowchart TB
 | Companion「未偵測到」 | 多半是 origin 未加入允許清單（見配對步驟）；未允許時 companion 靜默，與沒裝無法區分 |
 | Companion「未知（unknown）」／完整性失敗 | 常見原因：只複製部分檔案。以完整 release 封包**覆蓋**整個 extension 資料夾（同一路徑、**不要先刪資料夾或 `runtime/`**），再重新載入 extension 與 app。設定頁檔案驗證器會列出不符的檔案 |
 | Companion「過舊（outdated）」 | 更新到與 app 同版的 companion 後重新整理；舊版敏感能力（背景、guest HTTP、browser click/submit）會被降級，loopback 開發 origin 除外。能 probe 但無 identity 者判 outdated；`unverified` 僅指 probe 之前的舊版 fallback |
-| Firefox 裝不了 `.xpi` | Firefox 正式版常駐安裝需 AMO 簽章封包：安裝同一 release 的 `wasm-agent-companion-<version>-signed.xpi`。已知問題：AMO 重新打包可能使此版 app 將簽章版判 unknown 並降級敏感能力，打包對齊完成前不會判 native。未簽章 `.xpi` 只能暫時載入（重啟失效），或在 ESR／Developer／Nightly 關閉簽章要求時安裝 |
+| Firefox 裝不了 `.xpi` | Firefox 正式版常駐安裝需 AMO 簽章封包：安裝同一 release 的 `wasm-agent-companion-<version>-signed.xpi`。Firefox 封包以 `web-ext build` 產出，與 AMO 簽章同一打包機制，簽章版驗證判 native。未簽章 `.xpi` 只能暫時載入（重啟失效），或在 ESR／Developer／Nightly 關閉簽章要求時安裝 |
 | 第一問網路／CORS 錯誤 | 直連被 provider 擋：裝 companion 並把連線方式改 Extension／Userscript；401 是 key 錯誤或無額度 |
 | 排程錯誤碼 | `BG_SCHEDULE_PAST` 時間已過（改未來時間）；`BG_SCHEDULE_INVALID_START_AT` 格式需含時區（如 `2026-12-16T09:00:00+08:00`）；`BG_SCHEDULE_INVALID_REPEAT` 間隔 1–525600 分鐘；`BG_SCHEDULE_TOO_FAR` 超過一年；`BG_DISABLED` 先到設定→代理開背景執行；`BG_PROVIDER_CHANGED` provider 已變更，重新授權排程 |
 | 提醒沒響 | 瀏覽器完全關閉時不執行；背景開關與通知開關都要開，喚醒時間由瀏覽器決定 |

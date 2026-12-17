@@ -19,9 +19,6 @@
   `wasm-agent-companion-<version>-signed.xpi`（CI 以 unlisted channel
   簽章）；未簽章 `.xpi` 只能暫時載入或在 ESR／Developer／Nightly
   關閉簽章要求時安裝。AMO 拒絕同版重傳，重新簽章需 bump 版本。
-  **已知問題：**目前 AMO 重新打包（包含重新序列化 `manifest.json`）
-  會使此版 app 將簽章版判 unknown 並降級敏感能力；打包對齊完成前，
-  簽章版不保證判 native。
 - **GitHub Pages 不能自訂回應標頭**：需要跨來源隔離（SharedArrayBuffer
   多執行緒插件）時要自架或在前面加反向代理／CDN。
 - Service Worker 可能中途被殺；lease + checkpoint 把損失界定在一個

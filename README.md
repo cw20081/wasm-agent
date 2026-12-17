@@ -81,7 +81,6 @@ configured:
 | `wasm-agent-companion-<version>-signed.xpi` | You use Firefox: the AMO-signed package (signed unlisted in CI) for permanent install on release Firefox. The unsigned `wasm-agent-companion-<version>.xpi` installs only temporarily, or on ESR/Developer/Nightly with signature enforcement disabled. |
 | `wasm-agent-companion-chrome-<version>.zip` | You use Chrome/Edge: unzip, then Developer mode → Load unpacked. |
 
-> **Known issue:** the current AMO-signed Firefox package is repacked by AMO (including a reserialized `manifest.json`), so this app version may classify it as **unknown** and downgrade sensitive capabilities even though Firefox accepts the signature. Packaging alignment is pending; until it lands, do not expect the signed package to be classified native. The unsigned package loaded temporarily, or a matching unpacked folder, can still be native.
 | `wasm-agent-<version>.user.js` | You are on Safari/iPad or cannot install extensions: install in a userscript manager ([Tampermonkey](https://www.tampermonkey.net/) / [Violentmonkey](https://violentmonkey.github.io/) on desktop; the [Userscripts app](https://apps.apple.com/us/app/userscripts/id1463298887) on iPad/iPhone Safari — experimental, not yet verified on a real device). Main foreground features match the extension (not all: https-only page control, manual OAuth callback paste, redirect detection only after the request was sent); background execution does not (platform limit). |
 
 Keep app and companion on the same release: the app pins companion hashes,
@@ -140,7 +139,7 @@ flowchart TB
   Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose loop (GDK 0.1.0-alpha.13)"]
   Client --> Vault[("Vault: encrypted<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI plugins<br/>Worker / sandbox iframe"]
-  Client <-->|"origin allowlist"| Ext["Extension 0.7.8<br/>proxy / page control / tier-A background"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.9<br/>proxy / page control / tier-A background"]
   Client <-->|"GM mailbox"| US["Userscript 1.5.2<br/>proxy / page control / guest-http"]
   Client --> Provider["Model providers / MCP / ACP<br/>direct, CORS-bound"]
   Ext --> Provider
@@ -275,7 +274,7 @@ Full model: [security](docs/wiki/security.md) ·
 | Companion "Not detected" | Usually the origin is not allowlisted (see pairing); an unallowed origin gets silence, indistinguishable from not installed |
 | Companion "Unknown" / integrity failed | Often only some files were copied. **Overwrite** the whole extension folder with the complete release package at the same path — **do not delete the folder or `runtime/` first** — then reload the extension and the app. The Settings file verifier lists mismatched files |
 | Companion "Outdated" | Update to the companion matching the app release and reload; sensitive capabilities (background, guest HTTP, browser click/submit) are downgraded meanwhile, except on a loopback development origin. A probe-capable companion with no identity is outdated; `unverified` is only the pre-probe legacy fallback |
-| Firefox refuses the `.xpi` | Release Firefox requires an AMO-signed package for permanent install: install `wasm-agent-companion-<version>-signed.xpi` from the same release. Known issue: AMO repacking may make this app version classify that signed package as unknown and downgrade sensitive capabilities until packaging alignment lands. The unsigned `.xpi` loads only temporarily (gone after restart) or on ESR/Developer/Nightly with signature enforcement disabled |
+| Firefox refuses the `.xpi` | Release Firefox requires an AMO-signed package for permanent install: install `wasm-agent-companion-<version>-signed.xpi` from the same release. The Firefox package is built with `web-ext build`, the same mechanism AMO signing uses, so the signed package verifies as native. The unsigned `.xpi` loads only temporarily (gone after restart) or on ESR/Developer/Nightly with signature enforcement disabled |
 | First question fails with network/CORS | Direct connection blocked by the provider: install a companion and switch Connection to Extension/Userscript. 401 means a wrong key or no credit |
 | Schedule error codes | `BG_SCHEDULE_PAST` pick a future time; `BG_SCHEDULE_INVALID_START_AT` needs a timezone (e.g. `2026-12-16T09:00:00+08:00`); `BG_SCHEDULE_INVALID_REPEAT` 1–525600 minutes; `BG_SCHEDULE_TOO_FAR` over one year; `BG_DISABLED` enable background execution in Settings → Agent first; `BG_PROVIDER_CHANGED` re-authorize after a provider change |
 | Reminder never fired | Nothing runs while the browser is fully closed; both the background and notification switches must be on, and wake timing is the browser's |

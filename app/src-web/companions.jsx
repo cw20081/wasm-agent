@@ -84,7 +84,14 @@ export async function verifyCompanionFile(file, manifest = globalThis.wasmAgentC
       best = {candidate, mismatches};
     if (mismatches.length === 0) break;
   }
-  return {kind: 'extension', native: best.mismatches.length === 0,
+  // A store-signed package is re-packed by AMO (deflated, META-INF/
+  // signature files added), so its whole-file size/SHA-256 never equals
+  // the pinned unsigned package; native is decided per shipped file
+  // above. The Firefox package itself is a web-ext build and
+  // manifest.json ships in AMO's serialization form, so signed shipped
+  // files are byte-identical to the pins.
+  const signed = Object.keys(archive).some(path => path.startsWith('META-INF/'));
+  return {kind: 'extension', native: best.mismatches.length === 0, signed,
     mismatches: best.mismatches, detail: detailFor(best.candidate)};
 }
 
@@ -130,7 +137,7 @@ export function CompanionSettings({tr}) {
       <p>{result.native
         ? (result.customOrigins
           ? tr('ui.companion.verify_custom_origins', {origins: result.customOrigins.join(', ') || '-'})
-          : tr('ui.companion.verify_native'))
+          : tr(result.signed ? 'ui.companion.verify_native_signed' : 'ui.companion.verify_native'))
         : tr('ui.companion.verify_mismatch')}</p>
       <p>{tr('ui.companion.verify_detail', result.detail)}</p>
       {result.mismatches?.length > 0 &&

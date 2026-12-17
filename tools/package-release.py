@@ -17,9 +17,12 @@ sources, archives, type declarations, dotfiles) fails the build instead
 of silently shipping.
 
 The Firefox and Chrome packages are produced by
-tools/build-companion-manifest.py --package-dir. This script verifies
-their browser-specific manifest shapes and that all shipped files other
-than manifest.json / companion-identity.js are identical.
+tools/build-companion-manifest.py --package-dir: Firefox via web-ext
+build (the same mechanism web-ext sign / AMO submission uses), Chrome
+as a deterministic zip. This script verifies their browser-specific
+manifest shapes, that the Firefox package is deflated with manifest.json
+in AMO's serialization form, and that all shipped files other than
+manifest.json / companion-identity.js are identical.
 
 Usage:
   python3 tools/package-release.py --dist app/dist-release \
@@ -131,10 +134,13 @@ def read_extension_package(path: pathlib.Path):
         manifest = json.loads(archive.read("manifest.json"))
         contents = {name: archive.read(name) for name in names
                     if not name.endswith("/")}
+        compression = {info.filename: info.compress_type
+                       for info in archive.infolist()
+                       if not info.filename.endswith("/")}
     version = manifest.get("version")
     if manifest.get("manifest_version") != 3 or not version:
         fail(f"{path.name}: not an MV3 extension package")
-    return data, manifest, contents
+    return data, manifest, contents, compression
 
 
 def package_extensions(companion_dir: pathlib.Path, out_dir):
@@ -149,9 +155,9 @@ def package_extensions(companion_dir: pathlib.Path, out_dir):
         fail(f"expected one Chrome .zip in {companion_dir}, "
              f"found {len(chrome_matches)}")
 
-    firefox_data, firefox_manifest, firefox_files = read_extension_package(
-        firefox_matches[0])
-    chrome_data, chrome_manifest, chrome_files = read_extension_package(
+    (firefox_data, firefox_manifest, firefox_files,
+     firefox_compression) = read_extension_package(firefox_matches[0])
+    chrome_data, chrome_manifest, chrome_files, _ = read_extension_package(
         chrome_matches[0])
     version = firefox_manifest["version"]
     if chrome_manifest["version"] != version:
@@ -168,6 +174,17 @@ def package_extensions(companion_dir: pathlib.Path, out_dir):
             .get("gecko", {}).get("id")):
         fail("Firefox manifest must declare background.service_worker, "
              "background.scripts and browser_specific_settings.gecko.id")
+    # Mechanism guard: the Firefox package must be the web-ext build
+    # (deflated entries, manifest.json in AMO's serialization form:
+    # JSON.stringify(..., 2), no trailing newline), so the AMO-signed
+    # package's shipped files stay byte-identical to the pins.
+    if any(kind != zipfile.ZIP_DEFLATED
+           for kind in firefox_compression.values()):
+        fail("Firefox package entries must be deflated (web-ext build)")
+    amo_manifest = json.dumps(firefox_manifest, indent=2,
+                              ensure_ascii=False).encode()
+    if firefox_files["manifest.json"] != amo_manifest:
+        fail("Firefox manifest.json is not in AMO serialization form")
     chrome_background = chrome_manifest.get("background", {})
     if "service_worker" not in chrome_background:
         fail("Chrome manifest missing background.service_worker")
