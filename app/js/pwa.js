@@ -256,7 +256,8 @@ globalThis.wasmAgentBackgroundRequest = async source => {
         try {
           const capability=JSON.parse(await globalThis.wasmAgentPlan(id,'probe','{}'));
           if (capability.background===3 &&
-              globalThis.wasmAgentClassifyCompanion?.('extension',capability)==='native') {
+              (globalThis.wasmAgentClassifyCompanion?.('extension',capability)==='native' ||
+               globalThis.wasmAgentLocalDevelopment?.())) {
             const provisioned=await extensionRequest(request,{id});
             globalThis.wasmAgentApplyPluginStates?.(provisioned?.pluginStates);
           }

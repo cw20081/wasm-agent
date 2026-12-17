@@ -147,13 +147,15 @@ Passkey 需要 HTTPS 或 localhost。復原金鑰請存瀏覽器外；清除瀏�
 ## Companion 驗證
 
 Runtime 自報的 version／buildHash 只能分辨 **native／outdated／unknown／
-unverified**，**不能證明防偽**——仿造者可以複製字串。分工如下：
+unverified**，**不能證明防偽**——仿造者可以複製字串。能 probe 但無
+identity 者判 outdated；unverified 僅指 probe 之前的舊版 fallback
+（signed 0.5.2 extension）。分工如下：
 
 | 層 | 機制 | 能擋什麼 |
 | --- | --- | --- |
 | 安裝前驗證 | SHA-256 + 大小釘選、app 設定頁檔案驗證器、商店／AMO 簽章（Firefox 簽章版由 `pages.yml` 以 `web-ext sign --channel=unlisted` 產生） | 下載到假的或被竄改的封包 |
 | Runtime 分級 | probe 回 `identity:{kind,version,buildHash,protocol,integrity}`；extension 另逐檔做自我完整性檢查（讀取自身檔案算 SHA-256，比對內嵌清單） | 過舊版本、naive 竄改；擋不住改 hashing 邏輯本身的仿造者 |
-| 能力兜底 | 非 native 禁背景 provision、guest-http、browser click/submit（點 submit 按鈕即表單提交、閘門分不出，代價是非 native 連 click 一併停用）、origin-grants 寫入；http／login 顯示警告 | 仿造／過舊 companion 的影響面 |
+| 能力兜底 | 非 native 禁背景 provision、guest-http、browser click/submit（點 submit 按鈕即表單提交、閘門分不出，代價是非 native 連 click 一併停用）、origin-grants 寫入；http／login 顯示警告。app 位於 loopback 開發 origin 時例外放行，以支援 unpacked 開發版；橋樑 origin allowlist 仍適用 | 仿造／過舊 companion 的影響面（loopback 開發例外除外） |
 
 Userscript 的 identity 是 script 自報，無法自證完整性
 （`integrity: null`）：app 無法讀取已安裝的 script 計算雜湊，改過的

@@ -179,7 +179,7 @@ JavaScript 工作區插件宣告 `workspaceFileExchange: true` 後，可在側�
 
 ### Guest 的兩種網路模式
 
-安裝步驟、啟動 JSON、Headscale 與 Exit Node 的設定見 [unkernel 範例 README](../examples/unkernel-workspace/README.md)。宿主管理的 guest HTTP（含 HTTPS MITM 和套件鏡像）需要 native companion 的 `guest-http` 能力，現行 extension 0.7.8 與 userscript 1.5.2 均支援（無 extension 時 app 改用 native userscript；轉址在 Safari 只能事後偵測拒絕，extension 則事前拒絕）。companion 無法連線、未允許應用來源或缺少該能力時會回報錯誤。
+安裝步驟、啟動 JSON、Headscale 與 Exit Node 的設定見 [unkernel 範例 README](../examples/unkernel-workspace/README.md)。宿主管理的 guest HTTP（含 HTTPS MITM 和套件鏡像）需要 native companion 的 `guest-http` 能力（app 位於 loopback 開發 origin 時，非 native 亦放行），現行 extension 0.7.8 與 userscript 1.5.2 均支援（無 extension 時 app 改用 native userscript；轉址在 Safari 只能事後偵測拒絕，extension 則事前拒絕）。companion 無法連線、未允許應用來源或缺少該能力時會回報錯誤。
 
 - **Tailscale DERP** 使用 `examples/unkernel-workspace/manifest.tailscale.json`。unkernel 使用固定 SDK 自帶的 DERP client，控制面與 DERP WebSocket origin 需經授權；exit node 必須在 tailnet 核准。
 - **Guest 套件下載** 使用 `examples/unkernel-workspace/manifest.guest-http.json`。範例預設啟動單核心 Debian，透過上游 SDK 的 `fetchRoutes` 將指定 hostname 的 guest HTTP GET／HEAD 送到 `packageHttpRoutes` 設定的 upstream origin。預設列出 Debian 和 Alpine 官方套件鏡像，使用 HTTPS 上游。guest 的套件來源須設定為 `http://`，並維持 apt 或 apk 的簽章驗證。companion 以獨立 HTTP 路由保留上游的狀態碼、Range 及快取驗證標頭。安裝時的工具驗證在離線 frame 進行，掛載後首次請求每一個 origin 時才詢問授權。每個回應上限 128 MiB，可同時執行 8 個請求。上游轉址會中止，鏡像應設定為可直接取得內容的 origin。

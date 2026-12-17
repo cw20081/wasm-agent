@@ -7,11 +7,12 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.join(__dirname, '..', '..');
-function harness() {
+function harness(hostname) {
   const calls = [];
   const ctx = {console, setInterval: () => 0, addEventListener: () => {},
     dispatchEvent: () => {}, CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } }};
   ctx.globalThis = ctx;
+  if (hostname) ctx.location = {hostname};
   ctx.wasmAgentPlan = (id, op, json) => {
     calls.push([id, op, json]);
     const promise = Promise.resolve('{}');
@@ -95,4 +96,21 @@ test('gate: non-native companion cannot click (submit-button bypass) or write or
     request: {request: {action: {type: 'scroll', x: 0, y: 10}}}});
   await ctx.wasmAgentPlan('auto', 'browser', scroll);
   assert.equal(calls.length, 1);
+});
+
+
+test('gate: loopback development origin permits non-native sensitive capabilities', async () => {
+  for (const hostname of ['localhost', '127.0.0.1', '[::1]']) {
+    const {ctx, calls} = harness(hostname);
+    ctx.wasmAgentCompanions = {extensionStatus: 'outdated', extensionDetected: true};
+    assert.equal(ctx.wasmAgentLocalDevelopment(), true, hostname);
+    assert.equal(ctx.wasmAgentCompanionAllows('extension', 'guest-http'), true, hostname);
+    await ctx.wasmAgentPlan('auto', 'http',
+      JSON.stringify({route: 'guest-http', url: 'https://x.example/', method: 'GET', headers: []}));
+    assert.equal(calls.length, 1, hostname);
+  }
+  const {ctx} = harness('cw20081.github.io');
+  ctx.wasmAgentCompanions = {extensionStatus: 'outdated', extensionDetected: true};
+  assert.equal(ctx.wasmAgentLocalDevelopment(), false);
+  assert.equal(ctx.wasmAgentCompanionAllows('extension', 'guest-http'), false);
 });

@@ -51,7 +51,8 @@ Pages 的 `_headers` 套用於靜態資產；如果由 Pages Functions 或 Worke
 2. 將 `.github/workflows/pages.yml` 合併並推送到 `main`。每次推送 `main` 時，Actions 會安裝依賴、以 Trunk release 建置，再發布 `app/dist`。也可從 Actions 頁面手動執行 workflow。
 3. 在 Actions 的部署紀錄開啟 Pages 網址。工作流程會依 Pages 設定自動帶入路徑，例如 `/wasm-agent/`。建置失敗時可在 Actions 的 build job 查看日誌。
 
-推送至 `main` 且建置成功後，工作流程也會建立 Git tag 與 GitHub 預發行版本。版本基準取自根目錄 `Cargo.toml` 的 `[workspace.package] version`，再加上 workflow 執行編號，例如 `v0.1.0-build.12`。每次推送都會產生新版本；重跑同一次 workflow 會更新相同 Release 的附件。手動執行 workflow 只建置及部署 Pages，不會發版。Release 附件由 `tools/package-release.py` 以 allowlist 打包，並驗證靜態 zip 不含 extension／userscript／examples／tools 內容：`wasm-agent.zip`（靜態網站，根目錄相對路徑建置，解壓後以靜態主機提供；部署到子路徑需以對應 `--public-url` 重新建置）、`wasm-agent-companion-<version>.xpi`（Firefox 未簽章套件，供暫時載入）、`wasm-agent-companion-chrome-<version>.zip`（Chrome，manifest 在 zip 根目錄）、`wasm-agent-<userscript-version>.user.js`（userscript）。repository 設定 `AMO_JWT_ISSUER`／`AMO_JWT_SECRET` secrets 時，workflow 另以 `web-ext sign --channel=unlisted` 簽章並上傳 `wasm-agent-companion-<version>-signed.xpi`，供正式版 Firefox 常駐安裝；secrets 未設定時 Release 只有未簽章 `.xpi`。各資產的選擇見 [Wiki：部署與資產](../wiki/deployment.md)。
+推送至 `main` 且建置成功後，工作流程也會建立 Git tag 與 GitHub 預發行版本。版本基準取自根目錄 `Cargo.toml` 的 `[workspace.package] version`，再加上 workflow 執行編號，例如 `v0.1.0-build.12`。每次推送都會產生新版本；重跑同一次 workflow 會更新相同 Release 的附件。手動執行 workflow 只建置及部署 Pages，不會發版。Release 附件由 `tools/package-release.py` 以 allowlist 打包，並驗證靜態 zip 不含 extension／userscript／examples／tools 內容：`wasm-agent.zip`（靜態網站，根目錄相對路徑建置，解壓後以靜態主機提供；部署到子路徑需以對應 `--public-url` 重新建置）、`wasm-agent-companion-<version>.xpi`（Firefox 未簽章套件，供暫時載入）、`wasm-agent-companion-chrome-<version>.zip`（Chrome，manifest 在 zip 根目錄）、`wasm-agent-<userscript-version>.user.js`（userscript）。repository 設定 `AMO_JWT_ISSUER`／`AMO_JWT_SECRET` secrets 時，workflow 另以 `web-ext sign --channel=unlisted` 簽章並上傳 `wasm-agent-companion-<version>-signed.xpi`，供正式版 Firefox 常駐安裝（已知問題：AMO 重新打包目前可能使 app 判
+unknown 並降級敏感能力）；secrets 未設定時 Release 只有未簽章 `.xpi`。各資產的選擇見 [Wiki：部署與資產](../wiki/deployment.md)。
 
 Release job 使用內建 `GITHUB_TOKEN` 的 `contents: write` 權限，不需要另建個人存取權杖；若 repository 的 Actions 政策或 tag 保護規則禁止寫入，必須調整相關設定。沒有設定 GitHub Pages 的 repository 須先完成上方的 Pages 設定。
 
@@ -142,7 +143,8 @@ React 是唯一登入／Agent 介面；`editor.html` 內使用 CodeMirror 文字
 
 Companion（extension／userscript）的驗證分四層。runtime 自報的
 version／buildHash 只能分辨原生（native）／過舊（outdated）／未知
-（unknown）／未驗證（unverified，無 identity 的舊版相容路徑），**不能證明
+（unknown）／未驗證（unverified，probe 之前的舊版 fallback；能 probe
+但無 identity 者判 outdated），**不能證明
 防偽**——仿造者可以複製字串。userscript 沒有自我完整性檢查
 （`integrity:null`）：改過的 script 只要保留 version／buildHash 常數，
 仍會被判為 native，app 無法分辨。extension 另有逐檔自我完整性檢查（見
@@ -177,7 +179,10 @@ SHA-256，不使用 MD5。
    origin 預設行，並明示檔案內含自訂 origin）。
 4. **能力分級**：非 native 禁止 background-job provision、guest-http、
    browser click/submit 與 origin-grants 寫入；http／login 顯示警告橫幅。
-   無 identity 的舊版標示 unverified 並降級，不直接拒絕。
+   能 probe 但無 identity 的舊版標示 outdated；unverified 僅指 probe
+   之前的舊版 fallback。例外：app 本身位於 loopback 開發 origin
+   （`localhost`、`127.0.0.1`、`[::1]`）時，敏感能力不因非 native
+   而停用，以支援 unpacked 開發版 companion；橋樑 origin allowlist 仍適用。
 
 Release 流程：
 
@@ -191,7 +196,9 @@ Release 流程：
   `AMO_JWT_ISSUER`／`AMO_JWT_SECRET`，簽章版以
   `wasm-agent-companion-<version>-signed.xpi` 上傳同一 Release。AMO 拒絕
   同一版本重複簽章，重新簽章必須先 bump extension 版本。簽章後整檔 hash
-  改變，檔案驗證器以逐檔比對為準（忽略 `META-INF/`）；Firefox 本身驗證
+  改變，AMO 亦會重新打包並重新序列化 `manifest.json`；目前檔案驗證器
+  逐檔比對（忽略 `META-INF/`）因此可能將簽章版判 unknown 並降級敏感
+  能力，打包對齊完成前不應宣稱簽章版必為 native。Firefox 本身驗證
   簽章，竄改即拒絕安裝。不要把舊版套件改名冒充新版。
 - Chrome：Release 附 `wasm-agent-companion-chrome-<version>.zip`
   （manifest.json 在 zip 根目錄），可上傳 Chrome Web Store，或解壓後在

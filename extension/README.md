@@ -17,7 +17,8 @@ Provider 設定可明確選「Broker 直連」或「Extension 代理（CORS 時�
 Release 附未簽章的 `wasm-agent-companion-<version>.xpi`（供暫時載入）；
 repository 設定 AMO secrets 時，CI 另以 `web-ext sign --channel=unlisted`
 簽章並附上 `wasm-agent-companion-<version>-signed.xpi`，供正式版 Firefox
-常駐安裝（見
+常駐安裝（已知問題：AMO 重新打包目前可能使 app 判 unknown 並降級
+敏感能力，打包對齊完成前不保證 native；見
 [部署文件](../docs/deploy/README.md#companion-原生驗證與-release-流程)）。
 AMO 拒絕同一版本重複簽章，重新簽章必須先更新版本；不要把舊版套件改名
 冒充新版。無法安裝 extension 時，可改用 userscript（現行 1.5.2，前景
@@ -50,7 +51,9 @@ AMO 拒絕同一版本重複簽章，重新簽章必須先更新版本；不要�
 
 ## Firefox 載入
 
-正式版 Firefox 使用 AMO 簽章版 `.xpi` 常駐安裝。從原始碼或未簽章套件
+正式版 Firefox 使用 AMO 簽章版 `.xpi` 常駐安裝；目前 AMO 重新打包
+可能使 app 將簽章版判 unknown 並降級敏感能力，打包對齊完成前不保證
+native。從原始碼或未簽章套件
 測試時：
 
 1. Firefox 開啟 `about:debugging#/runtime/this-firefox`。
@@ -168,7 +171,8 @@ status／Retry-After 給 broker，由 broker 在開始串流前決定重試；�
 逐檔 fetch canonical source 檔案（`runtime.getURL`）計算 SHA-256，與
 建置時內嵌的 `companion-identity.js` 清單比對；任一不符
 `integrity=false`，app 顯示 unknown 並降級（禁止 background provision、
-guest-http、browser click/submit、origin-grants 寫入）。
+guest-http、browser click/submit、origin-grants 寫入；app 位於 loopback
+開發 origin 時例外放行）。
 
 誠實上限：逐檔自我完整性擋得住檔案被竄改或複製不完整，擋不住改動
 hashing 邏輯本身或複製 identity 字串的仿造者。真正的驗證在安裝前：
@@ -177,8 +181,9 @@ buildHash 只涵蓋 repo 內 canonical source 檔案，不含產生的 `runtime/
 建置產物（`agent_runtime.js`／`.wasm` 每 build bytes 不同；含入會讓
 部署版 app 釘選的 hash 與 source tree 直接 Load unpacked 的 extension
 永遠對不上）；runtime 檔案仍列在 app manifest 逐檔清單與 package
-雜湊，供安裝前驗證器檢查 release 封包每一 byte。無 identity 的舊版
-extension 顯示 outdated 或 unverified 並降級敏感能力。Release 流程見
+雜湊，供安裝前驗證器檢查 release 封包每一 byte。能 probe 但無 identity
+的舊版 extension 顯示 outdated；unverified 僅指 probe 之前的舊版
+fallback。非 native 降級敏感能力，loopback 開發 origin 例外。Release 流程見
 [部署文件](../docs/deploy/README.md#companion-原生驗證與-release-流程)。
 
 ## 檢查

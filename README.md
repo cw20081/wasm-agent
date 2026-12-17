@@ -80,6 +80,8 @@ configured:
 | `wasm-agent.zip` | You self-host the static site (serve the unzipped folder over HTTPS or localhost). |
 | `wasm-agent-companion-<version>-signed.xpi` | You use Firefox: the AMO-signed package (signed unlisted in CI) for permanent install on release Firefox. The unsigned `wasm-agent-companion-<version>.xpi` installs only temporarily, or on ESR/Developer/Nightly with signature enforcement disabled. |
 | `wasm-agent-companion-chrome-<version>.zip` | You use Chrome/Edge: unzip, then Developer mode → Load unpacked. |
+
+> **Known issue:** the current AMO-signed Firefox package is repacked by AMO (including a reserialized `manifest.json`), so this app version may classify it as **unknown** and downgrade sensitive capabilities even though Firefox accepts the signature. Packaging alignment is pending; until it lands, do not expect the signed package to be classified native. The unsigned package loaded temporarily, or a matching unpacked folder, can still be native.
 | `wasm-agent-<version>.user.js` | You are on Safari/iPad or cannot install extensions: install in a userscript manager ([Tampermonkey](https://www.tampermonkey.net/) / [Violentmonkey](https://violentmonkey.github.io/) on desktop; the [Userscripts app](https://apps.apple.com/us/app/userscripts/id1463298887) on iPad/iPhone Safari — experimental, not yet verified on a real device). Main foreground features match the extension (not all: https-only page control, manual OAuth callback paste, redirect detection only after the request was sent); background execution does not (platform limit). |
 
 Keep app and companion on the same release: the app pins companion hashes,
@@ -219,8 +221,10 @@ flowchart TB
   that reports the same `buildHash` is still classified native. Treat
   userscript identity as a version label, not verification; verify the
   file before installing (SHA-256 + size pinning, the in-app file
-  verifier, store/AMO signatures). Non-native companions are denied
-  background provisioning, guest HTTP, and browser click/submit (a
+  verifier, store/AMO signatures). Except when the app itself runs on a
+  loopback development origin (`localhost`, `127.0.0.1`, or `[::1]`),
+  non-native companions are denied background provisioning, guest HTTP,
+  and browser click/submit (a
   click on a submit button is a submission the gate cannot tell apart
   from a plain click, so non-native companions lose click until
   updated).
@@ -270,8 +274,8 @@ Full model: [security](docs/wiki/security.md) ·
 | --- | --- |
 | Companion "Not detected" | Usually the origin is not allowlisted (see pairing); an unallowed origin gets silence, indistinguishable from not installed |
 | Companion "Unknown" / integrity failed | Often only some files were copied. **Overwrite** the whole extension folder with the complete release package at the same path — **do not delete the folder or `runtime/` first** — then reload the extension and the app. The Settings file verifier lists mismatched files |
-| Companion "Outdated" | Update to the companion matching the app release and reload; sensitive capabilities (background, guest HTTP, browser click/submit) are downgraded meanwhile |
-| Firefox refuses the `.xpi` | Release Firefox requires an AMO-signed package: install `wasm-agent-companion-<version>-signed.xpi` from the same release. The unsigned `.xpi` loads only temporarily (gone after restart) or on ESR/Developer/Nightly with signature enforcement disabled |
+| Companion "Outdated" | Update to the companion matching the app release and reload; sensitive capabilities (background, guest HTTP, browser click/submit) are downgraded meanwhile, except on a loopback development origin. A probe-capable companion with no identity is outdated; `unverified` is only the pre-probe legacy fallback |
+| Firefox refuses the `.xpi` | Release Firefox requires an AMO-signed package for permanent install: install `wasm-agent-companion-<version>-signed.xpi` from the same release. Known issue: AMO repacking may make this app version classify that signed package as unknown and downgrade sensitive capabilities until packaging alignment lands. The unsigned `.xpi` loads only temporarily (gone after restart) or on ESR/Developer/Nightly with signature enforcement disabled |
 | First question fails with network/CORS | Direct connection blocked by the provider: install a companion and switch Connection to Extension/Userscript. 401 means a wrong key or no credit |
 | Schedule error codes | `BG_SCHEDULE_PAST` pick a future time; `BG_SCHEDULE_INVALID_START_AT` needs a timezone (e.g. `2026-12-16T09:00:00+08:00`); `BG_SCHEDULE_INVALID_REPEAT` 1–525600 minutes; `BG_SCHEDULE_TOO_FAR` over one year; `BG_DISABLED` enable background execution in Settings → Agent first; `BG_PROVIDER_CHANGED` re-authorize after a provider change |
 | Reminder never fired | Nothing runs while the browser is fully closed; both the background and notification switches must be on, and wake timing is the browser's |
