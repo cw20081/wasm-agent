@@ -24,6 +24,8 @@ mod log;
 pub mod mcp;
 mod provider;
 mod system_one;
+mod task_plan;
+pub use task_plan::TaskPlan;
 pub mod recipes;
 pub mod services;
 mod session;

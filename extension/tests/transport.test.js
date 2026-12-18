@@ -176,3 +176,32 @@ test('provider route preserve_status returns upstream error status and body', as
     assert.equal(await response.text(), '{"error":"missing"}');
   } finally { globalThis.fetch = saved; }
 });
+
+test('ACP and MCP RPC streams preserve session headers and keep provider restrictions', async () => {
+  const fetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push({url, options});
+    return new Response(null, {status: 204});
+  };
+  const request = {
+    route: 'agent-rpc', url: 'https://agent.example.test/rpc', body: '',
+    headers: [['Acp-Connection-Id', 'connection'], ['Mcp-Session-Id', 'session']],
+  };
+  try {
+    for (const method of ['GET', 'POST', 'DELETE']) {
+      assert.equal((await openRequest({...request, method})).status, 204);
+      const {options} = calls.at(-1);
+      assert.equal(options.method, method);
+      assert.equal(options.headers['Acp-Connection-Id'], 'connection');
+      assert.equal(options.headers['Mcp-Session-Id'], 'session');
+      assert.equal(options.credentials, 'omit');
+      assert.equal(options.redirect, 'error');
+    }
+    await assert.rejects(openRequest({...request, method:'POST', headers:[['Cookie', 'secret']]}));
+    await assert.rejects(openRequest({...request, route:'provider', method:'DELETE'}));
+    assert.equal(calls.length, 3);
+  } finally {
+    globalThis.fetch = fetch;
+  }
+});

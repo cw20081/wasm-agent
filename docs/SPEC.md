@@ -12,22 +12,39 @@
 
 - Provider profiles 可儲存預設組合並切換模型及支援的推理強度。支援 OpenAI 相容 Chat Completions／Responses、Anthropic、Gemini、Goose provider 目錄，以及 ChatGPT 訂閱登入（OAuth callback／裝置碼，依 companion 能力）。直連受瀏覽器 CORS 約束。Extension／Userscript 由能力探測決定是否可用，憑證透過 Vault 管理。
 - Local 會話支援串流、工具審核、停止、歷史搜尋、上下文壓縮、獨立子任務及 lead／worker 模型路由。輸入 `/` 查看當前執行環境的指令。可匯入工作區技能、Recipe、宣告式 hook、plugin skills、指引和記憶。原生 Goose 的 shell extensions、完整 Open Plugins 與所有 Recipe 選項不在本機相容範圍內。
-- 本機 MCP 支援 Streamable HTTP tools 與文字 prompts。設定採 ACP HTTP server 物件形狀，例如 `[{"type":"http","name":"example","url":"https://example.com/mcp","headers":[{"name":"Authorization","value":"Bearer !secret.mcp_token"}]}]`。具名密碼於使用時解析。遠端 MCP 由受信任的 ACP 主機取用其標頭值。MCP OAuth 探索與自動換票尚未支援。
+- 本機 MCP 支援 Streamable HTTP tools 與文字 prompts。設定採 ACP HTTP server 物件形狀，例如 `[{"type":"http","name":"example","url":"https://example.com/mcp","headers":[{"name":"Authorization","value":"Bearer !secret.mcp_token"}]}]`。具名密碼於使用時解析。在「擴充功能 → MCP → Local」可選已儲存的伺服器並切換連線。各本機 MCP 及 ACP 設定可選 `connection` 為 `direct`、`extension` 或 `userscript`，舊設定預設直連。ACP／MCP 代理需要 Extension 0.7.8 或 Userscript 1.4.1 以上。代理使用 broker 的網域授權及 HTTP 串流，傳遞 ACP/MCP session headers。ACP 對話與 `delegate_acp` 使用該伺服器的連線設定。遠端 MCP 由受信任的 ACP 主機取用其標頭值。MCP OAuth 探索與自動換票尚未支援。
 - `run_javascript` 在暫時隔離 Worker 內接收並回傳 JSON，限制時間與輸入輸出，不授予網路或工作區。長期記憶建議可保存明示偏好與可重用流程並由使用者審核。
 - 預設工作區在 OPFS。可匯入檔案，並於支援時授權外部目錄。右側編輯器限 2 MiB 純文字，支援 UTF-8／UTF-8 BOM／帶 BOM 的 UTF-16，保留換行及編碼，並檢查外部編輯衝突。可用 `wasm_ui_text_editor__open` 開啟檔案。
 - 外掛的 ABI、manifest、安裝及權限另見 [WASM Plugin 規格](wasm-agent-plugin-host.md)。A2UI 尚未接入正式對話流程。
 
 ### System 1 與 System 2
 
+「設定 → 模型」可直接編輯任一已儲存的 Provider。System 1 可在選定 Provider 後另填模型 ID，留空時沿用該 Provider 的模型。相容性測試與實際決策使用相同的模型設定。
+
 在「設定 → 模型」管理兩者。**System 2 必須設定**，沿用現有的 Goose Provider profiles，包含 ChatGPT 訂閱方案。**System 1 預設停用**。先新增決策模型 provider 設定檔，再於 System 1 勾選啟用並選擇該設定檔。連線方式和加密憑證沿用選定的 provider。Cloudflare 可選「Cloudflare Workers AI · System 1」，將 Base URL 的 `ACCOUNT_ID` 換成帳戶 ID，模型預設為 `@cf/cloudflare/clef-2`，API key 填 Workers AI token。Base URL 的 `/ai/v1` 與 `/ai/run` 皆會轉為 Workers AI 決策端點。也可填提供相同決策 API 的其他服務網址。支援 SystemOne choice API 的模型可透過「測試 System 1 相容性」送出兩個簡單問題，檢查選項、機率及答案。測試通過代表測試請求的格式與結果符合要求，實際任務的品質仍取決於模型。一般 SystemOne 服務的 Base URL 填完整端點，例如 `https://example.com/v1/systemone`。服務回傳格式不符時回退 System 2。新增 Cloudflare System 1 設定檔時保留目前的 LLM Provider。
 
-本機一般對話、`/recipe` 和工作區配方快捷指令共用同一套回合路由。配方先由 Goose 驗證並展開參數，再以展開後的 prompt 分類。候選包括工作區讀檔、檔案資訊、列目錄，以及沒有必填參數的已提供唯讀工具與已連線 MCP 工具；MCP 的唯讀標記只供選擇參考；有副作用或未標記的工具仍可列入，只有使用者明確要求相應操作才可選擇，且所有 MCP 呼叫都須經既有審核。MCP 工具透過 `tools/list` 發現，呼叫時仍走 `mcp_call_tool` 和既有審核。檔案路徑須出現在 prompt 中。決策服務會收到本輪 prompt 和候選工具名稱、描述與目標 MCP 伺服器名稱，不會收到其憑證。簡單的本機工具結果可直接顯示；MCP 的結構化結果交由 System 2 根據原問題整理回答，不直接將不可信資料包裝顯示給使用者。需要推斷參數、skill 指令、多步驟操作、信心不足、格式錯誤或工具失敗時交給 System 2。使用者拒絕工具時結束該次嘗試。選項機率須至少 0.85 且領先第二名至少 0.20。
+本機一般對話、`/recipe` 和配方快捷指令共用路由。配方通過 Goose 驗證、展開參數後再分類。候選取自 Goose 當輪的工具目錄，涵蓋內建工具、已啟用的 WASM Plugin、Browser Controller、技能、ACP 派工及探索到的 MCP 工具。入口並行探索已設定的 MCP 伺服器，合併各來源可用工具。MCP 工具目錄快取 60 秒。候選不依字面相似度截斷，找不到適合的操作時交由一般模型。
 
-助理回覆會顯示 `System 1`、`System 2` 或 `System 1 → System 2`，標記保存於加密對話紀錄。這個快速路徑不會自動從整個工作區挑選配方。多步驟任務由 System 2 規劃。純指令由本機程式處理，規劃模式、無可用工具的回合、背景票券與遠端 ACP 維持各自原有的推論流程。
+- **入口快路徑。** 各來源可用工具依名稱和描述排序後一起提供給決策模型。每題最多 254 個工具加一個棄權選項，超過時分組選擇，再以各組入選工具決選。System 1 可以選擇明確必要的下一步。唯讀工具可使用通過 schema 驗證的預設空物件，工作區查詢也可帶入使用者提供的路徑。任何工具均可用 `call <工具名稱> {完整 JSON 參數}` 明示要執行的操作，例如 `call wasm_ui_fixture_math__add {"a":19,"b":22}`（安裝相應工具後）。缺少參數、驗證失敗或操作效果不明確時，System 2 接續處理。Goose 執行獲選工具，沿用原權限、插件與 MCP 審核及網域授權。工具排序使用設定名稱、工具中繼資料及請求文字。MCP 結果由 System 2 使用同一回合已取得的工具回應整理。可以直接呈現的本機工具文字以引用區塊顯示。
+- **迴圈內路由。** System 2 可呼叫 `system_one_choose_tool`，用 `tools` 縮小到具名工具，也可用 `server` 探索單一 MCP 伺服器。System 2 可提供 `arguments`，以工具名稱對應已解析的參數物件。參數在本機驗證，原始請求中明示的有效參數優先。System 1 選擇工具後，Goose 經同一權限流程執行，結果回到主迴圈。System 2 用標準 MCP 列表取得單頁完整工具目錄時，會自動以發現的可執行唯讀操作嘗試新決策，沿用當輪去重與預算。無法驗證的候選只回傳建議。決策服務接收本輪輸入及候選名稱與描述。System 2 提供的參數、工具輸出、歷史與 Vault 憑證都留在原流程。
+- **限制與記錄。** 每回合最多四次路由決策，分組決策的每個模型請求最多 3.5 秒。相同問題只發送一次，選項機率須至少 0.85 且領先第二名至少 0.20。遭拒絕的呼叫及 System 1 已派送且可能改變狀態的相同操作，同回合會阻擋重送。路由與工具執行顯示於「工具與思考紀錄」，並存入加密對話。輸入框上方預設顯示本回合，先前回合可展開查看。純指令和規劃模式沿用原流程。這個決策 profile 的適用範圍是本機前景的對話與配方。
 
-有發現 MCP 工具時，先由 System 1 根據伺服器名稱和工具名稱選擇伺服器，再根據工具描述選擇操作；第一步不確定時保留所有已發現的伺服器供第二步選擇。這是有限的兩次分類，不是可任意規劃、產生參數和反覆執行的 agent 迴圈。
+助理回覆會顯示 `System 1`、`System 2` 或 `System 1 → System 2`，標記保存於加密對話紀錄。這個快速路徑不會自動從整個工作區挑選配方；無可用工具的回合、背景票券與遠端 ACP 維持各自原有的推論流程。
 
-路由邏輯以 `cargo test -p agent system_one_routes` 驗證；瀏覽器層級驗證使用 `tools/system-one-browser-smoke.cjs`（Chromium／Playwright，決策與模型服務均由 mock 回覆）。
+### 任務計畫與派工
+
+- 本機主代理用 `task_plan` 建立結構化計畫，每項包含 ID、目標、驗收條件、相依項目和執行方式。對話輸入框上方顯示進度，可展開看結果、證據及子 session。
+- 本機 `research` 項目是可並行的唯讀工作區調查。每次可派出最多兩個相依條件已滿足的項目，再由 Goose 管理子代理、結果回傳和取消。子代理使用獨立加密 session，並受父層權限與唯讀限制約束。
+- `lead` 項目由主代理依序執行。可授權 `delegate_acp` 將準備就緒的 lead 項目委派給指定 ACP 伺服器，呼叫傳入 `plan_id` 關聯結果。遠端 session ID 在計畫項目顯示。背景授權仍由原有票券範圍決定。
+- 子代理回報成功後，項目先進入「待驗收」。主代理記錄驗收證據後才能標記完成，解鎖相依項目。失敗和取消各自保存狀態。重新開啟 session 時，當時未結束的工作標記為取消，由使用者後續請 Agent 明確重試。取消不會重放已執行的外部操作。
+
+手動驗收可輸入「<實際 MCP 設定名稱> 房間二氧化碳濃度」，再測「用兩個子代理分別檢查工作區的規格和測試，主代理核對證據後彙整」。第一個需要已設定對應的 MCP，第二個可在沒有 System 1 時執行。
+
+瀏覽器回歸測試 `tools/system-one-browser-smoke.cjs` 使用模擬決策服務與 MCP，涵蓋檔案、配方、實際 WASM Plugin、工具拒絕、感測器有值及缺值、決策服務回傳未知候選、停用 System 1，以及 System 2 探索 MCP 後自動重入 System 1。測試分別斷言呼叫次數、路由或工具結果。
+
+測試用例可執行 `cargo test --offline -p agent`。瀏覽器端先以 `cd app && trunk build --release --public-url /local/wasm-agent/ --dist ./dist-background-e2e` 建置，再從 repo 根目錄執行 `node tools/system-one-browser-smoke.cjs`。可用 `CHROMIUM_EXECUTABLE`、`PLAYWRIGHT_PACKAGE` 指定 Chromium 與 Playwright。測試使用實際 WASM 與模擬模型回應，檢查路由、驗收、兩個子代理重疊執行及重新載入後的對話與計畫。
+
+路由邏輯另以 `cargo test -p agent system_one_routes` 驗證。
 
 ## 遠端 ACP
 

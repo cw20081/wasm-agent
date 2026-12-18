@@ -239,3 +239,28 @@ impl ByteStream {
         self
     }
 }
+
+#[cfg(target_arch = "wasm32")]
+pub async fn rpc_fetch(
+    transport: crate::RpcConnection,
+    request: &web_sys::Request,
+    signal: &web_sys::AbortSignal,
+) -> Result<Response, BrokerError> {
+    authorize_network_method(&request.url(), &request.method()).await?;
+    if signal.aborted() {
+        return Err(BrokerError::Cancelled);
+    }
+    let window = web_sys::window().ok_or_else(|| BrokerError::Web("No window".into()))?;
+    let id = match transport {
+        crate::RpcConnection::Direct => {
+            return Ok(JsFuture::from(window.fetch_with_request(request)).await?.dyn_into()?);
+        }
+        crate::RpcConnection::Extension => "auto",
+        crate::RpcConnection::Userscript => "userscript",
+    };
+    let bridge = js_sys::Reflect::get(window.as_ref(), &"wasmAgentRpcFetch".into())?
+        .dyn_into::<js_sys::Function>()?;
+    let response = bridge.call3(window.as_ref(), &id.into(), request.as_ref(), signal.as_ref())?
+        .dyn_into::<js_sys::Promise>()?;
+    Ok(JsFuture::from(response).await?.dyn_into()?)
+}

@@ -37,8 +37,43 @@ function Sessions({sessions, labels, onSelect, onRename, onDelete, remoteCanDele
 function Transcript({messages, labels, eventsFor, onCopy, systems, systemLabel}) {
   return messages.map(([user,text], i) => <article data-message-index={i} data-user={String(user)} key={i}><strong>{user ? labels.user : labels.assistant}</strong>{!user&&systems?.[i]&&<span className="message-system"> · {systemLabel(systems[i])}</span>}<button onClick={() => onCopy(text)}>{labels.copy}</button><Markdown events={eventsFor(text)} copyLabel={labels.copyCode} onCopy={onCopy}/></article>);
 }
-function Activity({details, labels}) {
-  return details.map(d => <details data-id={d.id} key={d.id}><summary>{d.kind === 'thought' ? labels.thought : d.title} · {labels[d.status] || labels.running}</summary><pre>{d.kind === 'tool' && d.input !== null ? labels.input+'\n'+d.input+(d.output !== null ? '\n\n'+labels.output+'\n'+d.output : '') : d.body}</pre></details>);
+function TaskPlan({plan, tr, onOpen, busy}) {
+  if (!plan?.items?.length) return null;
+  const completed = plan.items.filter(item => item.status === 'completed').length;
+  return <details className="inline-activity task-plan">
+    <summary>{tr('ui.task_plan.title')} · {plan.title} · {completed}/{plan.items.length}</summary>
+    <ol className="inline-activity-items">
+      {plan.items.map(item => <li key={item.id}>
+        <strong>{item.goal}</strong> · {tr('ui.task_plan.status.' + item.status)}
+        <div>{tr('ui.task_plan.accept')} · {item.accept}</div>
+        {item.depends_on?.length > 0 && <div>{tr('ui.task_plan.dependencies')} · {item.depends_on.join(', ')}</div>}
+        {item.evidence && <p>{item.evidence}</p>}
+        {item.outcome && <details><summary>{tr('ui.task_plan.worker_result')}</summary><pre>{item.outcome}</pre></details>}
+        {item.remote_server && <div>ACP · {item.remote_server}{item.child_session ? " · " + item.child_session : ""}</div>}
+        {item.child_session && !item.remote_server && !['queued', 'running'].includes(item.status) &&
+          <button disabled={busy} onClick={() => onOpen(item.child_session)}>{tr('ui.task_plan.open_child')}</button>}
+      </li>)}
+    </ol>
+  </details>;
+}
+function Activity({details, labels, tr}) {
+  return details.map(d => <details data-id={d.id} key={d.id}><summary>{d.kind === 'thought' ? labels.thought : d.kind === 'route' ? tr(d.title) : d.title} · {d.kind === 'route' ? tr(d.status) : labels[d.status] || labels.running}</summary><pre>{d.kind === 'tool' && d.input !== null ? labels.input+'\n'+d.input+(d.output !== null ? '\n\n'+labels.output+'\n'+d.output : '') : d.body}</pre></details>);
+}
+function TurnActivity({details, turnStart, route, labels, tr}) {
+  const current = details.slice(turnStart);
+  const previous = details.slice(0, turnStart);
+  if (!details.length && !route) return null;
+  return <details className="inline-activity">
+    <summary>{tr('ui.tools_reasoning.d2255ad9')} · {current.length}</summary>
+    <div className="inline-activity-items">
+      {route && <div>{tr('ui.system_one.turn_route')}：{tr('ui.system_one.route.'+route)}</div>}
+      <Activity tr={tr} details={current} labels={labels}/>
+      {previous.length > 0 && <details className="previous-activity">
+        <summary>{tr('ui.system_one.previous_activity')} · {previous.length}</summary>
+        <Activity tr={tr} details={previous} labels={labels}/>
+      </details>}
+    </div>
+  </details>;
 }
 function Permission({frame, labels, onSelect}) {
   if (!frame) return null;
@@ -56,4 +91,4 @@ function Permission({frame, labels, onSelect}) {
   return <><h2>{frame.params.backend === 'goose' ? 'ACP · ' : 'Local · '}{frame.params.toolCall.title}</h2>{frame.params.options.map(option => <button key={option.optionId} data-kind={option.kind} onClick={() => onSelect(option)}>{label(option)}</button>)}</>;
 }
 
-export {Sessions, Transcript, Activity, Permission};
+export {Sessions, Transcript, Activity, TurnActivity, Permission, TaskPlan};

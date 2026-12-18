@@ -1,10 +1,10 @@
 # Companion 對照：Extension vs Userscript
 
 Companion 是瀏覽器端的選用放大器：跨來源 HTTP 代理（繞 CORS）、ChatGPT
-OAuth 登入、artifact 下載、guest-http（unkernel／插件網路橋）、網頁控制。
+OAuth 登入、artifact 下載、guest-http（unkernel／插件網路橋）、ACP／MCP HTTP 代理、網頁控制。
 不用 companion 也能用：直連 provider（受 CORS 約束）+ PWA 背景 tier。
 
-現行版本：**Extension 0.7.9**、**Userscript 1.5.2**。Userscript 的
+現行版本：**Extension 0.7.10**、**Userscript 1.5.3**。Userscript 的
 **主要前景功能**與 extension 對齊，但不是全部：網頁控制 https-only、
 OAuth callback 手動貼、無既有分頁列舉；安全保證亦不對齊（轉址只能
 事後偵測、無自我完整性檢查，見下表）。其餘落差為平台限制。
@@ -12,11 +12,12 @@ iPad Safari 實機尚未驗證，該路徑屬實驗性。
 
 ## 對照表
 
-| 能力 | Extension 0.7.9 | Userscript 1.5.2 |
+| 能力 | Extension 0.7.10 | Userscript 1.5.3 |
 | --- | --- | --- |
 | Provider／OAuth HTTP 代理 | fetch，轉址事前拒絕（`redirect: error`） | GM XHR；Safari 忽略 redirect／anonymous，只能事後以 final URL 偵測拒絕（轉址請求已送出） |
 | ChatGPT OAuth 登入 | webRequest 攔 loopback callback 自動完成；裝置碼 | 手動貼 callback；裝置碼 |
 | Artifact 插件下載 | 128 MiB 路由上限，串流 | 128 MiB，整包進記憶體（管理器 arraybuffer 轉輸，記憶體放大） |
+| ACP／MCP HTTP 代理（`agent-rpc`） | 有，GET／POST／DELETE、session headers 傳遞、轉址事前拒絕 | 有，同合約；Safari 轉址只能事後以 final URL 偵測拒絕 |
 | guest-http | 有，native 才允許（app 位於 loopback 開發 origin 時，非 native 亦放行） | 有，同合約：任意 method、header allowlist、≤1 MiB body、轉址拒絕、chunk pull；app 在無 extension 時改用 native userscript（loopback 開發 origin 例外同左） |
 | 網頁控制 open／snapshot／action | tabs／windows API，popup 900×720，http + https 目標，可讀既有分頁，無痕（權限） | `window.open` popup，**https only**，GM 信箱配對；無 tabs 列舉、無視窗尺寸／焦點保證、無痕僅部分管理器且 Safari 明示不支援 |
 | 背景執行（分頁關閉） | tier A custodian、HMAC ticket、alarms、offscreen／event page | 無；降級走 app 分頁／PWA tier（分頁需保持開啟） |

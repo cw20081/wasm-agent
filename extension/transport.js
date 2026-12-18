@@ -34,16 +34,18 @@ export async function openRequest(payload, signal) {
     if (Number(response.headers.get('content-length')) > 128 * 1024 * 1024) throw new Error('auth.proxy.response_too_large');
     return response;
   }
-  if (payload?.route === 'provider') {
+  if (['provider','agent-rpc'].includes(payload?.route)) {
+    const rpc = payload.route === 'agent-rpc';
     let url;
     try { url = new URL(payload.url); } catch { throw new Error('auth.provider.invalid_url'); }
     if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname))) || url.username || url.password || url.hash)
       throw new Error('auth.provider.insecure_url');
-    if (!['GET', 'POST'].includes(payload.method) || !Array.isArray(payload.headers) || typeof payload.body !== 'string') throw new Error('auth.provider.invalid_request');
+    if (!(rpc ? ['GET','POST','DELETE'] : ['GET','POST']).includes(payload.method) || !Array.isArray(payload.headers) || typeof payload.body !== 'string') throw new Error('auth.provider.invalid_request');
     const allowed = new Set(['authorization','content-type','accept','x-api-key','x-goog-api-key','anthropic-version','anthropic-dangerous-direct-browser-access']);
-    const headers = {};
+    const headers = Object.create(null);
+    const acceptsHeader = name => allowed.has(name) || (rpc && /^[a-z0-9-]+$/.test(name) && !/^(?:cookie|host|connection|content-length|origin|referer|transfer-encoding|upgrade|te|trailer|expect|keep-alive|forwarded|set-cookie|via)$|^(?:sec-|proxy-|x-forwarded-)/.test(name));
     for (const pair of payload.headers) {
-      if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || typeof pair[1] !== 'string' || !allowed.has(pair[0].toLowerCase()) || /[\r\n]/.test(pair[1])) throw new Error('auth.provider.invalid_header');
+      if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || typeof pair[1] !== 'string' || !acceptsHeader(pair[0].toLowerCase()) || /[\r\n]/.test(pair[1])) throw new Error('auth.provider.invalid_header');
       headers[pair[0]] = pair[1];
     }
     const response = await fetch(url.href, {method: payload.method, headers, signal, credentials:'omit', cache:'no-store', redirect:'error', ...(payload.method === 'POST' ? {body:payload.body} : {})});

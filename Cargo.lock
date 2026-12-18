@@ -23,6 +23,7 @@ dependencies = [
  "chrono",
  "futures",
  "globset",
+ "gloo-timers",
  "goose-agent",
  "goose-context-management",
  "goose-provider-types",

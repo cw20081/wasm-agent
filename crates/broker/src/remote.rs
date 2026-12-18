@@ -9,6 +9,23 @@ pub struct RemoteGoose {
     pub endpoint: String,
     pub cwd: String,
     pub secret: Zeroizing<String>,
+    #[serde(default)]
+    pub connection: RpcConnection,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RpcConnection {
+    #[default]
+    Direct,
+    Extension,
+    Userscript,
+}
+
+impl RpcConnection {
+    fn is_direct(&self) -> bool {
+        matches!(self, Self::Direct)
+    }
 }
 
 const ACP_SERVERS: &str = "acp_servers";
@@ -47,7 +64,7 @@ impl AcpServers {
         json!({"selected":self.selected,"servers":self.servers.iter().map(|server| json!({
             "id":server.id,"name":server.name,"endpoint":server.profile.endpoint,
             "cwd":server.profile.cwd,"hasSecret":!server.profile.secret.is_empty(),
-            "resume":server.profile.enabled
+            "resume":server.profile.enabled,"connection":server.profile.connection
         })).collect::<Vec<_>>()})
     }
 }
@@ -179,6 +196,7 @@ mod tests {
             "https://example.com/acp#key",
         ] {
             let p = RemoteGoose {
+                connection: RpcConnection::Direct,
                 enabled: true,
                 endpoint: endpoint.into(),
                 cwd: "/work".into(),
@@ -192,6 +210,7 @@ mod tests {
             "http://[::1]:3284/acp",
         ] {
             let p = RemoteGoose {
+                connection: RpcConnection::Direct,
                 enabled: true,
                 endpoint: endpoint.into(),
                 cwd: "/work".into(),
@@ -248,6 +267,8 @@ pub struct RemoteMcp {
     pub url: String,
     #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
     pub transport: Option<String>,
+    #[serde(default, skip_serializing_if = "RpcConnection::is_direct")]
+    pub connection: RpcConnection,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub headers: Vec<McpHeader>,
 }

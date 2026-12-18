@@ -33,7 +33,9 @@ for path in files + [root/'app/js/chatgpt-plan.js', root/'app/js/oauth-identity.
     for match in re.finditer(r"['\"]((?:ui|auth)\.[a-z0-9_.]+)['\"]", text):
         key=match.group(1)
         # Prefix checks and non-message protocol values are not translation IDs.
-        if key not in en and not key.endswith('.'): issues.append(f'{path.relative_to(root)}: unknown translation ID {key}')
+        if key.endswith('.') and any(message_id.startswith(key) for message_id in en):
+            continue
+        if key not in en: issues.append(f'{path.relative_to(root)}: unknown translation ID {key}')
 # The legacy view is decorated recursively at render time; its literal text and
 # aria labels are translation keys rather than direct tr() calls.
 path=root/'app/src-web/html-view.js'

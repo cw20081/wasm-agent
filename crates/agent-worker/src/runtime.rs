@@ -46,6 +46,13 @@ impl agent::RemoteDelegate for Remote {
             .map(str::to_owned)
             .ok_or_else(|| "Invalid ACP response".into())
     }
+    async fn delegate_with_receipt(&self, server: &str, task: &str) -> Result<Value, String> {
+        let result = self.call("_wasm_agent/remote/delegate", json!({"server":server,"task":task})).await?;
+        if result["stopReason"] != "end_turn" {
+            return Err("The remote ACP turn did not finish successfully.".into());
+        }
+        Ok(result)
+    }
     async fn servers(&self) -> Result<Value, String> {
         self.call("_wasm_agent/remote/servers", json!({})).await
     }
@@ -502,8 +509,13 @@ impl Runtime {
             .map(|a| a.id().to_owned())
             .unwrap_or_default();
         let mut details: Vec<agent_wire::Detail> = Vec::new();
+        let mut turn_details_start = 0;
         if let Some(agent) = &agent {
             for (i, message) in agent.display_messages().iter().enumerate() {
+                if Agent::starts_display_turn(message) {
+                    turn_details_start = details.len();
+                }
+                details.extend(Agent::routing_steps(message).iter().filter_map(agent_wire::Detail::route));
                 for (j, block) in message.content.iter().enumerate() {
                     if let Some(t) = block.as_thinking() {
                         details.push(agent_wire::Detail {
@@ -572,6 +584,8 @@ impl Runtime {
             modes: vec![],
             models: Value::Null,
             details,
+            turn_details_start,
+            task_plan: json!(agent.as_ref().and_then(|agent| agent.task_plan())),
             sessions: self
                 .index
                 .borrow()
@@ -702,6 +716,7 @@ impl Runtime {
             Some("_wasm_agent/mcp_names") => {
                 *self.remote.mcp_names.borrow_mut() =
                     serde_json::from_value(v["params"]["names"].clone()).unwrap_or_default();
+                if let Ok(agent) = self.current() { agent.invalidate_mcp_catalogue(); }
             }
             Some("_wasm_agent/provider_config") => {
                 if let Ok(c) = serde_json::from_value(v["params"]["config"].clone()) {
@@ -1334,12 +1349,21 @@ impl Runtime {
         };
         let peer = self.peer.clone();
         let id = agent.id().to_owned();
+        peer.notify("session/update", json!({"sessionId":id,"update":{"sessionUpdate":"_wasm_agent_turn_start"}}));
         let mut calls = std::collections::HashSet::new();
         let mut event = move |ev| {
-            if let Some(delta) = agent::assistant_text(&ev) {
+            if let Some(delta) = agent::assistant_text(&ev).filter(|delta| !delta.is_empty()) {
                 peer.notify("session/update",json!({"sessionId":id,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":delta}}}));
             }
             if let agent::AgentEvent::Message(message) = &ev {
+                if let Some(step) = Agent::live_route_step(message) {
+                    peer.notify("session/update", json!({"sessionId":id,"update":{"sessionUpdate":"_wasm_agent_route","step":step}}));
+                    return;
+                }
+                if let Some(plan) = Agent::live_task_plan(message) {
+                    peer.notify("session/update", json!({"sessionId":id,"update":{"sessionUpdate":"_wasm_agent_task_plan","plan":plan}}));
+                    return;
+                }
                 for block in &message.content {
                     if let Some(thought) = block.as_thinking() {
                         peer.notify("session/update",json!({"sessionId":id,"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":thought.thinking}}}));

@@ -5,6 +5,7 @@
 //! Errors are returned to the model as tool results (`is_error`), not as agent failures, so the
 //! model can read the message and correct itself.
 
+use std::collections::HashMap;
 use std::{
     collections::HashSet,
     sync::{Arc, Mutex},
@@ -42,6 +43,9 @@ impl AuditSink for crate::SessionLog {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait RemoteDelegate: MaybeSend + MaybeSync {
     async fn delegate(&self, server: Option<&str>, task: &str) -> Result<String, String>;
+    async fn delegate_with_receipt(&self, server: &str, task: &str) -> Result<Value, String> {
+        self.delegate(Some(server), task).await.map(|text| json!({"text":text}))
+    }
     async fn servers(&self) -> Result<Value, String>;
     async fn schedule(&self, _params: Value) -> Result<Value, String> {
         Err("Local schedules are unavailable".into())
@@ -675,24 +679,38 @@ const READ_ONLY: &[&str] = &[
     "list_dir",
     "grep",
     "todo_read",
-    "todo_write",
-    "load_skill",
     "list_skills",
     "glob",
     "file_info",
     "retrieve",
-    "run_javascript",
-    "propose_memory",
     "goose_settings_read",
     "goose_settings_mcp_read",
+    "mcp_list_tools",
+    crate::system_one::DECISION_TOOL,
     "list_acp_servers",
     "chatrecall",
     "browser_capabilities",
     "browser_snapshot",
 ];
 
+// Smart mode permits internal bookkeeping and sandboxed computation.
+const SMART_APPROVAL_EXEMPT: &[&str] = &[
+    "todo_write",
+    "task_plan",
+    "load_skill",
+    "run_javascript",
+    "propose_memory",
+];
+
+pub(crate) fn workspace_path_schema() -> Value {
+    json!({"type": "string", "description": "Path relative to the workspace root"})
+}
+
 /// Does `tool` need the user's OK under `mode`? (`Chat` never reaches here: it has no tools.)
 pub fn needs_approval(mode: GooseMode, tool: &str) -> bool {
+    if mode == GooseMode::SmartApprove && SMART_APPROVAL_EXEMPT.contains(&tool) {
+        return false;
+    }
     let definition = FileTools::definitions()
         .into_iter()
         .find(|t| t.name == tool);
@@ -859,6 +877,8 @@ fn summarize(tool: &str, args: &JsonObject) -> String {
     }
 }
 
+type CachedMcp = (web_time::Instant, Vec<Value>);
+
 pub struct FileTools {
     policy: Mutex<Policy>,
     delegations: Mutex<Option<Arc<crate::delegation::Delegations>>>,
@@ -879,6 +899,8 @@ pub struct FileTools {
     browser_gate_lock: futures::lock::Mutex<()>,
     services: Mutex<Option<Arc<crate::services::Services>>>,
     mcp: Mutex<Option<Arc<dyn crate::mcp::Mcp>>>,
+    decision_catalogue: Mutex<HashMap<String, CachedMcp>>,
+    decision_run: Mutex<Option<Arc<crate::system_one::DecisionRun>>>,
 }
 
 struct Policy {
@@ -963,6 +985,8 @@ impl FileTools {
             browser_gate_lock: futures::lock::Mutex::new(()),
             services: Mutex::new(None),
             mcp: Mutex::new(None),
+            decision_catalogue: Mutex::new(HashMap::new()),
+            decision_run: Mutex::new(None),
         }
     }
 
@@ -979,6 +1003,11 @@ impl FileTools {
 
     pub(crate) fn set_mcp(&self, mcp: Arc<dyn crate::mcp::Mcp>) {
         *self.mcp.lock().unwrap() = Some(mcp);
+        self.invalidate_mcp_catalogue();
+    }
+
+    pub(crate) fn invalidate_mcp_catalogue(&self) {
+        self.decision_catalogue.lock().unwrap().clear();
     }
 
     // Refresh the host's encrypted configuration before constructing the Goose
@@ -990,27 +1019,55 @@ impl FileTools {
         }
     }
 
-    /// Discover MCP tools for decision routing; invocation still goes through mcp_call_tool.
-    pub(crate) async fn decision_mcp_tools(&self) -> Vec<(String, Value)> {
+    pub(crate) fn set_decision_run(&self, run: Option<Arc<crate::system_one::DecisionRun>>) {
+        *self.decision_run.lock().unwrap() = run;
+    }
+
+    pub(crate) fn decision_mcp_servers(&self) -> Vec<String> {
+        self.mcp.lock().unwrap().as_ref().map_or_else(Vec::new, |mcp| mcp.configured())
+    }
+
+    /// Only open a catalogue for the selected server. Keep complete pages briefly.
+    pub(crate) fn cached_decision_mcp_tools(&self, server: &str) -> Vec<(String, Value)> {
+        self.decision_catalogue.lock().unwrap().get(server)
+            .filter(|(time, _)| time.elapsed().as_secs() < 60)
+            .map(|(_, entries)| entries.iter().map(|tool| (server.into(), tool.clone())).collect())
+            .unwrap_or_default()
+    }
+
+    fn remember_mcp_catalogue(&self, server: &str, tools: Vec<Value>) {
+        let mut cache = self.decision_catalogue.lock().unwrap();
+        if cache.len() >= 16 && !cache.contains_key(server) { cache.clear(); }
+        cache.insert(server.into(), (web_time::Instant::now(), tools));
+    }
+
+    pub(crate) async fn decision_mcp_tools(&self, server: &str) -> Vec<(String, Value)> {
         let mcp = self.mcp.lock().unwrap().clone();
-        let Some(mcp) = mcp else { return Vec::new() };
-        let mut result = Vec::new();
-        for server in mcp.configured().into_iter().take(16) {
+        let Some(mcp) = mcp else { return Vec::new(); };
+        if !mcp.configured().iter().any(|name| name == server) { return Vec::new(); }
+        let cached = self.cached_decision_mcp_tools(server);
+        if !cached.is_empty() {
+            return cached;
+        }
+        let discovery = async {
             let mut cursor: Option<String> = None;
+            let mut collected = Vec::new();
             for _ in 0..4 {
-                let params = cursor.as_ref().map_or_else(|| json!({}), |c| json!({"cursor": c}));
-                let Ok(page) = mcp.request(&server, "tools/list", params).await else { break };
+                let params = cursor.as_ref().map_or_else(|| json!({}), |c| json!({"cursor":c}));
+                let page = mcp.request(server, "tools/list", params).await.ok()?;
                 let page = page.get("result").unwrap_or(&page);
-                if let Some(tools) = page.get("tools").and_then(Value::as_array) {
-                    result.extend(tools.iter().take(128).cloned().map(|tool| (server.clone(), tool)));
-                }
+                collected.extend(page.get("tools")?.as_array()?.iter().take(1024 - collected.len()).cloned());
                 let next = page.get("nextCursor").and_then(Value::as_str).filter(|s| !s.is_empty());
-                if next.is_none() || next == cursor.as_deref() { break; }
+                if next.is_none() || next == cursor.as_deref() || collected.len() >= 1024 { return Some(collected); }
                 cursor = next.map(str::to_owned);
             }
-        }
-        result
+            Some(collected)
+        };
+        let Some(Some(tools)) = crate::system_one::deadline(2500, discovery).await else { return Vec::new(); };
+        self.remember_mcp_catalogue(server, tools.clone());
+        tools.into_iter().map(|tool| (server.into(), tool)).collect()
     }
+
     pub(crate) fn set_services(&self, services: Arc<crate::services::Services>) {
         *self.services.lock().unwrap() = Some(services);
     }
@@ -1018,6 +1075,8 @@ impl FileTools {
     pub(crate) fn set_delegations(&self, hub: Arc<crate::delegation::Delegations>) {
         *self.delegations.lock().unwrap() = Some(hub);
     }
+    pub(crate) fn gate(&self) -> Option<Arc<dyn ToolGate>> { self.gate.lock().unwrap().clone() }
+
     pub(crate) fn approver(&self) -> Option<Arc<dyn Approver>> {
         self.approver.lock().unwrap().clone()
     }
@@ -1543,7 +1602,7 @@ impl FileTools {
     }
 
     pub fn definitions() -> Vec<Tool> {
-        let path = json!({"type": "string", "description": "Path relative to the workspace root"});
+        let path = workspace_path_schema();
         vec![
             tool(
                 "read_file",
@@ -1599,6 +1658,14 @@ impl FileTools {
                 json!({"content": {"type": "string"}}),
                 &["content"],
             ),
+            tool("task_plan",
+                "Create or inspect a structured plan. Each item has id, goal, accept, depends_on and execution (research = local read-only child, lead = main agent). Dispatch starts up to two independent ready research objectives. Start lead objectives before working on them. Verify reviewed or active objectives against acceptance criteria with evidence. Fail or retry explicitly. Replace only after assessing an existing plan.",
+                json!({"action":{"type":"string","enum":["create","replace","inspect","dispatch","start","verify","fail","retry"]},
+                    "title":{"type":"string"},"id":{"type":"string"},"evidence":{"type":"string"},
+                    "items":{"type":"array","items":{"type":"object","required":["id","goal","accept","execution"],
+                        "properties":{"id":{"type":"string"},"goal":{"type":"string"},"accept":{"type":"string"},
+                            "depends_on":{"type":"array","items":{"type":"string"}},
+                            "execution":{"type":"string","enum":["research","lead"]}}}}}), &["action"]),
             tool("todo_read", "Read the current todo list.", json!({}), &[]),
             tool(
                 "glob",
@@ -1641,6 +1708,16 @@ impl FileTools {
                 &["action"],
             ),
             tool(
+                crate::system_one::DECISION_TOOL,
+                "Ask System 1 to choose an available tool for the original request. Optionally pass exact tool names, or an MCP server with optional operation names. Use arguments to bind concrete JSON objects to exact names in tools based on trusted request context. Goose validates each object and executes with the original tool policy. Recommendations and abstentions require you to continue.",
+                json!({"server":{"type":"string"},"tools":{"type":"array","items":{"type":"string"},"maxItems":16},
+                    "arguments":{"type":"object","description":"Optional map of exact tool names in tools to their resolved call arguments. For MCP, use the operation name and supply server."}}),
+                &[],
+            ),
+            tool("mcp_list_tools",
+                 "List configured MCP servers when server is omitted, or list tools on the named server. Follow nextCursor for more tools.",
+                 json!({"server":{"type":"string"},"cursor":{"type":"string"}}),&[]),
+            tool(
                 "list_acp_servers",
                 "List named ACP servers available for delegation. The list contains server names only.",
                 json!({}),
@@ -1648,8 +1725,8 @@ impl FileTools {
             ),
             tool(
                 "delegate_acp",
-                "Delegate to a named ACP server in a new session after user approval. Use list_acp_servers to discover names. Send only the necessary task text.",
-                json!({"server":{"type":"string"},"task":{"type":"string"}}),
+                "Delegate to a named ACP server in a new session after user approval. Use list_acp_servers to discover names. Send only the necessary task text. Optionally link a ready lead objective with plan_id; then verify its result.",
+                json!({"server":{"type":"string"},"task":{"type":"string"},"plan_id":{"type":"string"}}),
                 &["server", "task"],
             ),
             tool(
@@ -1754,6 +1831,7 @@ impl FileTools {
         fs: Arc<dyn Fs>,
         epoch: u64,
         browser_risk: Option<&str>,
+        from_system_one: bool,
     ) -> Result<String, String> {
         let s = |k: &str| args.get(k).and_then(Value::as_str);
         let need = |k: &str| s(k).ok_or_else(|| format!("missing string argument `{k}`"));
@@ -2179,7 +2257,13 @@ impl FileTools {
                 if task.trim().is_empty() || task.len() > 8192 {
                     return Err("Remote task must contain 1–8192 bytes".into());
                 }
-                remote.delegate(s("server"), task).await
+                let Some(id) = s("plan_id") else { return remote.delegate(s("server"), task).await; };
+                let server = need("server")?;
+                let hub = self.delegations.lock().unwrap().clone().ok_or("Task planner unavailable")?;
+                hub.plan.start_remote(id).await?;
+                let receipt = remote.delegate_with_receipt(server, task).await;
+                hub.plan.finish_remote(id, server, receipt.as_ref().map_err(String::as_str)).await?;
+                receipt.map(|receipt| receipt["text"].as_str().unwrap_or_default().to_owned())
             }
             "goose_remote_settings" => {
                 let params = Value::Object(args.clone());
@@ -2208,6 +2292,7 @@ impl FileTools {
                     "save"
                 });
                 let response = mcp.settings(params).await?;
+                if name == "goose_settings_mcp_write" { self.invalidate_mcp_catalogue(); }
                 Ok(response.to_string())
             }
             "goose_settings_read" | "goose_settings_write" => {
@@ -2250,6 +2335,27 @@ impl FileTools {
                         .await
                 }
             }
+            crate::system_one::DECISION_TOOL => {
+                let run = self.decision_run.lock().unwrap().clone();
+                let Some(run) = run else { return Ok(json!({"status":"unavailable"}).to_string()); };
+                if !run.enabled().await { return Ok(json!({"status":"unavailable"}).to_string()); }
+                let names = args.get("tools").map(|value| {
+                    let names = value.as_array().filter(|names| names.len() <= 16)
+                        .ok_or("tools must contain at most 16 exact tool names")?;
+                    names.iter().map(|name| name.as_str().ok_or("Expected a tool name")).collect::<Result<Vec<_>, _>>()
+                }).transpose()?.unwrap_or_default();
+                let empty = JsonObject::new();
+                let bindings = args.get("arguments").map(|value| {
+                    value.as_object().filter(|map| map.keys().all(|name| names.contains(&name.as_str())))
+                        .ok_or("arguments must map exact names listed in tools to JSON objects")
+                }).transpose()?.unwrap_or(&empty);
+                let server = s("server");
+                let catalogue = match server {
+                    Some(server) => self.decision_mcp_tools(server).await,
+                    None => Vec::new(),
+                };
+                Ok(run.check_tools(&names, &catalogue, server.is_some(), bindings).await.to_string())
+            }
             "mcp_list_tools" | "mcp_call_tool" => {
                 let mcp = self
                     .mcp
@@ -2259,10 +2365,25 @@ impl FileTools {
                     .ok_or("MCP is unavailable")?;
                 if name == "mcp_list_tools" {
                     return match s("server") {
-                        Some(server) => Ok(mcp
-                            .request(server, "tools/list", json!({"cursor":s("cursor")}))
-                            .await?
-                            .to_string()),
+                        Some(server) => {
+                            let cursor = s("cursor");
+                            let result = mcp.request(server, "tools/list", json!({"cursor":cursor})).await?;
+                            let run = self.decision_run.lock().unwrap().clone();
+                            if let Some(run) = run
+                                && !from_system_one
+                                && cursor.is_none()
+                            {
+                                let page = result.get("result").unwrap_or(&result);
+                                if page["nextCursor"].as_str().is_none_or(str::is_empty)
+                                    && let Some(entries) = page["tools"].as_array()
+                                {
+                                    let entries = entries.iter().take(1024).cloned().collect();
+                                    self.remember_mcp_catalogue(server, entries);
+                                    run.after_mcp_discovery(&self.cached_decision_mcp_tools(server)).await;
+                                }
+                            }
+                            Ok(result.to_string())
+                        }
                         None => Ok(json!(mcp.configured()).to_string()),
                     };
                 }
@@ -2287,6 +2408,10 @@ impl FileTools {
             }
             "list_skills" => crate::skills::catalog(fs.as_ref()).await,
             "load_skill" => crate::skills::load(fs.as_ref(), need("name")?, s("arguments")).await,
+            "task_plan" => {
+                let hub = self.delegations.lock().unwrap().clone().ok_or("Task planner unavailable")?;
+                hub.plan_command(args, fs, epoch).await
+            }
             "todo_write" => {
                 if need("content")?.len() > 32 * 1024 {
                     return Err("todo 上限為 32 KiB".into());
@@ -2326,10 +2451,16 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                 .unwrap()
                 .as_ref()
                 .is_some_and(|h| h.available());
+            let planner_available = self.delegations.lock().unwrap().as_ref().is_some_and(|hub| hub.depth == 0);
             let remote_available = self.remote_delegate.lock().unwrap().is_some();
+            let decision_available = self.decision_run.lock().unwrap().is_some();
+            let mcp_configured = !self.decision_mcp_servers().is_empty();
             let mut tools: Vec<_> = Self::definitions()
                 .into_iter()
                 .filter(|t| t.name != "delegate" || available)
+                .filter(|t| t.name != "task_plan" || planner_available)
+                .filter(|t| t.name != crate::system_one::DECISION_TOOL || decision_available)
+                .filter(|t| t.name != "mcp_list_tools" || mcp_configured)
                 .filter(|t| {
                     !matches!(
                         t.name.as_ref(),
@@ -2345,16 +2476,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                     !t.name.starts_with("goose_settings_mcp_") || self.mcp.lock().unwrap().is_some()
                 })
                 .collect();
-            if self
-                .mcp
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|m| !m.configured().is_empty())
-            {
-                tools.push(tool("mcp_list_tools",
-                    "List configured MCP servers when server is omitted, or list tools on the named server. Follow nextCursor for more tools.",
-                    json!({"server":{"type":"string"},"cursor":{"type":"string"}}),&[]));
+            if mcp_configured {
                 tools.push(tool("mcp_call_tool",
                     "Call a tool on a configured MCP server after user approval. Arguments are sent to that server.",
                     json!({"server":{"type":"string"},"name":{"type":"string"},"arguments":{"type":"object"}}), &["server","name"]));
@@ -2365,11 +2487,14 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                 // operations and four optional canvas operations each.
                 for entry in host.list().await.unwrap_or_default().into_iter().take(102) {
                     if entry.name.starts_with("wasm_ui_") {
+                        let known_read_only = matches!(entry.name.as_str(),
+                            "wasm_ui_plugin__catalog" | "wasm_ui_plugin__inspect" | "wasm_ui_plugin__describe")
+                            || entry.name.ends_with("__canvas_snapshot");
                         tools.push(Tool::new(
                             entry.name,
                             entry.description,
                             Arc::new(entry.input_schema),
-                        ));
+                        ).with_annotations(rmcp::model::ToolAnnotations::default().read_only(known_read_only)));
                     }
                 }
             }
@@ -2385,6 +2510,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
         _emit: &Emitter,
     ) -> Result<CallToolResult, ErrorData> {
         let mut args = call.arguments.unwrap_or_default();
+        let requested_args = args.clone();
         // Pin the revision across the user's approval.
         let ui_call = if call.name.starts_with("wasm_ui_") {
             let host = self.ui_tools.lock().unwrap().clone();
@@ -2422,6 +2548,12 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                         .map(|entry| entry.name.clone())
                         .collect(),
                 });
+            if request_id.starts_with("system1-")
+                && !crate::system_one::verify_arguments(
+                    &Value::Object(args.clone()), &Value::Object(tool.input_schema.clone()))
+            {
+                return Ok(err("The arguments no longer satisfy the WASM plugin tool schema."));
+            }
             Some((host, tool, grant))
         } else {
             None
@@ -2697,6 +2829,15 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                 },
             )
         };
+        let decision_run = self.decision_run.lock().unwrap().clone();
+        if decision_run.as_ref().is_some_and(|run| run.action_blocked(&call.name, &requested_args)
+            || run.action_blocked(&call.name, &args)) {
+            return Ok(err(TOOL_DENIED));
+        }
+        if decision_run.as_ref().is_some_and(|run| run.action_uncertain(&call.name, &requested_args)
+            || run.action_uncertain(&call.name, &args)) {
+            return Ok(err("This exact action already ran or may have taken effect. Check its result or target state before retrying in a new turn."));
+        }
         let plugin_grant = ui_call.as_ref().and_then(|(_, _, grant)| grant.as_ref());
         let outcome = self
             .allowed_outcome(
@@ -2714,6 +2855,10 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
             .map_err(|e| ErrorData::internal_error(format!("未執行工具：{e}"), None))?;
         let mut new_grants = outcome.new_grants;
         if !outcome.allowed {
+            if let Some(run) = &decision_run {
+                run.block_action(&call.name, &args);
+                run.block_action(&call.name, &requested_args);
+            }
             return Ok(err(TOOL_DENIED));
         }
         // Revocation re-check: an origin authorized when the call began
@@ -2753,11 +2898,26 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                     .map_err(|e| ErrorData::internal_error(format!("未執行工具：{e}"), None))?;
                 new_grants.extend(recheck.new_grants);
                 if !recheck.allowed {
+                    if let Some(run) = &decision_run {
+                        run.block_action(&call.name, &args);
+                        run.block_action(&call.name, &requested_args);
+                    }
                     let _ = self.rollback_grants(&new_grants).await;
                     return Ok(err(
                         "The user denied this action. Do not retry it; ask what they would like instead.",
                     ));
                 }
+            }
+        }
+        if call.name == "mcp_call_tool" && request_id.starts_with("system1-") {
+            let server = args["server"].as_str().unwrap_or_default();
+            let tool = args["name"].as_str().unwrap_or_default();
+            let Some(schema) = self.decision_mcp_tools(server).await.into_iter()
+                .find(|(_, entry)| entry["name"] == tool).map(|(_, entry)| entry["inputSchema"].clone()) else {
+                return Ok(err("The MCP tool catalogue changed. Discover the tool again."));
+            };
+            if !crate::system_one::verify_arguments(&args["arguments"], &schema) {
+                return Ok(err("The arguments no longer satisfy the MCP tool schema."));
             }
         }
         if let Some((host, tool, _)) = ui_call {
@@ -2784,7 +2944,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
         }
         Ok(
             match self
-                .dispatch(&call.name, &args, fs.clone(), epoch, browser_risk)
+                .dispatch(&call.name, &args, fs.clone(), epoch, browser_risk, request_id.starts_with("system1-"))
                 .await
             {
                 Ok(mut text) => {
