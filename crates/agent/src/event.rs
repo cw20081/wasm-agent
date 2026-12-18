@@ -34,6 +34,7 @@ pub enum Event {
     SetReadOnly {
         read_only: bool,
     },
+    TaskPlan { plan: Option<crate::TaskPlan> },
     SetTodo {
         content: String,
     },
@@ -157,6 +158,7 @@ pub fn apply(conversation: &mut Conversation, event: &Event) {
         | Event::Usage { .. }
         | Event::SetMode { .. }
         | Event::SetReadOnly { .. }
+        | Event::TaskPlan { .. }
         | Event::SetTodo { .. }
         | Event::Approval { .. } => {}
         Event::PatchToolMeta {

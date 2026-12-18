@@ -66,3 +66,41 @@ const promise = new Promise((resolve, reject) => {
 promise.cancel = () => cancelPending?.();
 return promise;
 };
+
+window.wasmAgentRpcFetch = async (companion, request, signal) => {
+  const payload = {
+    route:'agent-rpc', url:request.url, method:request.method,
+    headers:[...request.headers], body:request.body ? await request.text() : '',
+  };
+  signal.throwIfAborted();
+  const pending = window.wasmAgentPlan(companion, 'http', JSON.stringify(payload));
+  const abort = () => pending.cancel();
+  const cleanup = () => signal.removeEventListener('abort', abort);
+  signal.addEventListener('abort', abort, {once:true});
+  try {
+    const opened = await pending;
+    signal.throwIfAborted();
+    if (!opened.reader || opened.url !== request.url || !Number.isInteger(opened.status))
+      throw new Error(bridgeText('ui.proxy.unavailable'));
+    if ([204,205].includes(opened.status)) {
+      cleanup();
+      opened.cancel();
+      return new Response(null, {status:opened.status,headers:opened.headers});
+    }
+    const body = new ReadableStream({
+      async pull(controller) {
+        try {
+          const {done,value} = await opened.reader.read();
+          if (done) { cleanup(); controller.close(); }
+          else controller.enqueue(value);
+        } catch (error) { cleanup(); controller.error(error); }
+      },
+      cancel() { cleanup(); opened.cancel(); },
+    });
+    return new Response(body, {status:opened.status,headers:opened.headers});
+  } catch (error) {
+    cleanup();
+    pending.cancel();
+    throw error;
+  }
+};

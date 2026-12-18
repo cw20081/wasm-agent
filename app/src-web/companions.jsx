@@ -12,6 +12,27 @@ export function useCompanions() {
   return available;
 }
 
+export function rpcTransports(companions, tr) {
+  return [
+    {value:'direct',label:tr('ui.direct.4701e328')},
+    ...['extension','userscript'].filter(kind=>companions?.[kind+'RpcHttp'])
+      .map(value=>({value,label:value==='extension'?'Extension':'Userscript'})),
+  ];
+}
+
+export function rpcTransportNotice(companions, tr) {
+  const incompatible = ['extension','userscript']
+    .filter(kind=>companions?.[kind] && !companions[kind+'RpcHttp'])
+    .map(kind=>{
+      const name = kind==='extension' ? 'Extension' : 'Userscript';
+      const version = companions[kind+'Identity']?.version;
+      return version ? name + ' ' + version : name;
+    });
+  if (incompatible.length) return tr('ui.rpc_companion.provider_only', {companions:incompatible.join(', ')});
+  if (rpcTransports(companions,tr).length===1) return tr('ui.rpc_companion.required');
+  return null;
+}
+
 const sha256Hex = async bytes => Array.from(
   new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
   byte => byte.toString(16).padStart(2, '0')).join('');

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         wasm-agent provider bridge
 // @namespace    wasm-agent
-// @version      1.4.0
+// @version      1.4.1
 // @downloadURL  https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @updateURL    https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @description  OAuth and HTTP bridge for the wasm-agent application
@@ -106,9 +106,9 @@
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = 'c9b88a9fac29f6878232a7a89d045b85183907e3bb87a3258e241b1ceb3d7845';
+  const companionBuildHash = '68551b9f1a8620e8a2b552bfb1373182aaab7038bc7893b73f99d38cc3240d09';
   const companionIdentity = () => ({kind: 'userscript',
-    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.4.0',
+    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.4.1',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
 // Shared by the extension content script and the bundled userscript.
 (() => {
@@ -887,12 +887,14 @@ function createUserscriptBrowser(isApp, isTarget) {
       return;
     }
     let url, method, headers={}, body=payload.body;
-    if(payload.route==='provider') {
+    const rpc = payload.route === 'agent-rpc';
+    if(payload.route==='provider' || rpc) {
       const parsed=new URL(payload.url);
       if ((parsed.protocol!=='https:' && !(parsed.protocol==='http:' && ['localhost','127.0.0.1','[::1]'].includes(parsed.hostname))) || parsed.username || parsed.password || parsed.hash) throw Error('auth.provider.invalid_url');
-      if(!['GET','POST'].includes(payload.method) || !Array.isArray(payload.headers) || typeof body!=='string') throw Error('auth.provider.invalid_request');
+      if(!(rpc ? ['GET','POST','DELETE'] : ['GET','POST']).includes(payload.method) || !Array.isArray(payload.headers) || typeof body!=='string') throw Error('auth.provider.invalid_request');
       const allowed=new Set(['authorization','content-type','accept','x-api-key','x-goog-api-key','anthropic-version','anthropic-dangerous-direct-browser-access']);
-      for(const pair of payload.headers) { if(!Array.isArray(pair)||pair.length!==2||!allowed.has(String(pair[0]).toLowerCase())||typeof pair[1]!=='string'||/[\r\n]/.test(pair[1])) throw Error('auth.provider.invalid_header'); headers[pair[0]]=pair[1]; }
+      const acceptsHeader = name => allowed.has(name) || (rpc && /^[a-z0-9-]+$/.test(name) && !/^(?:cookie|host|connection|content-length|origin|referer|transfer-encoding|upgrade|te|trailer|expect|keep-alive|forwarded|set-cookie|via)$|^(?:sec-|proxy-|x-forwarded-)/.test(name));
+      for(const pair of payload.headers) { if(!Array.isArray(pair)||pair.length!==2||!acceptsHeader(String(pair[0]).toLowerCase())||typeof pair[1]!=='string'||/[\r\n]/.test(pair[1])) throw Error('auth.provider.invalid_header'); headers[pair[0]]=pair[1]; }
       url=parsed.href; method=payload.method;
     } else {
       if(!Object.hasOwn(routes,payload.route)) throw Error('auth.provider.unknown_route');
@@ -905,12 +907,28 @@ function createUserscriptBrowser(isApp, isTarget) {
       if(['token','codex_token'].includes(payload.route)) headers['Content-Type']='application/x-www-form-urlencoded';
       if(['responses','chat','codex_responses'].includes(payload.route)) headers['Content-Type']='application/json';
     }
-    const stream=['responses','chat','codex_responses'].includes(payload.route)||(payload.route==='provider'&&payload.stream===true);
-    let offset=0, ready=false, finished=false, queue=[], waiting=false;
+    const stream=rpc||['responses','chat','codex_responses'].includes(payload.route)||(payload.route==='provider'&&payload.stream===true);
+    let offset=0, ready=false, finished=false, queue=[], waiting=false, failed=false;
     const flush=()=>{if(!waiting)return;if(queue.length){waiting=false;send({type:'chunk',bytes:queue.shift(),done:false});}else if(finished){waiting=false;send({type:'chunk',done:true});}};
     const chunk = response => {
       if(response.status<200||response.status>=300)return;
-      if(!ready){ready=true;send({type:'ready'});}
+      if(failed)return;
+      if(!ready){
+        if(rpc && (!response.finalUrl || new URL(response.finalUrl).href !== url)){
+          failed=true;
+          send({error:'auth.proxy.guest_redirect'});
+          state.abort?.abort();
+          return;
+        }
+        const exposed = new Set(['content-type','acp-connection-id','mcp-session-id']);
+        const responseHeaders = String(response.responseHeaders || '').split(/\r?\n/).flatMap(line=>{
+          const colon=line.indexOf(':');
+          const name=line.slice(0,colon).trim().toLowerCase();
+          return colon>0 && exposed.has(name) ? [[name,line.slice(colon+1).trim()]] : [];
+        });
+        ready=true;
+        send(rpc ? {type:'ready',url:response.finalUrl,status:response.status,headers:responseHeaders} : {type:'ready'});
+      }
       const text=response.responseText || '';
       let end=text.length;
       if(end>offset && /[\uD800-\uDBFF]/.test(text[end-1])) end--;
@@ -932,7 +950,7 @@ function createUserscriptBrowser(isApp, isTarget) {
       if(data.type==='cancel'){state.closed=true;state.abort?.abort();port.close();return;}
       if(data.type==='pull'){state.pull?.();return;}
       if(started){send({error:'auth.bridge.duplicate_request'});return;} started=true;
-      Promise.resolve().then(async()=>{if(data.type==='probe')send({type:'result',value:{http:typeof xhrApi==='function',artifact:typeof xhrApi==='function',browser:(await browser({op:'capabilities',turn:'00000000000000000000000000000000',session:'companion-probe'},()=>false)).available===true,background:'host-page',identity:companionIdentity()}});else if(data.type==='login')send({type:'result',value:await login(data.payload,send,()=>state.closed,locale)});else if(data.type==='http')openHttp(data.payload,send,state);else if(data.type==='browser')send({type:'result',value:await browser(data.payload,()=>state.closed)});else throw Error('auth.bridge.unknown_operation');}).catch(e=>send({error:e.message}));
+      Promise.resolve().then(async()=>{if(data.type==='probe')send({type:'result',value:{http:typeof xhrApi==='function',rpcHttp:typeof xhrApi==='function',artifact:typeof xhrApi==='function',browser:(await browser({op:'capabilities',turn:'00000000000000000000000000000000',session:'companion-probe'},()=>false)).available===true,background:'host-page',identity:companionIdentity()}});else if(data.type==='login')send({type:'result',value:await login(data.payload,send,()=>state.closed,locale)});else if(data.type==='http')openHttp(data.payload,send,state);else if(data.type==='browser')send({type:'result',value:await browser(data.payload,()=>state.closed)});else throw Error('auth.bridge.unknown_operation');}).catch(e=>send({error:e.message}));
     };
     port.start();send({type:'connected'});
   });

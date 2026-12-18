@@ -1,6 +1,7 @@
 // Browser Streamable HTTP transport. Each operation negotiates its own short-lived session.
 struct McpExchange {
     url: String,
+    transport: broker::RpcConnection,
     abort: web_sys::AbortController,
     session: Option<String>,
     auth: Vec<(String, zeroize::Zeroizing<String>)>,
@@ -82,7 +83,6 @@ impl McpExchange {
         method: &str,
         body: Option<String>,
     ) -> Result<web_sys::Response, RpcError> {
-        broker::authorize_network(&self.url).await.map_err(error)?;
         let init = web_sys::RequestInit::new();
         init.set_method(method);
         init.set_signal(Some(&self.abort.signal()));
@@ -109,11 +109,7 @@ impl McpExchange {
         if let Some(session) = &self.session {
             headers.set("Mcp-Session-Id", session).map_err(web_rpc)?;
         }
-        let window = web_sys::window().ok_or_else(|| error("No window"))?;
-        let value = wasm_bindgen_futures::JsFuture::from(window.fetch_with_request(&request))
-            .await
-            .map_err(web_rpc)?;
-        value.dyn_into().map_err(web_rpc)
+        broker::rpc_fetch(self.transport, &request, &self.abort.signal()).await.map_err(error)
     }
 }
 fn web_rpc(error_value: JsValue) -> RpcError {
@@ -153,6 +149,7 @@ async fn local_mcp(broker: &Broker, p: Value) -> Result<Value, RpcError> {
     let mut exchange = McpExchange {
         auth,
         url: endpoint.url,
+        transport: endpoint.connection,
         abort: web_sys::AbortController::new().map_err(web_rpc)?,
         session: None,
         version: "2025-11-25".into(),

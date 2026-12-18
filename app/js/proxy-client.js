@@ -129,7 +129,7 @@ globalThis.wasmAgentProbeCompanions = async () => {
         legacy = true;
       }
       const status = globalThis.wasmAgentClassifyCompanion(kind, value, legacy);
-      return [kind, {http:value.http===true,browser:value.browser===true,artifact:value.artifact===true,
+      return [kind, {http:value.http===true,rpcHttp:value.rpcHttp===true,browser:value.browser===true,artifact:value.artifact===true,
         // The extension must advertise guest HTTP even during development.
         guestHttp:value.guestHttp===true && (status === 'native' || globalThis.wasmAgentLocalDevelopment()),
         background:value.background, status, identity:value.identity ?? null, detected:true}];
@@ -138,6 +138,7 @@ globalThis.wasmAgentProbeCompanions = async () => {
   const state = {};
   for (const [kind, value] of entries) {
     state[kind] = !!value.http;
+    state[kind + 'RpcHttp'] = !!value.rpcHttp;
     state[kind + 'Browser'] = !!value.browser;
     state[kind + 'Artifact'] = !!value.artifact;
     state[kind + 'GuestHttp'] = !!value.guestHttp;
