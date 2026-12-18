@@ -156,11 +156,19 @@ version/buildHash 只能分辨原生（native）/過舊（outdated）/未知（u
    app 釘選的 hash 與 source tree Load unpacked 的 extension 永遠對不上而
    判 unknown）；runtime 仍在逐檔清單與 package 雜湊內供驗證器檢查。
    `--check` 驗證產出未過期；`--package-dir DIR` 另外寫出清單釘選的
-   確定性 extension 套件：canonical shared zip、Firefox `.xpi`（同 bytes），
-   以及 Chrome zip（manifest 只留 `background.service_worker`，移除 Firefox
+   extension 套件。Firefox `.xpi`（與 canonical shared zip 同 bytes）用與
+   AMO 提交相同的機制產出：stage 出貨檔案樹（`manifest.json` 寫成 AMO
+   簽章序列化形態 `JSON.stringify(..., 2)`、無結尾換行，repo 副本同步
+   此形態）後跑 `web-ext build`（`web-ext sign` 內部即先跑同一 build 再
+   上傳；AMO 重打包 deflate、加 `META-INF/`、重序列化 manifest，其餘
+   出貨檔案 bytes 不變），逐檔清單與 package 釘選直接取自該產物，未來
+   新增出貨檔案自動跟上，不需逐檔修補。僅 zip container 的 entry
+   順序/時間戳正規化以保持未簽章 package 釘選可重現。Chrome zip 為
+   確定性 zip（manifest 只留 `background.service_worker`，移除 Firefox
    的 `background.scripts` 與 `browser_specific_settings`，並有自己的
    buildHash/逐檔清單 variant，buildHash 同樣只涵蓋 source 檔案、僅
-   manifest.json 換成 Chrome 形狀）。
+   manifest.json 換成 Chrome 形狀）。產 Firefox 包需 Node.js + npx
+   （web-ext@10，與 CI 簽章 job 同 major；CI 已備 Node）。
 2. **Runtime 分辨分級**：probe 回 `identity:{kind,version,buildHash,
    protocol:1,integrity}`；extension 另做 self-integrity（fetch canonical source 檔案算
    SHA-256 比對內嵌清單，擋 naive 竄改，擋不住改 hashing 邏輯本身的仿造者）。
@@ -181,9 +189,11 @@ version/buildHash 只能分辨原生（native）/過舊（outdated）/未知（u
   公告在 release
   說明；app 與 companion 同版發布（清單在 app 內，舊 app 會把新 companion
   判為 unknown）。
-- Firefox：`.xpi` 送 AMO **重新簽章**（簽章後 xpi 的整檔 hash 會變，驗證器改以
-  逐檔比對為準；Firefox 本身驗簽章，竄改一 byte 即拒裝）。不要把舊簽章
-  套件改名冒充新版。
+- Firefox：`.xpi` 送 AMO **重新簽章**（CI `firefox-sign` job 解開未簽章
+  xpi 後以 `web-ext sign --channel=unlisted` 對同一出貨樹重跑同一 build
+  機制送簽；簽章後 xpi 整檔 hash 會變，驗證器改以逐檔比對為準，出貨
+  檔案與釘選 byte-identical；Firefox 本身驗簽章，竄改一 byte 即拒裝）。
+  不要把舊簽章套件改名冒充新版。
 - Chrome：release 另附 `wasm-agent-companion-chrome-<version>.zip`
   （manifest.json 在 zip 根目錄），可上傳 Chrome Web Store，或解壓後在
   `chrome://extensions` 開發者模式 Load unpacked。評估上架 CWS 取得

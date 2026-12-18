@@ -874,6 +874,7 @@
   "ui.companion.verify_hint": "Drop an extension package (.xpi/.zip) or userscript (.user.js) here, or choose a file. SHA-256 and size are computed locally and compared with the manifest built into this app; nothing is uploaded.",
   "ui.companion.verify_choose": "Choose file",
   "ui.companion.verify_native": "Native: matches the built-in manifest.",
+  "ui.companion.verify_native_signed": "Native (store-signed package): every shipped file matches the built-in manifest. The whole-file size/SHA-256 below differ from the pinned unsigned package because signing re-packs the archive; that is expected.",
   "ui.companion.verify_mismatch": "Does not match the built-in manifest. Do not install it unless you know why.",
   "ui.companion.verify_custom_origins": "Matches after masking hand-edited origin lines. Custom origins in the file: {origins}. Prefer configuring origins via the userscript menu so the official file stays byte-identical.",
   "ui.companion.verify_detail": "{file}: size {size} (expected {expectedSize}), SHA-256 {sha256} (expected {expectedSha256})",
