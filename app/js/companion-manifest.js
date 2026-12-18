@@ -7,13 +7,13 @@ globalThis.wasmAgentCompanionManifest = {
   "protocol": 1,
   "extension": {
     "kind": "extension",
-    "version": "0.7.8",
+    "version": "0.7.9",
     "protocol": 1,
-    "buildHash": "601457fd5de67afc5def252b0464665a905684ed939203b0c82ded6687d77954",
+    "buildHash": "4bd0c5325df890adce499c4771ca879cc365cfdbfe6ff3ee45dc7f755e468f18",
     "package": {
-      "file": "wasm-agent-companion-0.7.8.zip",
-      "size": 2809861,
-      "sha256": "3ad962fe0ab674e110071502364e9839195a60a507f7abc722f96aa75e933bbb"
+      "file": "wasm-agent-companion-0.7.9.zip",
+      "size": 2809855,
+      "sha256": "6334ba96c68c00600735ac48836e10a4e33162d1ca9643a16c35cff6f8e188b7"
     },
     "files": [
       {
@@ -79,7 +79,7 @@ globalThis.wasmAgentCompanionManifest = {
       {
         "path": "manifest.json",
         "size": 1248,
-        "sha256": "76ce7d8b69dbc2eb0a89f628e312166cfc5997159b75deea76903f48f2cc38f2"
+        "sha256": "b20c776142d8448ab0214428258a28c00512f26de7bc81926f29618f8dfefc21"
       },
       {
         "path": "options.html",
@@ -169,11 +169,11 @@ globalThis.wasmAgentCompanionManifest = {
     ],
     "variants": {
       "firefox": {
-        "buildHash": "601457fd5de67afc5def252b0464665a905684ed939203b0c82ded6687d77954",
+        "buildHash": "4bd0c5325df890adce499c4771ca879cc365cfdbfe6ff3ee45dc7f755e468f18",
         "package": {
-          "file": "wasm-agent-companion-0.7.8.xpi",
-          "size": 2809861,
-          "sha256": "3ad962fe0ab674e110071502364e9839195a60a507f7abc722f96aa75e933bbb"
+          "file": "wasm-agent-companion-0.7.9.xpi",
+          "size": 2809855,
+          "sha256": "6334ba96c68c00600735ac48836e10a4e33162d1ca9643a16c35cff6f8e188b7"
         },
         "files": [
           {
@@ -239,7 +239,7 @@ globalThis.wasmAgentCompanionManifest = {
           {
             "path": "manifest.json",
             "size": 1248,
-            "sha256": "76ce7d8b69dbc2eb0a89f628e312166cfc5997159b75deea76903f48f2cc38f2"
+            "sha256": "b20c776142d8448ab0214428258a28c00512f26de7bc81926f29618f8dfefc21"
           },
           {
             "path": "options.html",
@@ -329,11 +329,11 @@ globalThis.wasmAgentCompanionManifest = {
         ]
       },
       "chrome": {
-        "buildHash": "add19ba1a3385cc0caabcf4e62c8c6b00997706b8c36344aa1cea3ec9e858926",
+        "buildHash": "6d242311b89c70b403e3fac67d271a5996277f9b837ddf817cf3dfabe3f037eb",
         "package": {
-          "file": "wasm-agent-companion-chrome-0.7.8.zip",
+          "file": "wasm-agent-companion-chrome-0.7.9.zip",
           "size": 9970624,
-          "sha256": "334075bf114cc2a1853ddc2a41f6f133b87d6743826f103312a23302f0febd66"
+          "sha256": "2e0e1eb557fef1e7d4376a48e23b56d2b277999b1aaf8124c5c17d797f59048c"
         },
         "files": [
           {
@@ -399,7 +399,7 @@ globalThis.wasmAgentCompanionManifest = {
           {
             "path": "manifest.json",
             "size": 1075,
-            "sha256": "ef0a81e5ca494544b6ad89767728639b1fd69b74b1a55118e8b2b21aed461de0"
+            "sha256": "b1a2c1269414f4ae7ecfb94397a98c079e64352fb67f576db51e9cdf228520dc"
           },
           {
             "path": "options.html",
