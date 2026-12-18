@@ -27,15 +27,24 @@ export function clearPluginGrants(id){
 // prompt, and guest-net write methods to them are refused outright.
 export function isPrivateOrigin(origin){
   let host;
-  try {host=new URL(origin).hostname.toLowerCase().replace(/^\[|\]$/g,'');}catch{return false;}
+  try {host=new URL(origin).hostname.toLowerCase().replace(/^\[|\]$/g,'').replace(/\.$/,'');}catch{return false;}
   if(host==='localhost'||host.endsWith('.localhost')||host==='::1'||host==='0.0.0.0')return true;
+  // IPv4-mapped/compatible IPv6 ([::ffff:127.0.0.1] normalizes to
+  // [::ffff:7f00:1]): judge the embedded v4 address.
+  const mapped=/^::(?:ffff:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+  if(mapped){
+    const hi=parseInt(mapped[1],16),lo=parseInt(mapped[2],16);
+    host=`${hi>>8}.${hi&255}.${lo>>8}.${lo&255}`;
+  }
   const v4=/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host);
   if(v4){
     const [a,b]=[Number(v4[1]),Number(v4[2])];
     return a===127||a===10||a===0||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||
       (a===169&&b===254)||(a===100&&b>=64&&b<=127);
   }
-  return /^(fc|fd|fe[89ab])/.test(host);
+  // IPv6 unique-local/link-local only for IP literals: a public hostname
+  // like fc.example.com must not be classified private.
+  return host.includes(':') && /^(fc|fd|fe[89ab])/.test(host);
 }
 const pending=new Map();
 export async function authorizePluginOrigin(id,name,origin,signal,method='GET'){
@@ -66,10 +75,14 @@ export const clipboardGranted=id=>{
 };
 export function authorizeClipboardRead(id,name){
   if(clipboardGranted(id))return;
+  // Auto mode （自動允許） suppresses this consent prompt like every other
+  // non-domain approval; the grant is still recorded and revocable.
+  if(globalThis.wasmAgentAutoAllow!==true){
   const tr=globalThis.wasmAgentTranslate;
   const text=tr?.('ui.tools.clipboard_request',{plugin:name}) ||
     `Allow ${name} to read your clipboard? This grant persists until the plugin is removed.`;
   if(!confirm(text))throw Error('Plugin clipboard permission denied');
+  }
   let grants={};
   try {grants=JSON.parse(localStorage.getItem(clipboardKey)||'{}');}catch{}
   grants[id]=true;localStorage.setItem(clipboardKey,JSON.stringify(grants));
@@ -115,32 +128,37 @@ export async function pluginNetworkFetch(pkg,request,signal,socketOrigins=[]){
     await authorizePluginOrigin(pkg.id,pkg.name,url.origin,signal,method);
   }
   signal?.throwIfAborted();
-  // The extension provider route enforces redirect:error before making a
-  // redirected request. Do not use the artifact route, which follows redirects.
+  // The companion provider route enforces redirect:error where the platform
+  // allows it (extension always; userscript managers may follow first and
+  // report the changed final URL). Do not use the artifact route, which
+  // follows redirects by design.
   let available=globalThis.wasmAgentCompanions;
   if(!available?.extension && globalThis.wasmAgentProbeCompanions) available=await globalThis.wasmAgentProbeCompanions();
   signal?.throwIfAborted();
-  if(method==='HEAD' && available?.extensionGuestHttp && globalThis.wasmAgentPlan){
-    const call=globalThis.wasmAgentPlan('auto','http',JSON.stringify({route:'guest-http',url:url.href,method,headers:[]}));
+  const guestId=available?.extensionGuestHttp?'auto':available?.userscriptGuestHttp?'userscript':null;
+  if(method==='HEAD' && guestId && globalThis.wasmAgentPlan){
+    const call=globalThis.wasmAgentPlan(guestId,'http',JSON.stringify({route:'guest-http',url:url.href,method,headers:[]}));
     const cancel=()=>call.cancel?.();
     signal?.addEventListener('abort',cancel,{once:true});
     try {
       const response=await call;
       signal?.throwIfAborted();
       if(response.url!==url.href || !Number.isInteger(response.status))
-        throw Error('Invalid plugin network HEAD response from extension');
+        throw Error('Invalid plugin network HEAD response from companion');
       return {status:response.status,statusText:'',headers:response.headers,data:new ArrayBuffer(0)};
     } finally {signal?.removeEventListener('abort',cancel);cancel();}
   }
-  if(method!=='HEAD' && available?.extension && globalThis.wasmAgentPlan){
-    const pending=globalThis.wasmAgentPlan('auto','http',JSON.stringify({route:'provider',url:url.href,method,headers,body:body ?? '',stream:true}));
+  const providerId=available?.extension?'auto':available?.userscript?'userscript':null;
+  if(method!=='HEAD' && providerId && globalThis.wasmAgentPlan){
+    const pending=globalThis.wasmAgentPlan(providerId,'http',JSON.stringify({route:'provider',url:url.href,method,headers,body:body ?? '',stream:true,preserve_status:true}));
     const cancel=()=>pending.cancel?.();signal?.addEventListener('abort',cancel,{once:true});
     try {
       const stream=await pending, chunks=[];let length=0;
-      if(!stream?.reader)throw Error('Plugin network extension response unavailable');
+      if(!stream?.reader)throw Error('Plugin network companion response unavailable');
       for(;;){signal?.throwIfAborted();const {done,value}=await stream.reader.read();if(done)break;length+=value.byteLength;if(length>16*1024*1024)throw Error('Plugin network response exceeds 16 MiB');chunks.push(value);}
       const bytes=new Uint8Array(length);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
-      return {status:200,statusText:'OK',headers:[],data:bytes.buffer};
+      return {status:Number.isInteger(stream.status)?stream.status:200,statusText:'',
+        headers:Array.isArray(stream.headers)?stream.headers:[],data:bytes.buffer};
     } finally {signal?.removeEventListener('abort',cancel);pending.cancel?.();}
   }
   // Redirects fail closed: checking the final URL after following it is too late.

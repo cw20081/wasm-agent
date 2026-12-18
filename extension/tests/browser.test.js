@@ -172,6 +172,14 @@ test('live risk check allows ordinary search and stops contact and checkout acti
   const send = attempt('n3',contact);
   assert.equal(page(42,'inspect',send).risk,'personal_data');
   assert.throws(() => page(42,'action',send), /BROWSER_CONFIRMATION_REQUIRED/);
+  assert.equal(page(42,'inspect',attempt('n2',payment),undefined,{enabled:false}).risk,null);
+  assert.equal(page(42,'action',attempt('n2',payment),undefined,{enabled:false}).success,true);
+  const custom = {enabled:true,transaction:'specialword',transactionExact:'^nevermatch$'};
+  assert.equal(page(42,'inspect',attempt('n2',payment),undefined,custom).risk,null);
+  payment.textContent = 'specialword';
+  assert.equal(page(42,'inspect',attempt('n2',payment),undefined,custom).risk,'transaction');
+  assert.equal(sandbox.wasmAgentBrowserNavigationRisk(new URL('https://site.example/?x=1'), {enabled:false}),null);
+  assert.equal(sandbox.wasmAgentBrowserNavigationRisk(new URL('https://site.example/specialword'), custom),'transaction');
 });
 
 test('target frame clears only when its controlling turn ends', async () => {
@@ -182,7 +190,7 @@ test('target frame clears only when its controlling turn ends', async () => {
   window.self = window.top = window;
   const context = vm.createContext({
     window, location:{origin:'https://site.example'},
-    chrome:{runtime:{id:'companion',onMessage:{addListener(fn) { receive = fn; }}}},
+    chrome:{runtime:{id:'companion',onMessage:{addListener(fn) { receive = fn; }}},storage:{local:{async get(){return {};}}}},
     setTimeout:() => 1, clearTimeout() {},
     document:{
       createElement:() => ({dataset:{},setAttribute() {},style:{setProperty(key,value) { styles.set(key,value); }},
@@ -193,14 +201,14 @@ test('target frame clears only when its controlling turn ends', async () => {
   vm.runInContext(await readFile(new URL('../browser-page.js', import.meta.url), 'utf8'), context);
   context.createWasmAgentBrowserPage = () => (_id, op) => op;
   vm.runInContext(script, context);
-  const call = (op,owner) => receive({type:'wasm-agent-browser-target-v1',origin:'https://site.example',op,owner},
-    {id:'companion'},() => {});
-  call('snapshot','turn-1');
+  const call = (op,owner) => new Promise(resolve => receive({type:'wasm-agent-browser-target-v1',origin:'https://site.example',op,owner},
+    {id:'companion'},resolve));
+  await call('snapshot','turn-1');
   assert.equal(frame.isConnected,true);
   assert.equal(styles.get('pointer-events'),'none');
-  call('end','old-turn');
+  await call('end','old-turn');
   assert.equal(frame.isConnected,true);
-  call('end','turn-1');
+  await call('end','turn-1');
   assert.equal(frame.isConnected,false);
 });
 
@@ -236,10 +244,50 @@ test('Chrome keeps ordinary target=_blank result links in its controlled tab', a
     window:{addEventListener() {}},
   };
   vm.runInNewContext(script,sandbox);
-  const page = sandbox.createWasmAgentBrowserPage({crossOrigin:true});
+  const page = sandbox.createWasmAgentBrowserPage({crossOrigin:true,describeNavigation:true});
   const {binding} = page(42,'snapshot');
   const req = {request:{version:1,request_id:'r',binding,action:{type:'click',node:'n1'}}};
-  assert.equal(page(42,'inspect',req).risk,null);
+  // Inspect describes the click destination so the agent-side
+  // stranger-origin gate can check it before approval.
+  const inspected=page(42,'inspect',req);assert.equal(inspected.risk,null);assert.equal(inspected.destination,'https://site.example/');
   assert.equal(page(42,'action',req).success,true);
   assert.equal(el.getAttribute('target'),'_blank');
+});
+
+test('invalid action values do not consume the snapshot lease; inspect validates', async () => {
+  const script = await readFile(new URL('../browser-page.js', import.meta.url), 'utf8');
+  let backed = 0;
+  const sandbox = {
+    crypto:webcrypto, URL, innerWidth:800, innerHeight:600, scrollX:0, scrollY:0,
+    history:{back() { backed++; }},
+    location:{origin:'https://site.example', pathname:'/', href:'https://site.example/',
+      assign(url) { this.href=url; }},
+    document:{body:{}, title:'Page', createTreeWalker:() => ({nextNode:() => null})},
+    window:{scrollBy() {}, addEventListener() {}},
+  };
+  vm.runInNewContext(script,sandbox);
+  const page = sandbox.createWasmAgentBrowserPage({crossOrigin:true});
+  assert.ok(page(5,'capabilities').actions.includes('back'));
+  const binding = page(5,'snapshot').binding;
+  const make = action => ({request:{version:1,request_id:'r',binding,action}});
+  // Invalid scroll / navigate are refused without consuming the lease.
+  assert.throws(() => page(5,'action',make({type:'scroll',x:0,y:99999})), /INVALID_SCROLL/);
+  assert.throws(() => page(5,'inspect',make({type:'navigate',url:'/relative'})),
+    /INVALID_NAVIGATION_URL/);
+  assert.throws(() => page(5,'action',make({type:'navigate',url:'javascript:alert(1)'})),
+    /INVALID_NAVIGATION_URL/);
+  // Back needs confirmation (unknown destination), then executes once.
+  assert.equal(page(5,'inspect',make({type:'back'})).risk, 'personal_data');
+  assert.throws(() => page(5,'action',make({type:'back'})), /BROWSER_CONFIRMATION_REQUIRED/);
+  assert.equal(page(5,'action',{...make({type:'back'}), approved_risk:'personal_data'}).success, true);
+  assert.equal(backed, 1);
+  assert.throws(() => page(5,'action',{...make({type:'back'}), approved_risk:'personal_data'}),
+    /STALE_SNAPSHOT/);
+  // Scoped (background ticket) sessions cannot go back to an unknown origin.
+  const scoped = sandbox.createWasmAgentBrowserPage({crossOrigin:true});
+  const scopedBinding = scoped(5,'snapshot').binding;
+  assert.throws(() => scoped(5,'action',
+    {request:{version:1,request_id:'r',binding:scopedBinding,action:{type:'back'}},
+     approved_risk:'personal_data'}, ['https://site.example']),
+    /BG_NETWORK_AUTHORIZATION_REQUIRED/);
 });

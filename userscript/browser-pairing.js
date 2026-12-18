@@ -82,10 +82,16 @@ function createUserscriptBrowser(isApp, isTarget) {
   }
   async function claimTab() {
     const url = new URL(location.href);
-    const match = url.hash.match(new RegExp('(?:^#|&)' + marker + '=([a-f0-9]{32})[.]([a-f0-9]{32})$'));
+    // Not anchored to the end of the fragment: injection is asynchronous on
+    // some managers (Userscripts fetches the script from its native layer
+    // after document-start), so page code may already have appended its own
+    // hash parameters after the marker by the time this runs.
+    const match = url.hash.match(new RegExp('(?:^#|&)' + marker + '=([a-f0-9]{32})[.]([a-f0-9]{32})(?=&|$)'));
     let tab;
     if (match) {
-      url.hash = url.hash.slice(0, match.index);
+      const rest = url.hash.slice(match.index + match[0].length).replace(/^&/, '');
+      const before = url.hash.slice(0, match.index).replace(/&$/, '');
+      url.hash = before && rest ? before + '&' + rest : (before || (rest ? '#' + rest : ''));
       const [,id,locator] = match;
       const key = prefix(id) + 'ticket';
       let ticket = await get(key);
@@ -115,7 +121,8 @@ function createUserscriptBrowser(isApp, isTarget) {
       else if (ticket && !(ticket.expiry > Date.now())) { redirectedWithinHost = false; why = 'ticket_expired'; }
       if (ticket?.id === locator && redirectedWithinHost && ticket.expiry > Date.now()) {
         await del(key);
-        history.replaceState(history.state, '', url.href);
+        // Stripping the marker must never lose the claim itself.
+        try { history.replaceState(history.state, '', url.href); } catch { /* keep tab */ }
         tab = id;
         status('ticket accepted');
       } else {
@@ -125,25 +132,45 @@ function createUserscriptBrowser(isApp, isTarget) {
           : '[browser-controller] target pairing ticket unavailable, expired, or redirect not allowed');
       }
     }
-    // Optional manager storage follows the physical tab even on an unmarked navigation.
-    if (getTab) {
+    // Manager tab storage follows the physical tab even on an unmarked
+    // navigation (a click whose destination the driver cannot see, a form
+    // submit, or page JS calling location.assign). This is the only claim
+    // path that survives a cross-origin unmarked navigation: sessionStorage
+    // below is per-origin. Userscripts (Safari) resolves GM.getTab() with
+    // null until something is saved, so the record must be created here on
+    // the first claimed document; only saving when a record already exists
+    // (pre-1.5.0) meant saveTab was never called on Safari and every
+    // unmarked cross-origin navigation lost the pairing.
+    if (getTab && saveTab) {
       try {
-        const record = await Promise.race([getTab(), sleep(350).then(() => null)]);
-        if (record && typeof record === 'object') {
-          if (tab) await saveTab({...record, [marker]:tab});
-          return tab ?? record[marker];
+        // The manager background may need waking (Safari event page), which
+        // can take longer than a few hundred ms after a navigation.
+        const record = await Promise.race([getTab(), sleep(safariUserscripts ? 2000 : 1000).then(() => undefined)]);
+        if (record !== undefined) {
+          const claimed = tab ?? (validId(record?.[marker]) ? record[marker] : undefined);
+          if (claimed) {
+            const base = record && typeof record === 'object' ? record : {};
+            if (base[marker] !== claimed) {
+              await Promise.race([Promise.resolve(saveTab({...base, [marker]:claimed})),
+                sleep(2000)]);
+            }
+            try { sessionStorage.setItem(marker, claimed); } catch { /* tab storage is primary */ }
+            return claimed;
+          }
+          if (tab) return tab;
         }
       } catch { /* Use the portable tab-scoped storage below. */ }
     }
     try {
       if (tab) sessionStorage.setItem(marker, tab);
-      return tab ?? sessionStorage.getItem(marker);
+      const stored = sessionStorage.getItem(marker);
+      return tab ?? (validId(stored) ? stored : undefined);
     } catch { return tab; }
   }
 
   async function prepareNavigation(url, id) {
     const ticket = random();
-    await set(prefix(id) + 'ticket', {id:ticket, origin:url.origin, expiry:Date.now()+(safariUserscripts ? 60000 : 30000)});
+    await set(prefix(id) + 'ticket', {id:ticket, origin:url.origin, expiry:Date.now()+(safariUserscripts ? 120000 : 60000)});
     return routedUrl(url, id, ticket);
   }
 
@@ -163,7 +190,7 @@ function createUserscriptBrowser(isApp, isTarget) {
     if (signal.aborted) return;
     let resnapshotAfter = 0, navigation;
     const page = globalThis.createWasmAgentBrowserPage({
-      crossOrigin:true, validateNavigation:validateUrl, describeNavigation:true,
+      crossOrigin:true, validateNavigation:validateUrl, describeNavigation:true, riskPolicy:{enabled:browserRiskEnabled},
       handoff: url => {
         if (navigation?.destination !== url.href) throw Error('TARGET_URL_CHANGED');
         if (navigation.routed) resnapshotAfter = Date.now() + 900;
@@ -175,6 +202,7 @@ function createUserscriptBrowser(isApp, isTarget) {
       return url.origin === current.origin && url.pathname === current.pathname && url.search === current.search;
     };
     let last, owner;
+    if (signal.aborted) return;
     await set(base + 'hello', {doc, origin:location.origin, publicKey:key});
     status('hello sent, waiting for the app');
     // Mark as soon as the authenticated target is connected, not only after snapshot.
@@ -217,9 +245,17 @@ function createUserscriptBrowser(isApp, isTarget) {
                   (await channel.read('in'))?.id !== msg.id) throw Error('BROWSER_CANCELLED');
             }
             const value = page(index(id), msg.op, msg.request);
+            // A click/submit/back may navigate without a known destination
+            // (page JS, form submit, history). Hold snapshots briefly so
+            // the app does not read this document again before it unloads;
+            // if navigation happens, the new document answers instead
+            // (its resnapshotAfter starts at 0 and the app re-sends there).
+            if (msg.op === 'action' &&
+                ['click','submit','navigate','back'].includes(msg.request?.request?.action?.type))
+              resnapshotAfter = Math.max(resnapshotAfter, Date.now() + 900);
             if (msg.op === 'snapshot' || msg.op === 'action') { owner = msg.turn; frame.mark(owner); }
             if (msg.op === 'end') { owner = undefined; frame.clear(); }
-            reply = {value:msg.op === 'inspect' ? {risk:value.risk} : value};
+            reply = {value:msg.op === 'inspect' ? {risk:value.risk, destination:value.destination ?? null} : value};
           }
         } catch (error) { reply = {error:error.message}; }
         await channel.send('out', {id:msg.id, ...reply});
@@ -235,9 +271,15 @@ function createUserscriptBrowser(isApp, isTarget) {
   }
 
   if (!isApp) {
-    let controller;
+    let controller, hidden = false;
     const frame = globalThis.createWasmAgentBrowserFrame();
     function startTarget() {
+      // One live target loop per document. A pageshow restart is only for a
+      // BFCache restore after pagehide aborted the loop; restarting a live
+      // loop races two hello writers and the app then sees the snapshot's
+      // document replaced under it (STALE_SNAPSHOT on the next action).
+      if (controller && !hidden) return;
+      hidden = false;
       const hasMarker = new RegExp('(?:^#|&)' + marker + '=').test(location.hash);
       if (verbose) console.info('[browser-controller] userscript active on ' + location.hostname +
         ' (manager=' + (manager?.scriptHandler ?? 'unknown') + ', marker=' + (hasMarker ? 'present' : 'absent') + ')');
@@ -247,7 +289,7 @@ function createUserscriptBrowser(isApp, isTarget) {
       const {signal} = controller;
       void claimTab().then(id => runTarget(id, signal, frame)).finally(() => { if (!signal.aborted) frame.clear(); }).catch(() => { status('target initialization failed'); console.warn('[browser-controller] target initialization failed'); });
     }
-    window.addEventListener('pagehide', () => { controller?.abort(); frame.clear(); });
+    window.addEventListener('pagehide', () => { hidden = true; controller?.abort(); frame.clear(); });
     window.addEventListener('pageshow', event => { if (event.persisted) startTarget(); });
     startTarget();
     return;
@@ -287,16 +329,29 @@ function createUserscriptBrowser(isApp, isTarget) {
   async function contact(target, op, request, turn, isClosed) {
     const deadline = Date.now() + (op === 'end' ? 1500 : (safariUserscripts ? 20000 : 8000));
     const base = prefix(target.id), id = random();
-    let sentDoc, channel;
+    let sentDoc, channel, navigatedAt = 0;
     try {
       while (!isClosed() && Date.now() < deadline) {
         const peer = await get(base + 'hello');
+        if (sentDoc && validId(peer?.doc) && peer.doc !== sentDoc &&
+            !['snapshot','capabilities'].includes(op)) {
+          // The action navigated the target before its reply was polled.
+          // Give the old document's reply a grace period instead of
+          // misreporting the snapshot as stale.
+          navigatedAt ||= Date.now();
+          const result = await channel?.read('out');
+          if (result?.id === id) {
+            if (result.error) throw Error(result.error);
+            return result.value;
+          }
+          if (Date.now() - navigatedAt > 3000) throw Error('TARGET_NAVIGATED');
+          await sleep(175);
+          continue;
+        }
         if (validId(peer?.doc) && isTarget(new URL(peer.origin)) && peer.doc !== sentDoc) {
           if (['inspect','action'].includes(op) &&
               (peer.doc !== target.snapshot || peer.origin !== request?.request?.binding?.origin ||
                request.request.binding.tab_id !== index(target.id))) throw Error('STALE_SNAPSHOT');
-          // Only observations can switch to a replacement document during an in-flight request.
-          if (sentDoc && !['snapshot','capabilities'].includes(op)) throw Error('TARGET_NAVIGATED');
           await channel?.clear();
           channel = await wire(target.keys, peer.publicKey, base + peer.doc + ':');
           if (isClosed()) break;
@@ -334,7 +389,7 @@ function createUserscriptBrowser(isApp, isTarget) {
       if (typeof request?.url !== 'string' || request.url.length > 4096) throw Error('INVALID_BROWSER_URL');
       const url = new URL(request.url);
       validateUrl(url);
-      const risk = globalThis.wasmAgentBrowserNavigationRisk(url);
+      const risk = globalThis.wasmAgentBrowserNavigationRisk(url, {enabled:browserRiskEnabled});
       if (op === 'inspect_open') return {risk};
       if (risk !== null && risk !== request.approved_risk) throw Error('BROWSER_CONFIRMATION_REQUIRED');
       if (window_options?.private === true && /adguard/i.test(manager?.scriptHandler || '')) throw Error('USERSCRIPT_PRIVATE_UNSUPPORTED_ADGUARD');

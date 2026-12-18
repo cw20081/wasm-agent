@@ -1,7 +1,7 @@
 // Shared by the extension content script and the bundled userscript.
 (() => {
   'use strict';
-  const actions = ['click', 'fill', 'select', 'scroll', 'navigate', 'submit'];
+  const actions = ['click', 'fill', 'select', 'scroll', 'navigate', 'submit', 'back'];
   const controls = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio]';
   const textBlocks = 'h1,h2,h3,h4,h5,h6,p,li,td,dt,dd,legend,label,[role=status],[role=alert]';
   const clip = (value, limit = 120) => String(value ?? '').replace(/\s+/gu, ' ').trim().slice(0, limit);
@@ -20,8 +20,12 @@
     el.getAttribute('placeholder') || (el instanceof HTMLInputElement ?
       (['button','submit','reset'].includes(el.type) ? el.value : '') : el.textContent));
   const disabled = el => el.matches(':disabled') || !!el.closest('[aria-disabled=true]');
+  // formaction="" is valid HTML and means the document URL; treating
+  // the empty string as the destination made new URL('') throw (or
+  // compare unequal forever). Empty/absent falls back to form.action.
+  const formDestination = el => el.getAttribute('formaction') || el.form?.action || '';
   const target = el => el instanceof HTMLAnchorElement
-    ? el.href : (el.form ? (el.getAttribute('formaction') ?? el.form.action) : '');
+    ? el.href : (el.form ? formDestination(el) : '');
   const isObscured = el => {
     const rect = el.getBoundingClientRect();
     const at = document.elementFromPoint((Math.max(rect.left, 0) + Math.min(rect.right, innerWidth)) / 2,
@@ -31,14 +35,25 @@
   const personal = /\b(?:e[ -]?mail|phone|mobile|first[ _-]?name|last[ _-]?name|full[ _-]?name|given[ _-]?name|family[ _-]?name|street|bday|address|postal|zip|passport|birthday|birth|identity|username|contact)\b|姓名|名字|姓氏|電話|手機|郵件|信箱|地址|郵遞區號|護照|生日|身分證|身份證|聯絡|个人资料|氏名|住所|電話番号/i;
   const transaction = /\b(?:pay(?:ment)?|purchase|checkout|place[ _-]+order|submit[ _-]+order|confirm[ _-]+(?:order|booking|reservation)|cancel[ _-]+(?:order|booking|reservation)|buy|book[ _-]+now|reserve[ _-]+now|credit[ _-]+card|billing)\b|付款|支付|下單|下单|結帳|结账|購買|购买|刷卡|信用卡|(?:確認|取消|完成)(?:訂位|訂房|預約|訂單|訂票)|立即(?:預訂|訂位|訂房|訂票)|注文確定|決済/i;
   const search = /\b(?:search|filter|apply filters|find|availability|check availability)\b|搜尋|搜索|查詢|篩選|查看空位|空き状況|検索/i;
+  const transactionExact = /^(?:book|reserve|order|confirm booking|預訂|預約|訂位|訂票|訂房|预约)$/i;
+  const defaults = Object.freeze({personal:personal.source, transaction:transaction.source, transactionExact:transactionExact.source, search:search.source});
+  globalThis.wasmAgentBrowserRiskDefaults = defaults;
+  const patterns = policy => {
+    const compile = (key, fallback) => {
+      try { return typeof policy?.[key] === 'string' ? new RegExp(policy[key], 'i') : fallback; }
+      catch { return fallback; }
+    };
+    return {personal:compile('personal', personal), transaction:compile('transaction', transaction), transactionExact:compile('transactionExact', transactionExact), search:compile('search', search)};
+  };
   const fieldMetadata = el => [label(el), el.name, el.id, el.getAttribute('autocomplete')]
     .join(' ').replace(/([a-z])([A-Z])/g, '$1 $2');
-  const isPersonalField = field => personal.test(fieldMetadata(field)) ||
+  const isPersonalField = (field, matcher = personal) => matcher.test(fieldMetadata(field)) ||
     /^(?:name|姓名|聯絡人|联系人)$/i.test(label(field)) ||
     field.matches('input[type=email],input[type=tel]');
   const containsEmail = value => /[^\s@]+@[^\s@]+\.[^\s@]+/.test(String(value));
-  function navigationRisk(url) {
-    if (transaction.test(url.pathname)) return 'transaction';
+  function navigationRisk(url, policy) {
+    if (policy?.enabled === false) return null;
+    if (patterns(policy).transaction.test(url.pathname)) return 'transaction';
     // Any query string can carry exfiltrated data (/collect?x=<secret>), not
     // only recognisably personal keys, so every query navigation needs the
     // user's approval card (which shows the full URL). This also covers
@@ -47,26 +62,35 @@
     return null;
   }
   globalThis.wasmAgentBrowserNavigationRisk = navigationRisk;
-  function actionRisk(action, el) {
+  function actionRisk(action, el, policy) {
+    if (policy?.enabled === false) return null;
+    const {personal, transaction, transactionExact, search} = patterns(policy);
     if (action.type === 'scroll') return null;
-    if (action.type === 'navigate') return navigationRisk(new URL(action.url));
+    // Back returns to a page the user already visited; it sends no new data,
+    // but the destination origin/query is unknown to the companion, so it
+    // always needs the confirmation card like a query navigation.
+    if (action.type === 'back') return 'personal_data';
+    if (action.type === 'navigate') {
+      let url; try { url = new URL(action.url); } catch { return null; }
+      return navigationRisk(url, policy);
+    }
     if (action.type === 'click' && el instanceof HTMLAnchorElement) {
-      const risk = navigationRisk(new URL(el.href));
+      const risk = navigationRisk(new URL(el.href), policy);
       if (risk) return risk;
     }
     const own = fieldMetadata(el) + ' ' + target(el);
     const name = label(el);
-    if (/^(?:book|reserve|order|confirm booking|預訂|預約|訂位|訂票|訂房|预约)$/i.test(name))
+    if (transactionExact.test(name))
       return 'transaction';
     if (transaction.test(own)) return 'transaction';
     if (['fill', 'select'].includes(action.type)) {
-      if (isPersonalField(el) || containsEmail(action.value)) return 'personal_data';
+      if (isPersonalField(el, personal) || containsEmail(action.value)) return 'personal_data';
       return null;
     }
     const submits = action.type === 'submit' ||
       (el.form && el.matches('button:not([type]),button[type=submit],input[type=submit],input[type=image]'));
     if (submits) {
-      if (el.form && Array.from(el.form.elements).some(isPersonalField)) return 'personal_data';
+      if (el.form && Array.from(el.form.elements).some(field => isPersonalField(field, personal))) return 'personal_data';
       if (!(search.test(own) && (el.form?.method ?? 'get') === 'get' && (el.getAttribute('formmethod') ?? 'get').toLowerCase() === 'get'))
         return 'submission';
     }
@@ -104,9 +128,9 @@
   };
   const safeUrl = () => location.origin + location.pathname;
   const clear = message => { throw new Error(message); };
-  globalThis.createWasmAgentBrowserPage = ({crossOrigin = false, validateNavigation, handoff, describeNavigation = false} = {}) => {
+  globalThis.createWasmAgentBrowserPage = ({crossOrigin = false, validateNavigation, handoff, describeNavigation = false, riskPolicy} = {}) => {
     let lease;
-    const page = (tabId, op, request, scopedOrigins) => {
+    const page = (tabId, op, request, scopedOrigins, currentRiskPolicy = riskPolicy) => {
       if (op === 'capabilities') return {version: 1, available: true, actions, reason: null};
       if (op === 'end') { lease = undefined; return null; }
       if (op === 'snapshot') {
@@ -153,6 +177,7 @@
       request = request?.request;
       const current = lease, b = request?.binding, action = request?.action;
       if (request?.version !== 1 || typeof request.request_id !== 'string' ||
+          !request.request_id || request.request_id.length > 128 ||
           !current || !b || !action || b.tab_id !== tabId || Date.now() >= current.binding.expires_ms ||
           current.href !== location.href || document.visibilityState === 'prerender' ||
           !Object.keys(current.binding).every(key => b[key] === current.binding[key])) return clear('STALE_SNAPSHOT');
@@ -164,30 +189,81 @@
         return entry.el;
       };
       if (!actions.includes(action.type)) return clear('UNKNOWN_ACTION');
-      const el = ['navigate', 'scroll'].includes(action.type) ? null : node();
-      const destination = action.type === 'navigate' ? new URL(action.url) :
-        action.type === 'click' && el instanceof HTMLAnchorElement ? new URL(el.href) : null;
+      const el = ['navigate', 'scroll', 'back'].includes(action.type) ? null : node();
+      // Validate everything before consuming the lease or replying success:
+      // a refused action (bad value, wrong node kind, invalid URL) must
+      // leave the binding usable for a corrected retry, and inspect must
+      // surface the same errors the action would hit (the userscript
+      // transport replies before executing navigation actions, so an
+      // error only discovered at execution time would be masked).
+      let destination = null;
+      if (action.type === 'navigate') {
+        if (typeof action.url !== 'string' || action.url.length > 4096)
+          return clear('INVALID_NAVIGATION_URL');
+        try { destination = new URL(action.url); } catch { return clear('INVALID_NAVIGATION_URL'); }
+        if (!['http:', 'https:'].includes(destination.protocol) || destination.username ||
+            destination.password) return clear('INVALID_NAVIGATION_URL');
+        if (!crossOrigin && destination.origin !== location.origin)
+          return clear('CROSS_ORIGIN_NAVIGATION');
+      } else if (action.type === 'click' && el instanceof HTMLAnchorElement) {
+        destination = new URL(el.href);
+        if (el.hasAttribute('download') ||
+            !['http:', 'https:'].includes(destination.protocol)) return clear('UNSUPPORTED_LINK');
+      } else if (action.type === 'submit' ||
+          (action.type === 'click' && el.form &&
+            el.matches('button:not([type]),button[type=submit],input[type=submit],input[type=image]'))) {
+        if (action.type === 'submit' &&
+            !el.matches('button[type=submit],button:not([type]),input[type=submit]'))
+          return clear('SUBMIT_BUTTON_REQUIRED');
+        // The form destination is known before submission: validate it like
+        // a link destination (scoped origins, userscript https-only) instead
+        // of discovering an unpairable page after the navigation.
+        try { destination = new URL(formDestination(el), location.href); }
+        catch { return clear('INVALID_NAVIGATION_URL'); }
+        if (!['http:', 'https:'].includes(destination.protocol) || destination.username ||
+            destination.password) return clear('INVALID_NAVIGATION_URL');
+      } else if (action.type === 'click' && scopedOrigins && !destination) {
+        // Background (ticket-scoped) click with no known destination:
+        // page JS may navigate anywhere, and the ticket cannot verify
+        // where it lands — refuse, exactly like back below. Foreground
+        // clicks keep working; the landing origin is gated at the next
+        // snapshot (disclosed in docs, Auto shows no card for this).
+        return clear('BG_NETWORK_AUTHORIZATION_REQUIRED');
+      } else if (action.type === 'back' && scopedOrigins) {
+        // The previous page's origin is unknown to the companion, so a
+        // ticket-scoped session cannot verify it stays in scope.
+        return clear('BG_NETWORK_AUTHORIZATION_REQUIRED');
+      } else if (action.type === 'scroll') {
+        if (![action.x, action.y].every(n => Number.isInteger(n) && Math.abs(n) <= 4000))
+          return clear('INVALID_SCROLL');
+      } else if (action.type === 'fill' || action.type === 'select') {
+        if (typeof action.value !== 'string' || action.value.length > 2000)
+          return clear('INVALID_VALUE');
+        const fillable = el.matches('input:not([type]),input[type=text],input[type=search],input[type=email],input[type=tel],input[type=url],input[type=number],input[type=date],input[type=time],textarea');
+        if (action.type === 'fill' && (!fillable || el.readOnly)) return clear('TEXT_FIELD_REQUIRED');
+        if (action.type === 'select' && (!(el instanceof HTMLSelectElement) ||
+            !Array.from(el.options).some(option => option.value === action.value && !option.disabled && !option.closest('optgroup[disabled]'))))
+          return clear('SELECT_OPTION_REQUIRED');
+      }
       if (destination) {
         validateNavigation?.(destination);
         if (scopedOrigins && !scopedOrigins.includes(destination.origin))
           return clear('BG_NETWORK_AUTHORIZATION_REQUIRED');
       }
-      const risk = actionRisk(action, el);
-      if (op === 'inspect') return describeNavigation ? {risk, destination:destination?.href} : {risk};
+      const risk = actionRisk(action, el, currentRiskPolicy);
+      // destination is explicitly null when the action has no known
+      // navigation target: a missing field means an outdated companion
+      // and the agent gate fails closed for click/submit.
+      if (op === 'inspect') return describeNavigation ? {risk, destination:destination?.href ?? null} : {risk};
       if (risk !== null && approvedRisk !== risk) return clear('BROWSER_CONFIRMATION_REQUIRED');
       lease = undefined;
       if (action.type === 'navigate') {
-        const url = new URL(action.url);
-        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return clear('INVALID_NAVIGATION_URL');
-        if (!crossOrigin && url.origin !== location.origin) return clear('CROSS_ORIGIN_NAVIGATION');
-        location.assign(handoff?.(url) ?? url.href);
+        location.assign(handoff?.(destination) ?? destination.href);
+      } else if (action.type === 'back') {
+        history.back();
       } else if (action.type === 'scroll') {
-        if (![action.x, action.y].every(n => Number.isInteger(n) && Math.abs(n) <= 4000)) return clear('INVALID_SCROLL');
         window.scrollBy({left: action.x, top: action.y, behavior: 'instant'});
       } else if (action.type === 'click' || action.type === 'submit') {
-        if (action.type === 'submit' && !el.matches('button[type=submit],button:not([type]),input[type=submit]')) return clear('SUBMIT_BUTTON_REQUIRED');
-        if (el instanceof HTMLAnchorElement && (el.hasAttribute('download') ||
-            !['http:', 'https:'].includes(new URL(el.href).protocol))) return clear('UNSUPPORTED_LINK');
         // Links that normally open a new tab stay in the controlled tab.
         if (crossOrigin && el instanceof HTMLAnchorElement) {
           const original = el.getAttribute('target');
@@ -207,11 +283,6 @@
           el.click();
         }
       } else if (action.type === 'fill' || action.type === 'select') {
-        if (typeof action.value !== 'string' || action.value.length > 2000) return clear('INVALID_VALUE');
-        const fillable = el.matches('input:not([type]),input[type=text],input[type=search],input[type=email],input[type=tel],input[type=url],input[type=number],input[type=date],input[type=time],textarea');
-        if (action.type === 'fill' && (!fillable || el.readOnly)) return clear('TEXT_FIELD_REQUIRED');
-        if (action.type === 'select' && (!(el instanceof HTMLSelectElement) ||
-            !Array.from(el.options).some(option => option.value === action.value && !option.disabled && !option.closest('optgroup[disabled]')))) return clear('SELECT_OPTION_REQUIRED');
         const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype :
           el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, action.value);

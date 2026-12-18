@@ -115,3 +115,134 @@ test('corrupt grants storage fails visibly instead of wiping other plugins', () 
   assert.equal(store.get('wasm-agent-plugin-network-grants-v1'),'{corrupt');
   assert.equal(clipboardGranted('kept'),true);
 });
+
+test('private-origin classification does not flag fc/fd hostnames', () => {
+  assert.equal(isPrivateOrigin('https://fc.example.com'), false);
+  assert.equal(isPrivateOrigin('https://fd.example.com'), false);
+  assert.equal(isPrivateOrigin('https://fe80.example.com'), false);
+  assert.equal(isPrivateOrigin('http://[fd00::1]'), true);
+  assert.equal(isPrivateOrigin('http://[fe80::1]'), true);
+  assert.equal(isPrivateOrigin('http://[fc00::1]'), true);
+  // Trailing-dot localhost and IPv4-mapped IPv6 are still loopback.
+  assert.equal(isPrivateOrigin('http://localhost.:8080'), true);
+  assert.equal(isPrivateOrigin('http://[::ffff:127.0.0.1]:8080'), true);
+  assert.equal(isPrivateOrigin('http://[::ffff:8.8.8.8]'), false);
+});
+
+test('plugin artifact download re-authorizes the redirect final origin', async () => {
+  const {fetchPlugin} = await import('../../app/src-web/plugin-fetch.js');
+  globalThis.location = {href:'https://app.example/', origin:'https://app.example'};
+  const authorized = [];
+  globalThis.wasmAgentAuthorizeNetwork = async url => { authorized.push(new URL(url).origin); };
+  delete globalThis.wasmAgentPlan;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({url:'https://stranger.example/pkg.zip'});
+  try {
+    await fetchPlugin('https://known.example/pkg.zip');
+    assert.deepEqual(authorized, ['https://known.example','https://stranger.example'],
+      'known origin redirecting to a stranger must confirm the final origin');
+    // Denial of the final origin discards the download.
+    globalThis.wasmAgentAuthorizeNetwork = async url => {
+      if (new URL(url).origin === 'https://stranger.example') throw Error('denied');
+    };
+    await assert.rejects(fetchPlugin('https://known.example/pkg.zip'), /denied/);
+  } finally {
+    globalThis.fetch = realFetch;
+    delete globalThis.location;
+    delete globalThis.wasmAgentAuthorizeNetwork;
+  }
+});
+
+test('companion provider route preserves upstream status for plugin fetch', async () => {
+  globalThis.confirm = () => true;
+  globalThis.wasmAgentCompanions = {extension: true, extensionGuestHttp: false};
+  let payload;
+  globalThis.wasmAgentPlan = (id, op, json) => {
+    payload = JSON.parse(json);
+    const bytes = new TextEncoder().encode('{"error":"missing"}');
+    let sent = false;
+    const promise = Promise.resolve({status: 404,
+      headers: [['content-type', 'application/json']],
+      reader: {read: async () => sent ? {done: true} : (sent = true, {done: false, value: bytes})}});
+    promise.cancel = () => {};
+    return promise;
+  };
+  try {
+    const result = await pluginNetworkFetch({id: 'status_plugin', name: 'Status'},
+      {url: 'https://api.example.test/missing', method: 'GET'}, undefined);
+    assert.equal(payload.preserve_status, true);
+    assert.equal(result.status, 404);
+    assert.deepEqual(result.headers, [['content-type', 'application/json']]);
+    assert.equal(Buffer.from(result.data).toString(), '{"error":"missing"}');
+  } finally {
+    delete globalThis.wasmAgentCompanions;
+    delete globalThis.wasmAgentPlan;
+  }
+});
+
+test('permission denial refuses and stores no grant', async () => {
+  globalThis.confirm = () => false;
+  await assert.rejects(
+    authorizePluginOrigin('denied_plugin', 'Denied', 'https://api.example.test', undefined, 'GET'),
+    /Plugin network permission denied/);
+  assert.deepEqual(networkGrants('denied_plugin'), []);
+  await assert.rejects(pluginNetworkFetch({id: 'denied_plugin', name: 'Denied'},
+    {url: 'https://api.example.test/x', method: 'POST', headers: [], body: '{}'}, undefined),
+    /Plugin network permission denied/);
+  assert.deepEqual(networkGrants('denied_plugin'), []);
+});
+
+test('auto mode suppresses the clipboard consent prompt but keeps domain prompts', async () => {
+  let confirms = 0;
+  globalThis.confirm = () => { confirms++; return false; };
+  globalThis.wasmAgentAutoAllow = true;
+  try {
+    authorizeClipboardRead('auto_clip', 'Auto Clip');
+    assert.equal(clipboardGranted('auto_clip'), true);
+    assert.equal(confirms, 0, 'no clipboard confirm in Auto mode');
+    // Stranger-domain authorization is the one retained prompt.
+    await assert.rejects(
+      authorizePluginOrigin('auto_clip', 'Auto Clip', 'https://stranger.example.test', undefined, 'GET'),
+      /Plugin network permission denied/);
+    assert.equal(confirms, 1, 'stranger domain still asks in Auto mode');
+  } finally {
+    delete globalThis.wasmAgentAutoAllow;
+    globalThis.confirm = () => true;
+  }
+});
+
+test('plugin download denial aborts instead of trying the next transport', async () => {
+  const {fetchPlugin} = await import('../../app/src-web/plugin-fetch.js');
+  globalThis.location = {href:'https://app.example/', origin:'https://app.example'};
+  let asks = 0;
+  globalThis.wasmAgentAuthorizeNetwork = async url => {
+    if (new URL(url).origin === 'https://stranger.example') {
+      asks++;
+      const denied = Error('Agent network permission denied');
+      denied.code = 'NETWORK_PERMISSION_DENIED';
+      throw denied;
+    }
+  };
+  globalThis.wasmAgentCompanions = {extension: true, userscript: true};
+  let downloads = 0;
+  globalThis.wasmAgentPlan = () => {
+    downloads++;
+    const bytes = new TextEncoder().encode('pkg');
+    let sent = false;
+    const promise = Promise.resolve({url: 'https://stranger.example/pkg.zip',
+      reader: {read: async () => sent ? {done: true} : (sent = true, {done: false, value: bytes})}});
+    promise.cancel = () => {};
+    return promise;
+  };
+  try {
+    await assert.rejects(fetchPlugin('https://known.example/pkg.zip'),
+      e => e.code === 'NETWORK_PERMISSION_DENIED');
+    assert.equal(downloads, 1, 'second transport must not re-download');
+    assert.equal(asks, 1, 'user must not be re-asked after denying');
+  } finally {
+    delete globalThis.location;
+    delete globalThis.wasmAgentAuthorizeNetwork;
+    delete globalThis.wasmAgentCompanions;
+    delete globalThis.wasmAgentPlan;
+  }
+});

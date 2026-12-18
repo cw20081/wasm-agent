@@ -146,6 +146,37 @@ test('proxy uses only fixed routes with omitted cookies and cache, and abort sig
   } finally { globalThis.fetch = saved; }
 });
 
+test('guest HTTP validation errors are clean codes, not raw exceptions', async () => {
+  const base = {route:'guest-http', url:'https://packages.example.invalid/file', headers:[]};
+  // Lowercase 'get' must not slip a body past the GET/HEAD rule.
+  await assert.rejects(openRequest({...base, method:'get', bodyB64:'eA=='}),
+    /auth\.provider\.invalid_request/);
+  await assert.rejects(openRequest({...base, method:'POST', bodyB64:'!!!not-b64!!!'}),
+    /auth\.provider\.invalid_request/);
+  await assert.rejects(openRequest({...base, method:'GET', headers:[['accept','a\r\nInjected: 1']]}),
+    /auth\.provider\.invalid_header/);
+  await assert.rejects(openRequest({...base, method:'GET', url:'not a url'}),
+    /auth\.provider\.invalid_url/);
+  await assert.rejects(openRequest({route:'guest-http'}),
+    /auth\.provider\.invalid_url/);
+  await assert.rejects(openRequest({...base, method:'trace'}),
+    /auth\.provider\.invalid_request/);
+});
+
+test('provider route preserve_status returns upstream error status and body', async () => {
+  const saved = globalThis.fetch;
+  globalThis.fetch = async () => new Response('{"error":"missing"}',
+    {status:404, headers:{'content-type':'application/json'}});
+  try {
+    const request = {route:'provider', url:'https://api.example.test/v1', method:'GET',
+      headers:[], body:'', stream:true};
+    await assert.rejects(openRequest(request, undefined));
+    const response = await openRequest({...request, preserve_status:true}, undefined);
+    assert.equal(response.status, 404);
+    assert.equal(await response.text(), '{"error":"missing"}');
+  } finally { globalThis.fetch = saved; }
+});
+
 test('ACP and MCP RPC streams preserve session headers and keep provider restrictions', async () => {
   const fetch = globalThis.fetch;
   const calls = [];

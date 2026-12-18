@@ -49,6 +49,13 @@ export function ToolPackages({tr,rows,client,onLaunchChange}) {
   };
   return <Stack gap="sm">
     <Text size="sm">{tr('ui.tools.description')}</Text>
+    <Text size="sm">{tr('ui.tools.examples_title')}</Text>
+    <Group gap="xs">
+      {[['ui.tools.example_photocraft','https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/photocraft/manifest.json'],
+        ['ui.tools.example_deckcraft','https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/deckcraft/manifest.json'],
+        ['ui.tools.example_unkernel','https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/unkernel-workspace/manifest.json']]
+        .map(([label,manifest])=><Button key={manifest} variant="default" size="compact-sm" disabled={busy} onClick={()=>setUrl(manifest)}>{tr(label)}</Button>)}
+    </Group>
     <TextInput label={tr('ui.tools.manifest_url')} value={url} onChange={event=>setUrl(event.currentTarget.value)} />
     <Group gap="xs">
       <Button disabled={busy||!url.trim()} onClick={()=>perform(async onProgress=>{await installPackageSource(url.trim(),{onProgress});setUrl('');})}>{tr('ui.tools.install')}</Button>

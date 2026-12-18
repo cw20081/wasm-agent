@@ -177,6 +177,16 @@ impl TicketApprover {
                 if !self.scope.browser_actions.iter().any(|a| a == action) {
                     return deny(&format!("browser action {action} not in ticket scope"));
                 }
+                // The page being acted on must itself be in scope, not
+                // only a navigate destination.
+                let binding_origin = args["request"]["binding"]["origin"]
+                    .as_str()
+                    .unwrap_or_default();
+                if !self.scope.browser_origins.iter().any(|o| o == binding_origin) {
+                    return deny(&format!(
+                        "browser origin {binding_origin} not in ticket scope"
+                    ));
+                }
                 if action == "navigate" {
                     let url = args["request"]["action"]["url"].as_str().unwrap_or_default();
                     let origin = url::Url::parse(url)
@@ -212,6 +222,20 @@ impl ToolGate for TicketApprover {
 #[async_trait(?Send)]
 impl Approver for TicketApprover {
     async fn approve(&self, request: ApprovalRequest) -> Decision {
+        // Click/submit destinations and snapshot landing origins are not
+        // in args; the gate reports them structurally. Every origin a
+        // browser call would touch must be inside the ticket scope —
+        // background work never mints a stranger-domain grant.
+        if matches!(
+            request.tool.as_str(),
+            "browser_open" | "browser_action" | "browser_snapshot"
+        ) && !request
+            .browser_origins
+            .iter()
+            .all(|origin| self.scope.browser_origins.contains(origin))
+        {
+            return Decision::Deny;
+        }
         match TicketApprover::check(self, &request.tool, &request.args) {
             Ok(()) => Decision::AllowOnce,
             Err(_) => Decision::Deny,
@@ -244,12 +268,29 @@ impl RemoteDelegate for BackgroundHost {
         }
         let start_at = params["start_at"].as_str().unwrap_or_default();
         let due = js_sys::Date::parse(start_at);
-        if !due.is_finite() || due <= js_sys::Date::now() {
-            return Err("BG_INVALID".into());
+        if !due.is_finite()
+            || !start_at.contains('T')
+            || !(start_at.ends_with('Z')
+                || start_at
+                    .split_once('T')
+                    .is_some_and(|(_, suffix)| suffix.contains(['+', '-'])))
+        {
+            return Err("BG_SCHEDULE_INVALID_START_AT: start_at must be an ISO 8601 timestamp with a timezone offset, e.g. 2026-12-16T09:00:00+08:00".into());
         }
-        let repeat_ms = params["repeat_minutes"]
-            .as_u64()
-            .map(|minutes| minutes * 60_000);
+        if due <= js_sys::Date::now() {
+            return Err("BG_SCHEDULE_PAST: start_at is in the past; choose a future time".into());
+        }
+        let repeat_ms = if params["repeat_minutes"].is_null() {
+            None
+        } else {
+            Some(
+                params["repeat_minutes"]
+                    .as_u64()
+                    .filter(|n| (1..=525600).contains(n))
+                    .ok_or("BG_SCHEDULE_INVALID_REPEAT: repeat_minutes must be an integer between 1 and 525600")?
+                    * 60_000,
+            )
+        };
         let reminder = params["notify_only"] == true;
         let scope = if reminder {
             json!({"tools": [], "writePaths": [], "readPaths": [], "origins": [],

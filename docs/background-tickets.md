@@ -1,9 +1,11 @@
 # Background execution: tickets + custodian
 
-Background work no longer stores a provider credential snapshot in the job
-queue. Credentials are exchanged for signed tickets; the queue is split
-into a **custodian** (keys, credentials, audit) and an **executor** (the
-same Agent assembly as the foreground, bounded by the ticket).
+> Overview in the [Wiki: background execution](wiki/background.md) (Traditional Chinese); this document is the deep specification.
+
+Background work never stores a provider credential snapshot in the job
+queue. The unlocked app exchanges credentials for signed tickets; execution
+is split into a **custodian** (keys, credentials, audit) and an **executor**
+(the same Agent assembly as the foreground, bounded by the ticket).
 
 ```mermaid
 flowchart LR
@@ -89,7 +91,7 @@ credential provision/rotation, sub-ticket issue/deny, usage. Readable via
   `workspaceWrites` in the result for the app to apply. Tier B uses OPFS.
 - MCP hosts are unavailable in the background executor: denied with
   `needs_attention` in the audit log, never silently dropped.
-- Plugins DO run in tier A with no app tab open: the ticket scope names
+- Plugins run in tier A with no app tab open: the ticket scope names
   exact `plugins:["pluginId:tool"]` grants, the unlocked app provisions
   the hash-verified bundle to the custodian (native companion only,
   sealed under the KEK), and the executor's plugin tools call back
@@ -115,31 +117,37 @@ credential provision/rotation, sub-ticket issue/deny, usage. Readable via
   explicit allowlists (empty `browserActions` denies every action) and
   are re-checked by the custodian and controlled page. Redirected pages
   outside the allowlist cannot be read or acted on, and sensitive actions
-  require the foreground approval UI.
-  When a recipe schedule is created, HTTP(S) URLs explicitly present in its
-  resolved prompt are added to the browser scope after network authorization;
-  existing signed schedules must be recreated to pick up changed scopes.
-  Dynamically discovered domains and cross-origin redirects still require a
-  new explicitly scoped schedule; extension host permissions alone do not
-  grant a ticket access to arbitrary origins.
+  require the foreground approval UI. Unknown-destination click and
+  back are refused in ticket scope (the landing origin cannot be
+  verified). Scope origins are normalized before signing; at execution
+  the custodian intersects ticket scope with the user's current grant
+  lists (browsing and agent-network are separate lists, synced sealed
+  with a monotonic version — stale snapshots are rejected with
+  `BG_ORIGIN_GRANTS_STALE`, missing/tampered copies fail closed), so
+  revoking a domain recalls issued tickets (`BG_ORIGIN_REVOKED`) and
+  re-authorizing restores the same schedule. Default scope when the
+  agent does not narrow it is wide (all background tools, whole
+  workspace read/write, memory readwrite, provider origins); the
+  foreground card shows the expanded effective scope, Auto-allow
+  shows no card (its only exception is a stranger domain at schedule
+  creation). When a recipe schedule is created, HTTP(S) URLs explicitly
+  present in its resolved prompt are added to the browser scope after
+  network authorization and, if not already granted, a separate
+  browsing-purpose authorization (the two grant lists stay separate;
+  revoking the browsing grant recalls the ticket like any other);
+  existing signed schedules must be recreated to pick up changed
+  scopes. Dynamically discovered domains and cross-origin redirects
+  still require a new explicitly scoped schedule; extension host
+  permissions alone do not grant a ticket access to arbitrary origins.
 - Tier A workspace: the app snapshots files under `readPaths` into the
   ticket payload (bounded) and applies returned `workspaceWrites` to
   OPFS once when the result is read.
 
-## End-to-end check
+## Verification
 
-Build the extension ZIP and app from the same checkout. With Playwright,
-Chromium, ffmpeg and unzip available, run:
-
-```sh
-sh tools/build-extension.sh
-python3 tools/build-companion-manifest.py --package-dir app/verification
-(cd app && trunk build --release --public-url /local/wasm-agent/ --dist ./dist-background-e2e)
-node tools/background-tools-browser-e2e.cjs
-```
-
-The test installs the generated ZIP, uses a local deterministic provider
-fixture, schedules through the UI, closes the app tab, and checks the
-actual WASM results, canvas operations, browser click, notification and
-reopened session. It writes the recording to
-`app/verification/background-tools-e2e.mp4`.
+`tools/background-tools-browser-e2e.cjs` exercises this specification end
+to end: it builds the extension package and app from the same checkout,
+installs the package in Chromium, schedules through the UI against a local
+deterministic provider fixture, closes the app tab, and checks the WASM
+results, canvas operations, browser click, notification, and reopened
+session.

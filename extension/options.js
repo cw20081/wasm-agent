@@ -1,4 +1,5 @@
 import {normalizeAppOrigin} from './origins.js';
+import './browser-page.js';
 
 const api = globalThis.browser ?? globalThis.chrome;
 document.documentElement.lang = api.i18n.getUILanguage();
@@ -17,3 +18,24 @@ document.getElementById('save').addEventListener('click', async () => {
     field.value = origins.join('\n'); status.textContent = api.i18n.getMessage('ext_saved');
   } catch (error) { status.textContent = error.message; }
 });
+const riskEnabled = document.getElementById('risk-enabled');
+const riskStatus = document.getElementById('risk-status');
+const riskFields = Object.fromEntries(['personal','transaction','transactionExact','search'].map(key => [key, document.getElementById('risk-' + key)]));
+const showRisk = policy => {
+  riskEnabled.checked = policy?.enabled !== false;
+  for (const [key, field] of Object.entries(riskFields)) field.value = policy?.[key] ?? globalThis.wasmAgentBrowserRiskDefaults[key];
+};
+void api.storage.local.get('browserRiskPolicy').then(({browserRiskPolicy}) => showRisk(browserRiskPolicy));
+document.getElementById('risk-save').addEventListener('click', async () => {
+  try {
+    const policy = {enabled:riskEnabled.checked};
+    for (const [key, field] of Object.entries(riskFields)) {
+      if (!field.value.trim() || field.value.length > 4096) throw Error(api.i18n.getMessage('ext_risk_invalid'));
+      new RegExp(field.value, 'i');
+      policy[key] = field.value;
+    }
+    await api.storage.local.set({browserRiskPolicy:policy});
+    riskStatus.textContent = api.i18n.getMessage('ext_saved');
+  } catch { riskStatus.textContent = api.i18n.getMessage('ext_risk_invalid'); }
+});
+document.getElementById('risk-reset').addEventListener('click', () => { showRisk(); riskStatus.textContent = ''; });

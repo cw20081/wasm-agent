@@ -186,3 +186,36 @@ test('guest network authorizes the actual method and refuses private writes', as
     delete globalThis.wasmAgentPlan;
   }
 });
+
+test('guest network falls back to a native userscript companion', async () => {
+  const source = fs.readFileSync(path.join(__dirname,'../../app/src-web/plugin-guest-net.js'),'utf8')
+    .replace("import {authorizePluginOrigin,isPrivateOrigin} from './plugin-network.js';",
+      'const authorizePluginOrigin = async () => {}; const isPrivateOrigin = () => false;');
+  const {guestNetHandler} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+  const calls = [];
+  globalThis.wasmAgentCompanions = {extensionGuestHttp:false, userscriptGuestHttp:false};
+  globalThis.wasmAgentClassifyCompanion = kind => kind === 'userscript' ? 'native' : 'unknown';
+  globalThis.wasmAgentPlan = async (transport, operation, raw) => {
+    const payload = JSON.parse(raw);
+    calls.push([transport,operation]);
+    if (operation === 'probe') {
+      if (transport === 'auto') throw Object.assign(Error('not found'), {code:'auth.bridge.not_found'});
+      return JSON.stringify({guestHttp:true});
+    }
+    return {url:payload.url,status:200,headers:[],reader:{async read() {return {done:true};}}};
+  };
+  try {
+    const reply = await new Promise(resolve => {
+      const handler = guestNetHandler({id:'test',name:'test'}, r => {
+        if (r.error || r.done) { handler.close(); resolve(r); }
+      });
+      handler.message({id:1,op:'fetch',url:'https://api.example.test/',method:'GET'});
+    });
+    assert.equal(reply.via,'userscript');
+    assert.deepEqual(calls,[['auto','probe'],['userscript','probe'],['userscript','http']]);
+  } finally {
+    delete globalThis.wasmAgentCompanions;
+    delete globalThis.wasmAgentClassifyCompanion;
+    delete globalThis.wasmAgentPlan;
+  }
+});

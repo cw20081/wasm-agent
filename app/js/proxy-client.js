@@ -59,7 +59,7 @@ function warnCompanion(kind, status) {
   banner.style.cssText = 'position:fixed;z-index:2147483647;left:1em;right:1em;bottom:1em;background:#7a2e0e;color:white;padding:1em;border-radius:.5em;font:14px sans-serif';
   const message = document.createElement('span');
   message.textContent = globalThis.wasmAgentTranslate?.('ui.companion.warning', {kind, status})
-    ?? `The ${kind} companion is ${status} (not a verified native build). HTTP/login still work, but background jobs, guest HTTP and browser submit are disabled. Update it from the official source and verify the file in Settings.`;
+    ?? `The ${kind} companion is ${status} (not a verified native build). HTTP/login still work, but background jobs, guest HTTP and browser click/submit are disabled. Update it from the official source and verify the file in Settings.`;
   const button = document.createElement('button');
   button.type = 'button';
   button.textContent = globalThis.wasmAgentTranslate?.('ui.companion.warning.dismiss') ?? 'Dismiss';
@@ -80,11 +80,23 @@ if (typeof globalThis.wasmAgentPlan === 'function' && !globalThis.wasmAgentPlan.
     try {
       const payload = JSON.parse(json || '{}');
       if (operation === 'background-job' &&
-          ['enqueue', 'hold', 'schedule-create'].includes(payload.request?.action))
+          ['enqueue', 'hold', 'schedule-create', 'provision',
+           // Writing the custodian grant lists is as sensitive as
+           // provisioning: a non-native companion must not receive (or
+           // be trusted to seal) the user's domain authorizations.
+           'origin-grants', 'network-policy'].includes(payload.request?.action))
         capability = 'background-provision';
       else if (operation === 'http' && payload.route === 'guest-http')
         capability = 'guest-http';
-      else if (operation === 'browser' && payload.request?.action?.type === 'submit')
+      // Browser payload shape: {op, request:{request:{action}, approved_risk}}.
+      // Click is gated with submit: a click on a submit button IS a
+      // form submission, and the gate cannot see the node type (only
+      // the companion's inspect could say, and a non-native companion
+      // is exactly what we do not trust to say it). Cost, disclosed in
+      // docs: a non-native companion loses click entirely until
+      // updated; open/snapshot/scroll/fill/navigate/back still work.
+      else if (operation === 'browser' && payload.op === 'action' &&
+          ['submit', 'click'].includes(payload.request?.request?.action?.type))
         capability = 'browser-submit';
     } catch { /* malformed payloads fail in the bridge as before */ }
     if (capability && status === undefined && globalThis.wasmAgentProbeCompanions) {

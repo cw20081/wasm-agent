@@ -164,3 +164,32 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+  cloudflare:
+  if: github.event_name == 'push'
+  needs: build
+  runs-on: ubuntu-latest
+  permissions:
+    contents: read
+  steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: release-build
+        path: ${{ runner.temp }}/release-assets
+    - name: Unpack static site
+      run: |
+        mkdir -p "$RUNNER_TEMP/site"
+        unzip -q "$RUNNER_TEMP/release-assets/wasm-agent.zip" -d "$RUNNER_TEMP/site"
+        cat > "$RUNNER_TEMP/site/_headers" <<'EOF'
+        /*
+          Cross-Origin-Opener-Policy: same-origin
+          Cross-Origin-Embedder-Policy: require-corp
+          Cross-Origin-Resource-Policy: same-origin
+          X-Content-Type-Options: nosniff
+          Cache-Control: no-cache
+        EOF
+    - name: Deploy to Cloudflare Pages
+      uses: cloudflare/wrangler-action@v3
+      with:
+        apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        command: pages deploy ${{ runner.temp }}/site --project-name=wasm-agent

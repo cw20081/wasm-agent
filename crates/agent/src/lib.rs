@@ -47,6 +47,7 @@ pub use log::{BlobStore, Cipher, MemoryStore, SessionLog};
 pub use provider::BrokerProvider;
 pub use session::{Agent, Turn, TurnCancelled};
 pub use tools::{
-    ApprovalRequest, Approver, AuditSink, Decision, FileTools, JavaScript, RemoteDelegate, ToolGate,
-    UiTool, UiTools, annotation_needs_approval, needs_approval,
+    ApprovalRequest, Approver, AuditSink, BrowserOriginGrants, Decision, FileTools, JavaScript,
+    OriginPurpose, RemoteDelegate, ToolGate, UiTool, UiTools, annotation_needs_approval,
+    needs_approval,
 };

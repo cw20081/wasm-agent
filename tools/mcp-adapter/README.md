@@ -6,7 +6,7 @@ installable wasm-agent plugins — `manifest.json` + a SHA-256-pinned
 (`workspaceArchives`) — from any app that exposes an MCP tool surface
 inside a wasm module. Nothing here is imported into wasm-agent directly;
 `examples/` holds only the resulting manifests (plus READMEs), and the
-archives are hosted beside the manifest (e.g. one GitHub release) for
+archives are committed beside the manifest at a fixed repo path for
 Settings → WASM Plugin import by manifest URL.
 
 One adapter for every such app. The agent gets named, typed `js_*` tools
@@ -40,7 +40,7 @@ That is the per-app Rust glue. Everything else is generated.
 
 1. Build the app's web wasm package (wasm-bindgen `--target web` output:
    glue JS + `_bg.wasm`, plus any snippets).
-2. Write a small `config.json` (see `demo-notes/config.json` — 8 lines):
+2. Write a small `config.json` (see `demo-notes/config.json`):
    `id` (host rule: `/^[a-z][a-z0-9_]*$/`, ≤24 chars, no `__`), `name`,
    `namespace` (shell global), `pkgDir`, and spec options below.
    `canvas: true` + `canvasSelector` additionally exposes the host's
@@ -64,12 +64,12 @@ That is the per-app Rust glue. Everything else is generated.
    `--asset-base` instead references loose files by URL; `--inline`
    embeds tiny assets base64 (the host caps inline assets at 65536
    base64 chars).
-5. Publish the standard shape: commit only `manifest.json` + README
-   under `examples/<app>/`, host the archive beside the manifest (e.g.
-   upload both to one GitHub release — archives are far too large for
-   the repo), and install via Settings → WASM Plugin import of the
-   hosted manifest URL. Until the archive is hosted, the repo manifest
-   alone is not installable; say so in the README.
+5. Publish the standard shape: commit `manifest.json` + README + the
+   SHA-256-pinned archive beside the manifest under `examples/<app>/`
+   (asset URLs relative to the manifest directory, so the fixed repo
+   path on `main` is the install URL — no GitHub-release upload step),
+   and install via Settings → WASM Plugin import of that manifest URL.
+   PhotoCraft and DeckCraft are published exactly this way.
 
 ## How the named surface is derived (`autoSpec`)
 
@@ -93,15 +93,13 @@ with every property required, no free-form object type.
   the JSON once. Image content crosses as `{pngBase64, byteLength, note}`
   (tools matching `/preview|render|screenshot/`, or `spec.previewTools`)
   and the host lifts it into an image content block — base64 never enters
-  the text history (a 640px preview as text measured ~32k tokens, resent
-  every round; as an image block it is a few hundred vision tokens). The
-  host does the same for any plugin/MCP result carrying named image
+  the text history. The host does the same for any plugin/MCP result carrying named image
   fields or MCP image content, and omits other long base64 payloads with
   a size note (files belong in the file exchange). Older tool images are
   pruned from inference history, keeping the newest two.
 - Descriptions come from `tools/list`, truncated to the host limit.
 - Registry-style list results (arrays of >120 `{id, …}` entries, e.g. an
-  unfiltered `command_list` with ~960 commands / 362k chars) are
+  unfiltered `command_list`) are
   summarized to `{count, truncated, groups, sampleIds}`; a filtered or
   by-id query still returns full entries.
 - File composites: a `*_bytes` tool with a required base64 argument and a
@@ -118,7 +116,7 @@ with every property required, no free-form object type.
 
 When an app wants exact control — which tools get slots, sentinel choices
 (`index -1` vs `0`), omission reasons, frozen names/schemas — it writes a
-spec module (see `apps/photocraft/web/adapter.mjs`, now only the
+spec module (see `apps/photocraft/web/adapter.mjs`, which holds only the
 decisions) and points `spec: {"mode": "module", "path": ...}` at it, or
 calls `generateAdapter(tools, spec)` directly. Drift vs `tools/list`
 (renamed/removed tool, property added/removed/retyped, required-ness

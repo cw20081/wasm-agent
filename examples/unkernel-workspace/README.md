@@ -5,16 +5,18 @@
 | 下載開發套件、呼叫公開 HTTP／HTTPS API | [manifest.json](manifest.json) | Debian，1 CPU，1024 MiB，MITM |
 | iPad 或低記憶體裝置先試 base shell | [manifest.base.json](manifest.base.json) | Base shell，1 CPU，512 MiB，MITM + curl |
 | 連 tailnet 或透過 Exit Node 出網（iPad／Base shell） | [manifest.tailscale-base.json](manifest.tailscale-base.json) | 僅 Base shell，不下載 distro 與多核心 kernel |
-| 連 tailnet 或透過 Exit Node 出網（可選 distro） | [manifest.tailscale.json](manifest.tailscale.json) | 可選 Debian、Alpine 或 Base shell |
+| 連 tailnet 或透過 Exit Node 出網（可選 distro） | [manifest.tailscale.json](manifest.tailscale.json) | 預設 Base shell，512 MiB；可改 Debian 或 Alpine |
 | 只下載指定鏡像的套件 | [manifest.guest-http.json](manifest.guest-http.json) | Debian，1 CPU，512 MiB，HTTP GET／HEAD |
 
 在 wasm-agent 解鎖後，進入「設定 → 擴充功能 → WASM Plugin」，匯入上表的單一 JSON 檔，或將該檔的 Raw URL 貼到 manifest 網址欄安裝。安裝器會下載並驗證 JSON 宣告的資產。安裝完成後，可在同一插件的「啟動設定」編輯 JSON，儲存後從右側面板開啟終端機。切換網路模式請選上表的 manifest，每次掛載使用一種網路模式。
 
 一般 MITM 和 base shell MITM 清單共用插件 ID `unkernel_terminal`。切換時使用既有項目的更新功能，並在「啟動設定」載入新版預設值再儲存，避免沿用舊的 distro 或網路設定。Tailscale 清單有自己的 ID，可另行安裝。
 
+來源：unkernel SDK 來自 [pithings/unkernel](https://github.com/pithings/unkernel) 的 `v0.3.0-261130-3ef745b` release；各 manifest 以 SHA-256 釘選其 archive 與本目錄的 `terminal.html`、`guest-tls/` 資產。
+
 ## MITM，不需 Tailscale
 
-1. 安裝並啟用與應用程式配套的 wasm-agent extension（0.7.5 或更新版本）。若應用部署在 GitHub Pages，請在擴充功能選項的允許來源清單加入網站的 origin，例如 `https://cw20081.github.io`（不要加 `/wasm-agent/`），儲存後重新整理應用頁。此範例的 guest DNS、HTTP 和 HTTPS 走 extension，成功日誌會顯示 `via extension`。若舊版日誌顯示 `via page-fetch`，該次請求由網頁直連，仍受目標網站的 CORS 限制。
+1. 安裝並啟用與應用程式配套的 native companion：wasm-agent extension（現行 0.7.10）或 userscript（現行 1.5.3；Safari 轉址只能事後偵測拒絕）。companion 預設只允許本機開發 origin；GitHub Pages（`https://cw20081.github.io`）或自架部署需把網站 origin 加入允許清單（不要加路徑），儲存後重新整理應用頁。此範例的 guest DNS、HTTP 和 HTTPS 走 companion 的 guest-http，成功日誌會顯示 `via extension`（userscript 路徑同樣經 broker 授權）。
 2. 安裝一般版或 base shell 版，保留其預設啟動設定。一般版的 `distro` 可用 `debian`、`alpine` 或 `none`。要使用附有 curl 的 base shell，請匯入 **base shell 專用清單**，其中包含 curl 資產及其啟動設定。
 3. 開啟終端機，按需核准插件使用的網域。DNS 走 `https://dns.google`，外站依目的 origin 個別授權。啟動時會自動把本次掛載的公開 CA 放進 guest。等終端顯示 `[ca-provision] ... exit=0` 後測試。
 
@@ -132,5 +134,3 @@ tls_key_path: /etc/headscale/tls/privkey.pem
 2. 在控制面核准出口與存取政策。Tailscale 官方控制面從 Machines → Edit route settings 核准，若自訂 ACL 或 grants，需允許 guest 使用 `autogroup:internet` 或目標公網範圍。Headscale 核准該節點的 `0.0.0.0/0` 和 `::/0`，管理命令依服務端版本使用對應文件。[Headscale Exit Node 設定](https://docs.headscale.org/ref/exit-node/)
 3. 開啟 unkernel 右側面板，在終端機上方的 **Exit Node** 下拉選取已核准的出口。狀態顯示「已連接出口」後才開始外網測試。選擇會保存在此插件的加密儲存空間；也可在啟動設定的 `net.tailscale.exitNode` 指定 Tailscale IP 或節點名稱。此插件與獨立 Tailscale plugin 是不同節點，出口選擇不共用。
 4. 在 Debian guest 執行 `ip route`、`getent hosts example.com`、`curl -fsS --max-time 20 https://api.ipify.org`。比對最後一個指令回傳的 IP 與 Exit Node 的對外 IP。看到 `running` 或 guest 出現預設路由，只代表註冊或路由設定已生效。以節點的實際出口 IP、DNS 和 HTTPS 結果判斷是否成功。
-
-專案的本機煙霧測試使用真實瀏覽器、測試控制面與支援 WebSocket 的測試 DERP。驗證可分開跑 guest 到 peer 的 HTTP，以及選用 Exit Node 後的外網 DNS 和 HTTPS。自有 Headscale、公開 Tailscale 部署及原版對端的 DERP 連線，需依上面的步驟分別驗收。詳見 [瀏覽器煙霧測試](../../tools/workspace-plugin-browser-smoke.cjs)。

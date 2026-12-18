@@ -9,13 +9,9 @@
   web build is `apps/photocraft-web`).
 - This example does **not** vendor upstream source. It builds from a local
   fork checkout (default `~/workspace/photocraft-fork`, `--fork` to
-  override) that is **not pushed upstream**; no upstream issues/PRs were
-  filed for it. The fork's local commits (recorded 2026-12-12; verify with
-  `git -C ~/workspace/photocraft-fork log` — hashes here are as recorded
-  then, and the exact upstream base commit beyond the recorded `9fd1532`
-  prefix is not re-verified in this repo):
-  - based on upstream `9fd1532`, first local commit `e10d400` (MCP dispatch
-    in wasm), later local commit `94e67d0` (live-editor integration);
+  override), based on upstream `9fd1532` with local commits `e10d400`
+  (MCP dispatch in wasm) and `94e67d0` (live-editor integration).
+  Local changes, item by item:
   - `crates/automation/src/mcp_dispatch.rs` (new): MCP dispatch core;
     `Agent::handle_with_session` swaps the live editor session in, applies
     the desktop authorization gate, restores panic-safely;
@@ -73,8 +69,9 @@ screen-operation mode, alongside the semantic tools:
 - `js_mcp_call` — the raw MCP JSON-RPC surface (`initialize`, `tools/list`,
   `tools/call`, `resources/read` for `photocraft://document` and
   `photocraft://commands`)
-- File exchange (`wasm_ui_plugin__send_file` / `receive_file`) moves real
-  files between the workspace and the engine.
+- `js_file_put` / `js_file_get` — the file-exchange store behind the
+  file composites; `wasm_ui_plugin__send_file` / `receive_file` move
+  real files between the workspace and that store.
 
 How it works: JavaScript queues each MCP message into the wasm module; the
 editor's next frame runs it against the live `PhotocraftApp` session (gated
@@ -84,9 +81,8 @@ backend in the plugin shell, so it also runs where WebGPU is unavailable.
 `js_render_preview` still renders through the CPU compositor for the agent.
 The host converts the preview into an **image content block** for the
 model (the bridge shape stays `{pngBase64, byteLength, note}`; base64
-never enters the text history, where a 640px preview measured ~32k
-tokens resent every round). Older tool images are pruned from inference
-history, keeping the newest two. An unfiltered `js_command_list`
+never enters the text history). Older tool images are pruned from
+inference history, keeping the newest two. An unfiltered `js_command_list`
 (~960 commands) is summarized by the adapter to a count/group/sample
 shape — always pass `filter` or `id` for full entries.
 Commands run to completion in the frame that takes them, so there are no
@@ -178,13 +174,6 @@ it (the archive sits next to the manifest in the repo at
 fetched from `https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/photocraft/photocraft-plugin-0.24.6.tar.gz`),
 verifies the pinned SHA-256, and installs. No release hosting involved —
 the repo path is the fixed asset path.
-
-Before the PR that added this example is merged, the same shape works
-from the PR branch for preview installs:
-
-```text
-https://raw.githubusercontent.com/cw20081/wasm-agent/feature/background-tickets-security/examples/photocraft/manifest.json
-```
 
 ## Developer rebuild
 

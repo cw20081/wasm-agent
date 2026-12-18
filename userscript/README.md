@@ -1,37 +1,115 @@
 # wasm-agent userscript
 
-1. 在 userscript 管理器安裝 `wasm-agent.user.js`。預設只接受 `http://localhost:8080` 與 `http://127.0.0.1:8080`；部署到其他網址時，用腳本選單指令「wasm-agent: set app origins」設定完整的可信任 HTTPS origin（含必要的 port）；設定存 GM 儲存，不要編輯檔案（官方檔內容固定，才能 hash 驗證）。管理器需允許腳本在該網站執行以及對供應商網域的跨來源請求。
-   插件資源下載需要支援 `artifact` 路由的版本（目前為 1.4.0）；舊版可能能登入和推論，但不支援二進位插件下載。更新後請重新整理 app。
-2. 重新整理 wasm-agent，進入 provider 設定，選擇 **Userscript**；一般 API provider 輸入 API key，ChatGPT-plan 可選 OAuth callback 或裝置碼。儲存並重新解鎖。
-3. 首次查詢模型或傳送訊息會啟動授權。callback 流程開啟授權頁後，將 loopback 錯誤頁網址列的完整網址貼回 app 的 callback 欄位；裝置碼流程則在授權頁輸入畫面顯示的代碼。
-4. 已登入的 ChatGPT 憑證會繼續使用。要換成另一種登入方式，先在設定中清除 ChatGPT 登入，再儲存設定、重新解鎖及登入。
+現行版本 **1.5.4**，為無法安裝 extension 的環境（尤其 iPad／iPhone
+Safari）提供 provider／OAuth 代理、插件資源下載（`artifact` 路由）、
+guest HTTP 與瀏覽器控制。與 extension 的完整對照見
+[Wiki：Companion 對照](../docs/wiki/companions.md)。
 
-OAuth/API 代理不使用 GM 儲存；access token 和 refresh token 由 WASM broker 以 vault 金鑰加密後保存。登入與請求期間，腳本管理器及瀏覽器記憶體仍會暫時處理明文。管理器需支援 `GM_xmlhttpRequest`、`onprogress`、取消，以及不跟隨轉址的 `redirect: 'error'`；不同管理器的實際支援情況必須在目標裝置驗證。只有信任的 origin 應加入白名單，同源頁面程式碼能呼叫此代理。實機使用前請確認管理器遵守 redirect 選項，否則有將請求資料送到轉址目的地的風險。
+## 安裝與設定
 
-直連選項讓推論 HTTP 由 broker 直接送出；ChatGPT 授權仍需要 extension 提供登入互動。使用 userscript 進行授權與代理時，請選 Userscript。
+1. 先裝 userscript 管理器：桌面用
+   [Tampermonkey](https://www.tampermonkey.net/) 或
+   [Violentmonkey](https://violentmonkey.github.io/)；iPad／iPhone Safari
+   用 [Userscripts app](https://apps.apple.com/us/app/userscripts/id1463298887)
+   （第三方 app；iPad 實機尚未驗證，此路徑為實驗性）。再在管理器安裝
+   `wasm-agent.user.js`。預設接受 `https://cw20081.github.io`、本機 `http://localhost:8080` 與
+   `http://127.0.0.1:8080`；部署到其他網址時，用選單指令「wasm-agent: set app
+   origins」設定完整的可信任 HTTPS origin（含必要的 port）；管理器無
+   選單時，在 app 網址後加 `#wasm-agent-userscript-config` 於 prompt
+   輸入。HTTPS 本身不是授權，否則任何網站都能用你的憑證呼叫代理。
+   已儲存的自訂清單會覆蓋預設清單，請自行加入上述 Pages origin。設定存於 GM 儲存：安裝前以設定頁檔案驗證器核對
+   官方檔，app 無法偵測安裝後的修改（見 Wiki 安全模型）。管理器需
+   允許腳本在該網站執行以及對供應商網域的跨來源請求。
+2. 重新整理 wasm-agent，進入 provider 設定，選擇 **Userscript**；一般
+   API provider 輸入 API key，ChatGPT-plan 可選 OAuth callback 或裝置碼。
+   儲存並重新解鎖。
+3. 首次查詢模型或傳送訊息會啟動授權。callback 流程開啟授權頁後，將
+   loopback 錯誤頁網址列的完整網址貼回 app 的 callback 欄位；裝置碼
+   流程則在授權頁輸入畫面顯示的代碼。
+4. 已登入的 ChatGPT 憑證會繼續使用。要換成另一種登入方式，先在設定中
+   清除 ChatGPT 登入，再儲存設定、重新解鎖及登入。
 
-分頁操作請見 [分頁控制與畫面回傳](../docs/SPEC.md#網頁控制)。此功能另外使用加密的 GM 信箱。
+更新腳本後請重新整理 app 與被控制的網站，app 會自動偵測並顯示可用的
+Userscript 選項。舊版腳本可能缺少 `artifact`／`guest-http` 路由或
+identity，app 會顯示 outdated 並降級敏感能力；請更新至現行版。
 
-瀏覽器控制一般模式會要求瀏覽器建立 900×720 的彈出視窗；若被封鎖，請在瀏覽器允許此 app 的彈出視窗，再重試。分頁控制的每個 session 會重用同一個視窗，目標連線後立即顯示藍色外框。背景選項會嘗試把焦點還給 app；焦點及行動裝置是否使用真正的小視窗由瀏覽器決定。
+OAuth／API 代理不使用 GM 儲存；access token 和 refresh token 由 WASM
+broker 以 vault 金鑰加密後保存。登入與請求期間，腳本管理器及瀏覽器
+記憶體仍會暫時處理明文。管理器需支援
+`GM_xmlhttpRequest`／`GM.xmlHttpRequest`、`onprogress` 與取消。
+`redirect: 'error'` 與 `anonymous` 是盡力而為：Safari 的 Userscripts
+會忽略這兩個選項並跟隨轉址，腳本只能在事後以 final URL 偵測並拒絕
+結果（轉址請求本身已送出）；extension 則在跟隨前拒絕。不同管理器的
+實際支援情況必須在目標裝置驗證。只有信任的 origin 應加入白名單，同源
+頁面程式碼能呼叫此代理。實機使用前請確認管理器遵守 redirect 選項，
+否則有將請求資料送到轉址目的地的風險。
 
-無痕選項透過腳本管理器的 `GM_openInTab({incognito:true, active:...})` 要求無痕**分頁**，不保證是小視窗。管理器必須支援該選項，且需允許其在無痕視窗執行；部分管理器可能忽略選項或隔離 GM 儲存而無法配對。執行前請自行確認視窗確實為無痕模式；如果不支援，請使用有無痕權限的 extension。
+Guest HTTP（例如 unkernel 網路代理）只在能確認支援拒絕轉址的
+Tampermonkey 4.19.6180 以上版本啟用；Safari Userscripts 和其他未確認的
+管理器會回報不支援，請改用 extension。一般 provider、OAuth 和下載路徑
+仍受上段所述管理器轉址限制影響。
 
-重新安裝建置後的 `wasm-agent.user.js`，並重新整理 app 與被控制的網站。來源檔已重建回 repo（`provider-source.js`、`browser-pairing.js`、`locales/*.json`）；`python3 tools/build-userscript.py --check` 驗證 bundle 與來源一致。
+直連選項讓推論 HTTP 由 broker 直接送出；ChatGPT 授權仍需要 extension
+提供登入互動。使用 userscript 進行授權與代理時，請選 Userscript。
 
-### 配對與重複視窗
+## 瀏覽器控制
 
-目前預設允許 HTTPS 目標跨主機重新導向時使用配對票證。目標需符合 targetOrigins 的限制，並保留 URL fragment，且 userscript 必須能在目的頁執行並讀取相同的 GM 儲存。若只允許相同主機及其 www 形式，可將腳本開頭的 allowCrossHostRedirects 設為 false。
+分頁操作見 [網頁控制](../docs/SPEC.md#網頁控制)；此功能另外使用加密的
+GM 信箱，目標限 HTTPS（extension 另允許 HTTP）。
 
-Safari 的 Userscripts 管理器使用較長的配對等待時間，並使用已測試的 window.open 流程。一般小視窗的焦點及行動裝置顯示方式由瀏覽器決定。Safari Userscripts 的無痕選項會回報不支援。更新腳本後請重新整理 app 和受控網頁，應用程式會自動偵測並顯示可用的 Userscript 選項。
+一般模式會要求瀏覽器建立 900×720 的彈出視窗；若被封鎖，請在瀏覽器
+允許此 app 的彈出視窗，再重試。每個 session 重用同一個視窗，目標連線
+後立即顯示藍色外框。背景選項會嘗試把焦點還給 app；焦點及行動裝置
+是否使用真正的小視窗由瀏覽器決定。
 
-在管理器回報為 AdGuard 的情況下，無痕選項目前直接回報不支援，避免把一般頁誤當成無痕頁；請在 Browser controller 選擇 Userscript 時關閉無痕，再測試一般小視窗。這個偵測需要管理器提供 `GM_info.scriptHandler`；未知管理器仍需自行確認其無痕行為。
+無痕選項透過 `GM_openInTab({incognito:true, active:...})` 要求無痕
+**分頁**，不保證是小視窗。管理器必須支援該選項，且需允許其在無痕視窗
+執行；部分管理器可能忽略選項或隔離 GM 儲存而無法配對。Safari
+Userscripts 與 AdGuard 管理器直接回報不支援無痕（偵測依
+`GM_info.scriptHandler`），避免把一般頁誤當成無痕頁；未知管理器仍需
+自行確認視窗確實為無痕模式，不支援時請使用有無痕權限的 extension。
 
-## 原生驗證（1.4.0 起）
+### 配對與重新導向
 
-`@downloadURL`/`@updateURL` 已釘官方 repo raw HTTPS（push 後才生效），管理器
-可自動更新。Probe 回 `identity:{kind,version,buildHash,protocol:1,integrity:null}`
-——userscript 無法自證完整性，`integrity` 明示 null；真驗證是安裝前在 app
-設定頁用檔案驗證器比對 SHA-256 + 大小。舊版手改過 allowedOrigins/
-targetOrigins 的檔案，驗證器會遮罩該行比對並明示自訂 origin（過渡期）；
-新版請改用選單指令設定 origin。1.3.4 以前無 identity，app 顯示 outdated
-並降級敏感能力。Release 流程見 [部署文件](../docs/deploy/README.md#companion-原生驗證與-release-流程)。
+目標跨主機重新導向時可使用配對票證，前提是目標符合 targetOrigins
+限制（預設不限，僅 HTTPS）、保留 URL fragment，且 userscript 能在目的
+頁執行並讀取相同的 GM 儲存。targetOrigins 可用選單指令或
+`#wasm-agent-userscript-config` 設定。Safari 的 Userscripts 管理器使用
+較長的配對等待時間與其 window.open 流程。
+
+## 原生驗證
+
+`@downloadURL`／`@updateURL` 指向官方 repo 的 raw HTTPS，管理器可自動
+更新。能力探測回報
+`identity:{kind,version,buildHash,protocol:1,integrity:null}`。
+
+**identity 是腳本自報的，userscript 無法自我證明完整性**（`integrity`
+明示 null）：改過的 script 只要保留 version／buildHash 常數，仍會被
+app 判為 native，app 無法分辨。因此不要編輯腳本檔案，origin 設定一律
+走 GM 儲存（見上）。真正的驗證在安裝前：於 app 設定頁用檔案驗證器
+比對 SHA-256 + 大小（比對時遮罩 origin 預設行，並明示檔案內含自訂
+origin），並確認來源為官方 repo。無 identity 的舊版顯示 outdated 並
+降級敏感能力。Release 流程見
+[部署文件](../docs/deploy/README.md#companion-原生驗證與-release-流程)。
+
+若要關閉瀏覽器操作風險確認，可自行將腳本中的 `browserRiskEnabled`
+設為 `false`；此修改會使檔案與官方完整性雜湊不同。關閉後仍需遵守網域授權。
+
+## 與 extension 的平台落差
+
+Userscript 沒有 extension 的背景執行環境，以下能力在平台上做不到，app
+會誠實降級而不是假裝支援：tab 關閉後背景執行（tier A custodian、HMAC
+ticket、密封 secret、alarms 喚醒）、背景插件 host（headless／view／
+canvas 插件在隱藏頁執行）、系統通知、OAuth callback 自動攔截（需手動
+貼 callback 或用裝置碼）、列舉既有分頁、真正的無痕視窗保證、自我
+完整性驗證（`integrity:null`）。主要前景功能（provider／OAuth 代理、
+artifact 下載、guest HTTP、瀏覽器控制 open／snapshot／action）與
+extension 對齊，但轉址只能事後偵測、callback 需手動貼、瀏覽器控制
+目標限 HTTPS。背景工作在 userscript 環境走 app 分頁／PWA tier，分頁
+需保持開啟。
+
+## 開發
+
+來源檔為 `provider-source.js`、`browser-pairing.js`、`locales/*.json`，
+`wasm-agent.user.js` 為建置產物；
+`python3 tools/build-userscript.py --check` 驗證 bundle 與來源一致。

@@ -627,12 +627,20 @@ const source=http.createServer(async(req,res)=>{
     },external);
     const settings=async()=>{
       await page.locator('#settings-toggle').click();
-      await page.getByRole('tab',{name:'WASM Plugin'}).click();
+      await page.getByRole('tab',{name:'擴充功能'}).click();
     };
     await settings();
+    // Exercise the settings-UI install as a stranger-domain flow: the API
+    // install above already granted this origin, so revoke that grant and
+    // require the native confirm dialog before the manifest is fetched.
+    await page.evaluate(()=>localStorage.removeItem('wasm-agent-agent-network-grants-v1'));
+    let installDialog='';
+    page.once('dialog',async dialog=>{installDialog=dialog.message();await dialog.accept();});
     await page.getByLabel('Manifest 網址').fill(external+'/manifest.json');
     await page.getByRole('button',{name:'安裝',exact:true}).click();
     await page.getByText('Canvas Math',{exact:true}).waitFor();
+    assert(installDialog.includes(external),'settings UI install must ask before connecting to a stranger origin');
+    assert.equal(await page.getByLabel('Manifest 網址').inputValue(),'');
     await page.locator('#settings-close').click();
     await page.locator('#editor-toggle').click();
     await page.getByLabel('選擇 WASM Plugin').selectOption('canvas_math');

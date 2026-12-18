@@ -115,7 +115,8 @@ const sessionPrefix = 'browserSession:';
 const keyFor = (tabId, turn) => `${targetPrefix}${tabId}:${turn}`;
 const sessionKeyFor = (tabId, origin, session) => `${sessionPrefix}${tabId}:${origin}:${session}`;
 function browserUrl(raw, origin, appOrigins) {
-  const url = new URL(raw);
+  let url;
+  try { url = new URL(raw); } catch { throw Error('UNSUPPORTED_BROWSER_URL'); }
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password ||
       url.origin === origin || appOrigins.includes(url.origin) ||
       ['auth.openai.com', 'chatgpt.com'].includes(url.hostname)) throw Error('UNSUPPORTED_BROWSER_URL');
@@ -203,7 +204,8 @@ async function browser(origin, source, appOrigins, payload, signal) {
     const raw = payload.request?.url;
     if (typeof raw !== 'string' || raw.length > 4096) throw Error('INVALID_BROWSER_URL');
     const url = browserUrl(raw, origin, appOrigins);
-    const risk = globalThis.wasmAgentBrowserNavigationRisk(url);
+    const {browserRiskPolicy} = await api.storage.local.get('browserRiskPolicy');
+    const risk = globalThis.wasmAgentBrowserNavigationRisk(url, browserRiskPolicy);
     if (op === 'inspect_open') return {risk};
     if (risk !== null && risk !== payload.request.approved_risk) throw Error('BROWSER_CONFIRMATION_REQUIRED');
     if (signal.aborted) throw Error('BROWSER_CANCELLED');
@@ -309,7 +311,7 @@ api.runtime.onConnect.addListener(port => {
         reader = (response.body ?? new ReadableStream({start: controller => controller.close()})).getReader();
         send({type:'ready',url:response.url,status:response.status,headers:
           [...response.headers].filter(([name])=>['content-type','acp-connection-id','mcp-session-id'].includes(name))});
-      } else if (['responses','chat','codex_responses','artifact'].includes(message.payload.route) || (message.payload.route === 'provider' && message.payload.stream === true)) { reader = response.body.getReader(); send({type: 'ready', ...(message.payload.route === 'artifact' ? {url:response.url} : {})}); }
+      } else if (['responses','chat','codex_responses','artifact'].includes(message.payload.route) || (message.payload.route === 'provider' && message.payload.stream === true)) { reader = response.body.getReader(); send({type: 'ready', ...(message.payload.route === 'artifact' ? {url:response.url} : {}), ...(message.payload.route === 'provider' ? {status:response.status, headers:guestResponseHeaders(response)} : {})}); }
       else send({type: 'result', value: await response.json()});
     })().catch(error => {
       abort.abort(); void reader?.cancel().catch(() => {});

@@ -88,6 +88,7 @@ globalThis.wasmAgentBackgroundExtension = {
   mark:()=>localStorage.setItem(extensionState,'1'),
   request:extensionRequest,
   syncNetworkPolicy:origins=>extensionRequest({action:'network-policy',origins}),
+  syncOriginGrants:grants=>extensionRequest({action:'origin-grants',...grants}),
 };
 
 // Tier A workspace snapshot: the extension cannot see this origin's OPFS,
@@ -170,8 +171,31 @@ globalThis.wasmAgentBackgroundRequest = async source => {
     ]);
     return [...local,...extensionRows(remote)].sort((a,b)=>b.created-a.created);
   };
+  // Current domain grant lists ride along on every provision/enqueue so
+  // the custodian intersection never depends on an earlier settings sync
+  // having landed (revocation sync is the other path; see network-policy.js).
+  const originGrants=globalThis.wasmAgentOriginGrantsSnapshot?.();
   let result;
   switch(request.action) {
+    case 'origin-grants': {
+      // Fan out to both custodians; surface failure so a settings
+      // revocation is never silently un-recalled in the background.
+      let failure=null;
+      // extensionUsed is only a localStorage hint: if it was cleared
+      // (or never set) while a companion is actually detected, skipping
+      // the extension custodian would silently leave revoked domains
+      // authorized in tier-A background tickets. Attempt the sync
+      // whenever a companion is detected, mark it used on success,
+      // and surface failure instead of silently not recalling.
+      if (extensionUsed() || globalThis.wasmAgentCompanions?.extensionDetected)
+        await sendExtension(request)
+          .then(()=>localStorage.setItem(extensionState,'1'))
+          .catch(error=>{failure=error;});
+      await direct(request).catch(error=>{failure??=error;});
+      if (failure) throw failure;
+      result={ok:true};
+      break;
+    }
     case 'enqueue':
     case 'hold':
     case 'schedule-create': {
@@ -185,8 +209,9 @@ globalThis.wasmAgentBackgroundRequest = async source => {
         if (request.schedule && (await list('schedule-list',true)).some(row=>row.scheduleId===request.schedule.id && row.state==='scheduled'))
           throw Error('BG_SCHEDULE_EXISTS');
         const {provision,...jobRequest}=request;
+        if (originGrants) jobRequest.originGrants=originGrants;
         if (request.ticket?.tier !== 'A') {
-          if (provision) await direct({action:'provision',...provision});
+          if (provision) await direct({action:'provision',...provision,originGrants});
           return direct(jobRequest);
         }
         const id=bundle.extensionId || 'auto';
@@ -200,7 +225,7 @@ globalThis.wasmAgentBackgroundRequest = async source => {
         const pluginSpecs = request.ticket?.scope?.plugins ?? [];
         const plugins = pluginSpecs.length
           ? await globalThis.wasmAgentBackgroundPlugins(pluginSpecs) : [];
-        const provisioned = await extensionRequest({action:'provision',...provision,plugins},{id});
+        const provisioned = await extensionRequest({action:'provision',...provision,plugins,originGrants},{id});
         if (provisioned?.pluginStates) {
           globalThis.wasmAgentApplyPluginStates?.(provisioned.pluginStates);
         }
@@ -224,13 +249,15 @@ globalThis.wasmAgentBackgroundRequest = async source => {
       // Unlock-time provision: refresh custodian credentials (tier A
       // sealed, tier B memory-only) and release unlock-required jobs.
       const bundle=request.credentials?.[0];
+      if (originGrants) request={...request,originGrants};
       result=await direct(request);
       if (bundle && extensionUsed()) {
         const id=bundle.extensionId || 'auto';
         try {
           const capability=JSON.parse(await globalThis.wasmAgentPlan(id,'probe','{}'));
           if (capability.background===3 &&
-              globalThis.wasmAgentClassifyCompanion?.('extension',capability)==='native') {
+              (globalThis.wasmAgentClassifyCompanion?.('extension',capability)==='native' ||
+               globalThis.wasmAgentLocalDevelopment?.())) {
             const provisioned=await extensionRequest(request,{id});
             globalThis.wasmAgentApplyPluginStates?.(provisioned?.pluginStates);
           }
@@ -311,7 +338,12 @@ globalThis.wasmAgentBackgroundRequest = async source => {
   }
   return JSON.stringify(result);
 };
-const wakeBackground = () => globalThis.wasmAgentBackgroundRequest('{"action":"wake"}').catch(() => {});
+const wakeBackground = () => {
+  // Retry any grant sync that failed earlier (e.g. service worker was
+  // not controlling yet); deduped in network-policy.js when unchanged.
+  globalThis.wasmAgentSyncOriginGrants?.();
+  globalThis.wasmAgentBackgroundRequest('{"action":"wake"}').catch(() => {});
+};
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('controllerchange',wakeBackground);
   window.addEventListener('online',wakeBackground);

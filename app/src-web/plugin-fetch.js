@@ -9,6 +9,16 @@ export const maxPluginBytes = 512 * 1024 * 1024;
 export async function fetchPlugin(url, {signal,onProgress} = {}) {
   const target=new URL(url,location.href);
   if(target.origin!==location.origin) await globalThis.wasmAgentAuthorizeNetwork(target.href);
+  // Redirects are followed by the artifact route / fetch, so the final
+  // origin is re-authorized before the bytes are used: a known origin
+  // must not silently deliver a stranger origin's plugin (the retained
+  // agent-network stranger confirm, applied to where it landed).
+  const authorizeFinal=async response=>{
+    const final=new URL(response.url||target.href);
+    if(final.origin!==target.origin && final.origin!==location.origin)
+      await globalThis.wasmAgentAuthorizeNetwork(final.href);
+    return response;
+  };
   if(target.origin!==location.origin && globalThis.wasmAgentPlan) {
     let available=globalThis.wasmAgentCompanions;
     if(!available?.extension && !available?.userscript && globalThis.wasmAgentProbeCompanions)
@@ -19,9 +29,14 @@ export async function fetchPlugin(url, {signal,onProgress} = {}) {
       let failure;
       const outdated=[];
       for(const transport of transports) {
-        try {return await fetchThroughCompanion(transport,target.href,signal,onProgress);}
+        try {return await authorizeFinal(await fetchThroughCompanion(transport,target.href,signal,onProgress));}
         catch(error) {
           if(signal?.aborted) throw error;
+          // A user denial (initial or redirect-final origin) aborts the
+          // whole download immediately: trying the next transport would
+          // re-download the artifact and re-ask the same question the
+          // user just answered no to.
+          if(error?.code==='NETWORK_PERMISSION_DENIED') throw error;
           if(error?.code==='auth.provider.unknown_route' || error?.code==='auth.bridge.unknown_provider_operation')
             outdated.push(transport==='auto'?'extension':'userscript');
           else failure=error;
@@ -36,7 +51,7 @@ export async function fetchPlugin(url, {signal,onProgress} = {}) {
       throw failure;
     }
   }
-  return fetch(target.href,{credentials:'omit',redirect:'follow',cache:'no-store',signal});
+  return authorizeFinal(await fetch(target.href,{credentials:'omit',redirect:'follow',cache:'no-store',signal}));
 }
 
 async function fetchThroughCompanion(transport, url, signal, onProgress) {

@@ -1,70 +1,304 @@
 # wasm-agent
 
-[繁體中文](README.zh-TW.md)
+[繁體中文](README.zh-TW.md) · [Wiki](docs/wiki/README.md)
 
-A local-first AI workspace that runs the [Goose](https://github.com/aaif-goose/goose) agent in the browser. Serve the app as static files. The browser connects to model providers and optional remote services.
+A local-first AI workspace that runs in your browser. The site is pure
+static files — there is no wasm-agent server in the middle. The agent
+([Goose](https://github.com/aaif-goose/goose) SDK loop, compiled to WASM)
+runs in the page, your data is encrypted on your device, and the browser
+talks directly to the model providers and services you configure. An
+optional companion (browser extension or userscript) adds cross-origin
+proxying, web-page control, and work that continues after you close the tab.
 
-## Architecture
+## What you can do
 
-```text
-React UI → browser-client WASM + broker ↔ agent-worker WASM (Goose)
-                       │
-                       ├─ Vault (WebAuthn PRF or recovery key)
-                       ├─ Workspace files (OPFS or authorized folder)
-                       ├─ Models (direct, extension or userscript)
-                       └─ Remote agents (ACP) and tools (MCP / WASM plugins)
-```
-
-- **UI and agent.** React renders chat, settings, and the CodeMirror editor. The browser client exchanges ACP v1 messages with a separate Rust WASM worker. The worker runs the Goose loop and calls back to the browser host for storage, credentials, networking, and tools. The independent GPUI editor build is optional.
-- **Goose integration.** The Rust workspace pins Goose GDK **0.1.0-alpha.13** from crates.io. It uses the Goose SDK agent loop and applies a local WASM compatibility patch to the matching `goose-context-management` crate. Remote ACP servers, including a native Goose server, run separately and have their own versions and session stores.
-- **Browser execution.** The broker handles provider requests. Extensions and userscripts can supply supported network and browser-control capabilities. Eligible local work can run through the site's Service Worker or the extension background runtime, depending on the provider transport. See the deployment guide for browser restrictions.
-
-## Passkey and encrypted Vault
-
-1. At setup, the browser generates a random 256-bit Vault data key and a separate recovery key. A compatible passkey evaluates WebAuthn PRF locally. HKDF-SHA-256 derives a key-wrapping key separately from each unlock method, so either method can unlock the same data key. Without PRF support, setup can create a recovery-key-only Vault.
-2. The browser broker opens the Vault locally. It holds the unlocked data key in memory and derives purpose-specific keys for authenticated XChaCha20-Poly1305 encryption. The Vault record in localStorage contains wrapped keys, encrypted settings and unlock metadata. Local session logs and indexes are stored encrypted in OPFS.
-3. Vault protection covers local conversations, stored memory, saved Provider and ChatGPT OAuth credentials, ACP and MCP connection settings and the credential store. Plain workspace files, static caches and data on remote services have separate storage boundaries. The background queue uses a separate browser-managed encryption key. Data needed by a model or remote tool is decrypted when used and sent to that service.
-
-Use HTTPS or localhost for passkeys. Keep the recovery key outside the browser and export an encrypted backup before clearing browser data or moving to a different origin.
-
-## Features
-
-| Area | What you can do |
+| Area | What it means |
 | --- | --- |
-| Models | Configure provider profiles and stream responses from OpenAI-compatible APIs, Anthropic, Gemini, or supported Goose provider profiles. ChatGPT plan sign-in supports callback and device-code flows through a compatible companion. |
-| Chats and tools | Manage local sessions, search history, attach files, use slash commands, and run skills, recipes, sub-agents, and Streamable HTTP MCP tools. |
-| Workspace | Browse and edit plain-text files in the CodeMirror panel. Install compatible Core WASM, WASI Preview 1, WIT Component, Extism, and Web UI plugins. |
-| Remote agents | Connect to named ACP v1 endpoints, including a compatible Goose server, and delegate tasks from a local session. Available operations depend on the server. |
-| Browser and background work | Control web pages through an extension or userscript. Resume eligible local turns and run recipe schedules through a Service Worker or extension background runtime. Browser wake-up determines when jobs run. |
-| Data | Unlock the encrypted vault with a WebAuthn PRF passkey or recovery key. Export encrypted backups and restore them into an empty installation. English and Traditional Chinese are available. |
+| Chat with models | OpenAI-compatible APIs, Anthropic, Gemini, Goose provider profiles, or ChatGPT plan sign-in (OAuth callback / device code via a companion). Streaming, attachments, slash commands, history search. |
+| Give it tools | Skills, recipes, sub-agents, Streamable HTTP MCP tools, a `run_javascript` sandbox, long-term memory you approve. |
+| Workspace | Files in OPFS or an authorized folder, edited in the built-in CodeMirror panel. |
+| Install WASM plugins | Core WASM, WASI Preview 1, WIT Component, Extism, and Web UI packages — including a Linux VM ([unkernel](examples/unkernel-workspace/README.md)), a Tailscale node, and the PhotoCraft / DeckCraft editors with their original interfaces plus agent tools on the same document. |
+| Connect remote agents | Named ACP v1 endpoints (including a native Goose server); delegate tasks (approval depends on mode; see Security). |
+| Control web pages | Open / snapshot / act on pages through the extension or userscript, approval cards depend on mode; Auto-allow shows no approval cards — the only exception is a stranger domain (see Security). |
+| Background work | Scheduled recipes, reminders, and resumed turns that run with the tab closed (browser still open), bounded by signed tickets. |
+| Own your data | Encrypted vault unlocked by a WebAuthn PRF passkey or a recovery key; encrypted backup export / restore. English and Traditional Chinese UI. |
 
-## Quick start
+Honest limits up front: nothing runs while the browser is fully closed;
+the userscript has no background environment, notifications, or automatic
+OAuth callback capture; release Firefox requires the AMO-signed extension
+package. See the [limitations page](docs/wiki/limitations.md) for the
+complete list.
 
-Install Node.js with npm, Rust with the stable toolchain, and the tools below. Run from the repository root.
+## Get started
+
+**Just try it:** open the GitHub Pages deployment at
+<https://cw20081.github.io/wasm-agent/> (published from `main`).
+
+> ⚠️ The Pages build is a **shared-origin trial**: every repo page under
+> `cw20081.github.io` shares one origin, which contradicts the
+> dedicated-origin advice in the [security model](docs/wiki/security.md)
+> (same-origin page code can call the bridge you authorized for the
+> companion). Fine for trying; self-host on a dedicated subdomain for
+> long-term keys and conversations.
+
+First-run order, as it actually happens:
+
+1. **If you will use a ChatGPT subscription, install and pair a
+   companion first** (next section): ChatGPT plan sign-in goes through
+   the companion, so doing it after the provider form dead-ends. API-key
+   users can start directly. **Create vault** opens the **provider
+   form** first (it is part of setup, not a wrong turn). Pick "I have a
+   ChatGPT subscription" or "I have an API key" at the top. For an API
+   key you only need two things: **the key and a model id** (the form's
+   other fields have working defaults). With neither, you cannot chat
+   yet — there is no built-in demo model; API usage is billed by the
+   provider per use, and a ChatGPT subscription does not include API
+   credit. Get-a-key links are in the form.
+2. Saving shows the **recovery key (once only)**: store it in a password
+   manager or on paper, outside the browser. Lose it with no passkey and
+   the vault data is unrecoverable. Confirming unlocks this session
+   automatically. Devices without passkey PRF get a recovery-key-only
+   vault (type the key at every unlock).
+3. Ask something deterministic first, e.g. "Reply with exactly:
+   wasm-agent works" — if that exact text comes back, provider, key and
+   model are all wired correctly (weather needs web access this app
+   does not have by default). Direct connections are
+   subject to the provider's CORS policy; for ChatGPT plan sign-in or
+   cross-origin proxying, install a companion first (next section).
+
+The vault is bound to **this origin + this browser**: another browser or
+address (even `localhost` vs `127.0.0.1`) is a new empty vault. Before
+clearing browser data or moving origins, export an encrypted backup in
+**Settings → App**; keep the backup key and recovery key separately.
+
+**Which release asset?** Each push to `main` publishes a prerelease with
+four assets, plus an AMO-signed Firefox package when signing is
+configured:
+
+| Asset | Pick it if |
+| --- | --- |
+| `wasm-agent.zip` | You self-host the static site (serve the unzipped folder over HTTPS or localhost). |
+| `wasm-agent-companion-<version>-signed.xpi` | You use Firefox: the AMO-signed package (signed unlisted in CI) for permanent install on release Firefox. The unsigned `wasm-agent-companion-<version>.xpi` installs only temporarily, or on ESR/Developer/Nightly with signature enforcement disabled. |
+| `wasm-agent-companion-chrome-<version>.zip` | You use Chrome/Edge: unzip, then Developer mode → Load unpacked. |
+
+| `wasm-agent-<version>.user.js` | You are on Safari/iPad or cannot install extensions: install in a userscript manager ([Tampermonkey](https://www.tampermonkey.net/) / [Violentmonkey](https://violentmonkey.github.io/) on desktop; the [Userscripts app](https://apps.apple.com/us/app/userscripts/id1463298887) on iPad/iPhone Safari — experimental, not yet verified on a real device). Main foreground features match the extension (not all: https-only page control, manual OAuth callback paste, redirect detection only after the request was sent); background execution does not (platform limit). |
+
+Keep app and companion on the same release: the app pins companion hashes,
+and a version mismatch downgrades sensitive capabilities instead of failing
+silently. Details: [deployment](docs/wiki/deployment.md),
+[companion comparison](docs/wiki/companions.md).
+
+**Pairing the companion:** only the local dev origins
+`http://localhost:8080` / `http://127.0.0.1:8080` are allowed by default.
+HTTPS alone is not authorization (any website could otherwise use the
+companion with your credentials), so for the official Pages build or a
+self-hosted app, add its exact **origin** (scheme + host + port, no path;
+for Pages that is `https://cw20081.github.io`, without `/wasm-agent/`)
+to the companion's allowlist:
+
+- Extension: click its toolbar icon, add the origin, save, reload the
+  app. Chrome install: `chrome://extensions` → enable Developer mode
+  (top right) → Load unpacked → pick the unzipped folder.
+- Userscript: use the manager menu command "wasm-agent: set app
+  origins"; where the manager has no menu (iPad/iPhone Safari), open the
+  app URL with `#wasm-agent-userscript-config` appended and enter the
+  origin in the prompt. Do not hand-edit the script file: verify the
+  official file before installing (Settings file verifier), and note that
+  the app cannot detect later edits — see Security.
+
+Ordinary unallowed websites get no bridge access. Only allow origins you
+control: every page on an allowed origin can use the proxy.
+
+**Run from source:**
 
 ```sh
 rustup target add wasm32-unknown-unknown --toolchain stable
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 cargo install trunk --locked
-cd app
-npm ci
-trunk serve
+cd app && npm ci && trunk serve   # http://localhost:8080
 ```
 
-The Trunk build prepares the pinned third-party sources under `vendor/` and applies the checked-in patches. For direct Cargo builds or tests, run `sh tools/setup-vendor.sh` first. The setup requires `curl`, `tar`, `patch`, and GNU coreutils.
+Passkeys need HTTPS or localhost. Create a vault (order above), create a
+**Local** chat, and type `/` for commands. Plugins install in
+**Settings → Extensions → WASM Plugin**: the screen lists examples you
+can fill in with one tap, or paste a manifest URL such as
+`https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/photocraft/manifest.json`
+(PhotoCraft, ~32 MB; closing its panel ends the session and preferences
+are not saved). Installing asks for confirmation first and lists what
+the plugin declares (tools, network/secret/clipboard capabilities) —
+that confirm is expected, not an error; in Auto-allow mode it does not
+appear (see Security). Remote endpoints live in **Settings → Agent → ACP
+Servers**. A clean machine also needs Node.js, Rust stable and the
+vendor preparation; see [deployment](docs/wiki/deployment.md).
 
-1. Open [localhost:8080](http://localhost:8080). Create a vault and save the recovery key. HTTPS or localhost is required for passkeys.
-2. Open **Settings → Models**. Add an API provider and select its connection method. For ChatGPT plan sign-in or cross-origin proxying, set up a compatible [extension](extension/) or [userscript](userscript/) first.
-3. Create a **Local** chat and type `/` to browse commands. Use the upper-right panel to edit workspace files or open an installed Web UI plugin. Install plugins in **Settings → Extensions → WASM Plugin**. Add remote endpoints in **Settings → Agent → ACP Servers**.
+## Architecture
 
-## Specification and deployment
+```mermaid
+flowchart TB
+  UI["React UI"] --> Client["browser-client WASM<br/>Vault / workspace / networking"]
+  Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose loop (GDK 0.1.0-alpha.13)"]
+  Client --> Vault[("Vault: encrypted<br/>localStorage + OPFS")]
+  Client --> Plugin["WASM / Web UI plugins<br/>Worker / sandbox iframe"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.10<br/>proxy / page control / tier-A background"]
+  Client <-->|"GM mailbox"| US["Userscript 1.5.3<br/>proxy / page control / guest-http"]
+  Client --> Provider["Model providers / MCP / ACP<br/>direct, CORS-bound"]
+  Ext --> Provider
+  US --> Provider
+```
 
-- [System specification](docs/SPEC.md)
-- [WASM plugin formats, installation and security](docs/wasm-agent-plugin-host.md)
-- [unkernel setup with MITM, Tailscale DERP, or Headscale (Traditional Chinese)](examples/unkernel-workspace/README.md)
-- [Static deployment, remote ACP and background execution](docs/deploy/README.md)
-- [Backlog](docs/TODO.md)
+- **Static and serverless.** Trunk builds the app to static files; the
+  Rust workspace pins Goose GDK **0.1.0-alpha.13** from crates.io with a
+  local WASM patch to `goose-context-management`. Remote ACP servers run
+  separately with their own versions and session stores.
+- **Background = tab closed, browser open.** Jobs run in the app Service
+  Worker (tiers B/C) or the extension runtime (tier A) under HMAC-signed
+  capability tickets — scope, budget, expiry, revocation epoch; child
+  tickets only narrow. Credentials are sealed in the extension custodian,
+  never snapshotted into the queue. Plugins and page control run in tier A
+  within ticket scope; guest-network / file-exchange / sandbox-off packages
+  are refused at schedule time with a reason.
+- **Schedules: how, and the default-scope risk.** Just ask in natural
+  language ("every weekday at 9, summarize my notes") — the agent
+  creates the schedule; first enable background execution (and
+  notifications for reminders) in **Settings → Agent**, or creation
+  fails with `BG_DISABLED`. Results and schedule state are in
+  **Settings → Agent → Background jobs**; a reminder is a notification
+  only. **If the agent does not narrow the scope, the default ticket
+  scope is wide**: all background tools, whole-workspace read/write,
+  memory read/write, provider origins (browser/plugin origins still
+  default to none). The approval card (outside Auto) shows the
+  expanded effective scope; in Auto there is no card, so ask the agent
+  to state the scope it used.
+- **Plugins are WASM plugins.** Default-deny capabilities, opaque sandbox
+  iframes or isolated workers, SHA-256-pinned manifests. `examples/` holds
+  only directly installable manifest + README + pinned archive
+  (exceptions — unkernel, tailscale, and the canvas reference shape —
+  are named in the [plugin wiki](docs/wiki/plugins.md)).
+
+## Security summary
+
+- **Vault.** Random 256-bit data key wrapped by HKDF-SHA-256 keys derived
+  from a WebAuthn PRF passkey or a recovery key; per-purpose
+  XChaCha20-Poly1305 encryption for conversations, credentials, settings,
+  and memory. Workspace files are plaintext by design; data sent to a
+  model or remote tool is decrypted at use time and sent to that service.
+- **Approval cards.** Modes (names as in the UI): **Smart review
+  (ask before changes)** — the default for a new chat; the choice is
+  remembered per conversation — **Ask every time**, **Chat only**, and
+  **Auto-allow**. **Auto-allow shows no approval cards at all** —
+  plugin tools, MCP, schedules, host plugin management
+  (install/uninstall), settings/memory writes, delegation,
+  instruction-path writes, and risky browser actions all run without
+  asking; plugin secret access and clipboard reads are also granted
+  directly (and recorded), and a code-changing plugin update restores
+  sandbox-off instead of silently keeping same-origin trust. **The
+  single exception is a stranger domain** — a browser/agent/plugin
+  network origin you have not authorized before. The retained network
+  confirms for stranger origins are that same exception, not a second
+  rule. The stranger card offers **"allow only this time (do not
+  remember)"** and **"allow and remember this domain"**; only the
+  latter writes a persistent grant, and browsing vs agent-network are
+  separate lists with separate consents (revoke each list separately
+  in Settings → Network permissions to cut a domain off fully).
+  Revocation also blocks already-scheduled background tickets from
+  that domain until it is authorized again; if the background sync of
+  a revocation cannot be confirmed, settings says so instead of
+  pretending. Prompt injection in Auto-allow therefore has no human
+  gate except that first domain authorization; the risk is yours.
+  Outside Auto, "always allow in this chat" covers ordinary local
+  tools and, per plugin at its current revision, an installed
+  plugin's own tools (the card lists them all) for the session epoch;
+  host management, MCP, delegation, schedules, settings/memory
+  writes, browser actions, and instruction-path writes ask every
+  time.
+- **Companion verification.** Runtime identity only separates
+  native / outdated / unknown / unverified — it cannot prove authenticity.
+  The extension additionally checks its own files one by one against an
+  embedded hash list (self-integrity). The userscript has no equivalent:
+  its identity, including `buildHash`, is self-reported by the script, and
+  the app cannot read the installed script to hash it — a modified script
+  that reports the same `buildHash` is still classified native. Treat
+  userscript identity as a version label, not verification; verify the
+  file before installing (SHA-256 + size pinning, the in-app file
+  verifier, store/AMO signatures). Except when the app itself runs on a
+  loopback development origin (`localhost`, `127.0.0.1`, or `[::1]`),
+  non-native companions are denied background provisioning, guest HTTP,
+  and browser click/submit (a
+  click on a submit button is a submission the gate cannot tell apart
+  from a plain click, so non-native companions lose click until
+  updated).
+- **Network authorization is not a firewall.** Brokered requests (models,
+  MCP/ACP, plugin fetch, guest HTTP) pass per-origin, revocable grants.
+  Artifact downloads follow redirects: the redirect request is already
+  sent before the final origin is authorized — authorization happens
+  after the fact, before the bytes are used, and denying discards the
+  download (it does not un-send the request). Controlled-page
+  subresources, XHR/WebSocket, and classic workers are not covered;
+  sandboxed plugins are contained by CSP, sandbox-off is a trusted
+  mode. A foreground click/back whose page JS then navigates elsewhere
+  is likewise only gated at the next snapshot (the landing origin);
+  Auto-allow shows no card for the click itself.
+- **Trust boundary.** The app origin is the trust root: deploy on a
+  dedicated origin, not a shared one. The official Pages trial is a
+  shared origin (see the warning under Get started); self-host a
+  dedicated origin for real use. The guest-HTTPS path deliberately
+  terminates guest TLS inside the plugin (per-mount CA, private key never
+  leaves WASM memory) because socket-speaking guests cannot otherwise use
+  a fetch-only host; every origin still needs your grant.
+
+Full model: [security](docs/wiki/security.md) ·
+[background execution](docs/wiki/background.md) ·
+[plugin standard](docs/wiki/plugins.md)
+
+## Glossary
+
+| Term | Meaning |
+| --- | --- |
+| Vault | Encrypted store for chats, keys and settings in this browser on this device; unlocked by passkey or recovery key |
+| Origin | The address "doorplate": scheme + host + port (e.g. `https://cw20081.github.io`), no path. Vaults and companion grants are per origin |
+| Provider / API key | The model vendor and the key you buy usage with; a ChatGPT subscription is a separate sign-in path with no API credit |
+| Companion | Optional extension/userscript adding cross-origin proxying, page control, tab-closed background work |
+| CORS | The browser rule blocking pages from calling other sites directly; use the companion proxy when direct is blocked |
+| MCP | Standard protocol for calling external tool servers (Streamable HTTP) |
+| ACP | Standard protocol for delegating to a remote agent |
+| OPFS | The browser's private file space for this site; workspace files and encrypted sessions live there |
+| Tier A/B/C | Where background jobs run: A = extension background (runs locked); B = this site's background (reminders / no secrets); C = this site, queued until unlock |
+| Ticket / custodian | Background jobs carry a signed ticket, not your key; credentials stay sealed in the custodian, never snapshotted into the queue |
+| Manifest | A plugin's JSON description (tools, assets, SHA-256); paste its URL to install |
+| Stranger domain | An origin (scheme + host + port) you have not authorized before for that purpose (browsing vs agent network are separate); the one thing Auto-allow still asks about |
+
+## Troubleshooting
+
+| Symptom | Check first |
+| --- | --- |
+| Companion "Not detected" | Usually the origin is not allowlisted (see pairing); an unallowed origin gets silence, indistinguishable from not installed |
+| Companion "Unknown" / integrity failed | Often only some files were copied. **Overwrite** the whole extension folder with the complete release package at the same path — **do not delete the folder or `runtime/` first** — then reload the extension and the app. The Settings file verifier lists mismatched files |
+| Companion "Outdated" | Update to the companion matching the app release and reload; sensitive capabilities (background, guest HTTP, browser click/submit) are downgraded meanwhile, except on a loopback development origin. A probe-capable companion with no identity is outdated; `unverified` is only the pre-probe legacy fallback |
+| Firefox refuses the `.xpi` | Release Firefox requires an AMO-signed package for permanent install: install `wasm-agent-companion-<version>-signed.xpi` from the same release. The Firefox package is built with `web-ext build`, the same mechanism AMO signing uses, so the signed package verifies as native. The unsigned `.xpi` loads only temporarily (gone after restart) or on ESR/Developer/Nightly with signature enforcement disabled |
+| First question fails with network/CORS | Direct connection blocked by the provider: install a companion and switch Connection to Extension/Userscript. 401 means a wrong key or no credit |
+| Schedule error codes | `BG_SCHEDULE_PAST` pick a future time; `BG_SCHEDULE_INVALID_START_AT` needs a timezone (e.g. `2026-12-16T09:00:00+08:00`); `BG_SCHEDULE_INVALID_REPEAT` 1–525600 minutes; `BG_SCHEDULE_TOO_FAR` over one year; `BG_DISABLED` enable background execution in Settings → Agent first; `BG_PROVIDER_CHANGED` re-authorize after a provider change |
+| Reminder never fired | Nothing runs while the browser is fully closed; both the background and notification switches must be on, and wake timing is the browser's |
+| Vault gone after switching browser / clearing data | Vaults are per origin + browser; export an encrypted backup before moving. Clearing the static cache keeps the vault; "Reset all local app data" deletes it |
+| Passkey unavailable | Needs HTTPS or localhost; without PRF support you get a recovery-key-only vault |
+
+Authoritative version sources: `extension/manifest.json`, the userscript
+`@version`, and `Cargo.toml`. Compatible combinations are in the
+[wiki version table](docs/wiki/README.md).
+
+## Documentation
+
+- [Wiki](docs/wiki/README.md) — architecture, security, background,
+  plugins, companions, deployment, limitations
+- [System specification](docs/SPEC.md) ·
+  [Plugin host specification](docs/wasm-agent-plugin-host.md) ·
+  [Background tickets](docs/background-tickets.md) ·
+  [Deployment guide](docs/deploy/README.md) ·
+  [Backlog](docs/TODO.md)
 
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE) (SPDX: `Apache-2.0`). See [NOTICE](NOTICE) for third-party attributions.
+[Apache License 2.0](LICENSE) (SPDX: `Apache-2.0`). Based on
+[Goose](https://github.com/aaif-goose/goose) (GDK 0.1.0-alpha.13, with
+local WASM patches under `patches/`). See [NOTICE](NOTICE) for other
+third-party attributions; example plugins carry their upstream sources
+and licences in their READMEs.

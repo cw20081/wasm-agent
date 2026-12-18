@@ -375,6 +375,9 @@ impl Agent {
         if let Some(javascript) = execution.javascript.lock().unwrap().clone() {
             tools.set_javascript(javascript);
         }
+        if let Some(grants) = execution.browser_origin_grants.lock().unwrap().clone() {
+            tools.set_browser_origin_grants(grants);
+        }
         let mut read_only = false;
         let mut worker_selection = selection;
         let mut task_plan = None;
@@ -533,6 +536,11 @@ impl Agent {
     }
     pub fn set_browser(&self, browser: Arc<dyn crate::browser::Browser>) {
         self.tools.set_browser(browser);
+    }
+
+    pub fn set_browser_origin_grants(&self, grants: Arc<dyn crate::BrowserOriginGrants>) {
+        *self.delegations.execution.browser_origin_grants.lock().unwrap() = Some(grants.clone());
+        self.tools.set_browser_origin_grants(grants);
     }
 
     pub fn set_approver(&self, approver: Arc<dyn crate::Approver>) {

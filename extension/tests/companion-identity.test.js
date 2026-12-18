@@ -97,8 +97,11 @@ test('sensitive capabilities are gated for non-native companions', async () => {
     JSON.stringify({request: {action: 'enqueue'}})), /native/);
   await assert.rejects(plan('auto', 'http',
     JSON.stringify({route: 'guest-http', url: 'https://example.com/'})), /native/);
+  // Real browser payload shape: {op, request:{request:{action}, approved_risk}}.
   await assert.rejects(plan('auto', 'browser',
-    JSON.stringify({request: {action: {type: 'submit'}}})), /native/);
+    JSON.stringify({op: 'action', request: {request: {action: {type: 'submit'}}}})), /native/);
+  await assert.rejects(plan('auto', 'background-job',
+    JSON.stringify({request: {action: 'provision'}})), /native/);
   // http/login and read-only background actions still go through (with warning).
   await plan('auto', 'http', JSON.stringify({route: 'provider'}));
   await plan('auto', 'background-job', JSON.stringify({request: {action: 'list'}}));

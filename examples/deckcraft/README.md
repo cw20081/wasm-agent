@@ -11,10 +11,8 @@
   MCP `serverInfo`.
 - This example does **not** vendor upstream source. It builds from a local
   fork checkout (default `~/workspace/deckcraft-fork`, `--fork` to
-  override) that is **not pushed upstream**; no upstream issues/PRs were
-  filed for it. Fork local commit: `2a6854c` (on top of the upstream
-  commit above; verify with `git -C ~/workspace/deckcraft-fork log`).
-  Local changes, item by item:
+  override) carrying local commit `2a6854c` on top of the upstream
+  commit above. Local changes, item by item:
   - `crates/engine/src/cmd/file.rs`: new `file.exportBytes` command —
     `file.export` for hosts that move files as bytes instead of paths.
     The single-file byte production (png/jpeg one slide, pdf, gif,
@@ -127,6 +125,8 @@ screen-operation mode, alongside the semantic tools:
   (`go_to_slide`, `set_text`, `insert_table`, `insert_chart`,
   `insert_picture_bytes`, `pointer`, `key`, `type_text`, …)
 - `js_reset` closes every presentation in the live editor.
+- `js_file_put` / `js_file_get` — the file-exchange store the two
+  composites above read from and write to.
 - The path tools (`open_presentation`, `save_presentation`, `export`,
   `screenshot`, `call_app`, `agent_folders`) have no named slot, and the
   live backend refuses path-based access even through `js_mcp_call` /
@@ -171,12 +171,6 @@ priority/exclude names and `tools/list` fails the build instead of
 shipping a silently wrong manifest. MCP tools without a named slot stay
 reachable through `js_mcp_call` and as unadvertised shell methods.
 
-Sizes (this build, wasm-release profile, name section stripped):
-`deckcraft_web_bg.wasm` 52,100,755 bytes (gzip 16,595,215), package
-assets 52,328,732 bytes total, MCP catalog 29 tools, 16 named tools,
-command registry 333 commands in the headless test host (389 in the live editor, which adds UI commands). The headless test host wasm is
-17,172,068 bytes (not shipped).
-
 ## Install
 
 Standard plugin import: Settings → WASM Plugin → import by manifest URL:
@@ -191,13 +185,6 @@ it (the archive sits next to the manifest in the repo at
 fetched from `https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/deckcraft/deckcraft-plugin-0.20.0.tar.gz`),
 verifies the pinned SHA-256, and installs. No release hosting involved —
 the repo path is the fixed asset path.
-
-Before the PR that added this example is merged, the same shape works
-from the PR branch for preview installs:
-
-```text
-https://raw.githubusercontent.com/cw20081/wasm-agent/feature/background-tickets-security/examples/deckcraft/manifest.json
-```
 
 ## Developer rebuild
 
@@ -249,6 +236,5 @@ js_export_file {name: "plan.pptx", format: "", slide: -1, scale: 0, …}  → re
   keys) answers `{queued: true}` and lands over the next frames; inspect
   afterwards instead of trusting an immediate result.
 - File-exchange plugins cannot run tab-closed in the background (host
-  rule), and the wasm is large: cross-origin asset download goes through
-  the extension transport, same-origin serving is the tested shape for
-  PhotoCraft-sized packages.
+  rule). The archive is large (about 16 MB compressed); cross-origin
+  download uses the companion transport when one is available.

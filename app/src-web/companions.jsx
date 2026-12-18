@@ -138,6 +138,8 @@ export function CompanionSettings({tr}) {
           {identity && <> · {tr('ui.companion.reported', {version: identity.version ?? '?', buildHash: String(identity.buildHash ?? '?').slice(0, 12)})}</>}
         </p>
         {identity?.integrity === false && <p role="alert">{tr('ui.companion.integrity_failed')}</p>}
+        {!available[kind + 'Detected'] && <p>{tr('ui.companion.not_detected_hint', {origin: location.origin})}</p>}
+        {available[kind + 'Detected'] && available[kind + 'Status'] === 'unknown' && <p>{tr('ui.companion.repair_hint')}</p>}
       </div>;
     })}
     <p>{tr('ui.companion.self_report_note')}</p>
@@ -161,6 +163,7 @@ export function CompanionSettings({tr}) {
       <p>{tr('ui.companion.verify_detail', result.detail)}</p>
       {result.mismatches?.length > 0 &&
         <p>{tr('ui.companion.verify_file_mismatch', {files: result.mismatches.join(', ')})}</p>}
+      {!result.native && <p>{tr('ui.companion.repair_hint')}</p>}
     </div>}
   </section>;
 }

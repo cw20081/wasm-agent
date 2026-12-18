@@ -18,13 +18,16 @@ function validateRequestBody(data, method) {
   if (data.bodyB64 === undefined) return;
   if (method === 'GET' || method === 'HEAD' || typeof data.bodyB64 !== 'string' || data.bodyB64.length > Math.ceil(maxBodyBytes / 3) * 4)
     throw Error('Guest request body exceeds 1 MiB');
-  if (atob(data.bodyB64).length > maxBodyBytes) throw Error('Guest request body exceeds 1 MiB');
+  let decoded;
+  try { decoded = atob(data.bodyB64); } catch { throw Error('Guest request body is not valid base64'); }
+  if (decoded.length > maxBodyBytes) throw Error('Guest request body exceeds 1 MiB');
 }
 
 export function guestNetHandler(pkg, post) {
   const pending = new Map();
   let closed = false;
-  let extensionProbe;
+  let companionProbe;
+  let companionId = 'auto';
   // A certificate belongs to the frame that published it.
   let certificate;
   const fail = (id,error) => post({id,error:String(error?.message || error)});
@@ -36,36 +39,49 @@ export function guestNetHandler(pkg, post) {
     return authorizePluginOrigin(pkg.id,pkg.name,url.origin,signal,method);
   };
 
-  async function requireExtension() {
+  // Guest HTTP is provided by a verified-native companion: the extension
+  // when present (it refuses redirects before following them), otherwise a
+  // userscript that advertises redirect-safe guest HTTP support.
+  async function requireCompanion() {
     const bridge = globalThis.wasmAgentPlan;
     const unsupported = () => Error(globalThis.wasmAgentTranslate?.('auth.proxy.guest_http_unavailable')
-      ?? 'Guest HTTP requires a compatible wasm-agent extension (0.7.5 or later)');
+      ?? 'Guest HTTP requires a compatible extension or userscript with redirect protection; Safari Userscripts does not support it.');
     if (typeof bridge !== 'function') throw unsupported();
-    if (globalThis.wasmAgentCompanions?.extensionGuestHttp) return bridge;
+    if (globalThis.wasmAgentCompanions?.extensionGuestHttp) { companionId = 'auto'; return bridge; }
+    if (globalThis.wasmAgentCompanions?.userscriptGuestHttp) { companionId = 'userscript'; return bridge; }
     // The shared UI probe suppresses errors and can cache a negative result.
-    // Probe the extension directly to surface authorization and version errors.
-    extensionProbe ??= (async () => {
-      try {
-        const result = JSON.parse(await bridge('auto','probe','{}'));
-        // Apply the same companion policy as the shared foreground probe.
-        if (result.guestHttp !== true ||
-            (globalThis.wasmAgentClassifyCompanion?.('extension', result) !== 'native' &&
-              !globalThis.wasmAgentLocalDevelopment?.()))
-          throw unsupported();
-      } catch (error) {
-        if (error.code === 'auth.bridge.unknown_provider_operation') throw unsupported();
-        throw error;
+    // Probe directly to surface authorization and version errors.
+    companionProbe ??= (async () => {
+      for (const [id, kind] of [['auto','extension'], ['userscript','userscript']]) {
+        try {
+          const result = JSON.parse(await bridge(id,'probe','{}'));
+          // Guest HTTP is sensitive: a non-native (outdated/unknown/unverified)
+          // companion must not provide it, even on this direct-probe path.
+          // Loopback development is the one exception, matching the shared
+          // foreground probe policy (unpacked companions change independently
+          // of the release manifest).
+          if (result.guestHttp === true &&
+              (globalThis.wasmAgentClassifyCompanion?.(kind, result) === 'native' ||
+                globalThis.wasmAgentLocalDevelopment?.())) {
+            companionId = id;
+            return;
+          }
+        } catch (error) {
+          if (error.code !== 'auth.bridge.unknown_provider_operation' &&
+              !/not_found|timeout/.test(error.code || error.message || '')) throw error;
+        }
       }
-    })().finally(() => { extensionProbe = undefined; });
-    await extensionProbe;
+      throw unsupported();
+    })().finally(() => { companionProbe = undefined; });
+    await companionProbe;
     return bridge;
   }
 
   async function fetchDns(url,signal) {
-    const bridge = await requireExtension();
+    const bridge = await requireCompanion();
     await authorize(url,signal);
     signal.throwIfAborted();
-    const call = bridge('auto','http',JSON.stringify({
+    const call = bridge(companionId,'http',JSON.stringify({
       route:'guest-http',url:url.href,method:'GET',headers:[],
     }));
     const cancel = () => call.cancel?.();
@@ -75,7 +91,7 @@ export function guestNetHandler(pkg, post) {
       const result = await call;
       reader = result.reader;
       if (!reader || result.url !== url.href || result.status !== 200)
-        throw Error('Invalid guest DNS response from extension');
+        throw Error('Invalid guest DNS response from companion');
       const decoder = new TextDecoder();
       let text = '', size = 0;
       for (;;) {
@@ -120,11 +136,11 @@ export function guestNetHandler(pkg, post) {
       headers.set(name,value);
     }
     if (data.bodyB64 !== undefined && data.contentType) headers.set('Content-Type',data.contentType);
-    const bridge = await requireExtension();
+    const bridge = await requireCompanion();
     await authorize(url,signal,method);
     signal.throwIfAborted();
 
-    const call = bridge('auto','http',JSON.stringify({route:'guest-http',url:url.href,method,headers:[...headers],bodyB64:data.bodyB64}));
+    const call = bridge(companionId,'http',JSON.stringify({route:'guest-http',url:url.href,method,headers:[...headers],bodyB64:data.bodyB64}));
     const cancel = () => call.cancel?.();
     signal.addEventListener('abort',cancel,{once:true});
     let reader;
@@ -132,8 +148,8 @@ export function guestNetHandler(pkg, post) {
       const stream = await call;
       reader = stream.reader;
       if (!reader || stream.url !== url.href || !Number.isInteger(stream.status))
-        throw Error('Invalid guest HTTP response from extension');
-      const head = {status:stream.status,via:'extension',finalUrl:stream.url,
+        throw Error('Invalid guest HTTP response from companion');
+      const head = {status:stream.status,via:companionId === 'userscript' ? 'userscript' : 'extension',finalUrl:stream.url,
         headers:stream.headers.filter(([name]) => responseHeaders.has(name))};
       signal.throwIfAborted();
       post({id,head});

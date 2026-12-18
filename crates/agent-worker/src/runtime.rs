@@ -36,7 +36,10 @@ impl Remote {
 impl agent::RemoteDelegate for Remote {
     async fn delegate(&self, server: Option<&str>, task: &str) -> Result<String, String> {
         let result = self
-            .call("_wasm_agent/remote/delegate", json!({"server":server,"task":task}))
+            .call(
+                "_wasm_agent/remote/delegate",
+                json!({"server":server,"task":task}),
+            )
             .await?;
         result["text"]
             .as_str()
@@ -90,6 +93,34 @@ impl agent::UiTools for Remote {
             json!({"action":"call","name":tool.name,"revision":tool.revision,"arguments":args}),
         )
         .await
+    }
+}
+#[async_trait(?Send)]
+impl agent::BrowserOriginGrants for Remote {
+    async fn list(&self, purpose: agent::OriginPurpose) -> Result<Vec<String>, String> {
+        let value = self
+            .call(
+                "_wasm_agent/browser_origins",
+                json!({"action":"list","purpose":purpose.as_str()}),
+            )
+            .await?;
+        serde_json::from_value(value).map_err(|e| e.to_string())
+    }
+    async fn add(&self, origin: &str, purpose: agent::OriginPurpose) -> Result<(), String> {
+        self.call(
+            "_wasm_agent/browser_origins",
+            json!({"action":"add","origin":origin,"purpose":purpose.as_str()}),
+        )
+        .await?;
+        Ok(())
+    }
+    async fn remove(&self, origin: &str, purpose: agent::OriginPurpose) -> Result<(), String> {
+        self.call(
+            "_wasm_agent/browser_origins",
+            json!({"action":"remove","origin":origin,"purpose":purpose.as_str()}),
+        )
+        .await?;
+        Ok(())
     }
 }
 struct BrowserTurnState {
@@ -401,21 +432,25 @@ impl agent::Approver for Approval {
         let n = self.counter.get() + 1;
         self.counter.set(n);
         let mut params = json!({"sessionId":self.session,"toolCall":{"toolCallId":r.request_id,"title":r.summary,"status":"pending","rawInput":{"tool":r.tool}},"options":[{"optionId":"once","name":"ui.allow_once.14c936b6","kind":"allow_once"},{"optionId":"always","name":"本次一律允許","kind":"allow_always"},{"optionId":"deny","name":"ui.deny.0f7e826a","kind":"reject_once"}]});
-        if matches!(
-            r.tool.as_str(),
-            "browser_snapshot"
-                | "browser_action"
-                | "browser_open"
-                | "mcp_call_tool"
-                | "goose_settings_write"
-                | "goose_settings_mcp_write"
-                | "delegate_acp"
-                | "goose_remote_settings"
-                | "manage_schedule"
-                | "remember"
-                | "forget"
-        ) {
+        // Only offer "allow always in this chat" when the policy will
+        // actually remember it (`rememberable` is the policy's single
+        // source of truth; a hand-maintained tool list here once missed
+        // plugin tools and instruction-path writes, so the card
+        // promised a memory that was silently discarded). When the
+        // grant covers a whole installed plugin, pass its id so the
+        // card labels the real scope instead of implying one tool.
+        if r.remember_domain {
+            // Stranger-domain card: "allow once" means only this time
+            // (nothing persistent is written); the always option is
+            // the explicit remember choice and is labelled as such.
+            params["rememberDomain"] = json!(true);
+            params["options"][0]["name"] = json!("ui.allow_once_only");
+            params["options"][1]["name"] = json!("ui.allow_and_remember_domain");
+        } else if !r.rememberable {
             params["options"].as_array_mut().unwrap().remove(1);
+        } else if let Some(plugin) = &r.remember_plugin {
+            params["rememberPlugin"] = json!(plugin);
+            params["rememberPluginTools"] = json!(r.remember_plugin_tools);
         }
         match self
             .peer
@@ -628,6 +663,7 @@ impl Runtime {
         )
         .await;
         a.set_browser(Arc::new(self.remote.clone()));
+        a.set_browser_origin_grants(Arc::new(self.remote.clone()));
         a.set_mcp(Arc::new(self.remote.clone()));
         a.set_javascript(Arc::new(self.remote.clone()));
         a.set_ui_tools(Arc::new(self.remote.clone()));

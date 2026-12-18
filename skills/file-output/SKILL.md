@@ -16,5 +16,5 @@ Use this skill whenever the user asks for a file, a report, a spreadsheet, slide
 3. The export path extension must match the format (for example `reports/q4.xlsx`). After exporting, report the exact workspace path and size from the tool result, plus any warning it returned. The user downloads the file from the workspace editor: binary documents show as not editable there, and the Download button saves the real file.
 4. Limitations:
    - Document styling is minimal (headings, tables, bullets, one chart); there is no template or theme support, and no image embedding yet.
-   - Editor text files are capped at 2 MiB and binary downloads at 16 MiB. Split larger outputs.
+   - `export_document` output is capped at 8 MiB. Split larger outputs.
    - Never write credentials or secrets into an output file, and never put a secret in a document title or filename.
