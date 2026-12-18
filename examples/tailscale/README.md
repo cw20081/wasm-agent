@@ -1,5 +1,9 @@
 # Tailscale Bridge（DERP）插件
 
+來源：基於 [tailscale/tailscale](https://github.com/tailscale/tailscale)
+（固定上游 commit 見「重新打包」段），自架控制面範例使用
+[Headscale](https://github.com/juanfont/headscale)。上游授權見各自 repo。
+
 ## 安裝 Tailscale Bridge
 
 在更新後的 wasm-agent 開啟「設定 → 擴充功能 → WASM Plugin」，貼上 [GitHub Raw 的 manifest 網址](https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/tailscale/manifest.json)，按「安裝」。宿主會從同一 GitHub 目錄下載右側面板、WebSocket 程式和包含 WASM 與 Go runtime 的 `tailscale-bridge.tgz`，並核對 SHA-256。若從同一個網址裝過舊版，可直接按「更新」。

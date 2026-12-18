@@ -1,13 +1,5 @@
 wasm-agent
 
-This project uses Goose GDK 0.1.0-alpha.13, from the Goose project
-(https://github.com/aaif-goose/goose), under Apache License 2.0.
-
-The browser build includes a local adaptation of goose-context-management.
-See patches/goose-context-management.patch for the changes. The build also
-downloads the matching goose-providers crate and applies its local patch.
-Pinned sources and checksums are recorded in tools/setup-vendor.sh.
-
 The GPUI text input in app/src/text_input.rs is adapted from Zed's GPUI
 input example. See app/LICENSE-APACHE for the Zed copyright and license.
 The vendored wasm_thread sources include local changes for browser CSP

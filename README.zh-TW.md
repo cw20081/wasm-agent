@@ -251,5 +251,7 @@ flowchart TB
 
 ## 授權
 
-[Apache License 2.0](LICENSE)（SPDX：`Apache-2.0`）。第三方聲明見
-[NOTICE](NOTICE)；範例插件的上游授權見各自 README。
+[Apache License 2.0](LICENSE)（SPDX：`Apache-2.0`）。基於
+[Goose](https://github.com/aaif-goose/goose)（GDK 0.1.0-alpha.13，本地
+WASM patch 見 `patches/`）。其他第三方聲明見 [NOTICE](NOTICE)；
+範例插件的上游來源與授權見各自 README。

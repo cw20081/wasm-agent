@@ -297,6 +297,8 @@ Authoritative version sources: `extension/manifest.json`, the userscript
 
 ## License
 
-[Apache License 2.0](LICENSE) (SPDX: `Apache-2.0`). See [NOTICE](NOTICE)
-for third-party attributions; example plugins carry their upstream
-licences in their READMEs.
+[Apache License 2.0](LICENSE) (SPDX: `Apache-2.0`). Based on
+[Goose](https://github.com/aaif-goose/goose) (GDK 0.1.0-alpha.13, with
+local WASM patches under `patches/`). See [NOTICE](NOTICE) for other
+third-party attributions; example plugins carry their upstream sources
+and licences in their READMEs.
