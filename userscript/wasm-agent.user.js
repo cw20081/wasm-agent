@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         wasm-agent provider bridge
 // @namespace    wasm-agent
-// @version      1.5.3
+// @version      1.5.4
 // @downloadURL  https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @updateURL    https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @description  OAuth and HTTP bridge for the wasm-agent application
@@ -39,7 +39,9 @@ void (async () => {
   // only the factory defaults; never edit them to add an origin, use the menu instead.
   // @downloadURL/@updateURL above pin the official HTTPS source; they only take effect once
   // this file is pushed to that repository path.
-  const defaultAllowedOrigins = ['http://localhost:8080', 'http://127.0.0.1:8080'];
+  const defaultAllowedOrigins = ['http://localhost:8080', 'http://127.0.0.1:8080', 'https://cw20081.github.io'];
+  // Set to false to disable browser action risk prompts in this userscript.
+  const browserRiskEnabled = true;
   // Optional restriction to exact HTTPS origins. An empty list uses the manager's site permissions.
   const defaultTargetOrigins = [];
   const validOrigin = value => {
@@ -133,6 +135,14 @@ void (async () => {
   if (!isApp && !isTarget(location)) return;
   if (verbose) console.info('[browser-controller] bridge entry on ' + location.hostname);
   const safariManager = /(?:^|\b)userscripts(?:\b|$)/i.test((typeof GM_info === 'object' ? GM_info : gmApi?.info)?.scriptHandler || '');
+  // Tampermonkey documents redirect:error starting with build 6180.
+  // Unknown managers and versions must not receive guest requests: some
+  // silently follow redirects before reporting the final URL.
+  const managerInfo = (typeof GM_info === 'object' ? GM_info : gmApi?.info) || {};
+  const managerVersion = String(managerInfo.version || '').match(/^(\d+)\.(\d+)\.(\d+)(?:\D|$)/);
+  const guestRedirectSafe = /^tampermonkey$/i.test(managerInfo.scriptHandler || '') && !!managerVersion &&
+    (Number(managerVersion[1]) > 4 || (Number(managerVersion[1]) === 4 &&
+      (Number(managerVersion[2]) > 19 || (Number(managerVersion[2]) === 19 && Number(managerVersion[3]) >= 6180))));
   const xhrApi = typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : gmApi?.xmlHttpRequest?.bind(gmApi);
   function bridgeXHR(options) {
     if (!xhrApi) throw Error('USERSCRIPT_XHR_UNAVAILABLE');
@@ -150,9 +160,9 @@ void (async () => {
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = '511fbc7fa4ce3b99aaf8dcc331281034640c96b0ddf71f5ead0b3378da03f3b5';
+  const companionBuildHash = 'a0b403d424630c246243127795df2a4f927cd75ceccc7739c8246412373bc813';
   const companionIdentity = () => ({kind: 'userscript',
-    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.3',
+    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.4',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
 // Shared by the extension content script and the bundled userscript.
 (() => {
@@ -191,14 +201,25 @@ void (async () => {
   const personal = /\b(?:e[ -]?mail|phone|mobile|first[ _-]?name|last[ _-]?name|full[ _-]?name|given[ _-]?name|family[ _-]?name|street|bday|address|postal|zip|passport|birthday|birth|identity|username|contact)\b|姓名|名字|姓氏|電話|手機|郵件|信箱|地址|郵遞區號|護照|生日|身分證|身份證|聯絡|个人资料|氏名|住所|電話番号/i;
   const transaction = /\b(?:pay(?:ment)?|purchase|checkout|place[ _-]+order|submit[ _-]+order|confirm[ _-]+(?:order|booking|reservation)|cancel[ _-]+(?:order|booking|reservation)|buy|book[ _-]+now|reserve[ _-]+now|credit[ _-]+card|billing)\b|付款|支付|下單|下单|結帳|结账|購買|购买|刷卡|信用卡|(?:確認|取消|完成)(?:訂位|訂房|預約|訂單|訂票)|立即(?:預訂|訂位|訂房|訂票)|注文確定|決済/i;
   const search = /\b(?:search|filter|apply filters|find|availability|check availability)\b|搜尋|搜索|查詢|篩選|查看空位|空き状況|検索/i;
+  const transactionExact = /^(?:book|reserve|order|confirm booking|預訂|預約|訂位|訂票|訂房|预约)$/i;
+  const defaults = Object.freeze({personal:personal.source, transaction:transaction.source, transactionExact:transactionExact.source, search:search.source});
+  globalThis.wasmAgentBrowserRiskDefaults = defaults;
+  const patterns = policy => {
+    const compile = (key, fallback) => {
+      try { return typeof policy?.[key] === 'string' ? new RegExp(policy[key], 'i') : fallback; }
+      catch { return fallback; }
+    };
+    return {personal:compile('personal', personal), transaction:compile('transaction', transaction), transactionExact:compile('transactionExact', transactionExact), search:compile('search', search)};
+  };
   const fieldMetadata = el => [label(el), el.name, el.id, el.getAttribute('autocomplete')]
     .join(' ').replace(/([a-z])([A-Z])/g, '$1 $2');
-  const isPersonalField = field => personal.test(fieldMetadata(field)) ||
+  const isPersonalField = (field, matcher = personal) => matcher.test(fieldMetadata(field)) ||
     /^(?:name|姓名|聯絡人|联系人)$/i.test(label(field)) ||
     field.matches('input[type=email],input[type=tel]');
   const containsEmail = value => /[^\s@]+@[^\s@]+\.[^\s@]+/.test(String(value));
-  function navigationRisk(url) {
-    if (transaction.test(url.pathname)) return 'transaction';
+  function navigationRisk(url, policy) {
+    if (policy?.enabled === false) return null;
+    if (patterns(policy).transaction.test(url.pathname)) return 'transaction';
     // Any query string can carry exfiltrated data (/collect?x=<secret>), not
     // only recognisably personal keys, so every query navigation needs the
     // user's approval card (which shows the full URL). This also covers
@@ -207,7 +228,9 @@ void (async () => {
     return null;
   }
   globalThis.wasmAgentBrowserNavigationRisk = navigationRisk;
-  function actionRisk(action, el) {
+  function actionRisk(action, el, policy) {
+    if (policy?.enabled === false) return null;
+    const {personal, transaction, transactionExact, search} = patterns(policy);
     if (action.type === 'scroll') return null;
     // Back returns to a page the user already visited; it sends no new data,
     // but the destination origin/query is unknown to the companion, so it
@@ -215,25 +238,25 @@ void (async () => {
     if (action.type === 'back') return 'personal_data';
     if (action.type === 'navigate') {
       let url; try { url = new URL(action.url); } catch { return null; }
-      return navigationRisk(url);
+      return navigationRisk(url, policy);
     }
     if (action.type === 'click' && el instanceof HTMLAnchorElement) {
-      const risk = navigationRisk(new URL(el.href));
+      const risk = navigationRisk(new URL(el.href), policy);
       if (risk) return risk;
     }
     const own = fieldMetadata(el) + ' ' + target(el);
     const name = label(el);
-    if (/^(?:book|reserve|order|confirm booking|預訂|預約|訂位|訂票|訂房|预约)$/i.test(name))
+    if (transactionExact.test(name))
       return 'transaction';
     if (transaction.test(own)) return 'transaction';
     if (['fill', 'select'].includes(action.type)) {
-      if (isPersonalField(el) || containsEmail(action.value)) return 'personal_data';
+      if (isPersonalField(el, personal) || containsEmail(action.value)) return 'personal_data';
       return null;
     }
     const submits = action.type === 'submit' ||
       (el.form && el.matches('button:not([type]),button[type=submit],input[type=submit],input[type=image]'));
     if (submits) {
-      if (el.form && Array.from(el.form.elements).some(isPersonalField)) return 'personal_data';
+      if (el.form && Array.from(el.form.elements).some(field => isPersonalField(field, personal))) return 'personal_data';
       if (!(search.test(own) && (el.form?.method ?? 'get') === 'get' && (el.getAttribute('formmethod') ?? 'get').toLowerCase() === 'get'))
         return 'submission';
     }
@@ -271,9 +294,9 @@ void (async () => {
   };
   const safeUrl = () => location.origin + location.pathname;
   const clear = message => { throw new Error(message); };
-  globalThis.createWasmAgentBrowserPage = ({crossOrigin = false, validateNavigation, handoff, describeNavigation = false} = {}) => {
+  globalThis.createWasmAgentBrowserPage = ({crossOrigin = false, validateNavigation, handoff, describeNavigation = false, riskPolicy} = {}) => {
     let lease;
-    const page = (tabId, op, request, scopedOrigins) => {
+    const page = (tabId, op, request, scopedOrigins, currentRiskPolicy = riskPolicy) => {
       if (op === 'capabilities') return {version: 1, available: true, actions, reason: null};
       if (op === 'end') { lease = undefined; return null; }
       if (op === 'snapshot') {
@@ -393,7 +416,7 @@ void (async () => {
         if (scopedOrigins && !scopedOrigins.includes(destination.origin))
           return clear('BG_NETWORK_AUTHORIZATION_REQUIRED');
       }
-      const risk = actionRisk(action, el);
+      const risk = actionRisk(action, el, currentRiskPolicy);
       // destination is explicitly null when the action has no known
       // navigation target: a missing field means an outdated companion
       // and the agent gate fails closed for click/submit.
@@ -631,7 +654,7 @@ function createUserscriptBrowser(isApp, isTarget) {
     if (signal.aborted) return;
     let resnapshotAfter = 0, navigation;
     const page = globalThis.createWasmAgentBrowserPage({
-      crossOrigin:true, validateNavigation:validateUrl, describeNavigation:true,
+      crossOrigin:true, validateNavigation:validateUrl, describeNavigation:true, riskPolicy:{enabled:browserRiskEnabled},
       handoff: url => {
         if (navigation?.destination !== url.href) throw Error('TARGET_URL_CHANGED');
         if (navigation.routed) resnapshotAfter = Date.now() + 900;
@@ -660,7 +683,7 @@ function createUserscriptBrowser(isApp, isTarget) {
       if (!signal.aborted && msg?.deadline > Date.now() && validId(msg.id) && msg.id !== last &&
           (msg.op !== 'snapshot' || (document.readyState !== 'loading' && Date.now() >= resnapshotAfter))) {
         last = msg.id;
-        let reply, navigateTo, replied = false;
+        let reply, navigateTo;
         try {
           if (msg.op === 'navigate') {
             const url = new URL(msg.request.url);
@@ -684,22 +707,6 @@ function createUserscriptBrowser(isApp, isTarget) {
               }
               if (signal.aborted || Date.now() >= msg.deadline ||
                   (await channel.read('in'))?.id !== msg.id) throw Error('BROWSER_CANCELLED');
-              // A click/submit/navigate may unload this document before a
-              // post-action reply can be written to GM storage and polled by
-              // the app (the extension's message reply does not have this
-              // race). Inspect above has validated the node, risk and
-              // destination, so reply first, give the app a poll cycle to
-              // read it, then perform the action. If the action itself then
-              // fails, the next snapshot shows the real state.
-              if (['click','submit','navigate','back'].includes(msg.request?.request?.action?.type)) {
-                owner = msg.turn; frame.mark(owner);
-                await channel.send('out', {id:msg.id, value:{version:1,
-                  request_id:msg.request.request.request_id,
-                  binding:msg.request.request.binding, success:true, error:null}});
-                replied = true;
-                await sleep(400);
-                if (signal.aborted) throw Error('BROWSER_CANCELLED');
-              }
             }
             const value = page(index(id), msg.op, msg.request);
             // A click/submit/back may navigate without a known destination
@@ -715,7 +722,7 @@ function createUserscriptBrowser(isApp, isTarget) {
             reply = {value:msg.op === 'inspect' ? {risk:value.risk, destination:value.destination ?? null} : value};
           }
         } catch (error) { reply = {error:error.message}; }
-        if (!replied) await channel.send('out', {id:msg.id, ...reply});
+        await channel.send('out', {id:msg.id, ...reply});
         status('paired (' + msg.op + ')');
         if (navigateTo) { setTimeout(() => { if (!signal.aborted && owner === msg.turn) location.assign(navigateTo); }, 300); }
         if (msg.op === 'end' && owner === undefined && !reply.error) {
@@ -846,7 +853,7 @@ function createUserscriptBrowser(isApp, isTarget) {
       if (typeof request?.url !== 'string' || request.url.length > 4096) throw Error('INVALID_BROWSER_URL');
       const url = new URL(request.url);
       validateUrl(url);
-      const risk = globalThis.wasmAgentBrowserNavigationRisk(url);
+      const risk = globalThis.wasmAgentBrowserNavigationRisk(url, {enabled:browserRiskEnabled});
       if (op === 'inspect_open') return {risk};
       if (risk !== null && risk !== request.approved_risk) throw Error('BROWSER_CONFIRMATION_REQUIRED');
       if (window_options?.private === true && /adguard/i.test(manager?.scriptHandler || '')) throw Error('USERSCRIPT_PRIVATE_UNSUPPORTED_ADGUARD');
@@ -1036,13 +1043,8 @@ function createUserscriptBrowser(isApp, isTarget) {
   }
   function openHttp(payload, send, state) {
     if (payload.route === 'guest-http') {
-      // Same contract as the extension guest-http route (extension/guest-http.js
-      // + transport.js): arbitrary method, allowlisted headers, <=1 MiB body,
-      // redirects refused, filtered response headers, chunked pull delivery.
-      // Platform ceiling: some managers (Userscripts/Safari) ignore
-      // redirect:'error' and follow the redirect before we can refuse it; we
-      // detect the changed final URL and fail, but the redirected request has
-      // already been sent. The extension refuses before following.
+      if (!guestRedirectSafe) throw Error('auth.proxy.guest_redirect_unsupported');
+      // Only managers with documented redirect:error support reach this route.
       let url;
       try { url = new URL(payload?.url); } catch { throw Error('auth.provider.invalid_url'); }
       if (!['http:','https:'].includes(url.protocol) || url.username || url.password || url.hash)
@@ -1209,7 +1211,7 @@ function createUserscriptBrowser(isApp, isTarget) {
       if(data.type==='cancel'){state.closed=true;state.abort?.abort();port.close();return;}
       if(data.type==='pull'){state.pull?.();return;}
       if(started){send({error:'auth.bridge.duplicate_request'});return;} started=true;
-      Promise.resolve().then(async()=>{if(data.type==='probe')send({type:'result',value:{http:typeof xhrApi==='function',rpcHttp:typeof xhrApi==='function',artifact:typeof xhrApi==='function',guestHttp:typeof xhrApi==='function',browser:(await browser({op:'capabilities',turn:'00000000000000000000000000000000',session:'companion-probe'},()=>false)).available===true,background:'host-page',identity:companionIdentity()}});else if(data.type==='login')send({type:'result',value:await login(data.payload,send,()=>state.closed,locale)});else if(data.type==='http')openHttp(data.payload,send,state);else if(data.type==='browser')send({type:'result',value:await browser(data.payload,()=>state.closed)});else throw Error('auth.bridge.unknown_operation');}).catch(e=>send({error:e.message}));
+      Promise.resolve().then(async()=>{if(data.type==='probe')send({type:'result',value:{http:typeof xhrApi==='function',rpcHttp:typeof xhrApi==='function',artifact:typeof xhrApi==='function',guestHttp:typeof xhrApi==='function' && guestRedirectSafe,browser:(await browser({op:'capabilities',turn:'00000000000000000000000000000000',session:'companion-probe'},()=>false)).available===true,background:'host-page',identity:companionIdentity()}});else if(data.type==='login')send({type:'result',value:await login(data.payload,send,()=>state.closed,locale)});else if(data.type==='http')openHttp(data.payload,send,state);else if(data.type==='browser')send({type:'result',value:await browser(data.payload,()=>state.closed)});else throw Error('auth.bridge.unknown_operation');}).catch(e=>send({error:e.message}));
     };
     port.start();send({type:'connected'});
   };

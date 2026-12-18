@@ -72,6 +72,8 @@ check('sync failure surfaced then cleared on retry (real Firefox)',se.rejected&&
 // companion gate with simulated outdated status (gate code is the real page code)
 const gate=await ev(`(async()=>{
   const saved=globalThis.wasmAgentCompanions;
+  const savedLocal=globalThis.wasmAgentLocalDevelopment;
+  globalThis.wasmAgentLocalDevelopment=()=>false;
   globalThis.wasmAgentCompanions={...saved,extensionStatus:'outdated',extensionDetected:true};
   const out={};
   for(const [name,op,payload] of [
@@ -82,6 +84,7 @@ const gate=await ev(`(async()=>{
     catch(e){out[name]=e.code||e.message;}
   }
   globalThis.wasmAgentCompanions=saved;
+  globalThis.wasmAgentLocalDevelopment=savedLocal;
   return JSON.stringify(out);
 })()`);
 const g=JSON.parse(gate);

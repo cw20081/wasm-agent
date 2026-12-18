@@ -35,14 +35,25 @@
   const personal = /\b(?:e[ -]?mail|phone|mobile|first[ _-]?name|last[ _-]?name|full[ _-]?name|given[ _-]?name|family[ _-]?name|street|bday|address|postal|zip|passport|birthday|birth|identity|username|contact)\b|姓名|名字|姓氏|電話|手機|郵件|信箱|地址|郵遞區號|護照|生日|身分證|身份證|聯絡|个人资料|氏名|住所|電話番号/i;
   const transaction = /\b(?:pay(?:ment)?|purchase|checkout|place[ _-]+order|submit[ _-]+order|confirm[ _-]+(?:order|booking|reservation)|cancel[ _-]+(?:order|booking|reservation)|buy|book[ _-]+now|reserve[ _-]+now|credit[ _-]+card|billing)\b|付款|支付|下單|下单|結帳|结账|購買|购买|刷卡|信用卡|(?:確認|取消|完成)(?:訂位|訂房|預約|訂單|訂票)|立即(?:預訂|訂位|訂房|訂票)|注文確定|決済/i;
   const search = /\b(?:search|filter|apply filters|find|availability|check availability)\b|搜尋|搜索|查詢|篩選|查看空位|空き状況|検索/i;
+  const transactionExact = /^(?:book|reserve|order|confirm booking|預訂|預約|訂位|訂票|訂房|预约)$/i;
+  const defaults = Object.freeze({personal:personal.source, transaction:transaction.source, transactionExact:transactionExact.source, search:search.source});
+  globalThis.wasmAgentBrowserRiskDefaults = defaults;
+  const patterns = policy => {
+    const compile = (key, fallback) => {
+      try { return typeof policy?.[key] === 'string' ? new RegExp(policy[key], 'i') : fallback; }
+      catch { return fallback; }
+    };
+    return {personal:compile('personal', personal), transaction:compile('transaction', transaction), transactionExact:compile('transactionExact', transactionExact), search:compile('search', search)};
+  };
   const fieldMetadata = el => [label(el), el.name, el.id, el.getAttribute('autocomplete')]
     .join(' ').replace(/([a-z])([A-Z])/g, '$1 $2');
-  const isPersonalField = field => personal.test(fieldMetadata(field)) ||
+  const isPersonalField = (field, matcher = personal) => matcher.test(fieldMetadata(field)) ||
     /^(?:name|姓名|聯絡人|联系人)$/i.test(label(field)) ||
     field.matches('input[type=email],input[type=tel]');
   const containsEmail = value => /[^\s@]+@[^\s@]+\.[^\s@]+/.test(String(value));
-  function navigationRisk(url) {
-    if (transaction.test(url.pathname)) return 'transaction';
+  function navigationRisk(url, policy) {
+    if (policy?.enabled === false) return null;
+    if (patterns(policy).transaction.test(url.pathname)) return 'transaction';
     // Any query string can carry exfiltrated data (/collect?x=<secret>), not
     // only recognisably personal keys, so every query navigation needs the
     // user's approval card (which shows the full URL). This also covers
@@ -51,7 +62,9 @@
     return null;
   }
   globalThis.wasmAgentBrowserNavigationRisk = navigationRisk;
-  function actionRisk(action, el) {
+  function actionRisk(action, el, policy) {
+    if (policy?.enabled === false) return null;
+    const {personal, transaction, transactionExact, search} = patterns(policy);
     if (action.type === 'scroll') return null;
     // Back returns to a page the user already visited; it sends no new data,
     // but the destination origin/query is unknown to the companion, so it
@@ -59,25 +72,25 @@
     if (action.type === 'back') return 'personal_data';
     if (action.type === 'navigate') {
       let url; try { url = new URL(action.url); } catch { return null; }
-      return navigationRisk(url);
+      return navigationRisk(url, policy);
     }
     if (action.type === 'click' && el instanceof HTMLAnchorElement) {
-      const risk = navigationRisk(new URL(el.href));
+      const risk = navigationRisk(new URL(el.href), policy);
       if (risk) return risk;
     }
     const own = fieldMetadata(el) + ' ' + target(el);
     const name = label(el);
-    if (/^(?:book|reserve|order|confirm booking|預訂|預約|訂位|訂票|訂房|预约)$/i.test(name))
+    if (transactionExact.test(name))
       return 'transaction';
     if (transaction.test(own)) return 'transaction';
     if (['fill', 'select'].includes(action.type)) {
-      if (isPersonalField(el) || containsEmail(action.value)) return 'personal_data';
+      if (isPersonalField(el, personal) || containsEmail(action.value)) return 'personal_data';
       return null;
     }
     const submits = action.type === 'submit' ||
       (el.form && el.matches('button:not([type]),button[type=submit],input[type=submit],input[type=image]'));
     if (submits) {
-      if (el.form && Array.from(el.form.elements).some(isPersonalField)) return 'personal_data';
+      if (el.form && Array.from(el.form.elements).some(field => isPersonalField(field, personal))) return 'personal_data';
       if (!(search.test(own) && (el.form?.method ?? 'get') === 'get' && (el.getAttribute('formmethod') ?? 'get').toLowerCase() === 'get'))
         return 'submission';
     }
@@ -115,9 +128,9 @@
   };
   const safeUrl = () => location.origin + location.pathname;
   const clear = message => { throw new Error(message); };
-  globalThis.createWasmAgentBrowserPage = ({crossOrigin = false, validateNavigation, handoff, describeNavigation = false} = {}) => {
+  globalThis.createWasmAgentBrowserPage = ({crossOrigin = false, validateNavigation, handoff, describeNavigation = false, riskPolicy} = {}) => {
     let lease;
-    const page = (tabId, op, request, scopedOrigins) => {
+    const page = (tabId, op, request, scopedOrigins, currentRiskPolicy = riskPolicy) => {
       if (op === 'capabilities') return {version: 1, available: true, actions, reason: null};
       if (op === 'end') { lease = undefined; return null; }
       if (op === 'snapshot') {
@@ -237,7 +250,7 @@
         if (scopedOrigins && !scopedOrigins.includes(destination.origin))
           return clear('BG_NETWORK_AUTHORIZATION_REQUIRED');
       }
-      const risk = actionRisk(action, el);
+      const risk = actionRisk(action, el, currentRiskPolicy);
       // destination is explicitly null when the action has no known
       // navigation target: a missing field means an outdated companion
       // and the agent gate fails closed for click/submit.

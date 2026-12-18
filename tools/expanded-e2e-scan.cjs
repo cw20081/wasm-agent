@@ -75,7 +75,7 @@ const b64 = (text) => btoa(text);
   try {
     // ---- probe / capabilities ----
     const probe = (await call('probe', {})).value;
-    check('probe http+browser+guestHttp', probe.http===true && probe.browser===true && probe.guestHttp===true,
+    check('probe http+browser+guestHttp', probe.http===true && probe.browser===true && probe.guestHttp===(CFG.mode==='extension'),
       JSON.stringify(probe.identity));
     if (CFG.mode === 'extension') {
       const state = await wasmAgentProbeCompanions();
@@ -90,6 +90,13 @@ const b64 = (text) => btoa(text);
     await expectError('snapshot before open fails', /OPEN_TAB_FIRST|NO_RECENT_WEB_TAB/,
       () => browserCall('snapshot', null));
 
+    if (CFG.mode === 'userscript') {
+      await expectError('unsafe manager refuses guest before request', /guest_redirect_unsupported/,
+        () => guest({url:CFG.echo+'/redir307', method:'POST', bodyB64:b64('x')}));
+      const response = await fetch(CFG.echo+'/hits');
+      const hits = await response.json();
+      check('unsafe manager sent no redirect destination request', hits.redirTarget===0, JSON.stringify(hits));
+    } else {
     // ---- guest-http: methods ----
     for (const method of ['GET','POST','PUT','PATCH','DELETE','OPTIONS','PROPFIND']) {
       const r = await guest({url:CFG.echo+'/echo', method,
@@ -115,8 +122,7 @@ const b64 = (text) => btoa(text);
     await expectError('guest redirect 307 POST refused', /guest_redirect/,
       () => guest({url:CFG.echo+'/redir307', method:'POST', bodyB64:b64('x')}));
     const hits = JSON.parse((await guest({url:CFG.echo+'/hits', method:'GET'})).text);
-    check('guest redirect destination not requested (extension) or detected (userscript)',
-      CFG.mode==='userscript' ? true : hits.redirTarget===0, JSON.stringify(hits));
+    check('guest redirect destination not requested', hits.redirTarget===0, JSON.stringify(hits));
     await expectError('guest DNS failure is network error', /network/,
       () => guest({url:'https://nonexistent.invalid/', method:'GET'}));
     await expectError('guest connection refused is network error', /network/,
@@ -157,6 +163,7 @@ const b64 = (text) => btoa(text);
     check('guest 1MiB request body accepted', JSON.parse(bigReq.text).bodyLength===1024*1024,
       JSON.parse(bigReq.text).bodyLength);
 
+    }
     // ---- browser: open / redirect chain ----
     await expectError('open javascript: refused', /UNSUPPORTED_BROWSER_URL|USERSCRIPT_TARGET_ORIGIN_NOT_ALLOWED|INVALID/,
       () => browserCall('open', {url:'javascript:alert(1)'}));
@@ -433,7 +440,7 @@ const b64 = (text) => btoa(text);
     if(u.pathname==='/redir302'){res.writeHead(302,{location:'/redir-target'});res.end();return;}
     if(u.pathname==='/redir307'){res.writeHead(307,{location:'/redir-target'});res.end();return;}
     if(u.pathname==='/redir-target'){redirTargetHits++;res.writeHead(200,{'content-type':'application/json'});res.end('{}');return;}
-    if(u.pathname==='/hits'){res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({redirTarget:redirTargetHits}));return;}
+    if(u.pathname==='/hits'){res.writeHead(200,{'content-type':'application/json','access-control-allow-origin':'*'});res.end(JSON.stringify({redirTarget:redirTargetHits}));return;}
     if(u.pathname==='/big'){res.writeHead(200,{'content-type':'application/octet-stream'});res.end(Buffer.alloc(2*1024*1024,120));return;}
     const status=Number(u.searchParams.get('s'))||201;
     res.writeHead(status,{'content-type':'application/json','x-guest':'yes'});

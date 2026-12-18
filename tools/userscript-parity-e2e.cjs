@@ -46,8 +46,13 @@ const call = (operation, payload) => new Promise((resolve, reject) => {
       const browserCall=(op,request)=>call('browser',{op,request,turn,session,window_options:{foreground:true}});
       const probe = await call('probe', {});
       check('probe http+browser', probe.http===true && probe.browser===true, JSON.stringify(probe));
-      check('probe guestHttp', probe.guestHttp===true, 'guestHttp='+probe.guestHttp);
+      check('unsafe manager does not advertise guestHttp', probe.guestHttp===false, 'guestHttp='+probe.guestHttp);
       check('probe identity', probe.identity?.kind==='userscript' && probe.identity?.integrity===null);
+      try {
+        await call('http',{route:'guest-http',url:CFG.echo+'/redir',method:'GET',headers:[]});
+        check('unsafe manager refuses guest-http before request', false);
+      } catch(e){ check('unsafe manager refuses guest-http before request', /guest_redirect_unsupported/.test(e.message), e.message); }
+      if (probe.guestHttp) {
       try {
         await call('http',{route:'guest-http',url:CFG.echo+'/echo',method:'PUT',
           headers:[['authorization','Bearer x']],bodyB64:btoa('hello')});
@@ -65,6 +70,7 @@ const call = (operation, payload) => new Promise((resolve, reject) => {
         check('guest-http redirect refused', false);
       } catch(e){ check('guest-http redirect refused', /guest_redirect/.test(e.message), e.message); }
 
+      }
       const opened = await browserCall('open',{url:CFG.first});
       check('browser open', !!opened.tab_id, JSON.stringify(opened));
       let snap = await browserCall('snapshot', null);

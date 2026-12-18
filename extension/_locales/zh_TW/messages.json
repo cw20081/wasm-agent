@@ -22,5 +22,29 @@
   },
   "ext_browser_description": {
     "message": "在 Agent 描述要瀏覽的網站。Agent 可以直接在背景開啟並控制新分頁。"
+  },
+  "ext_risk_enabled": {
+    "message": "啟用瀏覽器操作風險確認"
+  },
+  "ext_risk_description": {
+    "message": "關閉後不再提示瀏覽器操作風險；網域授權及其他存取限制仍然生效。下方可編輯不分大小寫的正規表示式，儲存後生效。"
+  },
+  "ext_risk_personal": {
+    "message": "個人資料偵測字詞（正規表示式）"
+  },
+  "ext_risk_transaction": {
+    "message": "交易偵測字詞（正規表示式）"
+  },
+  "ext_risk_search": {
+    "message": "搜尋偵測字詞（正規表示式）"
+  },
+  "ext_risk_reset": {
+    "message": "還原預設"
+  },
+  "ext_risk_invalid": {
+    "message": "請輸入有效且非空的正規表示式（每項最多 4096 字元）。"
+  },
+  "ext_risk_transaction_exact": {
+    "message": "交易按鈕精確偵測字詞（正規表示式）"
   }
 }

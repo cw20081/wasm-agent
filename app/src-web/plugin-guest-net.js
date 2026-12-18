@@ -41,12 +41,11 @@ export function guestNetHandler(pkg, post) {
 
   // Guest HTTP is provided by a verified-native companion: the extension
   // when present (it refuses redirects before following them), otherwise a
-  // native userscript (GM XHR; some managers follow a redirect before it can
-  // be refused, which the userscript detects and reports as guest_redirect).
+  // userscript that advertises redirect-safe guest HTTP support.
   async function requireCompanion() {
     const bridge = globalThis.wasmAgentPlan;
     const unsupported = () => Error(globalThis.wasmAgentTranslate?.('auth.proxy.guest_http_unavailable')
-      ?? 'Guest HTTP requires a compatible wasm-agent extension (0.7.5 or later) or userscript (1.5.0 or later)');
+      ?? 'Guest HTTP requires a compatible extension or userscript with redirect protection; Safari Userscripts does not support it.');
     if (typeof bridge !== 'function') throw unsupported();
     if (globalThis.wasmAgentCompanions?.extensionGuestHttp) { companionId = 'auto'; return bridge; }
     if (globalThis.wasmAgentCompanions?.userscriptGuestHttp) { companionId = 'userscript'; return bridge; }

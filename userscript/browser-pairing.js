@@ -190,7 +190,7 @@ function createUserscriptBrowser(isApp, isTarget) {
     if (signal.aborted) return;
     let resnapshotAfter = 0, navigation;
     const page = globalThis.createWasmAgentBrowserPage({
-      crossOrigin:true, validateNavigation:validateUrl, describeNavigation:true,
+      crossOrigin:true, validateNavigation:validateUrl, describeNavigation:true, riskPolicy:{enabled:browserRiskEnabled},
       handoff: url => {
         if (navigation?.destination !== url.href) throw Error('TARGET_URL_CHANGED');
         if (navigation.routed) resnapshotAfter = Date.now() + 900;
@@ -219,7 +219,7 @@ function createUserscriptBrowser(isApp, isTarget) {
       if (!signal.aborted && msg?.deadline > Date.now() && validId(msg.id) && msg.id !== last &&
           (msg.op !== 'snapshot' || (document.readyState !== 'loading' && Date.now() >= resnapshotAfter))) {
         last = msg.id;
-        let reply, navigateTo, replied = false;
+        let reply, navigateTo;
         try {
           if (msg.op === 'navigate') {
             const url = new URL(msg.request.url);
@@ -243,22 +243,6 @@ function createUserscriptBrowser(isApp, isTarget) {
               }
               if (signal.aborted || Date.now() >= msg.deadline ||
                   (await channel.read('in'))?.id !== msg.id) throw Error('BROWSER_CANCELLED');
-              // A click/submit/navigate may unload this document before a
-              // post-action reply can be written to GM storage and polled by
-              // the app (the extension's message reply does not have this
-              // race). Inspect above has validated the node, risk and
-              // destination, so reply first, give the app a poll cycle to
-              // read it, then perform the action. If the action itself then
-              // fails, the next snapshot shows the real state.
-              if (['click','submit','navigate','back'].includes(msg.request?.request?.action?.type)) {
-                owner = msg.turn; frame.mark(owner);
-                await channel.send('out', {id:msg.id, value:{version:1,
-                  request_id:msg.request.request.request_id,
-                  binding:msg.request.request.binding, success:true, error:null}});
-                replied = true;
-                await sleep(400);
-                if (signal.aborted) throw Error('BROWSER_CANCELLED');
-              }
             }
             const value = page(index(id), msg.op, msg.request);
             // A click/submit/back may navigate without a known destination
@@ -274,7 +258,7 @@ function createUserscriptBrowser(isApp, isTarget) {
             reply = {value:msg.op === 'inspect' ? {risk:value.risk, destination:value.destination ?? null} : value};
           }
         } catch (error) { reply = {error:error.message}; }
-        if (!replied) await channel.send('out', {id:msg.id, ...reply});
+        await channel.send('out', {id:msg.id, ...reply});
         status('paired (' + msg.op + ')');
         if (navigateTo) { setTimeout(() => { if (!signal.aborted && owner === msg.turn) location.assign(navigateTo); }, 300); }
         if (msg.op === 'end' && owner === undefined && !reply.error) {
@@ -405,7 +389,7 @@ function createUserscriptBrowser(isApp, isTarget) {
       if (typeof request?.url !== 'string' || request.url.length > 4096) throw Error('INVALID_BROWSER_URL');
       const url = new URL(request.url);
       validateUrl(url);
-      const risk = globalThis.wasmAgentBrowserNavigationRisk(url);
+      const risk = globalThis.wasmAgentBrowserNavigationRisk(url, {enabled:browserRiskEnabled});
       if (op === 'inspect_open') return {risk};
       if (risk !== null && risk !== request.approved_risk) throw Error('BROWSER_CONFIRMATION_REQUIRED');
       if (window_options?.private === true && /adguard/i.test(manager?.scriptHandler || '')) throw Error('USERSCRIPT_PRIVATE_UNSUPPORTED_ADGUARD');

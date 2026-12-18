@@ -204,7 +204,8 @@ async function browser(origin, source, appOrigins, payload, signal) {
     const raw = payload.request?.url;
     if (typeof raw !== 'string' || raw.length > 4096) throw Error('INVALID_BROWSER_URL');
     const url = browserUrl(raw, origin, appOrigins);
-    const risk = globalThis.wasmAgentBrowserNavigationRisk(url);
+    const {browserRiskPolicy} = await api.storage.local.get('browserRiskPolicy');
+    const risk = globalThis.wasmAgentBrowserNavigationRisk(url, browserRiskPolicy);
     if (op === 'inspect_open') return {risk};
     if (risk !== null && risk !== payload.request.approved_risk) throw Error('BROWSER_CONFIRMATION_REQUIRED');
     if (signal.aborted) throw Error('BROWSER_CANCELLED');

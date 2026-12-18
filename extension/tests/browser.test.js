@@ -172,6 +172,14 @@ test('live risk check allows ordinary search and stops contact and checkout acti
   const send = attempt('n3',contact);
   assert.equal(page(42,'inspect',send).risk,'personal_data');
   assert.throws(() => page(42,'action',send), /BROWSER_CONFIRMATION_REQUIRED/);
+  assert.equal(page(42,'inspect',attempt('n2',payment),undefined,{enabled:false}).risk,null);
+  assert.equal(page(42,'action',attempt('n2',payment),undefined,{enabled:false}).success,true);
+  const custom = {enabled:true,transaction:'specialword',transactionExact:'^nevermatch$'};
+  assert.equal(page(42,'inspect',attempt('n2',payment),undefined,custom).risk,null);
+  payment.textContent = 'specialword';
+  assert.equal(page(42,'inspect',attempt('n2',payment),undefined,custom).risk,'transaction');
+  assert.equal(sandbox.wasmAgentBrowserNavigationRisk(new URL('https://site.example/?x=1'), {enabled:false}),null);
+  assert.equal(sandbox.wasmAgentBrowserNavigationRisk(new URL('https://site.example/specialword'), custom),'transaction');
 });
 
 test('target frame clears only when its controlling turn ends', async () => {
@@ -182,7 +190,7 @@ test('target frame clears only when its controlling turn ends', async () => {
   window.self = window.top = window;
   const context = vm.createContext({
     window, location:{origin:'https://site.example'},
-    chrome:{runtime:{id:'companion',onMessage:{addListener(fn) { receive = fn; }}}},
+    chrome:{runtime:{id:'companion',onMessage:{addListener(fn) { receive = fn; }}},storage:{local:{async get(){return {};}}}},
     setTimeout:() => 1, clearTimeout() {},
     document:{
       createElement:() => ({dataset:{},setAttribute() {},style:{setProperty(key,value) { styles.set(key,value); }},
@@ -193,14 +201,14 @@ test('target frame clears only when its controlling turn ends', async () => {
   vm.runInContext(await readFile(new URL('../browser-page.js', import.meta.url), 'utf8'), context);
   context.createWasmAgentBrowserPage = () => (_id, op) => op;
   vm.runInContext(script, context);
-  const call = (op,owner) => receive({type:'wasm-agent-browser-target-v1',origin:'https://site.example',op,owner},
-    {id:'companion'},() => {});
-  call('snapshot','turn-1');
+  const call = (op,owner) => new Promise(resolve => receive({type:'wasm-agent-browser-target-v1',origin:'https://site.example',op,owner},
+    {id:'companion'},resolve));
+  await call('snapshot','turn-1');
   assert.equal(frame.isConnected,true);
   assert.equal(styles.get('pointer-events'),'none');
-  call('end','old-turn');
+  await call('end','old-turn');
   assert.equal(frame.isConnected,true);
-  call('end','turn-1');
+  await call('end','turn-1');
   assert.equal(frame.isConnected,false);
 });
 

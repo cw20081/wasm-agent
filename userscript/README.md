@@ -1,6 +1,6 @@
 # wasm-agent userscript
 
-現行版本 **1.5.3**，為無法安裝 extension 的環境（尤其 iPad／iPhone
+現行版本 **1.5.4**，為無法安裝 extension 的環境（尤其 iPad／iPhone
 Safari）提供 provider／OAuth 代理、插件資源下載（`artifact` 路由）、
 guest HTTP 與瀏覽器控制。與 extension 的完整對照見
 [Wiki：Companion 對照](../docs/wiki/companions.md)。
@@ -12,13 +12,12 @@ guest HTTP 與瀏覽器控制。與 extension 的完整對照見
    [Violentmonkey](https://violentmonkey.github.io/)；iPad／iPhone Safari
    用 [Userscripts app](https://apps.apple.com/us/app/userscripts/id1463298887)
    （第三方 app；iPad 實機尚未驗證，此路徑為實驗性）。再在管理器安裝
-   `wasm-agent.user.js`。預設只接受本機 `http://localhost:8080` 與
-   `http://127.0.0.1:8080`；部署到其他網址（含官方 Pages
-   `https://cw20081.github.io`）時，用選單指令「wasm-agent: set app
+   `wasm-agent.user.js`。預設接受 `https://cw20081.github.io`、本機 `http://localhost:8080` 與
+   `http://127.0.0.1:8080`；部署到其他網址時，用選單指令「wasm-agent: set app
    origins」設定完整的可信任 HTTPS origin（含必要的 port）；管理器無
    選單時，在 app 網址後加 `#wasm-agent-userscript-config` 於 prompt
    輸入。HTTPS 本身不是授權，否則任何網站都能用你的憑證呼叫代理。
-   設定存於 GM 儲存，不要編輯腳本檔案：安裝前以設定頁檔案驗證器核對
+   已儲存的自訂清單會覆蓋預設清單，請自行加入上述 Pages origin。設定存於 GM 儲存：安裝前以設定頁檔案驗證器核對
    官方檔，app 無法偵測安裝後的修改（見 Wiki 安全模型）。管理器需
    允許腳本在該網站執行以及對供應商網域的跨來源請求。
 2. 重新整理 wasm-agent，進入 provider 設定，選擇 **Userscript**；一般
@@ -44,6 +43,11 @@ broker 以 vault 金鑰加密後保存。登入與請求期間，腳本管理器
 實際支援情況必須在目標裝置驗證。只有信任的 origin 應加入白名單，同源
 頁面程式碼能呼叫此代理。實機使用前請確認管理器遵守 redirect 選項，
 否則有將請求資料送到轉址目的地的風險。
+
+Guest HTTP（例如 unkernel 網路代理）只在能確認支援拒絕轉址的
+Tampermonkey 4.19.6180 以上版本啟用；Safari Userscripts 和其他未確認的
+管理器會回報不支援，請改用 extension。一般 provider、OAuth 和下載路徑
+仍受上段所述管理器轉址限制影響。
 
 直連選項讓推論 HTTP 由 broker 直接送出；ChatGPT 授權仍需要 extension
 提供登入互動。使用 userscript 進行授權與代理時，請選 Userscript。
@@ -87,6 +91,9 @@ app 判為 native，app 無法分辨。因此不要編輯腳本檔案，origin �
 origin），並確認來源為官方 repo。無 identity 的舊版顯示 outdated 並
 降級敏感能力。Release 流程見
 [部署文件](../docs/deploy/README.md#companion-原生驗證與-release-流程)。
+
+若要關閉瀏覽器操作風險確認，可自行將腳本中的 `browserRiskEnabled`
+設為 `false`；此修改會使檔案與官方完整性雜湊不同。關閉後仍需遵守網域授權。
 
 ## 與 extension 的平台落差
 

@@ -82,7 +82,8 @@ export async function custodianBrowserCall(request) {
         ['auth.openai.com', 'chatgpt.com'].includes(url.hostname)) {
       throw Error('BG_NEEDS_ATTENTION');
     }
-    const risk=globalThis.wasmAgentBrowserNavigationRisk(url);
+    const {browserRiskPolicy} = await api.storage.local.get('browserRiskPolicy');
+    const risk=globalThis.wasmAgentBrowserNavigationRisk(url, browserRiskPolicy);
     if (risk) throw Error('BROWSER_CONFIRMATION_REQUIRED');
     if (op === 'inspect_open') return {risk};
     const incognito=windowOptions?.private===true;

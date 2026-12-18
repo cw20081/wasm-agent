@@ -1,7 +1,7 @@
 # wasm-agent companion extension
 
 Chrome／Edge（121+）及 Firefox（140+）共用的 MV3 extension，現行版本
-**0.7.10**。它為 wasm-agent 提供 provider HTTP 代理（繞過 CORS）、ChatGPT
+**0.7.11**。它為 wasm-agent 提供 provider HTTP 代理（繞過 CORS）、ChatGPT
 訂閱登入、瀏覽器分頁控制、插件資源下載（`artifact` 路由）、guest HTTP，
 以及關閉 app 分頁後仍可執行的背景工作（custodian 與 ticket 見
 [背景工作規格](../docs/background-tickets.md)）。執行環境由套件自帶；
@@ -21,11 +21,15 @@ repository 設定 AMO secrets 時，CI 另以 `web-ext sign --channel=unlisted`
 簽章版判 native；見
 [部署文件](../docs/deploy/README.md#companion-原生驗證與-release-流程)）。
 AMO 拒絕同一版本重複簽章，重新簽章必須先更新版本；不要把舊版套件改名
-冒充新版。無法安裝 extension 時，可改用 userscript（現行 1.5.3，前景
+冒充新版。無法安裝 extension 時，可改用 userscript（現行 1.5.4，前景
 功能大致對齊但非全部，見 [userscript README](../userscript/README.md)
 與 [Wiki：Companion 對照](../docs/wiki/companions.md)）。
 
 ## 使用
+
+Extension 設定頁的「瀏覽器操作風險確認」可開關，並可編輯個資、交易、
+交易按鈕及搜尋字詞的正規表示式。還原預設後需按儲存；關閉風險確認
+不會關閉網域授權及其他存取限制。
 
 1. Chrome：在 `chrome://extensions` 開啟開發人員模式，載入未封裝的
    `extension/` 目錄。更新後按「↻」重新載入，再重新整理 app，新的

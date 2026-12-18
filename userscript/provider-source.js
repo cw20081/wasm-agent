@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         wasm-agent provider bridge
 // @namespace    wasm-agent
-// @version      1.5.3
+// @version      1.5.4
 // @downloadURL  https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @updateURL    https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @description  OAuth and HTTP bridge for the wasm-agent application
@@ -39,7 +39,9 @@ void (async () => {
   // only the factory defaults; never edit them to add an origin, use the menu instead.
   // @downloadURL/@updateURL above pin the official HTTPS source; they only take effect once
   // this file is pushed to that repository path.
-  const defaultAllowedOrigins = ['http://localhost:8080', 'http://127.0.0.1:8080'];
+  const defaultAllowedOrigins = ['http://localhost:8080', 'http://127.0.0.1:8080', 'https://cw20081.github.io'];
+  // Set to false to disable browser action risk prompts in this userscript.
+  const browserRiskEnabled = true;
   // Optional restriction to exact HTTPS origins. An empty list uses the manager's site permissions.
   const defaultTargetOrigins = [];
   const validOrigin = value => {
@@ -133,6 +135,14 @@ void (async () => {
   if (!isApp && !isTarget(location)) return;
   if (verbose) console.info('[browser-controller] bridge entry on ' + location.hostname);
   const safariManager = /(?:^|\b)userscripts(?:\b|$)/i.test((typeof GM_info === 'object' ? GM_info : gmApi?.info)?.scriptHandler || '');
+  // Tampermonkey documents redirect:error starting with build 6180.
+  // Unknown managers and versions must not receive guest requests: some
+  // silently follow redirects before reporting the final URL.
+  const managerInfo = (typeof GM_info === 'object' ? GM_info : gmApi?.info) || {};
+  const managerVersion = String(managerInfo.version || '').match(/^(\d+)\.(\d+)\.(\d+)(?:\D|$)/);
+  const guestRedirectSafe = /^tampermonkey$/i.test(managerInfo.scriptHandler || '') && !!managerVersion &&
+    (Number(managerVersion[1]) > 4 || (Number(managerVersion[1]) === 4 &&
+      (Number(managerVersion[2]) > 19 || (Number(managerVersion[2]) === 19 && Number(managerVersion[3]) >= 6180))));
   const xhrApi = typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : gmApi?.xmlHttpRequest?.bind(gmApi);
   function bridgeXHR(options) {
     if (!xhrApi) throw Error('USERSCRIPT_XHR_UNAVAILABLE');
@@ -150,9 +160,9 @@ void (async () => {
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = '511fbc7fa4ce3b99aaf8dcc331281034640c96b0ddf71f5ead0b3378da03f3b5';
+  const companionBuildHash = 'a0b403d424630c246243127795df2a4f927cd75ceccc7739c8246412373bc813';
   const companionIdentity = () => ({kind: 'userscript',
-    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.3',
+    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.4',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
   /* BROWSER_BLOCK */
 
@@ -220,13 +230,8 @@ void (async () => {
   }
   function openHttp(payload, send, state) {
     if (payload.route === 'guest-http') {
-      // Same contract as the extension guest-http route (extension/guest-http.js
-      // + transport.js): arbitrary method, allowlisted headers, <=1 MiB body,
-      // redirects refused, filtered response headers, chunked pull delivery.
-      // Platform ceiling: some managers (Userscripts/Safari) ignore
-      // redirect:'error' and follow the redirect before we can refuse it; we
-      // detect the changed final URL and fail, but the redirected request has
-      // already been sent. The extension refuses before following.
+      if (!guestRedirectSafe) throw Error('auth.proxy.guest_redirect_unsupported');
+      // Only managers with documented redirect:error support reach this route.
       let url;
       try { url = new URL(payload?.url); } catch { throw Error('auth.provider.invalid_url'); }
       if (!['http:','https:'].includes(url.protocol) || url.username || url.password || url.hash)
@@ -393,7 +398,7 @@ void (async () => {
       if(data.type==='cancel'){state.closed=true;state.abort?.abort();port.close();return;}
       if(data.type==='pull'){state.pull?.();return;}
       if(started){send({error:'auth.bridge.duplicate_request'});return;} started=true;
-      Promise.resolve().then(async()=>{if(data.type==='probe')send({type:'result',value:{http:typeof xhrApi==='function',rpcHttp:typeof xhrApi==='function',artifact:typeof xhrApi==='function',guestHttp:typeof xhrApi==='function',browser:(await browser({op:'capabilities',turn:'00000000000000000000000000000000',session:'companion-probe'},()=>false)).available===true,background:'host-page',identity:companionIdentity()}});else if(data.type==='login')send({type:'result',value:await login(data.payload,send,()=>state.closed,locale)});else if(data.type==='http')openHttp(data.payload,send,state);else if(data.type==='browser')send({type:'result',value:await browser(data.payload,()=>state.closed)});else throw Error('auth.bridge.unknown_operation');}).catch(e=>send({error:e.message}));
+      Promise.resolve().then(async()=>{if(data.type==='probe')send({type:'result',value:{http:typeof xhrApi==='function',rpcHttp:typeof xhrApi==='function',artifact:typeof xhrApi==='function',guestHttp:typeof xhrApi==='function' && guestRedirectSafe,browser:(await browser({op:'capabilities',turn:'00000000000000000000000000000000',session:'companion-probe'},()=>false)).available===true,background:'host-page',identity:companionIdentity()}});else if(data.type==='login')send({type:'result',value:await login(data.payload,send,()=>state.closed,locale)});else if(data.type==='http')openHttp(data.payload,send,state);else if(data.type==='browser')send({type:'result',value:await browser(data.payload,()=>state.closed)});else throw Error('auth.bridge.unknown_operation');}).catch(e=>send({error:e.message}));
     };
     port.start();send({type:'connected'});
   };
