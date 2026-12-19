@@ -97,9 +97,10 @@ pub fn rebind_backup_vault_with(
 
 /// Verify the backup code against the payload vault, then enroll this
 /// device's passkey and rebind. Enrollment failure (no authenticator, PRF
-/// unsupported, user dismissed) is not an import failure: the vault is
-/// imported with its backup slot retained. A wrong backup code errors
-/// before any passkey prompt.
+/// unsupported, user dismissed) aborts the import: the error propagates
+/// and nothing is written, so an imported copy is never silently left
+/// coupled to the original device. A wrong backup code errors before any
+/// passkey prompt.
 pub async fn rebind_backup_vault(
     vault_json: &str,
     backup_code: &str,
@@ -112,11 +113,21 @@ pub async fn rebind_backup_vault(
     let slot = file.backup_slot().expect("checked above").clone();
     let key = RecoveryKey::parse(backup_code)?;
     Vault::unlock_recovery(&slot, &key)?;
-    let passkey = crate::enroll_passkey(&file.prf_salt_bytes())
-        .await
-        .ok()
-        .map(|(id, prf)| (id, *prf));
-    rebind_backup_vault_with(file, backup_code, passkey)
+    let (id, prf) = crate::enroll_passkey(&file.prf_salt_bytes()).await?;
+    rebind_backup_vault_with(file, backup_code, Some((id, *prf)))
+}
+/// Replace every unlock slot with the new passkey plus a fresh recovery
+/// slot. Pure core of settings decoupling, testable with a fake PRF.
+fn decouple_slots(
+    file: &mut VaultFile,
+    vault: &Vault,
+    cred_id: &[u8],
+    prf: &[u8; 32],
+) -> Result<zeroize::Zeroizing<String>, BrokerError> {
+    let passkey_slot = vault.add_passkey_slot(cred_id, prf)?;
+    let (recovery_slot, recovery_key) = vault.add_recovery_slot()?;
+    file.slots = vec![passkey_slot, recovery_slot];
+    Ok(recovery_key.to_display())
 }
 impl Broker {
     pub fn passkey_slots(&self) -> Result<Vec<(String, String)>, BrokerError> {
@@ -137,6 +148,34 @@ impl Broker {
                 )
             })
             .collect())
+    }
+    /// True when this vault still carries the one-time backup slot, i.e.
+    /// it was imported without decoupling (older import path) and the
+    /// backup code plus the original device's credentials still unlock it.
+    pub fn backup_decoupling_pending(&self) -> Result<bool, BrokerError> {
+        let (file, _) = self.profile_file()?;
+        Ok(file.backup_slot().is_some())
+    }
+    /// One-click decoupling for an already-imported copy that still has
+    /// its backup slot: enroll this device's passkey, then replace every
+    /// slot (original passkeys, old recovery, backup slot) with the new
+    /// passkey plus a fresh recovery key, so the backup code stops
+    /// unlocking this copy. Enrollment happens before any write, so a
+    /// failed or dismissed ceremony leaves storage untouched. Returns
+    /// the fresh recovery key to show once.
+    pub async fn decouple_backup(&self) -> Result<zeroize::Zeroizing<String>, BrokerError> {
+        let file = load_file()?;
+        if file.backup_slot().is_none() {
+            return Err(BrokerError::Corrupt("no backup slot to decouple"));
+        }
+        let (id, prf) = crate::enroll_passkey(&file.prf_salt_bytes()).await?;
+        let (mut latest, _) = self.profile_file()?;
+        if latest.prf_salt.0 != file.prf_salt.0 || latest.backup_slot().is_none() {
+            return Err(BrokerError::Corrupt("vault changed during enrollment"));
+        }
+        let recovery = decouple_slots(&mut latest, &self.vault, &id, &prf)?;
+        storage::set(STORAGE_KEY, &latest.to_json()?)?;
+        Ok(recovery)
     }
     pub async fn add_passkey(&self) -> Result<(), BrokerError> {
         let file = load_file()?;
@@ -281,7 +320,9 @@ mod tests {
         let fresh = RecoveryKey::parse(out.recovery.as_deref().unwrap()).unwrap();
         assert!(Vault::unlock_recovery(bound.recovery_slot().unwrap(), &fresh).is_ok());
 
-        // Without binding, the backup slot is retained so the code unlocks.
+        // Pure core without a passkey retains the backup slot; the import
+        // path no longer uses this (binding failure aborts the import),
+        // but settings decoupling relies on such copies still unlocking.
         let skipped = rebind_backup_vault_with(f.clone(), &code, None).unwrap();
         assert!(!skipped.passkey_bound && !skipped.legacy && skipped.recovery.is_none());
         let kept = VaultFile::from_json(&skipped.vault_json).unwrap();
@@ -292,6 +333,34 @@ mod tests {
         legacy.slots.retain(|s| s.cred_id.0 != b"backup");
         let out = rebind_backup_vault_with(legacy, &code, Some((b"cred-b".to_vec(), prf_b))).unwrap();
         assert!(out.legacy && !out.passkey_bound);
+    }
+
+    #[test]
+    fn settings_decoupling_replaces_every_old_slot() {
+        // Imported-but-coupled copy: original passkey + recovery + backup slot.
+        let vault = Vault::generate().unwrap();
+        let mut f = VaultFile::new([9; 32]);
+        f.slots.push(vault.add_passkey_slot(b"cred-a", &[1; 32]).unwrap());
+        let (recovery_a, key_a) = vault.add_recovery_slot().unwrap();
+        f.slots.push(recovery_a);
+        let backup_key = RecoveryKey::generate().unwrap();
+        f.slots
+            .push(vault.add_recovery_slot_with_key(&backup_key, b"backup").unwrap());
+        let data = vault.seal("x", b"data").unwrap();
+
+        let fresh = decouple_slots(&mut f, &vault, b"cred-b", &[2; 32]).unwrap();
+        assert_eq!(f.slots.len(), 2);
+        assert!(f.backup_slot().is_none());
+        assert!(f.passkey_slot(b"cred-a").is_none());
+        let unlocked = Vault::unlock_passkey(f.passkey_slot(b"cred-b").unwrap(), &[2; 32]).unwrap();
+        assert_eq!(&unlocked.open("x", &data).unwrap()[..], b"data");
+        // Backup code and old recovery no longer unlock; fresh recovery does.
+        for slot in f.recovery_slots() {
+            assert!(Vault::unlock_recovery(slot, &backup_key).is_err());
+            assert!(Vault::unlock_recovery(slot, &key_a).is_err());
+        }
+        let fresh_key = RecoveryKey::parse(&fresh).unwrap();
+        assert!(Vault::unlock_recovery(f.recovery_slot().unwrap(), &fresh_key).is_ok());
     }
 
     #[test]

@@ -1355,8 +1355,10 @@ impl AcpClient {
             .unwrap_or(false)
     }
     /// Verify the backup code against the payload vault and bind this
-    /// device's passkey, replacing the old device's slots. Returns the
-    /// vault JSON to persist plus a fresh recovery key when bound.
+    /// device's passkey, replacing the old device's slots. Binding
+    /// failure errors out; the caller must abort the import and write
+    /// nothing. Returns the vault JSON to persist plus a fresh recovery
+    /// key.
     #[wasm_bindgen(js_name=rebindBackupVault)]
     pub async fn rebind_backup_vault(
         vault_json: String,
@@ -1636,6 +1638,38 @@ impl AcpClient {
         result
             .map_err(|_| JsValue::from_str("enrollment cancelled"))?
             .map_err(js_error)
+    }
+    /// True when the stored vault still carries its one-time backup slot
+    /// (imported without decoupling); settings offers one-click decoupling.
+    #[wasm_bindgen(js_name=backupPending)]
+    pub fn backup_pending(&self) -> Result<bool, JsValue> {
+        self.ui_broker()?
+            .backup_decoupling_pending()
+            .map_err(js_error)
+    }
+    /// Bind this device's passkey and drop every old slot (original
+    /// passkeys, old recovery, backup slot); returns the fresh recovery
+    /// key. A failed ceremony writes nothing.
+    #[wasm_bindgen(js_name=decoupleBackup)]
+    pub async fn decouple_backup(&self) -> Result<String, JsValue> {
+        let broker = self.ui_broker()?;
+        let key = "ui-passkey";
+        if self.inner.local.host.reads.borrow().contains_key(key) {
+            return Err(JsValue::from_str("enrollment is in progress"));
+        }
+        let (handle, reg) = futures::future::AbortHandle::new_pair();
+        self.inner
+            .local
+            .host
+            .reads
+            .borrow_mut()
+            .insert(key.into(), handle);
+        let result = futures::future::Abortable::new(broker.decouple_backup(), reg).await;
+        self.inner.local.host.reads.borrow_mut().remove(key);
+        Ok(result
+            .map_err(|_| JsValue::from_str("enrollment cancelled"))?
+            .map_err(js_error)?
+            .to_string())
     }
     #[wasm_bindgen(js_name=removePasskey)]
     pub fn remove_passkey(&self, credential: String) -> Result<(), JsValue> {

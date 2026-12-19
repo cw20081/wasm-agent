@@ -67,12 +67,19 @@ export function prepareImport(AcpClient,archive,recovery){
  let payload;try{payload=JSON.parse(dec.decode(clear));validate(payload);}finally{clear.fill(0);}
  return {payload,canBind:AcpClient.backupCanBind(payload.vault)};
 }
-// Step 2: optionally rebind to this device's passkey (user activation from
-// the bind click), then write everything, vault last, with rollback.
+// Step 2: a backup carrying settings (backup slot present) must rebind to
+// this device's passkey (user activation from the bind click) before
+// anything is written; binding failure aborts the import with storage
+// untouched. Only legacy/no-settings backups import unchanged. Then write
+// everything, vault last, with rollback.
 export async function commitImport(AcpClient,payload,recovery,{bind=false}={}){
- let vaultJson=payload.vault,outcome={passkeyBound:false,legacy:!AcpClient.backupCanBind(payload.vault),recovery:null};
- if(bind){
-  outcome=JSON.parse(await AcpClient.rebindBackupVault(payload.vault,recovery));
+ const canBind=AcpClient.backupCanBind(payload.vault);
+ if(canBind&&!bind)throw Error('ui.backup.bind_required');
+ let vaultJson=payload.vault,outcome={passkeyBound:false,legacy:!canBind,recovery:null};
+ if(canBind){
+  try{outcome=JSON.parse(await AcpClient.rebindBackupVault(payload.vault,recovery));}
+  catch(e){const err=Error('ui.backup.bind_failed');err.detail=String(e?.message||e);throw err;}
+  if(!outcome.passkeyBound){const err=Error('ui.backup.bind_failed');err.detail='passkey was not bound';throw err;}
   vaultJson=outcome.vault;
  }
  await withMaintenance(async worker=>{
@@ -89,6 +96,6 @@ export async function commitImport(AcpClient,payload,recovery,{bind=false}={}){
  return outcome;
 }
 export async function importBackup(AcpClient,archive,recovery){
- const {payload}=prepareImport(AcpClient,archive,recovery);
- return commitImport(AcpClient,payload,recovery);
+ const {payload,canBind}=prepareImport(AcpClient,archive,recovery);
+ return commitImport(AcpClient,payload,recovery,{bind:canBind});
 }

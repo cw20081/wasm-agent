@@ -23,7 +23,7 @@ import {Sessions, Transcript, Activity, Permission, TaskPlan} from './conversati
 import {recognitionCtor, startRecognition, speak, stopSpeaking, synthesisSupported} from './voice.js';
 
 const defaults={openai:'https://api.openai.com/v1',anthropic:'https://api.anthropic.com',chatgptplan:'https://api.openai.com/v1',google:'https://generativelanguage.googleapis.com/v1beta',openrouter:'https://openrouter.ai/api/v1',responses:'https://api.openai.com/v1',cloudflaredecision:'https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1'};
-const initial={client:null,busy:false,snapshot:null,prefs:{locale:'zh-Hant',light:false,idle_minutes:15},status:'ui.locked.4bd7d013',prompt:'',stream:'',sidebar:false,dialog:'',provider:{},providerAction:'setup',providerOriginal:{},acp:{servers:[],selected:''},model:'',appliedModel:'',effort:'',catalog:[],modelQuery:'',profiles:null,passkeys:[],workspaceName:'ui.sandbox.05fdf304',recovery:'',recoveryDescription:'',pending:[],optimistic:{},forceLocal:false};
+const initial={client:null,busy:false,snapshot:null,prefs:{locale:'zh-Hant',light:false,idle_minutes:15},status:'ui.locked.4bd7d013',prompt:'',stream:'',sidebar:false,dialog:'',provider:{},providerAction:'setup',providerOriginal:{},acp:{servers:[],selected:''},model:'',appliedModel:'',effort:'',catalog:[],modelQuery:'',profiles:null,passkeys:[],backupPending:false,workspaceName:'ui.sandbox.05fdf304',recovery:'',recoveryDescription:'',pending:[],optimistic:{},forceLocal:false};
 
 export function HtmlApp({AcpClient, i18n}) {
   const [data,setData]=useState(initial), ref=useRef(data), activity=useRef(Date.now()), history=useRef([]), historyIndex=useRef(-1), draft=useRef(''), scroll=useRef({follow:true,loading:false}), explicitLocale=useRef(false), dialogs=useRef({});
@@ -183,7 +183,7 @@ export function HtmlApp({AcpClient, i18n}) {
   },[jobToOpen,data.client,data.busy,data.snapshot?.running]);
   const follow=()=>{if(!scroll.current.follow)return;requestAnimationFrame(()=>{const el=document.querySelector('.conversation-scroll');if(el)el.scrollTo(0,el.scrollHeight);});};
   const onEvent=raw=>{const frame=JSON.parse(raw);if(frame.method==='session/request_permission')update(x=>({pending:[...x.pending,frame]}));else if(frame.method==='session/update'&&frame.params.update.sessionUpdate==='agent_message_chunk'){update(x=>({stream:x.stream+frame.params.update.content.text}));follow();}else if(frame.method==='session/update'||frame.method==='_wasm_agent/state')refresh();};
-  const security=()=>update({passkeys:JSON.parse(ref.current.client.passkeys())});
+  const security=()=>update({passkeys:JSON.parse(ref.current.client.passkeys()),backupPending:ref.current.client.backupPending()});
   const profiles=()=>update({profiles:JSON.parse(ref.current.client.profiles())});
   const stopForMaintenance=async()=>{const c=ref.current.client;closeToolPanel();if(c){update({...initial,prefs:ref.current.prefs});await c.close();c.free();}};
   const lock=async destination=>{if(!discardEditor())return;closeToolPanel();const c=ref.current.client;if(!c)return;update({...initial,prefs:ref.current.prefs,busy:true});history.current=[];setAttachments({});await c.close();c.free();if(destination)location.assign(destination);else location.reload();};
@@ -435,7 +435,9 @@ export function HtmlApp({AcpClient, i18n}) {
           <dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>{tr('ui.settings.draft_history')}</dd>
         </dl></section></Tabs.Panel>
         <Tabs.Panel value="auth">
-          {field('settings-auth')}{field('settings-idle')}
+          {field('settings-auth')}
+          {data.client&&data.backupPending&&<section className="settings-block"><h3>{tr('ui.backup.decouple_title')}</h3><p>{tr('ui.backup.decouple_help')}</p><Button disabled={busy} onClick={()=>run(()=>scoped(async()=>{if(!confirm(tr('ui.backup.decouple_confirm')))return;const recovery=await data.client.decoupleBackup();security();update({recovery,recoveryDescription:'ui.backup.decouple_done',dialog:'recovery-dialog'});} ))}>{tr('ui.backup.decouple_button')}</Button></section>}
+          {field('settings-idle')}
           {data.client&&<section className="settings-block"><h3>{tr('ui.secrets.title')}</h3><CredentialStore client={data.client} tr={tr}/></section>}
         </Tabs.Panel>
         <Tabs.Panel value="app">
