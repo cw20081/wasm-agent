@@ -51,6 +51,7 @@
 - 本機和遠端對話可共存。設定內可儲存多個具名端點，側欄選擇要瀏覽的 ACP 伺服器，並依握手能力顯示功能。`delegate_acp` 使用同一份端點清單，逐次審核，每次委派建立獨立 session。
 - 支援 ACP v1 JSON／POST SSE 及 Goose 相容 GET SSE。原生 Goose 使用原帳號及資料目錄即可讀取既有 session。載入採用遠端 session 的 cwd，歷史與列表按需載入。跨端接續不代表工作區、附件、工具或程序狀態同步。
 - 裝置端與遠端的檔案授權各自獨立。附件、ACP client 檔案操作與實際寫入遠端工作區是不同能力。部署方式與端點條件見 [部署指南](deploy/README.md#通用遠端-acp)。
+- 能力邊界：遠端 ACP（含 `delegate_acp` 委派）只取得對話文字（委派另有長度上限與逐次審核，自動允許模式不跳卡）。本機不向遠端宣告檔案或終端能力（`fs.readTextFile`／`writeTextFile`／`terminal` 皆為 false，委派不宣告任何 client capability），遠端回呼 `fs/*`、私有 host RPC（工作區列表／刪除、storage、plugin 呼叫）一律回 Method not found；`session/new` 不傳入本機 MCP 伺服器。因此遠端 agent 不能讀寫本機工作區、不能操作本機 plugin／瀏覽器／記憶／技能，也拿不到 Vault 密碼；它只能用自己主機上的工具與其 cwd 工作區。遠端 session 的 `session/request_permission` 會跳本機授權卡；委派路徑一律回 cancelled，不代為核准。
 
 ## 網頁控制
 
