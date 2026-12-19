@@ -20,7 +20,7 @@ export function awaitToolPort(pkg,signal) {
     };
     const aborted=()=>finish(Error('ui.tools.cancelled'));
     const ready=()=>{
-      const port=connects.get(pkg.revision);
+      const port=connects.get(pkg.revision)?.call;
       if(port)finish(null,port);
       else if(connectionErrors.has(pkg.revision))finish(Error(connectionErrors.get(pkg.revision)));
     };
@@ -31,6 +31,12 @@ export function awaitToolPort(pkg,signal) {
   });
 }
 
+// Force-close support: drop the RPC port and reject in-flight calls for a
+// plugin revision even if its frame component has not unmounted yet.
+export function disconnectTool(revision) {
+  connects.get(revision)?.disconnect();
+}
+
 export function connectToolFrame({frame,pkg,locale,onDirty,onReady,onError=()=>{},editorRequest}) {
   const expectedOrigin = pkg.builtin || (pkg.workspaceManifest && pkg.sandbox===false) ? location.origin : 'null';
   connectionErrors.delete(pkg.revision);
@@ -38,7 +44,7 @@ export function connectToolFrame({frame,pkg,locale,onDirty,onReady,onError=()=>{
   const waiting=new Map();
   const reply=(id,value,error)=>port?.postMessage(error?{jsonrpc:'2.0',id,error:{code:-32000,message:error}}:{jsonrpc:'2.0',id,result:value});
   const disconnect=()=>{
-    if(connects.get(pkg.revision)===call)connects.delete(pkg.revision);
+    if(connects.get(pkg.revision)?.call===call)connects.delete(pkg.revision);
     initialized=false;
     negotiated=false;
     port?.close();
@@ -113,7 +119,7 @@ export function connectToolFrame({frame,pkg,locale,onDirty,onReady,onError=()=>{
       }else if(data.method==='ui/notifications/initialized' && negotiated){
         initialized=true;
         onReady(true);
-        connects.set(pkg.revision,call);
+        connects.set(pkg.revision,{call,disconnect});
         dispatchEvent(new Event(changed));
       }else if(initialized && pkg.builtin && data.method==='wasm-agent/editor/dirty'){
         onDirty(data.params?.dirty===true);

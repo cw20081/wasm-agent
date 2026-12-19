@@ -511,11 +511,18 @@ impl Runtime {
         let mut details: Vec<agent_wire::Detail> = Vec::new();
         let mut turn_details_start = 0;
         if let Some(agent) = &agent {
-            for (i, message) in agent.display_messages().iter().enumerate() {
+            let messages = agent.display_messages();
+            let targets = Agent::detail_targets(&messages);
+            for (i, message) in messages.iter().enumerate() {
                 if Agent::starts_display_turn(message) {
                     turn_details_start = details.len();
                 }
-                details.extend(Agent::routing_steps(message).iter().filter_map(agent_wire::Detail::route));
+                details.extend(Agent::routing_steps(message).iter().filter_map(|step| {
+                    agent_wire::Detail::route(step).map(|mut detail| {
+                        detail.message = targets[i];
+                        detail
+                    })
+                }));
                 for (j, block) in message.content.iter().enumerate() {
                     if let Some(t) = block.as_thinking() {
                         details.push(agent_wire::Detail {
@@ -526,6 +533,7 @@ impl Runtime {
                             kind: "thought".into(),
                             input: None,
                             output: None,
+                            message: targets[i],
                         });
                     }
                     if let Some(req) = block.as_tool_request() {
@@ -540,6 +548,7 @@ impl Runtime {
                                 ),
                                 status: "in_progress".into(),
                                 kind: "tool".into(),
+                                message: targets[i],
                                 input: Some(
                                     serde_json::to_string_pretty(&call.arguments)
                                         .unwrap_or_default(),

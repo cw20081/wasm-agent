@@ -614,6 +614,36 @@ impl Agent {
         message.role == GooseRole::User && !message.as_concat_text().is_empty()
     }
 
+    /// For each display message, the transcript index of the assistant
+    /// reply its thinking/tool/routing details belong to: the next
+    /// assistant text in the same turn, or `None` if that reply has not
+    /// landed yet. Aligned with `display_messages()`.
+    pub fn detail_targets(messages: &[Message]) -> Vec<Option<usize>> {
+        let mut transcript_index = Vec::with_capacity(messages.len());
+        let mut next = 0;
+        for message in messages {
+            if message.as_concat_text().is_empty() {
+                transcript_index.push(None);
+            } else {
+                transcript_index.push(Some(next));
+                next += 1;
+            }
+        }
+        let mut targets = vec![None; messages.len()];
+        let mut reply = None;
+        for i in (0..messages.len()).rev() {
+            let message = &messages[i];
+            if message.role == GooseRole::Assistant && transcript_index[i].is_some() {
+                reply = transcript_index[i];
+            }
+            targets[i] = reply;
+            if Self::starts_display_turn(message) {
+                reply = None;
+            }
+        }
+        targets
+    }
+
     pub fn display_messages(&self) -> Vec<Message> {
         self.conversation
             .lock()
@@ -1758,6 +1788,26 @@ mod tests {
         );
         let (reloaded, _) = open(&Mock::new(), &store).await;
         assert_eq!(reloaded.transcript().len(), 2);
+    }
+
+    #[test]
+    fn detail_targets_attach_to_the_next_reply_in_the_same_turn() {
+        let call = rmcp::model::CallToolRequestParams::new("read_file".to_owned());
+        let messages = vec![
+            Message::user().with_text("first"),
+            Message::assistant().with_thinking("plan", "").with_tool_request("t1", Ok(call.clone())),
+            Message::assistant().with_text("answer one"),
+            Message::user().with_text("second"),
+            Message::assistant().with_thinking("more", ""),
+            Message::assistant().with_text("partial"),
+            Message::assistant().with_tool_request("t2", Ok(call)),
+        ];
+        // Transcript: 0 first, 1 answer one, 2 second, 3 partial.
+        // The trailing tool call has no reply yet.
+        assert_eq!(
+            Agent::detail_targets(&messages),
+            [Some(1), Some(1), Some(1), Some(3), Some(3), Some(3), None]
+        );
     }
 
     #[tokio::test]

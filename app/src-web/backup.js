@@ -32,8 +32,11 @@ export async function exportBackup(client,AcpClient,selection){
   if(selection.settings||selection.workspace){for(const f of await readTree(await selectedWorkspace(root)))if(selection.workspace||(selection.settings&&isGoose(f.path)))files.push({...f,area:'workspace'});}
   const settings={};if(selection.settings)for(const key of ['wasm-agent-browser-controller']){const value=localStorage.getItem(key);if(value!==null)settings[key]=value;}
   const background=selection.settings?await worker('backup-export'):null;
-  const payload={version:1,selection, vault:client.backupVault(!!selection.settings),files,settings,background};
-  const bytes=enc.encode(JSON.stringify(payload));try{return JSON.parse(AcpClient.sealBackup(bytes));}finally{bytes.fill(0);}
+  const prepared=JSON.parse(client.prepareBackupVault(!!selection.settings));
+  const payload={version:1,selection, vault:prepared.vault,files,settings,background};
+  const bytes=enc.encode(JSON.stringify(payload));
+  try{return {archive:JSON.parse(AcpClient.sealBackup(bytes,prepared.recovery)).archive,recovery:prepared.recovery};}
+  finally{bytes.fill(0);}
  });
 }
 async function databaseNonEmpty(name){
@@ -56,9 +59,23 @@ function validate(p){
  for(const [k,v] of Object.entries(p.settings))if(!p.selection.settings||!['wasm-agent-browser-controller','wasm-agent-renderer'].includes(k)||typeof v!=='string')throw Error('ui.backup.invalid');
  if(p.selection.settings&&(!p.background||!Array.isArray(p.background.schedules)||(p.background.extension!=null&&!Array.isArray(p.background.extension.schedules)))||!p.selection.settings&&p.background!==null)throw Error('ui.backup.invalid');
 }
-export async function importBackup(AcpClient,archive,recovery){
- const clear=AcpClient.openBackup(archive,recovery);let payload;try{payload=JSON.parse(dec.decode(clear));validate(payload);}finally{clear.fill(0);}
- return withMaintenance(async worker=>{
+// Step 1: open the envelope (wrong code fails the AEAD check here) and
+// validate, without writing anything. canBind means the payload vault
+// carries a backup slot, so the code alone can rebind a new passkey.
+export function prepareImport(AcpClient,archive,recovery){
+ let clear;try{clear=AcpClient.openBackup(archive,recovery);}catch{throw Error('ui.backup.wrong_key');}
+ let payload;try{payload=JSON.parse(dec.decode(clear));validate(payload);}finally{clear.fill(0);}
+ return {payload,canBind:AcpClient.backupCanBind(payload.vault)};
+}
+// Step 2: optionally rebind to this device's passkey (user activation from
+// the bind click), then write everything, vault last, with rollback.
+export async function commitImport(AcpClient,payload,recovery,{bind=false}={}){
+ let vaultJson=payload.vault,outcome={passkeyBound:false,legacy:!AcpClient.backupCanBind(payload.vault),recovery:null};
+ if(bind){
+  outcome=JSON.parse(await AcpClient.rebindBackupVault(payload.vault,recovery));
+  vaultJson=outcome.vault;
+ }
+ await withMaintenance(async worker=>{
   const root=await navigator.storage.getDirectory();await assertFresh(root);
   const previous={};for(const k of Object.keys(payload.settings))previous[k]=localStorage.getItem(k);
   let started=false,backgroundWritten=false;try{
@@ -66,7 +83,12 @@ export async function importBackup(AcpClient,archive,recovery){
    for(const area of ['log','providers','workspace']){const files=payload.files.filter(f=>f.area===area);if(files.length)await putTree(await dir(root,area==='log'?'wasm-agent/log/v1':'wasm-agent/'+area,true),files);}
    for(const [k,v] of Object.entries(payload.settings))localStorage.setItem(k,v);
    if(payload.background){await worker('backup-import',payload.background);backgroundWritten=true;}
-   localStorage.setItem(vaultKey,payload.vault);
+   localStorage.setItem(vaultKey,vaultJson);
   }catch(e){if(started){if(backgroundWritten)await worker('backup-rollback');try{await root.removeEntry('wasm-agent',{recursive:true});}catch(x){if(x.name!=='NotFoundError')throw x;}localStorage.removeItem(vaultKey);for(const [k,v] of Object.entries(previous))v===null?localStorage.removeItem(k):localStorage.setItem(k,v);}throw e;}
- });
+  });
+ return outcome;
+}
+export async function importBackup(AcpClient,archive,recovery){
+ const {payload}=prepareImport(AcpClient,archive,recovery);
+ return commitImport(AcpClient,payload,recovery);
 }

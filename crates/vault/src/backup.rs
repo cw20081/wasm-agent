@@ -22,8 +22,15 @@ struct Envelope {
 
 /// Encrypt a complete payload with a new, random recovery key.
 pub fn seal(payload: &[u8]) -> Result<(String, Zeroizing<String>), VaultError> {
+    let key = RecoveryKey::generate()?;
+    Ok((seal_with_key(payload, &key)?, key.to_display()))
+}
+
+/// Encrypt a complete payload under a caller-supplied recovery key, so the
+/// same code can also unwrap the payload vault's backup slot on import.
+pub fn seal_with_key(payload: &[u8], key: &RecoveryKey) -> Result<String, VaultError> {
     let vault = Vault::generate()?;
-    let (slot, key) = vault.add_recovery_slot()?;
+    let slot = vault.add_recovery_slot_with_key(key, &[])?;
     let payload = vault.seal(LABEL, payload)?;
     let envelope = Envelope {
         format: FORMAT.into(),
@@ -31,7 +38,7 @@ pub fn seal(payload: &[u8]) -> Result<(String, Zeroizing<String>), VaultError> {
         slot,
         payload,
     };
-    Ok((serde_json::to_string(&envelope)?, key.to_display()))
+    Ok(serde_json::to_string(&envelope)?)
 }
 
 /// Verify and decrypt the entire envelope before any restore writes occur.
@@ -60,6 +67,15 @@ mod tests {
         assert_eq!(&*open(&archive, &key).unwrap(), secret);
         let (_, other_key) = seal(b"other").unwrap();
         assert!(open(&archive, &other_key).is_err());
+    }
+
+    #[test]
+    fn seal_with_caller_key_only_opens_with_that_key() {
+        let key = RecoveryKey::generate().unwrap();
+        let archive = seal_with_key(b"payload", &key).unwrap();
+        assert_eq!(&*open(&archive, &key.to_display()).unwrap(), b"payload");
+        let other = RecoveryKey::generate().unwrap();
+        assert!(open(&archive, &other.to_display()).is_err());
     }
 
     #[test]

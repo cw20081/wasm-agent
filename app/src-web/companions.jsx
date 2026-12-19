@@ -127,6 +127,12 @@ export function CompanionSettings({tr}) {
   const statusLabel = kind => !available[kind + 'Detected']
     ? tr('ui.companion.not_detected')
     : tr(statusIds[available[kind + 'Status']] || statusIds.unknown);
+  // Explanations only help when nothing usable was detected or a
+  // comparison failed; a native companion needs no wall of notes.
+  const healthy = ['extension', 'userscript'].some(kind =>
+    available[kind + 'Detected'] && available[kind + 'Status'] === 'native' &&
+    available[kind + 'Identity']?.integrity !== false);
+  const showNotes = !healthy || (result && !result.native);
   return <section className="settings-block" id="settings-companions">
     <h3>{tr('ui.companion.title')}</h3>
     {['extension', 'userscript'].map(kind => {
@@ -138,14 +144,17 @@ export function CompanionSettings({tr}) {
           {identity && <> · {tr('ui.companion.reported', {version: identity.version ?? '?', buildHash: String(identity.buildHash ?? '?').slice(0, 12)})}</>}
         </p>
         {identity?.integrity === false && <p role="alert">{tr('ui.companion.integrity_failed')}</p>}
-        {!available[kind + 'Detected'] && <p>{tr('ui.companion.not_detected_hint', {origin: location.origin})}</p>}
         {available[kind + 'Detected'] && available[kind + 'Status'] === 'unknown' && <p>{tr('ui.companion.repair_hint')}</p>}
       </div>;
     })}
-    <p>{tr('ui.companion.self_report_note')}</p>
-    <p>{tr('ui.companion.update_hint')}</p>
+    {!available.extensionDetected && !available.userscriptDetected &&
+      <p>{tr('ui.companion.not_detected_hint', {origin: location.origin})}</p>}
+    {showNotes && <>
+      <p>{tr('ui.companion.self_report_note')}</p>
+      <p>{tr('ui.companion.update_hint')}</p>
+    </>}
     <h4>{tr('ui.companion.verify_title')}</h4>
-    <p>{tr('ui.companion.verify_hint')}</p>
+    {showNotes && <p>{tr('ui.companion.verify_hint')}</p>}
     <div id="companion-verify-drop"
       onDragOver={event => event.preventDefault()}
       onDrop={event => { event.preventDefault(); void verify(event.dataTransfer.files?.[0]); }}
