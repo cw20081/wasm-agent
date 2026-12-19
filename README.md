@@ -70,6 +70,13 @@ The vault is bound to **this origin + this browser**: another browser or
 address (even `localhost` vs `127.0.0.1`) is a new empty vault. Before
 clearing browser data or moving origins, export an encrypted backup in
 **Settings → App**; keep the backup key and recovery key separately.
+Importing a backup that includes settings requires binding the new
+device's passkey: if binding fails or is cancelled the import aborts and
+nothing is written (there is no skip option). A successful bind decouples
+the copy — the backup key and the original device's passkey stop
+unlocking it, and a fresh recovery key is issued. Copies imported before
+this rule that still accept the backup key can finish decoupling in
+**Settings → Authentication** with one click.
 
 **Which release asset?** Each push to `main` publishes a prerelease with
 four assets, plus an AMO-signed Firefox package when signing is

@@ -235,6 +235,18 @@ impl Vault {
         Ok((slot, key))
     }
 
+    /// Wrap the DEK under an existing recovery key, tagged with `cred_id`
+    /// (e.g. `b"backup"` for the one-time slot inside a backup payload).
+    /// Unlocking that slot is the cryptographic proof the key is correct:
+    /// the AEAD tag only verifies under the right KEK.
+    pub fn add_recovery_slot_with_key(
+        &self,
+        key: &RecoveryKey,
+        cred_id: &[u8],
+    ) -> Result<Slot, VaultError> {
+        self.wrap(SlotKind::Recovery, cred_id, &key.0)
+    }
+
     fn unwrap_slot(slot: &Slot, secret: &[u8; 32]) -> Result<Self, VaultError> {
         let kek = derive_key(secret, Some(&slot.hkdf_salt.0), &[kek_info(slot.kind)]);
         let dek_bytes = aead_open(&kek, &slot_aad(slot.kind, &slot.cred_id.0), &slot.wrapped)?;

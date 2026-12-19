@@ -123,6 +123,18 @@ impl VaultFile {
         self.slots.iter().find(|s| s.kind == SlotKind::Recovery)
     }
 
+    pub fn recovery_slots(&self) -> impl Iterator<Item = &Slot> {
+        self.slots.iter().filter(|s| s.kind == SlotKind::Recovery)
+    }
+
+    /// The one-time slot a backup payload carries so the backup code alone
+    /// can unwrap the DEK on the importing device and rebind a passkey.
+    pub fn backup_slot(&self) -> Option<&Slot> {
+        self.slots
+            .iter()
+            .find(|s| s.kind == SlotKind::Recovery && s.cred_id.0 == b"backup")
+    }
+
     pub fn prf_salt_bytes(&self) -> [u8; 32] {
         let mut out = [0u8; 32];
         out.copy_from_slice(&self.prf_salt.0); // length checked in from_json

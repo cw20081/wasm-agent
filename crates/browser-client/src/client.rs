@@ -841,6 +841,14 @@ impl RuntimeClient {
                         {
                             detail.status = "completed".into();
                         }
+                        let live_message = if c.is_remote() {
+                            match snapshot.transcript.last() {
+                                Some((false, _)) => Some(snapshot.transcript.len() - 1),
+                                _ => Some(snapshot.transcript.len()),
+                            }
+                        } else {
+                            None
+                        };
                         match u["sessionUpdate"].as_str() {
                             Some("_wasm_agent_turn_start") if !c.is_remote() => {
                                 snapshot.turn_details_start = snapshot.details.len();
@@ -863,6 +871,7 @@ impl RuntimeClient {
                                         title: "ui.reasoning_summary.c71d5942".into(),
                                         kind: "thought".into(),
                                         status: "in_progress".into(),
+                                        message: live_message,
                                         ..Default::default()
                                     });
                                 }
@@ -876,6 +885,7 @@ impl RuntimeClient {
                                     snapshot.details.push(agent_wire::Detail {
                                         id: id.into(),
                                         kind: "tool".into(),
+                                        message: live_message,
                                         ..Default::default()
                                     });
                                 }
@@ -1318,10 +1328,53 @@ impl AcpClient {
             .backup_vault(include_settings)
             .map_err(js_error)
     }
+    /// Payload vault for a backup plus the backup code sealing it. With
+    /// settings included the vault carries a one-time slot under that code
+    /// so the importing device can rebind its own passkey.
+    #[wasm_bindgen(js_name=prepareBackupVault)]
+    pub fn prepare_backup_vault(&self, include_settings: bool) -> Result<String, JsValue> {
+        let (vault, recovery) = self
+            .ui_broker()?
+            .prepare_backup_vault(include_settings)
+            .map_err(js_error)?;
+        Ok(json!({"vault":vault,"recovery":recovery.as_str()}).to_string())
+    }
     #[wasm_bindgen(js_name=sealBackup)]
-    pub fn seal_backup(payload: &[u8]) -> Result<String, JsValue> {
-        let (archive, recovery) = vault::backup::seal(payload).map_err(js_error)?;
-        Ok(json!({"archive":archive,"recovery":recovery.as_str()}).to_string())
+    pub fn seal_backup(payload: &[u8], recovery: String) -> Result<String, JsValue> {
+        let recovery = zeroize::Zeroizing::new(recovery);
+        let key = vault::RecoveryKey::parse(&recovery).map_err(js_error)?;
+        let archive = vault::backup::seal_with_key(payload, &key).map_err(js_error)?;
+        Ok(json!({"archive":archive}).to_string())
+    }
+    /// Does this payload vault carry a backup slot (i.e. can the backup
+    /// code rebind a passkey on this device)?
+    #[wasm_bindgen(js_name=backupCanBind)]
+    pub fn backup_can_bind(vault_json: String) -> bool {
+        vault::VaultFile::from_json(&vault_json)
+            .map(|file| file.backup_slot().is_some())
+            .unwrap_or(false)
+    }
+    /// Verify the backup code against the payload vault and bind this
+    /// device's passkey, replacing the old device's slots. Binding
+    /// failure errors out; the caller must abort the import and write
+    /// nothing. Returns the vault JSON to persist plus a fresh recovery
+    /// key.
+    #[wasm_bindgen(js_name=rebindBackupVault)]
+    pub async fn rebind_backup_vault(
+        vault_json: String,
+        backup_code: String,
+    ) -> Result<String, JsValue> {
+        let backup_code = zeroize::Zeroizing::new(backup_code);
+        let outcome = broker::rebind_backup_vault(&vault_json, &backup_code)
+            .await
+            .map_err(js_error)?;
+        Ok(json!({
+            "vault": outcome.vault_json,
+            "recovery": outcome.recovery.as_ref().map(|key| key.as_str()),
+            "passkeyBound": outcome.passkey_bound,
+            "legacy": outcome.legacy,
+        })
+        .to_string())
     }
     #[wasm_bindgen(js_name=openBackup)]
     pub fn open_backup(archive: String, recovery: String) -> Result<Vec<u8>, JsValue> {
@@ -1585,6 +1638,38 @@ impl AcpClient {
         result
             .map_err(|_| JsValue::from_str("enrollment cancelled"))?
             .map_err(js_error)
+    }
+    /// True when the stored vault still carries its one-time backup slot
+    /// (imported without decoupling); settings offers one-click decoupling.
+    #[wasm_bindgen(js_name=backupPending)]
+    pub fn backup_pending(&self) -> Result<bool, JsValue> {
+        self.ui_broker()?
+            .backup_decoupling_pending()
+            .map_err(js_error)
+    }
+    /// Bind this device's passkey and drop every old slot (original
+    /// passkeys, old recovery, backup slot); returns the fresh recovery
+    /// key. A failed ceremony writes nothing.
+    #[wasm_bindgen(js_name=decoupleBackup)]
+    pub async fn decouple_backup(&self) -> Result<String, JsValue> {
+        let broker = self.ui_broker()?;
+        let key = "ui-passkey";
+        if self.inner.local.host.reads.borrow().contains_key(key) {
+            return Err(JsValue::from_str("enrollment is in progress"));
+        }
+        let (handle, reg) = futures::future::AbortHandle::new_pair();
+        self.inner
+            .local
+            .host
+            .reads
+            .borrow_mut()
+            .insert(key.into(), handle);
+        let result = futures::future::Abortable::new(broker.decouple_backup(), reg).await;
+        self.inner.local.host.reads.borrow_mut().remove(key);
+        Ok(result
+            .map_err(|_| JsValue::from_str("enrollment cancelled"))?
+            .map_err(js_error)?
+            .to_string())
     }
     #[wasm_bindgen(js_name=removePasskey)]
     pub fn remove_passkey(&self, credential: String) -> Result<(), JsValue> {

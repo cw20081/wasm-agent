@@ -77,6 +77,10 @@ pub struct Detail {
     pub input: Option<String>,
     #[serde(default)]
     pub output: Option<String>,
+    /// Transcript index of the assistant reply this detail belongs to;
+    /// `None` while that reply has not landed yet.
+    #[serde(default)]
+    pub message: Option<usize>,
 }
 impl Detail {
     pub fn route(step: &Value) -> Option<Self> {

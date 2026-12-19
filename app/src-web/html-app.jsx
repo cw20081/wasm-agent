@@ -6,22 +6,24 @@ import {StorageUsage} from './storage-usage.jsx';
 import {ToolPanel} from './tool-panel.jsx';
 import {ToolPackages,usePackages} from './tool-packages.jsx';
 import {bindPluginVault,bindToolHost,editorPackage,isEnabledPlugin,watchPackages} from './tool-registry.js';
+import {disconnectTool} from './tool-rpc.js';
+import {forgetBinaryState} from './plugin-binary.js';
 import {invokeBinary} from './plugin-binary.js';
 import {awaitToolPort} from './tool-rpc.js';
 import {SystemOneSettings} from './system-one.jsx';
 import {useCompanions,CompanionSettings} from './companions.jsx';
 import React, {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {HtmlView} from './html-view.js';
-import {MantineProvider, Popover, Button, ActionIcon, Combobox, Select, TextInput, Loader, Modal, Tabs, Switch, useCombobox} from '@mantine/core';
+import {MantineProvider, Popover, Button, ActionIcon, Combobox, TextInput, Loader, Modal, Tabs, Switch, useCombobox} from '@mantine/core';
 import {AcpSettings,acpSettings} from './acp-settings.jsx';
 import {BackgroundJobs} from './background-jobs.jsx';
 import {WorkspaceSettings} from './workspace-settings.jsx';
 import {ProviderDialog} from './provider-dialog.jsx';
-import {Sessions, Transcript, Activity, TurnActivity, Permission, TaskPlan} from './conversation.jsx';
+import {Sessions, Transcript, Activity, Permission, TaskPlan} from './conversation.jsx';
 import {recognitionCtor, startRecognition, speak, stopSpeaking, synthesisSupported} from './voice.js';
 
 const defaults={openai:'https://api.openai.com/v1',anthropic:'https://api.anthropic.com',chatgptplan:'https://api.openai.com/v1',google:'https://generativelanguage.googleapis.com/v1beta',openrouter:'https://openrouter.ai/api/v1',responses:'https://api.openai.com/v1',cloudflaredecision:'https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1'};
-const initial={client:null,busy:false,snapshot:null,prefs:{locale:'zh-Hant',light:false,idle_minutes:15},status:'ui.locked.4bd7d013',prompt:'',stream:'',sidebar:false,dialog:'',provider:{},providerAction:'setup',providerOriginal:{},acp:{servers:[],selected:''},model:'',appliedModel:'',effort:'',catalog:[],modelQuery:'',profiles:null,passkeys:[],workspaceName:'ui.sandbox.05fdf304',recovery:'',recoveryDescription:'',pending:[],optimistic:{},forceLocal:false};
+const initial={client:null,busy:false,snapshot:null,prefs:{locale:'zh-Hant',light:false,idle_minutes:15},status:'ui.locked.4bd7d013',prompt:'',stream:'',sidebar:false,dialog:'',provider:{},providerAction:'setup',providerOriginal:{},acp:{servers:[],selected:''},model:'',appliedModel:'',effort:'',catalog:[],modelQuery:'',profiles:null,passkeys:[],backupPending:false,workspaceName:'ui.sandbox.05fdf304',recovery:'',recoveryDescription:'',pending:[],optimistic:{},forceLocal:false};
 
 export function HtmlApp({AcpClient, i18n}) {
   const [data,setData]=useState(initial), ref=useRef(data), activity=useRef(Date.now()), history=useRef([]), historyIndex=useRef(-1), draft=useRef(''), scroll=useRef({follow:true,loading:false}), explicitLocale=useRef(false), dialogs=useRef({});
@@ -49,6 +51,24 @@ export function HtmlApp({AcpClient, i18n}) {
   const selectedTool=enabledTools.find(row=>row.id===selectedId)||editorPackage;
   const activeTool=useRef(selectedTool),cancelTool=useRef(()=>{});
   const closeToolPanel=()=>{cancelTool.current();setEditorOpen(false);};
+  // A plugin is running while its panel is open or its headless frame is
+  // mounted for agent calls. Closing the panel unmounts the visible frame
+  // (iframe, listeners, blob URL, RPC port all released by ToolPanel
+  // cleanup); headless frames stay mounted by design until force-closed.
+  const runningPluginIds=[...new Set([
+    ...(editorOpen?[selectedTool.id]:[]),
+    ...enabledTools.filter(pkg=>headlessRevisions.includes(pkg.revision)).map(pkg=>pkg.id),
+  ])];
+  const forceClosePlugin=id=>{
+    const pkg=tools.find(row=>row.id===id);
+    if(!pkg)return;
+    cancelTool.current();
+    disconnectTool(pkg.revision);
+    forgetBinaryState(pkg.revision);
+    setHeadlessRevisions(current=>current.filter(revision=>revision!==pkg.revision));
+    if(selectedTool.id===id)setEditorOpen(false);
+    restartPlugin(id);
+  };
   activeTool.current=selectedTool;
   const selectTool=id=>{
     cancelTool.current();
@@ -163,7 +183,7 @@ export function HtmlApp({AcpClient, i18n}) {
   },[jobToOpen,data.client,data.busy,data.snapshot?.running]);
   const follow=()=>{if(!scroll.current.follow)return;requestAnimationFrame(()=>{const el=document.querySelector('.conversation-scroll');if(el)el.scrollTo(0,el.scrollHeight);});};
   const onEvent=raw=>{const frame=JSON.parse(raw);if(frame.method==='session/request_permission')update(x=>({pending:[...x.pending,frame]}));else if(frame.method==='session/update'&&frame.params.update.sessionUpdate==='agent_message_chunk'){update(x=>({stream:x.stream+frame.params.update.content.text}));follow();}else if(frame.method==='session/update'||frame.method==='_wasm_agent/state')refresh();};
-  const security=()=>update({passkeys:JSON.parse(ref.current.client.passkeys())});
+  const security=()=>update({passkeys:JSON.parse(ref.current.client.passkeys()),backupPending:ref.current.client.backupPending()});
   const profiles=()=>update({profiles:JSON.parse(ref.current.client.profiles())});
   const stopForMaintenance=async()=>{const c=ref.current.client;closeToolPanel();if(c){update({...initial,prefs:ref.current.prefs});await c.close();c.free();}};
   const lock=async destination=>{if(!discardEditor())return;closeToolPanel();const c=ref.current.client;if(!c)return;update({...initial,prefs:ref.current.prefs,busy:true});history.current=[];setAttachments({});await c.close();c.free();if(destination)location.assign(destination);else location.reload();};
@@ -280,6 +300,14 @@ export function HtmlApp({AcpClient, i18n}) {
   const language=id=><label className="language-setting">{tr('ui.language.df028fd6')} <select id={id} value={data.prefs.locale} onChange={e=>{if(!discardEditor())return;closeToolPanel();const prefs={...ref.current.prefs,locale:e.target.value};i18n.setLocale(prefs.locale);explicitLocale.current=!ref.current.client;if(ref.current.client)ref.current.client.savePreferences(JSON.stringify(prefs));update({prefs});}}><option value="zh-Hant">正體中文</option><option value="en">English</option></select></label>;
   const searchLocal=()=>run(async()=>{setSearch(x=>({...x,busy:true,error:''}));try{const results=JSON.parse(await request('_wasm_agent/settings/memory',{action:'recall',key:search.query.trim()}));setSearch(x=>({...x,results,searched:true,busy:false}));}catch(e){setSearch(x=>({...x,busy:false,error:String(e?.message||e)}));}});
   const openResult=item=>run(async()=>{await request('session/load',{sessionId:item.session_id,cwd:'/workspace',mcpServers:[]});scroll.current.follow=false;refresh();setSearch(x=>({...x,open:false}));update({sidebar:false});requestAnimationFrame(()=>requestAnimationFrame(()=>document.querySelector(`[data-message-index="${Number(item.message_index)}"]`)?.scrollIntoView({block:'center'})));});
+  const activityLabels={thought:tr(s.backend==='local'?'ui.system_one.system2_thought':'ui.reasoning_summary.c71d5942'),completed:tr('ui.completed.c0b3fbff'),failed:tr('ui.failed.37d266e0'),running:tr('ui.running.f51b8fa9'),input:tr('ui.arguments.247f0687'),output:tr('ui.result.e3bf3a62')};
+  const activityByMessage={}, pendingActivity=[];
+  for(const detail of s.details||[]){
+    if(detail.message!=null&&detail.message<transcript.length&&!transcript[detail.message][0])
+      (activityByMessage[detail.message]??=[]).push(detail);
+    else pendingActivity.push(detail);
+  }
+  const notice=['ui.locked.4bd7d013',tr('ui.unlocked_state.368ce5a9',{state:tr('ui.ready.68ddad7f')}),tr('ui.unlocked_state.368ce5a9',{state:tr('ui.running.60850418')})].includes(data.status)?'':tr(data.status);
   const controls={
     'auth':{hidden:!locked},'workspace':{hidden:locked},'empty-state':{hidden:!active||!!s.transcript?.length||s.running},
     'remote-sessions':{hidden:!acpServer,'data-connected':!!s.remote_connected},'refresh-sessions':{hidden:!acpServer,disabled:busy||s.sessions_loading,children:tr(s.remote_connected?'ui.refresh_sessions.ab49ae88':'ui.acp.connect'),onClick:()=>doSession(s.remote_connected?'session/list':'_wasm_agent/server/connect',{})},
@@ -288,10 +316,10 @@ export function HtmlApp({AcpClient, i18n}) {
     'sidebar-toggle':{'aria-expanded':data.sidebar,onClick:()=>update({sidebar:!data.sidebar})},'sidebar-backdrop':{hidden:!data.sidebar,onClick:()=>update({sidebar:false})},
     'local-session-items':{children:<Sessions {...sessionProps} sessions={(s.sessions||[]).filter(x=>x.backend!=='goose')}/>},
     'remote-session-items':{children:<Sessions {...sessionProps} sessions={(s.sessions||[]).filter(x=>x.backend==='goose')}/>,onScroll:e=>{const el=e.currentTarget;if(!ref.current.client||scroll.current.loading||!state().sessions_has_more||state().sessions_loading||el.scrollHeight-el.scrollTop-el.clientHeight>80)return;scroll.current.loading=true;run(async()=>{try{await request('_wasm_agent/sessions/more',{});refresh();}finally{scroll.current.loading=false;}});}},
-    'history':{children:<Transcript systems={s.backend==='local'?s.transcript_systems:undefined} systemLabel={system=>tr('ui.system_one.route.'+system)} messages={showPending?[...transcript,[true,pendingMessage.text]]:transcript} labels={{user:tr('ui.you.a0c77166'),assistant:tr('ui.agent.650a8d0f'),copy:tr('ui.copy_message.22a6fd0f'),copyCode:tr('ui.copy_code.7fd7e098')}} eventsFor={text=>JSON.parse(AcpClient.markdownEvents(text))} onCopy={copy}/>},
-    'activity-items':{children:<Activity tr={tr} details={s.details||[]} labels={{thought:tr(s.backend==='local'?'ui.system_one.system2_thought':'ui.reasoning_summary.c71d5942'),completed:tr('ui.completed.c0b3fbff'),failed:tr('ui.failed.37d266e0'),running:tr('ui.running.f51b8fa9'),input:tr('ui.arguments.247f0687'),output:tr('ui.result.e3bf3a62')}}/>},
+    'history':{children:<Transcript messages={showPending?[...transcript,[true,pendingMessage.text]]:transcript} activity={activityByMessage} routes={s.backend==='local'?s.transcript_systems:undefined} pendingActivity={pendingActivity} activityLabels={activityLabels} tr={tr} labels={{user:tr('ui.you.a0c77166'),assistant:tr('ui.agent.650a8d0f'),copy:tr('ui.copy_message.22a6fd0f'),copyCode:tr('ui.copy_code.7fd7e098')}} eventsFor={text=>JSON.parse(AcpClient.markdownEvents(text))} onCopy={copy}/>},
+    'activity-items':{children:<Activity tr={tr} details={s.details||[]} labels={activityLabels}/>},
     'permissions':{hidden:!data.pending.length,children:<Permission frame={data.pending[0]} labels={{allow_once:tr('ui.allow_once.14c936b6'),allow_always:tr('ui.always_allow_in_this_chat.34712163'),allow_always_plugin:tr('ui.always_allow_plugin_in_this_chat'),allow_once_only:tr('ui.allow_once_only'),allow_and_remember_domain:tr('ui.allow_and_remember_domain'),reject_once:tr('ui.deny.0f7e826a')}} onSelect={option=>run(()=>{const frame=ref.current.pending[0];ref.current.client.respond(JSON.stringify(frame.id),JSON.stringify({outcome:{outcome:'selected',optionId:option.optionId}}));update(x=>({pending:x.pending.slice(1)}));})}/>},
-    'stream':{children:data.stream},'status':{children:tr(data.status)},'backend-status':{children:s.backend==='goose'?(acpServer?.name||'ACP'):'Local'},'storage-status':{children:tr(s.backend==='goose'?'ui.history_is_stored_on_the_goose.ae946985':'ui.encrypted_local_storage_cloud_sync_is.f9dd9ee5')},
+    'stream':{children:data.stream},'status':{children:tr(data.status)},'backend-status':{children:(s.backend==='goose'?(acpServer?.name||'ACP'):'Local')+' · '+tr(s.backend==='goose'?'ui.history_is_stored_on_the_goose.ae946985':'ui.encrypted_local_storage.8efb3f85')},'storage-status':{hidden:true},
     'key':{ref:recoveryInput},'force-local':{checked:data.forceLocal,onChange:e=>setField('forceLocal',e.target.checked)},'recovery':{disabled:busy,onClick:()=>unlock(false)},'passkey':{disabled:busy,onClick:()=>unlock(true)},'create-vault':{disabled:busy,onClick:()=>providerOpen('setup')},
     'prompt':{value:data.prompt,onPaste:e=>{const images=[...e.clipboardData.items].filter(item=>item.kind==='file'&&item.type.startsWith('image/')).map(item=>item.getAsFile()).filter(Boolean);if(images.length){e.preventDefault();stageFiles(images);return;}const text=e.clipboardData.getData('text/plain');if(text.length>10000){e.preventDefault();stageFiles([new File([text],`pasted-${Date.now()}.txt`,{type:'text/plain'})]);}},onChange:e=>{setCommandReply('');setField('prompt',e.target.value);},onKeyDown:e=>{if(e.isComposing||e.nativeEvent.isComposing)return;if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send();}else if(e.key==='ArrowUp'&&e.currentTarget.selectionStart===0&&history.current.length){e.preventDefault();if(historyIndex.current<0){draft.current=data.prompt;historyIndex.current=history.current.length;}historyIndex.current=Math.max(0,historyIndex.current-1);update({prompt:history.current[historyIndex.current]});}else if(e.key==='ArrowDown'&&historyIndex.current>=0&&e.currentTarget.selectionEnd===data.prompt.length){e.preventDefault();historyIndex.current++;if(historyIndex.current>=history.current.length){historyIndex.current=-1;update({prompt:draft.current});}else update({prompt:history.current[historyIndex.current]});}}},
     'send':{disabled:locked||busy,onClick:send},'cancel':{disabled:locked||!busy,onClick:()=>data.client?.cancel()},'lock':{disabled:locked,onClick:()=>run(manualLock)},
@@ -301,7 +329,7 @@ export function HtmlApp({AcpClient, i18n}) {
     'effort':{disabled:s.backend==='goose'||busy,value:data.effort,onChange:e=>{const value=e.target.value;update({effort:value});if(ref.current.model.trim())applyModel(ref.current.model,value);}},
     'language':{value:data.prefs.locale,onChange:e=>{if(!discardEditor())return;closeToolPanel();const prefs={...data.prefs,locale:e.target.value};i18n.setLocale(prefs.locale);explicitLocale.current=!data.client;if(data.client)data.client.savePreferences(JSON.stringify(prefs));update({prefs});}},
     'settings-toggle':{disabled:locked,'aria-expanded':data.dialog==='settings',onClick:()=>{profiles();update({dialog:'settings'});}},'settings-close':{onClick:()=>update({dialog:''})},'activity-toggle':{disabled:locked,onClick:()=>update({dialog:'activity'})},'activity-close':{onClick:()=>update({dialog:''})},
-    'settings-notice':{children:tr(data.status)},'provider-error':{children:tr(data.status)},
+    'settings-notice':{children:notice},'provider-error':{children:notice},
 
     'theme':{value:data.prefs.light?'light':'dark',onChange:e=>savePreferences({light:e.target.value==='light'})},'idle':{value:String(data.prefs.idle_minutes),onChange:e=>savePreferences({idle_minutes:Number(e.target.value)})},
     'workspace-name':{children:tr(data.workspaceName)},'pick-workspace':{onClick:()=>run(async()=>{if(!discardEditor())return;const name=await data.client.pickWorkspace();if(name){closeToolPanel();update({workspaceName:name});}})},'reauthorize-workspace':{onClick:()=>run(async()=>{if(!discardEditor())return;const name=await data.client.restoreWorkspace(true);closeToolPanel();update({workspaceName:name});})},'sandbox-workspace':{onClick:()=>run(async()=>{if(!discardEditor())return;await data.client.useSandbox();closeToolPanel();update({workspaceName:tr('ui.sandbox.05fdf304')});})},
@@ -365,18 +393,13 @@ export function HtmlApp({AcpClient, i18n}) {
       const workspace=category=><WorkspaceSettings {...{category,tr,insertCommand,acpServer}} companions={availableCompanions} request={settingsRequest}
         remoteSession={s.backend==='goose'?s.active:null}/>;
       const tabs=[
-        ['models','ui.settings.models'],['chat','ui.settings.chat'],['agent','ui.settings.agent'],
+        ['models','ui.settings.models'],['agent','ui.settings.agent'],
         ['prompts','ui.settings.prompts'],['extensions','ui.settings.extensions'],['recipes','ui.settings.recipes'],
         ['keyboard','ui.settings.keyboard'],['auth','ui.settings.auth'],['app','ui.settings.app'],
       ];
       children=<Tabs defaultValue="models" keepMounted={false}>
         <Tabs.List>{tabs.map(([value,label])=><Tabs.Tab key={value} value={value}>{tr(label)}</Tabs.Tab>)}</Tabs.List>
         <Tabs.Panel value="models"><h3>{tr('ui.system_one.system2_title')}</h3>{field('settings-models')}{data.client&&<SystemOneSettings key={data.providerRevision||0} request={settingsRequest} tr={tr} companions={availableCompanions}/>}</Tabs.Panel>
-        <Tabs.Panel value="chat"><section className="settings-block">
-          <Select label={tr('ui.permissions.2133803e')} value={s.mode||'smart'} comboboxProps={{withinPortal:false}}
-            data={snapshotMode.map(mode=>({value:mode.id,label:tr(mode.name)}))}
-            disabled={busy||!snapshotMode.length} onChange={modeId=>{if(modeId)doSession('session/set_mode',{sessionId:s.active,modeId});}}/>
-        </section></Tabs.Panel>
         <Tabs.Panel value="agent">
           <section className="settings-block"><AcpSettings catalog={data.acp} updateCatalog={updateAcp} companions={availableCompanions} disabled={busy||s.sessions_loading} tr={tr}/></section>
           {field('settings-workspace')}
@@ -403,7 +426,7 @@ export function HtmlApp({AcpClient, i18n}) {
             </>}
           </section>
           <CompanionSettings tr={tr}/>
-          <section className="settings-block"><h3>{tr('ui.tools.title')}</h3><ToolPackages tr={tr} rows={tools} client={data.client} onLaunchChange={restartPlugin}/></section>
+          <section className="settings-block"><h3>{tr('ui.tools.title')}</h3><ToolPackages tr={tr} rows={tools} client={data.client} onLaunchChange={restartPlugin} runningIds={runningPluginIds} onForceClose={forceClosePlugin}/></section>
         </Tabs.Panel>
         <Tabs.Panel value="recipes">{workspace('recipes')}</Tabs.Panel>
         <Tabs.Panel value="keyboard"><section className="settings-block"><dl>
@@ -412,7 +435,9 @@ export function HtmlApp({AcpClient, i18n}) {
           <dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>{tr('ui.settings.draft_history')}</dd>
         </dl></section></Tabs.Panel>
         <Tabs.Panel value="auth">
-          {field('settings-auth')}{field('settings-idle')}
+          {field('settings-auth')}
+          {data.client&&data.backupPending&&<section className="settings-block"><h3>{tr('ui.backup.decouple_title')}</h3><p>{tr('ui.backup.decouple_help')}</p><Button disabled={busy} onClick={()=>run(()=>scoped(async()=>{if(!confirm(tr('ui.backup.decouple_confirm')))return;const recovery=await data.client.decoupleBackup();security();update({recovery,recoveryDescription:'ui.backup.decouple_done',dialog:'recovery-dialog'});} ))}>{tr('ui.backup.decouple_button')}</Button></section>}
+          {field('settings-idle')}
           {data.client&&<section className="settings-block"><h3>{tr('ui.secrets.title')}</h3><CredentialStore client={data.client} tr={tr}/></section>}
         </Tabs.Panel>
         <Tabs.Panel value="app">
@@ -445,7 +470,7 @@ export function HtmlApp({AcpClient, i18n}) {
       const nodes=React.Children.toArray(node.props.children);
       const composer=nodes.find(child=>React.isValidElement(child)&&child.props.className==='composer');
       const conversation=nodes.filter(child=>child!==composer);
-      children=<><div className="conversation-scroll" onScroll={e=>{const el=e.currentTarget;scroll.current.follow=el.scrollHeight-el.scrollTop-el.clientHeight<60;}}>{conversation.map(decorate)}{(s.running||!!data.optimistic[s.active])&&<div className="agent-running" role="status" aria-live="polite"><span>{tr(data.pending.length?'ui.running.waiting_approval':(s.details||[]).some(d=>d.status==='running'&&d.kind==='tool')?'ui.running.tool':'ui.running.waiting_model')}</span><span className="agent-running-dots" aria-hidden="true"><i/><i/><i/></span><span className="agent-running-hint">{tr('ui.running.hint')}</span></div>}</div><div className="composer-dock">{decorate(composer)}</div></>;
+      children=<><div className="conversation-scroll" onScroll={e=>{const el=e.currentTarget;scroll.current.follow=el.scrollHeight-el.scrollTop-el.clientHeight<60;}}>{conversation.map(decorate)}{(s.running||!!data.optimistic[s.active])&&<div className="agent-running" role="status" aria-live="polite"><span>{tr(data.pending.length?'ui.running.waiting_approval':(s.details||[]).some(d=>d.status==='running'&&d.kind==='tool')?'ui.running.tool':'ui.running.waiting_model')}</span><span className="agent-running-dots" aria-hidden="true"><i/><i/><i/></span></div>}</div><div className="composer-dock">{decorate(composer)}</div></>;
     }
     if(node.props.className==='controls'){
       const list=React.Children.toArray(node.props.children);
@@ -474,11 +499,7 @@ export function HtmlApp({AcpClient, i18n}) {
           onClick={()=>{insertCommand(command.name+command.suffix);setCommands([]);}}>{command.name}{command.description&&<span className="slash-description">{tr(command.description)}</span>}</Button>)}
       </div>}
       {children}</>;
-      return <React.Fragment key="composer-area">{s.backend==='local'&&<TaskPlan plan={s.task_plan} tr={tr} busy={busy} onOpen={sessionId=>doSession('session/load',{sessionId,cwd:'/workspace',mcpServers:[]})}/>} <TurnActivity details={s.details||[]} turnStart={s.backend==='local'?(s.turn_details_start||0):0}
-        route={!busy&&s.backend==='local'?s.transcript_systems?.at(-1):null} tr={tr}
-        labels={{thought:tr(s.backend==='local'?'ui.system_one.system2_thought':'ui.reasoning_summary.c71d5942'),
-          completed:tr('ui.completed.c0b3fbff'),failed:tr('ui.failed.37d266e0'),running:tr('ui.running.f51b8fa9'),
-          input:tr('ui.arguments.247f0687'),output:tr('ui.result.e3bf3a62')}}/>{React.cloneElement(node,props,children)}</React.Fragment>;
+      return <React.Fragment key="composer-area">{s.backend==='local'&&<TaskPlan plan={s.task_plan} tr={tr} busy={busy} onOpen={sessionId=>doSession('session/load',{sessionId,cwd:'/workspace',mcpServers:[]})}/>}{React.cloneElement(node,props,children)}</React.Fragment>;
     }
     delete props.children;
     if(node.type==='button'&&['settings-close','activity-close'].includes(node.props.id))return <ActionIcon {...node.props} {...props} aria-label={tr('ui.off.c7fdddf7')} variant="subtle"><Icon name="close"/></ActionIcon>;
@@ -504,11 +525,11 @@ function VoiceButtons({tr,disabled,listening,speaking,onToggleListen,onToggleSpe
   const canListen=!!recognitionCtor(), canSpeak=synthesisSupported();
   if(!canListen&&!canSpeak)return null;
   return <>
-    <ActionIcon variant={listening?'filled':'subtle'} radius="xl" size="lg" disabled={disabled||!canListen}
+    <ActionIcon className="voice-button" variant={listening?'filled':'subtle'} radius="xl" size="lg" disabled={disabled||!canListen}
       aria-label={tr(listening?'ui.voice.listening':'ui.voice.input')}
       title={tr(canListen?(listening?'ui.voice.listening':'ui.voice.input'):'ui.voice.unsupported')}
       onClick={onToggleListen}><Icon name="mic"/></ActionIcon>
-    <ActionIcon variant={speaking?'filled':'subtle'} radius="xl" size="lg" disabled={disabled||!canSpeak}
+    <ActionIcon className="voice-button" variant={speaking?'filled':'subtle'} radius="xl" size="lg" disabled={disabled||!canSpeak}
       aria-label={tr(speaking?'ui.voice.stop':'ui.voice.speak')}
       title={tr(speaking?'ui.voice.stop':'ui.voice.speak')}
       onClick={onToggleSpeak}><Icon name="speaker"/></ActionIcon>

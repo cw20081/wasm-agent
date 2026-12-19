@@ -19,7 +19,7 @@ mod remote;
 mod system_one;
 mod security;
 pub use remote::{AcpServer, AcpServers, RemoteGoose, RemoteMcp, RemoteWorkspaceOptions, RpcConnection};
-pub use security::{UiPreferences, now_ms, set_document_locale};
+pub use security::{BackupRebind, UiPreferences, now_ms, rebind_backup_vault, set_document_locale};
 mod provision;
 pub use llm::catalog;
 pub use profiles::{Profile, Profiles};
@@ -89,6 +89,27 @@ impl Broker {
     pub fn backup_vault(&self, include_settings: bool) -> Result<String, BrokerError> {
         let (file, _) = self.profile_file()?;
         Ok(self.backup_vault_file(file, include_settings)?.to_json()?)
+    }
+
+    /// Backup payload vault plus the backup code that seals the envelope.
+    /// With settings included, the payload vault carries a one-time slot
+    /// wrapping the DEK under the backup code, so the importing device can
+    /// prove the code cryptographically (AEAD unwrap) and rebind its own
+    /// passkey without the original device's passkey or recovery key.
+    /// Without settings the DEK is not exposed to the backup code: the
+    /// payload blobs are placeholders and no slot is added.
+    pub fn prepare_backup_vault(
+        &self,
+        include_settings: bool,
+    ) -> Result<(String, zeroize::Zeroizing<String>), BrokerError> {
+        let (file, _) = self.profile_file()?;
+        let mut file = self.backup_vault_file(file, include_settings)?;
+        let key = vault::RecoveryKey::generate()?;
+        if include_settings {
+            file.slots
+                .push(self.vault.add_recovery_slot_with_key(&key, b"backup")?);
+        }
+        Ok((file.to_json()?, key.to_display()))
     }
 
     fn backup_vault_file(
@@ -722,14 +743,24 @@ pub async fn unlock_with_passkey() -> Result<Broker, BrokerError> {
     Broker::from_unlocked(Vault::unlock_passkey(slot, &prf)?, &file)
 }
 
-/// Unlock with the recovery key (no passkey needed).
+/// Unlock with the recovery key (no passkey needed). Every recovery slot
+/// is tried: a vault imported without passkey rebinding keeps its backup
+/// slot, so the backup code itself unlocks it.
 pub fn unlock_with_recovery(text: &str) -> Result<Broker, BrokerError> {
     let file = load_file()?;
     let key = RecoveryKey::parse(text)?;
-    let slot = file
-        .recovery_slot()
-        .ok_or(BrokerError::Corrupt("no recovery slot"))?;
-    Broker::from_unlocked(Vault::unlock_recovery(slot, &key)?, &file)
+    let mut slots = file.recovery_slots().peekable();
+    if slots.peek().is_none() {
+        return Err(BrokerError::Corrupt("no recovery slot"));
+    }
+    let mut last = None;
+    for slot in slots {
+        match Vault::unlock_recovery(slot, &key) {
+            Ok(vault) => return Broker::from_unlocked(vault, &file),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.expect("at least one recovery slot").into())
 }
 
 #[cfg(test)]
