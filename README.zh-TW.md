@@ -66,8 +66,15 @@ Vault 綁定**這個 origin + 這個瀏覽器**：換瀏覽器、換網址（連
 復原金鑰。此規則之前匯入、仍可用備份碼解鎖的副本，可在
 **設定 → 驗證**一鍵完成解離。
 
+### Passkey 條件與換機
+
+- 使用 HTTPS 或 `localhost`。瀏覽器、作業系統與所選的密碼管理器或安全金鑰必須一起支援 WebAuthn PRF，並能以 PIN、生物辨識等方式完成使用者驗證。能用 Passkey 登入一般網站，不代表能產生 Vault 解密所需的 PRF 結果。
+- 雲端密碼管理器可同步憑證，Vault 資料仍留在原瀏覽器。要用同步的憑證解鎖，必須有對應的 Vault、相同的網站網域與已綁定憑證，且能取得相同的 PRF 結果。若新憑證也會同步，其他裝置可能取得它。需要限制在單一裝置時，請選用不會同步且支援 PRF 的驗證器。
+- **換機前**，匯出時勾選「Provider 與 Goose 設定」，另存備份復原金鑰。在新裝置用空白的瀏覽器設定檔開啟應用程式，匯入備份檔、輸入備份復原金鑰並建立新 Passkey。無須舊裝置在場。保存新復原金鑰，重新載入並用新 Passkey 解鎖，確認資料完整後再清除舊裝置。
+- 無 PRF 時可建立僅用復原金鑰的 Vault，但無法完成上述重新綁定。未含設定的備份保留原解鎖方式，須保留原 Vault 復原金鑰或可用的原 Passkey。重新綁定不會使原備份檔失效，請將備份檔和備份復原金鑰分開保管。
+
 **Release 資產選哪個？** 每次 push `main` 發布一個預發行版本，含四個
-資產；設定 AMO 簽章時另附簽章版 Firefox 封包：
+資產。擴充套件升版且 AMO 簽章成功時另附簽章版 Firefox 封包。
 
 | 資產 | 適合誰 |
 | --- | --- |
@@ -127,8 +134,8 @@ flowchart TB
   Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose 迴圈 (GDK 0.1.0-alpha.13)"]
   Client --> Vault[("Vault：加密<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI 插件<br/>Worker / sandbox iframe"]
-  Client <-->|"origin allowlist"| Ext["Extension 0.7.11<br/>代理 / 網頁控制 / tier A 背景"]
-  Client <-->|"GM 信箱"| US["Userscript 1.5.4<br/>代理 / 網頁控制 / guest-http"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.12<br/>代理 / 網頁控制 / tier A 背景"]
+  Client <-->|"GM 信箱"| US["Userscript 1.5.5<br/>代理 / 網頁控制 / guest-http"]
   Client --> Provider["模型 / MCP / ACP<br/>直連，受 CORS 約束"]
   Ext --> Provider
   US --> Provider
@@ -224,7 +231,7 @@ flowchart TB
 | Companion「未偵測到」 | 多半是 origin 未加入允許清單（見配對步驟）；未允許時 companion 靜默，與沒裝無法區分 |
 | Companion「未知（unknown）」／完整性失敗 | 常見原因：只複製部分檔案。以完整 release 封包**覆蓋**整個 extension 資料夾（同一路徑、**不要先刪資料夾或 `runtime/`**），再重新載入 extension 與 app。設定頁檔案驗證器會列出不符的檔案 |
 | Companion「過舊（outdated）」 | 更新到與 app 同版的 companion 後重新整理；舊版敏感能力（背景、guest HTTP、browser click/submit）會被降級，loopback 開發 origin 除外。能 probe 但無 identity 者判 outdated；`unverified` 僅指 probe 之前的舊版 fallback |
-| Firefox 裝不了 `.xpi` | Firefox 正式版常駐安裝需 AMO 簽章封包：安裝同一 release 的 `wasm-agent-companion-<version>-signed.xpi`。Firefox 封包以 `web-ext build` 產出，與 AMO 簽章同一打包機制，簽章版驗證判 native。未簽章 `.xpi` 只能暫時載入（重啟失效），或在 ESR／Developer／Nightly 關閉簽章要求時安裝 |
+| Firefox 裝不了 `.xpi` | Firefox 正式版常駐安裝需 AMO 簽章封包：安裝該擴充套件版本首次發布時的 `wasm-agent-companion-<version>-signed.xpi`。Firefox 封包以 `web-ext build` 產出，與 AMO 簽章同一打包機制，簽章版驗證判 native。未簽章 `.xpi` 只能暫時載入（重啟失效），或在 ESR／Developer／Nightly 關閉簽章要求時安裝 |
 | 第一問網路／CORS 錯誤 | 直連被 provider 擋：裝 companion 並把連線方式改 Extension／Userscript；401 是 key 錯誤或無額度 |
 | 排程錯誤碼 | `BG_SCHEDULE_PAST` 時間已過（改未來時間）；`BG_SCHEDULE_INVALID_START_AT` 格式需含時區（如 `2026-12-16T09:00:00+08:00`）；`BG_SCHEDULE_INVALID_REPEAT` 間隔 1–525600 分鐘；`BG_SCHEDULE_TOO_FAR` 超過一年；`BG_DISABLED` 先到設定→代理開背景執行；`BG_PROVIDER_CHANGED` provider 已變更，重新授權排程 |
 | 提醒沒響 | 瀏覽器完全關閉時不執行；背景開關與通知開關都要開，喚醒時間由瀏覽器決定 |
