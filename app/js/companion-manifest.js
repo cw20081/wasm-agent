@@ -7,13 +7,13 @@ globalThis.wasmAgentCompanionManifest = {
   "protocol": 1,
   "extension": {
     "kind": "extension",
-    "version": "0.7.11",
+    "version": "0.7.12",
     "protocol": 1,
-    "buildHash": "185da92b33fe623148d8cb06e806d3805994c88eac302c4d33c46fa1220e6104",
+    "buildHash": "bc30310406c45b637ebda537055190b310e78f9c2851eb9d03b546292bfafe2a",
     "package": {
-      "file": "wasm-agent-companion-0.7.11.zip",
+      "file": "wasm-agent-companion-0.7.12.zip",
       "size": 2997753,
-      "sha256": "33371474a7ca1b49705aadb74dd089886b3e6e83c4cedb3bfd17b5a1941270f3"
+      "sha256": "221cff6f5bd3a7148a122950b922784550c75b234b77118f20400e637844e8ee"
     },
     "files": [
       {
@@ -94,7 +94,7 @@ globalThis.wasmAgentCompanionManifest = {
       {
         "path": "manifest.json",
         "size": 1357,
-        "sha256": "406474439546b965fdcf9399c512a75f13bcc9b03873482c9d22758ec7e859a3"
+        "sha256": "9ea58013bab12a94c36b316b9b0cdab514872cc01839aca04ec405949c4a90d7"
       },
       {
         "path": "options.html",
@@ -184,11 +184,11 @@ globalThis.wasmAgentCompanionManifest = {
     ],
     "variants": {
       "firefox": {
-        "buildHash": "185da92b33fe623148d8cb06e806d3805994c88eac302c4d33c46fa1220e6104",
+        "buildHash": "bc30310406c45b637ebda537055190b310e78f9c2851eb9d03b546292bfafe2a",
         "package": {
-          "file": "wasm-agent-companion-0.7.11.xpi",
+          "file": "wasm-agent-companion-0.7.12.xpi",
           "size": 2997753,
-          "sha256": "33371474a7ca1b49705aadb74dd089886b3e6e83c4cedb3bfd17b5a1941270f3"
+          "sha256": "221cff6f5bd3a7148a122950b922784550c75b234b77118f20400e637844e8ee"
         },
         "files": [
           {
@@ -269,7 +269,7 @@ globalThis.wasmAgentCompanionManifest = {
           {
             "path": "manifest.json",
             "size": 1357,
-            "sha256": "406474439546b965fdcf9399c512a75f13bcc9b03873482c9d22758ec7e859a3"
+            "sha256": "9ea58013bab12a94c36b316b9b0cdab514872cc01839aca04ec405949c4a90d7"
           },
           {
             "path": "options.html",
@@ -359,11 +359,11 @@ globalThis.wasmAgentCompanionManifest = {
         ]
       },
       "chrome": {
-        "buildHash": "45e2e1ba7b095a07f44b8f061d3fb720a464d0aabda9e95870adaffc5e890de9",
+        "buildHash": "2a5796d04a4e0fb436423f5c90d5b51060677e14a64c6844808f99bae7353dcf",
         "package": {
-          "file": "wasm-agent-companion-chrome-0.7.11.zip",
+          "file": "wasm-agent-companion-chrome-0.7.12.zip",
           "size": 10482144,
-          "sha256": "171788af64d031374ae5753d85a73505ed48110ebf0f5cf0b38cb2080c2159aa"
+          "sha256": "7a275ade2cccb3bd572bb3b760e83c7359f940d0660a4132728fd2bee22b322f"
         },
         "files": [
           {
@@ -444,7 +444,7 @@ globalThis.wasmAgentCompanionManifest = {
           {
             "path": "manifest.json",
             "size": 1184,
-            "sha256": "b7424d1278b156962e75d868fd38918898f90e6f95c118508b3fd9bf8690c044"
+            "sha256": "0331189a9d14b629dc8aaa4a798882ede07e2aa6acc7503b2a52692934c57f62"
           },
           {
             "path": "options.html",
@@ -537,24 +537,24 @@ globalThis.wasmAgentCompanionManifest = {
   },
   "userscript": {
     "kind": "userscript",
-    "version": "1.5.4",
+    "version": "1.5.5",
     "protocol": 1,
-    "buildHash": "49606eba150ab7e33196fb995247bcc1db03ab8a2e369dee1a4cec786145c750",
+    "buildHash": "82c501859ef51eb01518c8a0ae8911930a2f83b9ffd47e0abf0be2c72ffb478c",
     "package": {
       "file": "wasm-agent.user.js",
       "size": 77558,
-      "sha256": "a2812829bb40616933b3e3192cb02e97e18e5d4929e906e6a01974863f0baf48"
+      "sha256": "dc2d36dcba9f9a3b486d1733d4f32ef4300ab0fff215e4bbf50c93703ee207a9"
     },
     "files": [
       {
         "path": "wasm-agent.user.js",
         "size": 77558,
-        "sha256": "a2812829bb40616933b3e3192cb02e97e18e5d4929e906e6a01974863f0baf48"
+        "sha256": "dc2d36dcba9f9a3b486d1733d4f32ef4300ab0fff215e4bbf50c93703ee207a9"
       }
     ],
     "normalized": {
       "size": 77433,
-      "sha256": "0b860ec181be05525d53b6d9e209dce58bcbf284c8e8b525c20e5bf550a26441"
+      "sha256": "5961e3c5179848148c3694ce24d7fb2b3df461c06955a078e9938c2994611397"
     }
   }
 };

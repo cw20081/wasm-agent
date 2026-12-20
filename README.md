@@ -80,9 +80,16 @@ unlocking it, and a fresh recovery key is issued. Copies imported before
 this rule that still accept the backup key can finish decoupling in
 **Settings → Authentication** with one click.
 
+### Passkey requirements and moving devices
+
+- Use HTTPS or `localhost`. Your browser, OS and chosen password manager or security key must support WebAuthn PRF together and verify you with a PIN, biometrics or equivalent. Ordinary passkey sign-in alone does not establish PRF support.
+- Password managers can sync credentials. The vault stays in the browser. Unlocking with a synced credential requires the matching vault, the same site domain, the enrolled credential and the same PRF result. A newly enrolled credential may also sync to other devices. For device-only access, choose a non-syncing PRF-capable authenticator.
+- **Before moving**, select **Provider and Goose settings** in the export and save the backup key separately. In an empty browser profile on the destination, import the archive, enter its backup key and create a new passkey. The source device need not be present. Save the new recovery key, reload, unlock with the new passkey and check your data before erasing the original.
+- Without PRF you can create a recovery-only vault but cannot complete this rebind. Exports without settings retain the original unlock methods. Keep the original vault recovery key or a usable original passkey. Rebinding leaves the original archive usable with its backup key, so store them separately.
+
 **Which release asset?** Each push to `main` publishes a prerelease with
-four assets, plus an AMO-signed Firefox package when signing is
-configured:
+four assets. An extension version increase adds a signed Firefox package
+when AMO signing succeeds.
 
 | Asset | Pick it if |
 | --- | --- |
@@ -147,8 +154,8 @@ flowchart TB
   Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose loop (GDK 0.1.0-alpha.13)"]
   Client --> Vault[("Vault: encrypted<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI plugins<br/>Worker / sandbox iframe"]
-  Client <-->|"origin allowlist"| Ext["Extension 0.7.11<br/>proxy / page control / tier-A background"]
-  Client <-->|"GM mailbox"| US["Userscript 1.5.4<br/>proxy / page control / guest-http"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.12<br/>proxy / page control / tier-A background"]
+  Client <-->|"GM mailbox"| US["Userscript 1.5.5<br/>proxy / page control / guest-http"]
   Client --> Provider["Model providers / MCP / ACP<br/>direct, CORS-bound"]
   Ext --> Provider
   US --> Provider
@@ -266,7 +273,7 @@ Full model: [security](docs/wiki/security.md) ·
 | Companion "Not detected" | Usually the origin is not allowlisted (see pairing); an unallowed origin gets silence, indistinguishable from not installed |
 | Companion "Unknown" / integrity failed | Often only some files were copied. **Overwrite** the whole extension folder with the complete release package at the same path — **do not delete the folder or `runtime/` first** — then reload the extension and the app. The Settings file verifier lists mismatched files |
 | Companion "Outdated" | Update to the companion matching the app release and reload; sensitive capabilities (background, guest HTTP, browser click/submit) are downgraded meanwhile, except on a loopback development origin. A probe-capable companion with no identity is outdated; `unverified` is only the pre-probe legacy fallback |
-| Firefox refuses the `.xpi` | Release Firefox requires an AMO-signed package for permanent install: install `wasm-agent-companion-<version>-signed.xpi` from the same release. The Firefox package is built with `web-ext build`, the same mechanism AMO signing uses, so the signed package verifies as native. The unsigned `.xpi` loads only temporarily (gone after restart) or on ESR/Developer/Nightly with signature enforcement disabled |
+| Firefox refuses the `.xpi` | Release Firefox requires an AMO-signed package for permanent install: install `wasm-agent-companion-<version>-signed.xpi` from the release that introduced that extension version. The Firefox package is built with `web-ext build`, the same mechanism AMO signing uses, so the signed package verifies as native. The unsigned `.xpi` loads only temporarily (gone after restart) or on ESR/Developer/Nightly with signature enforcement disabled |
 | First question fails with network/CORS | Direct connection blocked by the provider: install a companion and switch Connection to Extension/Userscript. 401 means a wrong key or no credit |
 | Schedule error codes | `BG_SCHEDULE_PAST` pick a future time; `BG_SCHEDULE_INVALID_START_AT` needs a timezone (e.g. `2026-12-16T09:00:00+08:00`); `BG_SCHEDULE_INVALID_REPEAT` 1–525600 minutes; `BG_SCHEDULE_TOO_FAR` over one year; `BG_DISABLED` enable background execution in Settings → Agent first; `BG_PROVIDER_CHANGED` re-authorize after a provider change |
 | Reminder never fired | Nothing runs while the browser is fully closed; both the background and notification switches must be on, and wake timing is the browser's |

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         wasm-agent provider bridge
 // @namespace    wasm-agent
-// @version      1.5.4
+// @version      1.5.5
 // @downloadURL  https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @updateURL    https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @description  OAuth and HTTP bridge for the wasm-agent application
@@ -160,9 +160,9 @@ void (async () => {
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = '49606eba150ab7e33196fb995247bcc1db03ab8a2e369dee1a4cec786145c750';
+  const companionBuildHash = '82c501859ef51eb01518c8a0ae8911930a2f83b9ffd47e0abf0be2c72ffb478c';
   const companionIdentity = () => ({kind: 'userscript',
-    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.4',
+    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.5',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
   /* BROWSER_BLOCK */
 

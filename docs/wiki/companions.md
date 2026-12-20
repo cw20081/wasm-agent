@@ -4,7 +4,7 @@ Companion 是瀏覽器端的選用放大器：跨來源 HTTP 代理（繞 CORS�
 OAuth 登入、artifact 下載、guest-http（unkernel／插件網路橋）、ACP／MCP HTTP 代理、網頁控制。
 不用 companion 也能用：直連 provider（受 CORS 約束）+ PWA 背景 tier。
 
-現行版本：**Extension 0.7.11**、**Userscript 1.5.4**。Userscript 的
+現行版本：**Extension 0.7.12**、**Userscript 1.5.5**。Userscript 的
 **主要前景功能**與 extension 對齊，但不是全部：網頁控制 https-only、
 OAuth callback 手動貼、無既有分頁列舉；安全保證亦不對齊（轉址只能
 事後偵測、無自我完整性檢查，見下表）。其餘落差為平台限制。
@@ -18,7 +18,7 @@ iPad Safari 實機尚未驗證，該路徑屬實驗性。
 
 ## 對照表
 
-| 能力 | Extension 0.7.11 | Userscript 1.5.4 |
+| 能力 | Extension 0.7.12 | Userscript 1.5.5 |
 | --- | --- | --- |
 | Provider／OAuth HTTP 代理 | fetch，轉址事前拒絕（`redirect: error`） | GM XHR；Safari 忽略 redirect／anonymous，只能事後以 final URL 偵測拒絕（轉址請求已送出） |
 | ChatGPT OAuth 登入 | webRequest 攔 loopback callback 自動完成；裝置碼 | 手動貼 callback；裝置碼 |
@@ -39,7 +39,7 @@ iPad Safari 實機尚未驗證，該路徑屬實驗性。
 - **桌面 Chrome／Firefox，能裝 extension**：選 extension。背景執行、通知、
   OAuth 自動 callback、http 網頁控制目標都只有它有。
   - Chrome：release 的 Chrome zip 解壓後 Load unpacked，或上架 CWS 後安裝。
-  - Firefox：安裝 release 的 AMO 簽章版
+  - Firefox：安裝該擴充套件升版時發布的 AMO 簽章版
     `wasm-agent-companion-<version>-signed.xpi`（正式版可常駐安裝；
     封包以 `web-ext build` 產出，與 AMO 簽章同一機制，簽章版判 native）；
     未簽章 `.xpi` 只能暫時載入，或在 ESR／Developer／Nightly 關閉

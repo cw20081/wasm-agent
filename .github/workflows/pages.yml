@@ -72,6 +72,9 @@ jobs:
   release:
     if: github.event_name == 'push'
     needs: build
+    outputs:
+      tag: ${{ steps.publish.outputs.tag }}
+      sign_firefox: ${{ steps.extension.outputs.sign_firefox }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -79,10 +82,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Check extension version across the entire push
+        id: extension
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: node tools/firefox-sign-version.cjs >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           name: release-build
       - name: Publish build release
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT_SHA: ${{ github.sha }}
@@ -90,6 +99,7 @@ jobs:
         run: |
           version=$(node -e 'const fs=require("fs"); const text=fs.readFileSync("Cargo.toml","utf8"); const section=text.match(/\[workspace\.package\]([^\[]*)/); const version=section?.[1].match(/^version\s*=\s*"(\d+\.\d+\.\d+)"/m)?.[1]; if (!version) process.exit(1); console.log(version)')
           tag="v${version}-build.${RUN_NUMBER}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
             test "$(git rev-list -n 1 "$tag")" = "$COMMIT_SHA" || { echo "Tag $tag points to another commit" >&2; exit 1; }
           fi
@@ -108,7 +118,7 @@ jobs:
             gh release create "$tag" "${assets[@]}" --target "$COMMIT_SHA" --prerelease --title "$tag" --generate-notes --notes "$notes"
           fi
   firefox-sign:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && needs.release.outputs.sign_firefox == 'true'
     needs: [build, release]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -128,7 +138,7 @@ jobs:
           AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
           GH_TOKEN: ${{ github.token }}
-          RUN_NUMBER: ${{ github.run_number }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
         run: |
           if [ -z "$AMO_JWT_ISSUER" ] || [ -z "$AMO_JWT_SECRET" ]; then
             echo "::warning::AMO secrets not set; release contains the unsigned XPI"
@@ -137,6 +147,14 @@ jobs:
           assets_dir="$RUNNER_TEMP/release-assets"
           unsigned_xpi=$(ls "$assets_dir"/wasm-agent-companion-*.xpi)
           companion_version=$(basename "$unsigned_xpi" .xpi | sed 's/^wasm-agent-companion-//')
+          version=$(node -p 'require("./extension/manifest.json").version')
+          test "$version" = "$companion_version"
+          signed_name="wasm-agent-companion-${companion_version}-signed.xpi"
+          existing=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')
+          if grep -Fxq "$signed_name" <<< "$existing"; then
+            echo "Signed package already uploaded"
+            exit 0
+          fi
           mkdir -p "$RUNNER_TEMP/amo-sign-src" "$RUNNER_TEMP/amo-sign-out"
           unzip -q "$unsigned_xpi" -d "$RUNNER_TEMP/amo-sign-src"
           npx --yes web-ext@10 sign --channel=unlisted \
@@ -144,10 +162,9 @@ jobs:
             --artifacts-dir "$RUNNER_TEMP/amo-sign-out" \
             --api-key "$AMO_JWT_ISSUER" \
             --api-secret "$AMO_JWT_SECRET"
-          signed_xpi="$RUNNER_TEMP/wasm-agent-companion-${companion_version}-signed.xpi"
+          signed_xpi="$RUNNER_TEMP/$signed_name"
           cp "$RUNNER_TEMP"/amo-sign-out/*.xpi "$signed_xpi"
-          version=$(node -e 'const fs=require("fs"); const text=fs.readFileSync("Cargo.toml","utf8"); const section=text.match(/\[workspace\.package\]([^\[]*)/); const version=section?.[1].match(/^version\s*=\s*"(\d+\.\d+\.\d+)"/m)?.[1]; if (!version) process.exit(1); console.log(version)')
-          gh release upload "v${version}-build.${RUN_NUMBER}" "$signed_xpi" --clobber
+          gh release upload "$RELEASE_TAG" "$signed_xpi" --clobber
   deploy:
     needs: build
     runs-on: ubuntu-latest

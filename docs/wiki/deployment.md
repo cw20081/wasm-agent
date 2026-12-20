@@ -8,7 +8,7 @@
 | 資產 | 是什麼 | 誰需要 |
 | --- | --- | --- |
 | `wasm-agent.zip` | 靜態網站（allowlist 打包，只有 web 需要的檔案；不含 extension／userscript／examples／tools） | 自架 app 的人：解壓後以靜態主機提供（HTTPS 或 localhost） |
-| `wasm-agent-companion-<version>-signed.xpi` | Firefox extension 封包，AMO 簽章版（`pages.yml` 以 `web-ext sign --channel=unlisted` 簽章後上傳同一 release；未設定 AMO secrets 時不產生）。封包以 `web-ext build` 產出，與 AMO 簽章同一機制，簽章版判 native | Firefox 使用者：正式版常駐安裝用此檔 |
+| `wasm-agent-companion-<version>-signed.xpi` | Firefox extension 封包，AMO 簽章版（`pages.yml` 以 `web-ext sign --channel=unlisted` 簽章後上傳同一 release；擴充套件未升版或缺少 AMO secrets 時不產生）。封包以 `web-ext build` 產出，與 AMO 簽章同一機制，簽章版判 native | Firefox 使用者：正式版常駐安裝用此檔 |
 | `wasm-agent-companion-<version>.xpi` | Firefox extension 封包（未簽章） | 暫時載入（about:debugging，重啟失效），或 ESR／Developer／Nightly 關閉簽章要求時安裝 |
 | `wasm-agent-companion-chrome-<version>.zip` | Chrome extension 封包（manifest 在 zip 根目錄） | Chrome 使用者：解壓後開發者模式 Load unpacked，或上傳 Chrome Web Store |
 | `wasm-agent-<version>.user.js` | Userscript bundle | Safari／iPad 或不能裝 extension 的環境：在 userscript 管理器安裝 |
@@ -78,7 +78,7 @@ Cargo 建置／測試前先 `sh tools/setup-vendor.sh`（需 `curl`、`tar`、
    驗證產出未過期。
 3. Release 說明公告 `.xpi`、Chrome zip、`wasm-agent.user.js` 的
    SHA-256 + 大小；app 與 companion 同版發布。
-4. Firefox：`pages.yml` 的簽章 job 以 `web-ext sign --channel=unlisted`
+4. Firefox：`pages.yml` 的簽章 job 僅在擴充套件升版時執行，以 `web-ext sign --channel=unlisted`
    簽章 `.xpi`，產出 `wasm-agent-companion-<version>-signed.xpi` 上傳
    同一 release（需設定 AMO secrets；未設定時 release 僅含未簽章
    `.xpi`）。封包由產生器以 `web-ext build` 產出，與 AMO 簽章同一

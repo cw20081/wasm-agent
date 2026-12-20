@@ -51,7 +51,7 @@ Pages 的 `_headers` 套用於靜態資產；如果由 Pages Functions 或 Worke
 2. 將 `.github/workflows/pages.yml` 合併並推送到 `main`。每次推送 `main` 時，Actions 會安裝依賴、以 Trunk release 建置，再發布 `app/dist`。也可從 Actions 頁面手動執行 workflow。
 3. 在 Actions 的部署紀錄開啟 Pages 網址。工作流程會依 Pages 設定自動帶入路徑，例如 `/wasm-agent/`。建置失敗時可在 Actions 的 build job 查看日誌。
 
-推送至 `main` 且建置成功後，工作流程也會建立 Git tag 與 GitHub 預發行版本。版本基準取自根目錄 `Cargo.toml` 的 `[workspace.package] version`，再加上 workflow 執行編號，例如 `v0.1.0-build.12`。每次推送都會產生新版本；重跑同一次 workflow 會更新相同 Release 的附件。手動執行 workflow 只建置及部署 Pages，不會發版。Release 附件由 `tools/package-release.py` 以 allowlist 打包，並驗證靜態 zip 不含 extension／userscript／examples／tools 內容：`wasm-agent.zip`（靜態網站，根目錄相對路徑建置，解壓後以靜態主機提供；部署到子路徑需以對應 `--public-url` 重新建置）、`wasm-agent-companion-<version>.xpi`（Firefox 未簽章套件，供暫時載入）、`wasm-agent-companion-chrome-<version>.zip`（Chrome，manifest 在 zip 根目錄）、`wasm-agent-<userscript-version>.user.js`（userscript）。repository 設定 `AMO_JWT_ISSUER`／`AMO_JWT_SECRET` secrets 時，workflow 另以 `web-ext sign --channel=unlisted` 簽章並上傳 `wasm-agent-companion-<version>-signed.xpi`，供正式版 Firefox 常駐安裝（封包以 `web-ext build` 產出，與 AMO 簽章同一機制，簽章版判 native）；secrets 未設定時 Release 只有未簽章 `.xpi`。各資產的選擇見 [Wiki：部署與資產](../wiki/deployment.md)。
+推送至 `main` 且建置成功後，工作流程也會建立 Git tag 與 GitHub 預發行版本。版本基準取自根目錄 `Cargo.toml` 的 `[workspace.package] version`，再加上 workflow 執行編號，例如 `v0.1.0-build.12`。每次推送都會產生新版本；重跑同一次 workflow 會更新相同 Release 的附件。手動執行 workflow 只建置及部署 Pages，不會發版。Release 附件由 `tools/package-release.py` 以 allowlist 打包，並驗證靜態 zip 不含 extension／userscript／examples／tools 內容：`wasm-agent.zip`（靜態網站，根目錄相對路徑建置，解壓後以靜態主機提供；部署到子路徑需以對應 `--public-url` 重新建置）、`wasm-agent-companion-<version>.xpi`（Firefox 未簽章套件，供暫時載入）、`wasm-agent-companion-chrome-<version>.zip`（Chrome，manifest 在 zip 根目錄）、`wasm-agent-<userscript-version>.user.js`（userscript）。擴充套件升版且 repository 設定 `AMO_JWT_ISSUER`／`AMO_JWT_SECRET` secrets 時，workflow 另以 `web-ext sign --channel=unlisted` 簽章並上傳 `wasm-agent-companion-<version>-signed.xpi`，供正式版 Firefox 常駐安裝（封包以 `web-ext build` 產出，與 AMO 簽章同一機制，簽章版判 native）；secrets 未設定時 Release 只有未簽章 `.xpi`。各資產的選擇見 [Wiki：部署與資產](../wiki/deployment.md)。
 
 Release job 使用內建 `GITHUB_TOKEN` 的 `contents: write` 權限，不需要另建個人存取權杖；若 repository 的 Actions 政策或 tag 保護規則禁止寫入，必須調整相關設定。沒有設定 GitHub Pages 的 repository 須先完成上方的 Pages 設定。
 
@@ -197,7 +197,7 @@ Release 流程：
   說明公告 Firefox `.xpi`、Chrome zip 與 userscript 的 **SHA-256 + 大小**。
   app 與 companion 同版發布：完整性清單內建於 app，舊版 app 會將新版
   companion 判為 unknown。
-- Firefox：`pages.yml` 的 firefox-sign job 以 `web-ext sign
+- Firefox：`pages.yml` 的 firefox-sign job 僅在此次推送提高 extension/manifest.json 版號時執行，以 `web-ext sign
   --channel=unlisted` 向 AMO 簽章，憑證取自 repository secrets
   `AMO_JWT_ISSUER`／`AMO_JWT_SECRET`，簽章版以
   `wasm-agent-companion-<version>-signed.xpi` 上傳同一 Release。AMO 拒絕

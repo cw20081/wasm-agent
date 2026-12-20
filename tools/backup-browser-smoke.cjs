@@ -14,6 +14,21 @@ async function virtualAuth(ctx,page,hasPrf=true){
  return {cdp,authenticatorId};
 }
 const removeAuth=a=>a.cdp.send('WebAuthn.removeVirtualAuthenticator',{authenticatorId:a.authenticatorId});
+async function unlockWithPasskey(page){
+  await page.reload();await ready(page);
+  await page.evaluate(()=>{
+    const get=navigator.credentials.get.bind(navigator.credentials);
+    navigator.credentials.get=options=>{
+      window.allowedIds=options.publicKey.allowCredentials.map(c=>Array.from(new Uint8Array(c.id)));
+      return get(options);
+    };
+  });
+  await page.locator('#passkey').click();
+  await page.locator('#prompt').waitFor({timeout:15000});
+  const ids=await page.evaluate(()=>window.allowedIds);
+  assert.equal(ids.length,1);assert(ids[0].length);
+  return ids[0];
+}
 const ready=async page=>{for(let i=0;i<5;i++){try{await page.waitForFunction(()=>document.documentElement.dataset.clientReady==='true');await page.evaluate(()=>navigator.serviceWorker.ready);await page.waitForFunction(()=>document.documentElement.dataset.clientReady==='true');return;}catch(e){await page.waitForTimeout(500);}}throw Error('page not ready');};
 const snapshot=page=>page.evaluate(async()=>{
  const ls={};for(const k of Object.keys(localStorage).sort())ls[k]=localStorage.getItem(k);
@@ -32,6 +47,13 @@ const snapshot=page=>page.evaluate(async()=>{
   const page=await ctx.newPage();page.on('pageerror',e=>console.error('pageerror A',e.message));
   await page.goto(origin+scope);await ready(page);
   await page.locator('#key').fill(fix.recovery);await page.locator('#recovery').click();await page.locator('#prompt').waitFor();
+  await virtualAuth(ctx,page);
+  await page.locator('#settings-toggle').click();
+  await page.getByRole('tab',{name:'驗證'}).click();
+  await page.locator('#add-passkey').click();
+  await page.locator('#passkeys button').waitFor();
+  const sourceId=await unlockWithPasskey(page);
+  console.log('A source passkey unlock passed');
   await page.evaluate(async()=>{let d=await navigator.storage.getDirectory();for(const part of['wasm-agent','workspace'])d=await d.getDirectoryHandle(part,{create:true});const h=await d.getFileHandle('test.txt',{create:true}),w=await h.createWritable();await w.write('WORKSPACE SECRET');await w.close();});
   await page.locator('#settings-toggle').click();
   await page.getByRole('tab',{name:'應用程式'}).click();
@@ -79,6 +101,9 @@ const snapshot=page=>page.evaluate(async()=>{
   await p.locator('#key').fill(newRecovery);await p.locator('#recovery').click();await p.locator('#prompt').waitFor({timeout:15000});
   const text=await p.evaluate(async()=>{let d=await navigator.storage.getDirectory();for(const part of['wasm-agent','workspace'])d=await d.getDirectoryHandle(part);return(await(await d.getFileHandle('test.txt')).getFile()).text();});
   assert.equal(text,'WORKSPACE SECRET');
+  const destinationId=await unlockWithPasskey(p);
+  assert.notDeepEqual(destinationId,sourceId,'restored vault must only request a new credential');
+  console.log('B destination passkey unlock passed with distinct credential');
   await p.locator('#settings-toggle').click();await p.getByRole('tab',{name:'驗證'}).click();
   await p.waitForTimeout(500);
   assert.equal(await p.getByRole('button',{name:'綁定此裝置 Passkey 並解離'}).count(),0,'decoupled copy must not offer decoupling');

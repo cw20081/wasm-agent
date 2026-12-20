@@ -1,7 +1,7 @@
 # wasm-agent companion extension
 
 Chrome／Edge（121+）及 Firefox（140+）共用的 MV3 extension，現行版本
-**0.7.11**。它為 wasm-agent 提供 provider HTTP 代理（繞過 CORS）、ChatGPT
+**0.7.12**。它為 wasm-agent 提供 provider HTTP 代理（繞過 CORS）、ChatGPT
 訂閱登入、瀏覽器分頁控制、插件資源下載（`artifact` 路由）、guest HTTP，
 以及關閉 app 分頁後仍可執行的背景工作（custodian 與 ticket 見
 [背景工作規格](../docs/background-tickets.md)）。執行環境由套件自帶；
@@ -21,13 +21,13 @@ Provider 設定可明確選「Broker 直連」或「Extension 代理（CORS 時�
 記憶體；已授權的背景工作在 extension IndexedDB 加密保存所需憑證。
 
 Release 附未簽章的 `wasm-agent-companion-<version>.xpi`（供暫時載入）；
-repository 設定 AMO secrets 時，CI 另以 `web-ext sign --channel=unlisted`
+擴充套件升版且 repository 設定 AMO secrets 時，CI 另以 `web-ext sign --channel=unlisted`
 簽章並附上 `wasm-agent-companion-<version>-signed.xpi`，供正式版 Firefox
 常駐安裝（封包以 `web-ext build` 產出，與 AMO 簽章同一機制，
 簽章版判 native；見
 [部署文件](../docs/deploy/README.md#companion-原生驗證與-release-流程)）。
 AMO 拒絕同一版本重複簽章，重新簽章必須先更新版本；不要把舊版套件改名
-冒充新版。無法安裝 extension 時，可改用 userscript（現行 1.5.4，前景
+冒充新版。無法安裝 extension 時，可改用 userscript（現行 1.5.5，前景
 功能大致對齊但非全部，見 [userscript README](../userscript/README.md)
 與 [Wiki：Companion 對照](../docs/wiki/companions.md)）。
 
