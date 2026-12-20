@@ -12,7 +12,7 @@ import re, sys
 from pathlib import Path
 import yaml
 
-ROOT = Path("/home/hatch/workspace/wasm-agent")
+ROOT = Path(__file__).resolve().parents[2]
 errors, notes = [], []
 
 tools_rs = (ROOT / "crates/agent/src/tools.rs").read_text()
@@ -33,7 +33,7 @@ SCOPE = {"price-compare", "restaurant-booking", "goals-tracker",
 # Backticked words that are field names, JSON keys, parameter names or
 # skill names — not tool references.
 NON_TOOLS = {"goals", "json", "md", "csv", "yaml", "content", "description",
-             "input", "name", "title", "prompt", "instructions", "parameters",
+             "input", "name", "task", "server", "origins", "submit", "needs_attention", "title", "prompt", "instructions", "parameters",
              "id", "key", "kind", "message", "start_at", "repeat_minutes",
              "notify_only", "previous", "servers", "list", "model", "done",
              "due", "progress", "currency", "extensions", "response", "retry",

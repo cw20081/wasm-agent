@@ -187,9 +187,11 @@ fn call_sync(target: &JsValue, method: &str) -> Option<JsValue> {
     f.call0(target).ok()
 }
 
+type WindowHandler = (&'static str, Closure<dyn FnMut(JsValue)>);
+
 /// Keeps the window listeners alive; dropping it removes them.
 pub struct DropListener {
-    handlers: Vec<(&'static str, Closure<dyn FnMut(JsValue)>)>,
+    handlers: Vec<WindowHandler>,
 }
 
 impl Drop for DropListener {
@@ -207,14 +209,16 @@ pub fn listen(on_event: impl Fn(DropEvent) + 'static) -> Result<DropListener, Br
     let window = web_sys::window().ok_or_else(|| BrokerError::Web("no window object".into()))?;
     let on_event = Rc::new(on_event);
     let depth = Rc::new(Cell::new(0i32));
-    let mut handlers: Vec<(&'static str, Closure<dyn FnMut(JsValue)>)> = Vec::new();
+    let mut listener = DropListener {
+        handlers: Vec::new(),
+    };
 
     let mut add = |name: &'static str, f: Box<dyn FnMut(JsValue)>| -> Result<(), BrokerError> {
         let c = Closure::wrap(f);
         window
             .add_event_listener_with_callback(name, c.as_ref().unchecked_ref())
             .map_err(|e| BrokerError::Web(describe_js_error(&e)))?;
-        handlers.push((name, c));
+        listener.handlers.push((name, c));
         Ok(())
     };
 
@@ -265,5 +269,5 @@ pub fn listen(on_event: impl Fn(DropEvent) + 'static) -> Result<DropListener, Br
             }
         })
     })?;
-    Ok(DropListener { handlers })
+    Ok(listener)
 }

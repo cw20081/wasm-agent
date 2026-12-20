@@ -1,4 +1,5 @@
-// Firefox (ESR, for unsigned test extension) + quoid-simulating injection E2E.
+// Firefox ESR injects the test extension. WebKitGTK injects the same bundle from the fixture.
+// WEBKIT_BROWSER=/path/to/MiniBrowser xvfb-run -a node tools/userscript-parity-e2e.cjs
 // Usage: FIREFOX=/path/to/firefox node tools/userscript-parity-e2e.cjs
 //        MODE=config FIREFOX=/path/to/firefox node tools/userscript-parity-e2e.cjs
 // The test extension injects a GM shim faithful to quoid/userscripts (async
@@ -14,22 +15,58 @@ const FIREFOX = process.env.FIREFOX || 'firefox';
 const BUNDLE = process.env.BUNDLE || path.join(__dirname,'../userscript/wasm-agent.user.js');
 const MODE = process.env.MODE || 'main'; // main | config
 
+// WebKitGTK uses real windows and navigation. The test fixture models one
+// physical target tab and asynchronous manager storage shared across origins.
+function webkitManager(appOrigin) {
+  const storage=async(op,key,value)=>{
+    const response=await fetch('/manager',{method:'POST',body:JSON.stringify({op,key,value}),keepalive:true});
+    return response.json();
+  };
+  window.GM={
+    info:{scriptHandler:'Userscripts'},
+    getValue:async(key,fallback)=>key==='wasm-agent:allowedOrigins'?[appOrigin]:(await storage('get',key)??fallback),
+    setValue:(key,value)=>storage('set',key,value),
+    deleteValue:key=>storage('delete',key),
+    getTab:async()=>{
+      const record=await storage('get','tab');
+      // The manager's event page can be asleep at document start.
+      if(!record && location.pathname==='/first')await new Promise(r=>setTimeout(r,2300));
+      return record;
+    },
+    saveTab:async value=>{
+      if(location.pathname==='/first')await new Promise(r=>setTimeout(r,2200));
+      return storage('set','tab',value);
+    },
+    xmlHttpRequest(){throw Error('unexpected XHR');},
+  };
+}
+
 const clientJs = (cfg) => `
 const CFG = ${JSON.stringify(cfg)};
 const results = [];
 const check = (name, ok, detail='') => { results.push([name, !!ok, String(detail)]); console.log((ok?'PASS':'FAIL'), name, detail); };
-const call = (operation, payload) => new Promise((resolve, reject) => {
+const call = (operation, payload, cancel=false) => new Promise((resolve, reject) => {
   const channel = new MessageChannel(); const port = channel.port1;
   const chunks = []; let ready = null;
-  const timer = setTimeout(()=>reject(Error('bridge timeout '+operation)), 45000);
+
+  const timer = setTimeout(()=>{port.postMessage({type:'cancel'});port.close();reject(Error('bridge timeout '+operation));}, 45000);
   port.onmessage = ({data:m}) => {
-    if (m.type==='connected') { port.postMessage({type:operation, payload}); return; }
-    if (m.error) { clearTimeout(timer); reject(Error(m.error)); return; }
-    if (m.type==='result') { clearTimeout(timer); resolve(m.value); return; }
+    if (m.type==='connected') {
+      port.postMessage({type:operation, payload});
+      if(cancel){
+        port.postMessage({type:'cancel'});
+        clearTimeout(timer);
+        port.close();
+        resolve();
+      }
+      return;
+    }
+    if (m.error) { clearTimeout(timer); port.close(); reject(Error(m.error)); return; }
+    if (m.type==='result') { clearTimeout(timer); port.close(); resolve(m.value); return; }
     if (m.type==='ready') { ready=m; port.postMessage({type:'pull'}); return; }
     if (m.type==='chunk') {
       if (m.bytes) chunks.push(...m.bytes);
-      if (m.done) { clearTimeout(timer); resolve({ready, text:new TextDecoder().decode(new Uint8Array(chunks))}); }
+      if (m.done) { clearTimeout(timer); port.close(); resolve({ready, text:new TextDecoder().decode(new Uint8Array(chunks))}); }
       else port.postMessage({type:'pull'});
     }
   };
@@ -42,7 +79,8 @@ const call = (operation, payload) => new Promise((resolve, reject) => {
       const probe = await call('probe', {});
       check('async GM origins config (quoid)', probe.http===true && probe.browser===true, JSON.stringify(probe.identity));
     } else {
-      const turn='a'.repeat(32), session='e2e';
+      const session='e2e';
+      let turn='a'.repeat(32);
       const browserCall=(op,request)=>call('browser',{op,request,turn,session,window_options:{foreground:true}});
       const probe = await call('probe', {});
       check('probe http+browser', probe.http===true && probe.browser===true, JSON.stringify(probe));
@@ -71,24 +109,65 @@ const call = (operation, payload) => new Promise((resolve, reject) => {
       } catch(e){ check('guest-http redirect refused', /guest_redirect/.test(e.message), e.message); }
 
       }
-      const opened = await browserCall('open',{url:CFG.first});
-      check('browser open', !!opened.tab_id, JSON.stringify(opened));
-      let snap = await browserCall('snapshot', null);
-      check('snapshot first', /First page/.test(JSON.stringify(snap.nodes)), snap.url);
-      const node = snap.nodes.find(n=>n.name==='Go second');
-      const act = await browserCall('action',{request:{version:1,request_id:'r1',binding:snap.binding,action:{type:'click',node:node.id}},approved_risk:null});
-      check('action click js-nav', act.success===true);
-      snap = await browserCall('snapshot', null);
-      check('snapshot after cross-origin js-nav (regression)', /Second page/.test(JSON.stringify(snap.nodes)), snap.url);
-      const act2 = await browserCall('action',{request:{version:1,request_id:'r2',binding:snap.binding,action:{type:'navigate',url:CFG.first}},approved_risk:null});
-      check('action navigate back', act2.success===true);
-      snap = await browserCall('snapshot', null);
-      check('snapshot after marked navigate', /First page/.test(JSON.stringify(snap.nodes)), snap.url);
-      await browserCall('open',{url:CFG.second});
-      snap = await browserCall('snapshot', null);
-      check('open reuse other origin + snapshot', /Second page/.test(JSON.stringify(snap.nodes)), snap.url);
-      await browserCall('end', null);
-      check('end', true);
+      let sequence=0, priorTab;
+      const snapshot=async title=>{
+        const snap=await browserCall('snapshot',null);
+        if(!snap.nodes.some(n=>n.name===title))throw Error('expected '+title+' got '+snap.title);
+        return snap;
+      };
+      const act=async(snap,action)=>{
+        const request={version:1,request_id:'step-'+(++sequence),binding:snap.binding,action};
+        const inspected=await browserCall('inspect',{request});
+        if(inspected.risk!==null)throw Error('unexpected confirmation');
+        const result=await browserCall('action',{request,approved_risk:null});
+        if(!result.success||result.request_id!==request.request_id)throw Error('wrong action result');
+      };
+      const node=(snap,name)=>{
+        const match=snap.nodes.find(n=>n.name===name);
+        if(!match)throw Error('missing '+name);
+        return match.id;
+      };
+      const expectError=async(promise,expected)=>{
+        const actual=await promise.then(()=>null,e=>e.message);
+        if(actual!==expected)throw Error('expected '+expected+' got '+actual);
+      };
+      for(let cycle=1;cycle<=CFG.cycles;cycle++){
+        const opened=await browserCall('open',{url:CFG.first});
+        if(!opened.tab_id||opened.tab_id===priorTab)throw Error('old tab reused after end');
+        priorTab=opened.tab_id;
+        await expectError(call('browser',{session:'unrelated',turn,op:'snapshot'}),'USERSCRIPT_OPEN_TAB_FIRST');
+        await expectError(browserCall('open',{url:CFG.first+'?query=private'}),'BROWSER_CONFIRMATION_REQUIRED');
+        await call('browser',{session,turn,op:'snapshot'},true);
+        // Let the manager receive cancel, then retry on the same controller.
+        await new Promise(resolve=>setTimeout(resolve,500));
+        await snapshot('First page');
+        check('cycle '+cycle+' isolation, approval, cancel and retry',true);
+        for(let round=1;round<=CFG.rounds;round++){
+          const label=cycle+'.'+round;
+          const previousTurn=turn;
+          turn=(cycle*10+round).toString(16).padStart(32,'0');
+          await snapshot('First page');
+          await call('browser',{session,turn:previousTurn,op:'end'});
+          let snap=await snapshot('First page');
+          const value='台北 '+label;
+          await act(snap,{type:'fill',node:node(snap,'City'),value});
+          await expectError(act(snap,{type:'click',node:node(snap,'Go second')}),'STALE_SNAPSHOT');
+          snap=await snapshot(value);
+          await act(snap,{type:'click',node:node(snap,'Go second')});
+          snap=await snapshot('Second page');
+          await act(snap,{type:'navigate',url:CFG.first});
+          await snapshot('First page');
+          const reused=await browserCall('open',{url:CFG.second});
+          if(reused.tab_id!==opened.tab_id)throw Error('lost tab during reuse');
+          await snapshot('Second page');
+          await browserCall('open',{url:CFG.first});
+          await snapshot('First page');
+          check('cycle.round '+label+' fill, stale binding, JS navigation, marked navigation, reuse',true);
+        }
+        await browserCall('end',null);
+        await expectError(browserCall('snapshot',null),'USERSCRIPT_OPEN_TAB_FIRST');
+        check('cycle '+cycle+' clean shutdown',true);
+      }
     }
   } catch (e) {
     check('sequence completed', false, e.message);
@@ -109,12 +188,29 @@ const call = (operation, payload) => new Promise((resolve, reject) => {
   let httpsPort, echoPort, resolveResults;
   const resultsPromise = new Promise(r => resolveResults = r);
   const collect = (req,res) => { let b=''; req.on('data',c=>b+=c); req.on('end',()=>{res.end('ok'); resolveResults(JSON.parse(b));}); };
-  const page = (t,b)=>`<!doctype html><title>${t}</title><body>${b}</body>`;
+  const store=new Map();
+  const webkit=process.env.WEBKIT_BROWSER;
+  const manager=async(req,res)=>{
+    if(!webkit)return res.writeHead(404).end();
+    if(req.url==='/bundle.js')return res.writeHead(200,{'content-type':'text/javascript'}).end(fs.readFileSync(BUNDLE));
+    let body='';
+    for await(const chunk of req)body+=chunk;
+    const {op,key,value}=JSON.parse(body);
+    // The next popup is a new physical tab. Do not reuse the previous GM tab record.
+    if(op==='delete'&&key.endsWith(':registration'))store.delete('tab');
+    if(op==='set')store.set(key,value);
+    if(op==='delete')store.delete(key);
+    res.end(JSON.stringify(store.get(key)??null));
+  };
+  const inject=()=>webkit?'<script>('+webkitManager+')('+JSON.stringify(appUrl)+')</script><script src="/bundle.js"></script>':'';
+  const page = (t,b)=>`<!doctype html><meta charset="utf-8"><title>${t}</title>${inject()}<body>${b}</body>`;
   const target = https.createServer(tls,(req,res)=>{
+    if(['/bundle.js','/manager'].includes(req.url))return manager(req,res);
+    if(req.url==='/favicon.ico')return res.writeHead(204).end();
     const u=new URL(req.url,'https://x');
     if (u.pathname==='/results') return collect(req,res);
     res.writeHead(200,{'content-type':'text/html','cache-control':'no-store'});
-    if (u.pathname==='/first') res.end(page('First',`<h1>First page</h1><button onclick="location.assign('https://[::1]:${httpsPort}/second')">Go second</button><a href="https://[::1]:${httpsPort}/second">Link second</a>`));
+    if (u.pathname==='/first') res.end(page('First',`<h1>First page</h1><input aria-label="City" oninput="document.querySelector('h2').textContent=this.value"><h2></h2><button onclick="location.assign('https://[::1]:${httpsPort}/second')">Go second</button><a href="https://[::1]:${httpsPort}/second">Link second</a>`));
     else if (u.pathname==='/second') res.end(page('Second',`<h1>Second page</h1><button onclick="location.assign('https://127.0.0.1:${httpsPort}/first')">Go first</button>`));
     else if (u.pathname==='/app') res.end(page('App',`<h1>app</h1><script>${clientJs({mode:MODE})}<\/script>`));
     else res.end(page('Other','<h1>other</h1>'));
@@ -126,15 +222,40 @@ const call = (operation, payload) => new Promise((resolve, reject) => {
     res.end(JSON.stringify({method:req.method,url:req.url,body:b,range:req.headers.range||null}));
   });});
   await new Promise(r=>echo.listen(0,'127.0.0.1',r)); echoPort=echo.address().port;
-  const cfg={mode:MODE, echo:`http://127.0.0.1:${echoPort}`,
+  const cfg={mode:MODE,cycles:3,rounds:2, echo:`http://127.0.0.1:${echoPort}`,
     first:`https://127.0.0.1:${httpsPort}/first`, second:`https://[::1]:${httpsPort}/second`};
   const app=http.createServer((req,res)=>{
+    if(['/bundle.js','/manager'].includes(req.url))return manager(req,res);
     if(req.url==='/results') return collect(req,res);
+    if(req.url==='/favicon.ico')return res.writeHead(204).end();
     res.writeHead(200,{'content-type':'text/html','cache-control':'no-store'});
     res.end(page('App',`<h1>app</h1><script>${clientJs(cfg)}<\/script>`));
   });
-  await new Promise((r,j)=>{app.once('error',j);app.listen(8080,'127.0.0.1',r);});
+  await new Promise((r,j)=>{app.once('error',j);app.listen(0,'127.0.0.1',r);});
 
+  const appUrl='http://127.0.0.1:'+app.address().port;
+  async function verify(browser,log=()=>''){
+    let timer;
+    try {
+      const results=await Promise.race([resultsPromise,new Promise((_,reject)=>{
+        timer=setTimeout(()=>reject(Error('E2E timeout '+log())),360000);
+        browser.once('error',reject);
+        browser.once('exit',code=>reject(Error('Browser exited '+code+' '+log())));
+      })]);
+      for(const [name,ok,detail] of results)console.log(ok?'PASS':'FAIL',name,ok?'':detail);
+      const expected=MODE==='config'?1:4+cfg.cycles*(cfg.rounds+2);
+      if(results.length!==expected||results.some(([,ok])=>!ok))throw Error('Incomplete controller run');
+      console.log(results.length+'/'+expected+' passed ('+(webkit?'WebKitGTK':'Firefox')+', '+MODE+')');
+    } finally {
+      clearTimeout(timer);
+      browser.kill();
+      for(const srv of [target,echo,app]){srv.closeAllConnections();srv.close();}
+    }
+  }
+  if(webkit){
+    const browser=spawn(webkit,['-p','--ignore-tls-errors','--javascript-can-open-windows-automatically=true',appUrl],{stdio:'inherit'});
+    return verify(browser);
+  }
   // test extension
   const ext=path.join(work,'ext'); fs.mkdirSync(ext);
   fs.writeFileSync(ext+'/manifest.json', JSON.stringify({
@@ -144,13 +265,16 @@ const call = (operation, payload) => new Promise((resolve, reject) => {
     background:{scripts:['background.js']},
     content_scripts:[{matches:['http://*/*','https://*/*'],js:['shim.js','bundle.js'],run_at:'document_start'}],
   }));
-  const seed = MODE==='config'
-    ? `browser.storage.local.set({'wasm-agent:allowedOrigins': JSON.stringify(['https://[::1]:${httpsPort}'])});` : '';
+  const configuredOrigin = MODE==='config' ? `https://[::1]:${httpsPort}` : appUrl;
   fs.writeFileSync(ext+'/background.js', `
-    ${seed}
+    const seeded = browser.storage.local.set({'wasm-agent:allowedOrigins':JSON.stringify(['${configuredOrigin}'])});
     const tabRecords = new Map();
     browser.runtime.onMessage.addListener(async (msg, sender) => {
-      if (msg.name==='getTab') return tabRecords.get(sender.tab.id) ?? null;
+      if (msg.name==='ready') { await seeded; return true; }
+      if (msg.name==='getTab') {
+        if(!tabRecords.has(sender.tab.id))await new Promise(resolve=>setTimeout(resolve,2300));
+        return tabRecords.get(sender.tab.id) ?? null;
+      }
       if (msg.name==='saveTab') { tabRecords.set(sender.tab.id, msg.obj); return true; }
       if (msg.name==='openInTab') { const t=await browser.tabs.create({url:msg.url,active:!msg.background}); return {id:t.id}; }
       if (msg.name==='closeTab') { await browser.tabs.remove(msg.tabId || sender.tab.id); return true; }
@@ -182,7 +306,11 @@ const call = (operation, payload) => new Promise((resolve, reject) => {
       };
       globalThis.GM={
         info:{scriptHandler:'Userscripts',version:'4.8.2',script:{version:'__BUNDLE_VERSION__',name:'wasm-agent provider bridge'}},
-        getValue:async(k,f)=>{const r=await browser.storage.local.get(k);return k in r?r[k]:f;},
+        getValue:async(k,f)=>{
+          if(k==='wasm-agent:allowedOrigins')await browser.runtime.sendMessage({name:'ready'});
+          const values=await browser.storage.local.get(k);
+          return k in values ? values[k] : f;
+        },
         setValue:(k,v)=>browser.storage.local.set({[k]:v}),
         deleteValue:k=>browser.storage.local.remove(k),
         getTab:()=>browser.runtime.sendMessage({name:'getTab'}),
@@ -218,20 +346,13 @@ with zipfile.ZipFile(dst,'w') as z:
   execFileSync('certutil',['-N','-d','sql:'+profile,'--empty-password'],{stdio:'ignore'});
   execFileSync('certutil',['-A','-d','sql:'+profile,'-n','e2e-ca','-t','CT,C,C','-i',work+'/ca.pem'],{stdio:'ignore'});
 
-  const url = MODE==='config' ? `https://[::1]:${httpsPort}/app` : 'http://localhost:8080/';
+  const url = MODE==='config' ? `https://[::1]:${httpsPort}/app` : appUrl;
   const env={...process.env}; for (const k of Object.keys(env)) if (/proxy/i.test(k)) delete env[k];
   const ff=spawn(FIREFOX,['--headless','--no-remote','-profile',profile,url],
     {env, stdio:['ignore','pipe','pipe']});
-  let log=''; ff.stdout.on('data',d=>log+=d); ff.stderr.on('data',d=>log+=d);
-  const timeout=new Promise((_,rej)=>setTimeout(()=>rej(Error('E2E timeout; firefox log tail:\n'+log.slice(-3000))),150000));
-  try {
-    const results=await Promise.race([resultsPromise,timeout]);
-    let failed=0;
-    for (const [name,ok,detail] of results){ console.log(ok?'PASS':'FAIL',name,detail||''); if(!ok)failed++; }
-    console.log(`\n${results.length-failed}/${results.length} passed (mode=${MODE})`);
-    process.exitCode = failed ? 1 : 0;
-    setTimeout(()=>process.exit(process.exitCode), 500).unref?.();
-  } finally {
-    ff.kill('SIGKILL'); for (const srv of [target,echo,app]) { srv.closeAllConnections?.(); srv.close(); }
-  }
+  let log='';
+  const record=chunk=>{log=(log+chunk).slice(-3000);};
+  ff.stdout.on('data',record);
+  ff.stderr.on('data',record);
+  return verify(ff,()=>log);
 })().catch(e=>{console.error(e.message);process.exitCode=1;});

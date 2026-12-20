@@ -4,7 +4,7 @@ import {awaitToolPort,connectToolFrame} from './tool-rpc.js';
 import {mountWorkspacePlugin,pluginFrameBlobUrl,readWorkspacePlugin,workspaceFrameUrl} from './workspace-plugin.js';
 import {receivePluginFile,sendPluginFile} from './plugin-file-exchange.js';
 import {authorizeClipboardRead} from './plugin-network.js';
-import {bindPluginVault,packages} from './tool-registry.js';
+import {bindPluginVault,packages as installedPackages} from './tool-registry.js';
 
 export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,selected,packages,visible=!selected.headless,generation=0}){
   const frame=useRef(),dirty=useRef(false),navigation=useRef();
@@ -31,7 +31,11 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
     window.addEventListener('message',onClipboard);return()=>window.removeEventListener('message',onClipboard);
   },[selected.id,selected.name]);
   const [frameSrc,setFrameSrc]=useState(null);
+  // Registry reads create fresh objects. Only a new revision or launch context should restart the frame.
+  const inputs=useRef();
+  useLayoutEffect(()=>{inputs.current={selected,onDirty,tr};});
   useLayoutEffect(()=>{
+    const {selected,onDirty,tr}=inputs.current;
     setStatus('ui.tools.connecting');
     const timer=setTimeout(()=>setStatus('ui.tools.timeout'),selected.workspaceManifest?120000:10000);
     const abort=new AbortController();
@@ -80,7 +84,7 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
           state:{...selected.workspaceStorageDefaults,...JSON.parse(client.pluginState(selected.id))},
           // A frame still flushing state while its plugin is removed (or
           // replaced by an update) must not recreate the deleted settings.
-          save:value=>{if(packages().some(row=>row.id===selected.id&&row.revision===selected.revision))
+          save:value=>{if(installedPackages().some(row=>row.id===selected.id&&row.revision===selected.revision))
             client.savePluginState(selected.id,value);},signal:abort.signal,
         } : undefined, launchConfig, {pkg:selected,signal:abort.signal});
         })
@@ -90,7 +94,11 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
     };
     let blobUrl=null;
     if(selected.workspaceManifest && selected.sandbox!==false) {
-      pluginFrameBlobUrl(abort.signal).then(blob=>{blobUrl=blob;setFrameSrc(blob);})
+      pluginFrameBlobUrl(abort.signal).then(blob=>{
+        if(abort.signal.aborted)return URL.revokeObjectURL(blob);
+        blobUrl=blob;
+        setFrameSrc(blob);
+      })
         .catch(error=>{if(!abort.signal.aborted){clearTimeout(timer);
           const secret=/ui\.secrets\.(unauthorized|missing): ([A-Za-z0-9_-]+)/.exec(error.message||'');
           setStatus(secret?tr('ui.secrets.'+secret[1],{name:secret[2]}):error.message);}});
@@ -106,7 +114,7 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
       dirty.current=false;
       onDirty?.(false);
     };
-  },[client,generation,workspace,locale,selected.revision,selected.sandbox]);
+  },[client,generation,workspace,locale,selected.id,selected.revision,selected.sandbox]);
   useEffect(()=>{
     const warn=event=>{if(dirty.current){event.preventDefault();event.returnValue='';}};
     addEventListener('beforeunload',warn);

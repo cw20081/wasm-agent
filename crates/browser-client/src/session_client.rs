@@ -6,7 +6,7 @@ pub struct SessionClient {
     remote_scope: RefCell<String>,
     active: RefCell<String>,
     registry: RefCell<Value>,
-    listeners: RefCell<Vec<Rc<dyn Fn(Value)>>>,
+    listeners: RefCell<Vec<EventListener>>,
     running: RefCell<std::collections::HashSet<String>>,
     problem: RefCell<Option<String>>,
     closed: Cell<bool>,
@@ -241,7 +241,7 @@ impl SessionClient {
         state.sessions = rows;
         state
     }
-    pub fn subscribe(&self, f: Rc<dyn Fn(Value)>) {
+    pub fn subscribe(&self, f: EventListener) {
         self.listeners.borrow_mut().push(f);
     }
     fn emit(&self, v: Value) {

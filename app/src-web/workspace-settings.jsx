@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useState} from 'react';
 import {Button, Code, FileButton, Group, Select, Stack, Switch, Tabs, Text, Textarea, TextInput} from '@mantine/core';
 import {rpcTransportNotice, rpcTransports} from './companions.jsx';
 
@@ -41,13 +41,13 @@ function SettingsBlock({title,render}) {
 
 function useOperation() {
   const [busy, setBusy] = useState(false), [notice, setNotice] = useState('');
-  const run = async callback => {
+  const run = useCallback(async callback => {
     setBusy(true);
     setNotice('');
     try { await callback(); }
     catch (error) { setNotice(String(error.message || error)); }
     finally { setBusy(false); }
-  };
+  },[]);
   return {busy, notice, setNotice, run};
 }
 
@@ -59,7 +59,7 @@ function LocalWorkspace({request, tr, insertCommand, kind}) {
   const [path, setPath] = useState(templates[kind]);
   const [opened, setOpened] = useState(null);
   const [content, setContent] = useState('');
-  const list = async () => setCatalog(await request(WORKSPACE, {action:'list'}));
+  const list = useCallback(async () => setCatalog(await request(WORKSPACE, {action:'list'})),[request]);
   const refreshCatalog = async () => { setCatalogLoading(true); try { await list(); } catch (error) { setNotice(String(error.message || error)); } finally { setCatalogLoading(false); } };
   const load = async file => {
     const result = await request(WORKSPACE, {action:'read',path:file});
@@ -68,7 +68,7 @@ function LocalWorkspace({request, tr, insertCommand, kind}) {
     setContent(result.content ?? '');
     if (result.content == null) setNotice(tr('ui.file_does_not_exist_you_can.0d1ab919'));
   };
-  useEffect(() => { run(list); }, []);
+  useEffect(() => { run(list); },[run,list]);
   const entries = [
     ...catalog.skills.filter(item => kind === 'plugin' ? item.path.startsWith('.agents/plugins/') : kind === 'skill' && !item.path.startsWith('.agents/plugins/')).map(item => ({value:item.path,label:item.path})),
     ...(kind === 'recipe' ? catalog.recipes : []).map(value => ({value,label:value})),
@@ -120,8 +120,8 @@ function MemoryReviewToggle({request,tr}) {
   const {busy,notice,run} = useOperation();
   const path = '.goose/browser-hooks.json';
   const [file,setFile] = useState(null);
-  const load = async () => setFile(await request(WORKSPACE,{action:'read',path}));
-  useEffect(()=>{run(load);},[]);
+  const load = useCallback(async () => setFile(await request(WORKSPACE,{action:'read',path})),[request,path]);
+  useEffect(()=>{run(load);},[run,load]);
   let enabled = false;
   let valid = true;
   try { enabled = !!JSON.parse(file?.content ?? '{}').review_durable_updates; }
@@ -147,17 +147,17 @@ function Memory({request, tr}) {
   const {entries={},metadata={},referenced=[],scope,candidates=[],undo=[]} = overview || {};
   const [key, setKey] = useState(''), [value, setValue] = useState('');
   const [selected,setSelected] = useState(null);
-  const load = async () => {
+  const load = useCallback(async () => {
     const data = await request(MEMORY,{action:'overview'});
     setOverview(data);
     return data.entries;
-  };
+  },[request]);
   const review = (action,id) => run(async()=>{
     await request(MEMORY,{action,key:id});
     const saved = await load();
     if (selected) setValue(saved[selected] ?? '');
   });
-  useEffect(() => { run(load); }, []);
+  useEffect(() => { run(load); },[run,load]);
   const change = action => run(async () => {
     await request(MEMORY,{action,key,content:value});
     await load();
@@ -219,7 +219,7 @@ function RemoteWorkspace({request, remoteSession, tr, kind}) {
     setRoute(data.options.files_route);
     setMcp(JSON.stringify(data.options.mcp, null, 2));
   };
-  useEffect(() => { run(async () => apply(await request(REMOTE))); }, []);
+  useEffect(() => { run(async () => apply(await request(REMOTE))); },[request,run]);
   const mcpSettings = kind === 'mcp';
   return <Stack gap="sm">
     {mcpSettings ? <><Text size="sm">{tr('ui.http_mcp_applies_the_next_time.0ab28756')}</Text>
@@ -253,15 +253,15 @@ function RemoteRecipes({request, tr}) {
   const [id, setId] = useState(null);
   const [content, setContent] = useState('');
   const [shortcut, setShortcut] = useState('');
-  const call = (action, params={}) => request('_wasm_agent/settings/remote-recipes',{action,...params});
-  const list = async () => setEntries((await call('list')).recipes || []);
+  const call = useCallback((action, params={}) => request('_wasm_agent/settings/remote-recipes',{action,...params}),[request]);
+  const list = useCallback(async () => setEntries((await call('list')).recipes || []),[call]);
   const select = async item => {
     const yaml = item ? (await call('yaml',{recipe:item.recipe})).yaml : '';
     setId(item?.id ?? null);
     setContent(yaml);
     setShortcut(item?.slash_command ?? '');
   };
-  useEffect(() => { run(list); }, []);
+  useEffect(() => { run(list); },[run,list]);
   return <Stack gap="sm">
     <Select comboboxProps={{withinPortal:false}} label={tr('ui.remote_recipe_library.5a15f145')} data={entries.map(item=>({value:item.id,label:item.recipe.title || item.id}))}
       value={id} searchable disabled={busy} onChange={id=>run(()=>select(entries.find(item=>item.id===id)))}/>
@@ -313,7 +313,7 @@ function LocalMcp({request,tr,companions}) {
     setServers(saved);
     setConfig(JSON.stringify(saved,null,2));
     setServer(saved[0]?.name ?? null);
-  });},[]);
+  });},[request,run]);
   const profile = servers.find(item=>item.name===server);
   const transports = rpcTransports(companions, tr);
   const transportNotice = rpcTransportNotice(companions, tr);
@@ -354,15 +354,15 @@ function RemoteSkills({request,tr,remoteSession}) {
   const [skills,setSkills]=useState([]);
   const [path,setPath]=useState(null);
   const [name,setName]=useState(''), [description,setDescription]=useState(''), [content,setContent]=useState('');
-  const call=(action,params={})=>request('_wasm_agent/settings/remote-skills',{sessionId:remoteSession,action,...params});
-  const load=async()=>setSkills((await call('list')).sources||[]);
+  const call=useCallback((action,params={})=>request('_wasm_agent/settings/remote-skills',{sessionId:remoteSession,action,...params}),[remoteSession,request]);
+  const load=useCallback(async()=>setSkills((await call('list')).sources||[]),[call]);
   const select=skill=>{
     setPath(skill?.path||null);
     setName(skill?.name||'');
     setDescription(skill?.description||'');
     setContent(skill?.content||'');
   };
-  useEffect(()=>{if(remoteSession)run(load);},[]);
+  useEffect(()=>{if(remoteSession)run(load);},[run,load,remoteSession]);
   const editable=!path||skills.some(skill=>skill.path===path&&skill.writable&&!skill.global);
   return <Stack gap="sm">
     <Text size="sm">{tr('ui.remote_skills_are_written_to_the.b543e9b4')}</Text>
@@ -396,9 +396,9 @@ function RemoteExtensions({request,tr,remoteSession}) {
   const {busy,notice,run}=useOperation();
   const [catalog,setCatalog]=useState(null);
   const [choice,setChoice]=useState(null);
-  const call=(action,key)=>request('_wasm_agent/settings/remote-extensions',{action,key,sessionId:remoteSession});
-  const load=async()=>setCatalog(await call('list'));
-  useEffect(()=>{run(load);},[remoteSession]);
+  const call=useCallback((action,key)=>request('_wasm_agent/settings/remote-extensions',{action,key,sessionId:remoteSession}),[remoteSession,request]);
+  const load=useCallback(async()=>setCatalog(await call('list')),[call]);
+  useEffect(()=>{run(load);},[remoteSession,run,load]);
   return <Stack gap="sm" mt="lg">
     <Text fw={600}>{tr('ui.remote_session_extensions.6b1c5e47')}</Text>
     <Button variant="default" disabled={busy} onClick={()=>run(load)}>{tr('ui.load_native_extensions.fe4e2796')}</Button>

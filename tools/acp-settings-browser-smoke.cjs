@@ -1,3 +1,5 @@
+// Build with (cd app && trunk build --public-url ./). Run again with ACP_MATRIX=1
+// for the six named mock routes. Set ACP_SCHEMA=1 to validate both runs.
 const assert = require('node:assert/strict');
 const {execFileSync} = require('node:child_process');
 const fs = require('node:fs');
@@ -8,10 +10,21 @@ const {chromium} = require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
 const dist = path.resolve(process.env.DIST || 'app/dist');
 const base = '/local/wasm-agent/';
 const types = {'.html':'text/html','.js':'text/javascript','.json':'application/json','.css':'text/css','.wasm':'application/wasm'};
+// ACP_SCHEMA=1 checks the wire format against @agentclientprotocol/sdk 2.15 + ajv 8.
+const schemas = process.env.ACP_SCHEMA ? new (require('ajv/dist/2020'))({strict:false,validateFormats:false})
+  .addSchema(require('@agentclientprotocol/sdk/schema/v1/schema.json'),'acp') : null;
+function validate(name,value) {
+  if (schemas) assert.ok(schemas.validate('acp#/$defs/'+name,value),name+' '+schemas.errorsText());
+}
+const webkit = !!process.env.WEBKIT_BROWSER;
+const ipad = process.env.IPAD==='1';
+const matrix = process.env.ACP_MATRIX==='1';
+const agents = ['Codex','Claude Code','Gemini CLI','OpenCode','Copilot','Goose'];
 const loads = [];
 const delegations = [];
 const rpcRoutes = [];
 const server = http.createServer(async (req,res) => {
+  if(res.headersSent)return;
   res.setHeader('Cross-Origin-Embedder-Policy','require-corp');
   res.setHeader('Cross-Origin-Opener-Policy','same-origin');
   const pathname = new URL(req.url,'http://localhost').pathname;
@@ -19,6 +32,7 @@ const server = http.createServer(async (req,res) => {
     const file = path.resolve(dist,pathname.slice(base.length) || 'index.html');
     if (!file.startsWith(dist+path.sep) || !fs.existsSync(file)) return res.writeHead(404).end();
     res.setHeader('Content-Type',types[path.extname(file)] || 'application/octet-stream');
+    if(webkit&&file===path.join(dist,'index.html'))return res.end(fs.readFileSync(file,'utf8').replace('</head>','<script src="/test.js"></script></head>'));
     return fs.createReadStream(file).pipe(res);
   }
   if (req.method === 'DELETE') return res.writeHead(204).end();
@@ -38,7 +52,15 @@ const server = http.createServer(async (req,res) => {
       index:0,id:tool+'-smoke',type:'function',function:{name:tool,arguments:JSON.stringify(args)},
     }]});
     let delta;
-    if (last.role === 'tool') delta={content:'Tool result '+last.content};
+    const mention=request.messages.findLast(m=>m.role==='user')?.content?.toString().split('\n').find(line=>line.startsWith('@"'));
+    if (mention && last.role==='user') {
+      assert.match(JSON.stringify(request.messages),/ACP mention rules/);
+      delta=call('load_skill',{name:'delegation'});
+    } else if (mention && last.role==='tool' && last.content.includes('ACP mentions')) {
+      assert.match(last.content,/verbatim/);
+      const [,server,task]=mention.match(/^@"([^"]+)" (.+)$/);
+      delta=call('delegate_acp',{server,task});
+    } else if (last.role === 'tool') delta={content:'Tool result '+last.content};
     else if (input === 'SAVE_MEMORY') delta=call('remember',{key:'from-agent',content:'remembered before opening settings'});
     else if (input === 'LIST_ACP') delta=call('list_acp_servers',{});
     else if (input?.startsWith('DELEGATE ')) delta=call('delegate_acp',{server:input.slice('DELEGATE '.length),task:'Synthetic subtask'});
@@ -67,14 +89,18 @@ const server = http.createServer(async (req,res) => {
   const header = req.headers['x-secret-key'];
   if (header !== 'test-acp-'+serverName) return res.writeHead(401).end();
   if (id == null) return res.writeHead(202).end();
+  const schema = {initialize:'Initialize','session/new':'NewSession','session/prompt':'Prompt',
+    'session/list':'ListSessions','session/load':'LoadSession'}[method];
+  if(schema) validate(schema+'Request',params);
   const answer = result => {
+    if(schema) validate(schema+'Response',result);
     res.setHeader('Content-Type','application/json');
     res.end(JSON.stringify({jsonrpc:'2.0',id,result}));
   };
   if (method === 'initialize') {
     if (serverName==='three') res.setHeader('Acp-Connection-Id','fixture-connection');
     return answer({
-      protocolVersion:1,agentInfo:{name:'test-acp',version:'1'},
+      protocolVersion:1,agentInfo:{name:agents[serverName] || 'test-acp',version:'1'},
       agentCapabilities:{loadSession:true,sessionCapabilities:{list:{}}},
     });
   }
@@ -90,7 +116,11 @@ const server = http.createServer(async (req,res) => {
   if (method === 'session/prompt') {
     delegations.push([serverName,params.sessionId,params.prompt]);
     res.setHeader('Content-Type','text/event-stream');
-    const sse = frame=>res.write('data: '+JSON.stringify({jsonrpc:'2.0',...frame})+'\n\n');
+    const sse = frame=>{
+      if(frame.method)validate('SessionNotification',frame.params);
+      else validate('PromptResponse',frame.result);
+      res.write('data: '+JSON.stringify({jsonrpc:'2.0',...frame})+'\n\n');
+    };
     sse({method:'session/update',params:{sessionId:params.sessionId,update:{
       sessionUpdate:'agent_message_chunk',content:{type:'text',text:'DELEGATED_'+serverName},
     }}});
@@ -107,9 +137,50 @@ const server = http.createServer(async (req,res) => {
   let page;
   try {
     const fixture=JSON.parse(execFileSync('cargo',['run','--quiet','--offline','-p','broker','--example','ui_fixture','--',
-      origin+'/v1','fixture-model','--legacy-acp'],{encoding:'utf8'}));
+      origin+'/v1','fixture-model',...(webkit?['--mock-acp=Codex','--userscript']:[matrix?'--mock-acp='+agents.join(','):'--legacy-acp'])],{encoding:'utf8'}));
+    const userscript=fs.readFileSync('userscript/wasm-agent.user.js','utf8');
+    const mockManager = ipad => {
+      window.GM_getValue = name => name==='wasm-agent:allowedOrigins' ? [location.origin] : undefined;
+      window.GM_xmlhttpRequest = options => {
+        const controller = new AbortController();
+        void (async ()=>{
+          const response = await fetch(options.url, {
+            method:options.method, body:options.data, redirect:options.redirect,
+            headers:{...options.headers,'X-Fixture-Route':'userscript'},
+            signal:controller.signal, credentials:'omit',
+          });
+          const state = {
+            status:response.status, [ipad?"responseURL":"finalUrl"]:response.url, responseText:'',
+            responseHeaders:Array.from(response.headers, pair=>pair.join(': ')).join('\r\n'),
+          };
+          if (response.body) {
+            const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
+            while (true) {
+              const chunk=await reader.read();
+              if (chunk.done) break;
+              state.responseText+=chunk.value;
+              options.onprogress?.(state);
+            }
+          }
+          options.onload?.(state);
+        })().catch(()=>{if(!controller.signal.aborted)options.onerror?.();});
+        return {abort:()=>controller.abort()};
+      };
+      if(ipad){
+        const get=window.GM_getValue;
+        window.GM={info:{scriptHandler:'Userscripts'},getValue:async name=>get(name),xmlHttpRequest:window.GM_xmlhttpRequest};
+        delete window.GM_getValue;
+        delete window.GM_xmlhttpRequest;
+      }
+    };
+    if(webkit){
+      await require('./tests/webkit-app.cjs')(server,origin+base,fixture,mockManager,userscript);
+      assert.ok(rpcRoutes.some(([name,route])=>name==='0'&&route==='userscript'));
+      console.log('PASS WebKit unlock, Userscripts ACP list/load and streamed reply');
+      return;
+    }
     browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox']});
-    page=await browser.newPage({viewport:{width:1280,height:900},serviceWorkers:'block'});
+    page=await browser.newPage({viewport:ipad?{width:1024,height:768}:{width:1280,height:900},isMobile:ipad,hasTouch:ipad,serviceWorkers:'block'});
     page.setDefaultTimeout(10000);
     const errors=[];
     page.on('pageerror',error=>errors.push(error.message));
@@ -142,36 +213,7 @@ const server = http.createServer(async (req,res) => {
         port.postMessage({type:'connected'});
       });
     },fixture.vault);
-    const userscript=fs.readFileSync('userscript/wasm-agent.user.js','utf8');
-    const mockManager = () => {
-      window.GM_getValue = name => name==='wasm-agent:allowedOrigins' ? [location.origin] : undefined;
-      window.GM_xmlhttpRequest = options => {
-        const controller = new AbortController();
-        void (async ()=>{
-          const response = await fetch(options.url, {
-            method:options.method, body:options.data, redirect:options.redirect,
-            headers:{...options.headers,'X-Fixture-Route':'userscript'},
-            signal:controller.signal, credentials:'omit',
-          });
-          const state = {
-            status:response.status, finalUrl:response.url, responseText:'',
-            responseHeaders:Array.from(response.headers, pair=>pair.join(': ')).join('\r\n'),
-          };
-          if (response.body) {
-            const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
-            while (true) {
-              const chunk=await reader.read();
-              if (chunk.done) break;
-              state.responseText+=chunk.value;
-              options.onprogress?.(state);
-            }
-          }
-          options.onload?.(state);
-        })().catch(()=>{if(!controller.signal.aborted)options.onerror?.();});
-        return {abort:()=>controller.abort()};
-      };
-    };
-    await page.addInitScript({content:`(${mockManager})();\n${userscript}`});
+    await page.addInitScript({content:`(${mockManager})(${ipad});\n${userscript}`});
     await page.goto(origin+base);
     const unlock=async()=>{
       await page.waitForSelector('html[data-client-ready=true]');
@@ -185,6 +227,46 @@ const server = http.createServer(async (req,res) => {
     await unlock();
     assert.deepEqual(await page.locator('#sessions > section').evaluateAll(nodes=>nodes.map(node=>node.id)),['local-sessions','remote-sessions']);
     const acp=page.locator('#acp-session-server');
+    const activate=locator=>ipad?locator.tap():locator.click();
+    async function submit(result, approve = false) {
+      const replies = page.locator('#history article[data-user=false] > div p').filter({hasText:result});
+      const previous = await replies.count();
+      await activate(page.locator('#send'));
+      if (approve) {
+        await activate(page.locator('#permissions').getByRole('button',{name:'允許一次',exact:true}));
+      }
+      await replies.nth(previous).waitFor();
+      await page.waitForFunction(()=>!document.querySelector('#send').disabled);
+    }
+    async function send(prompt, result, approve) {
+      await page.fill('#prompt',prompt);
+      await submit(result,approve);
+    }
+    if (matrix) {
+      await page.getByRole('button',{name:'Session 0',exact:true}).waitFor();
+      assert.deepEqual(await acp.locator('option').allTextContents(),agents);
+      for (const [i,name] of agents.entries()) {
+        await page.fill('#prompt','@');
+        await activate(page.getByRole('button',{name:'@'+name,exact:true}));
+        const task='檢查 '+name+' 的範例  x = 42';
+        await page.keyboard.insertText(task);
+        await submit('DELEGATED_'+i,true);
+        assert.deepEqual(delegations[i],[String(i),'delegate-id',[{type:'text',text:task}]]);
+        assert.equal(await acp.inputValue(),'mock-0');
+        assert.match(await page.textContent('#backend-status'),/^Local/);
+      }
+      assert.equal(delegations.length,agents.length);
+      await page.click('#new-server-session');
+      await page.waitForFunction(()=>document.querySelector('#backend-status').textContent.startsWith('Codex') && !document.querySelector('#send').disabled);
+      await page.fill('#prompt','@');
+      assert.equal(await page.locator('.slash-options button').count(),0);
+      await page.fill('#prompt','');
+      await page.click('#new-session');
+      await page.waitForFunction(()=>document.querySelector('#backend-status').textContent.startsWith('Local') && !document.querySelector('#send').disabled);
+      assert.deepEqual(errors,[]);
+      console.log('PASS local @ selection and ACP delegation to six mock endpoints');
+      return;
+    }
     await page.getByRole('button',{name:'Session one',exact:true}).waitFor();
     assert.deepEqual(await acp.locator('option').allTextContents(),['Remote ACP','Delegation ACP']);
     await page.getByRole('button',{name:'Session one',exact:true}).click();
@@ -194,6 +276,9 @@ const server = http.createServer(async (req,res) => {
     assert.equal(await page.getByRole('button',{name:'Session one',exact:true}).count(),0);
     await page.getByRole('button',{name:'Session two',exact:true}).click();
     await page.waitForFunction(()=>document.querySelector('#remote-session-items button[aria-current="true"]')?.textContent==='Session two');
+    await page.fill('#prompt','@');
+    assert.equal(await page.locator('.slash-options button').count(),0);
+    await page.fill('#prompt','');
     assert.deepEqual(loads,['one','two']);
     await acp.selectOption({label:'Remote ACP'});
     const settings=page.locator('#settings');
@@ -223,16 +308,19 @@ const server = http.createServer(async (req,res) => {
     await settings.getByText('已儲存',{exact:true}).waitFor();
     await page.locator('#settings-close').click();
     assert.deepEqual(await acp.locator('option').allTextContents(),['Remote ACP','Delegation ACP','Third']);
-    const send=async (prompt,result,approve=false)=>{
-      await page.locator('#prompt').fill(prompt);
-      await page.locator('#send').click();
-      if(approve)await page.locator('#permissions').getByRole('button',{name:'允許一次',exact:true}).click();
-      await page.locator('#history').getByText(result,{exact:false}).waitFor();
-      await page.waitForFunction(()=>!document.querySelector('#send').disabled);
-    };
     await send('LIST_ACP','Delegation ACP');
     await send('SAVE_MEMORY','Tool result',true);
-    await send('DELEGATE Delegation ACP','DELEGATED_two',true);
+    await page.click('.model-menu-trigger');
+    assert.equal(await page.locator('#executor').count(),0);
+    await page.keyboard.press('Escape');
+    await page.fill('#prompt','@');
+    await activate(page.getByRole('button',{name:'@Delegation ACP',exact:true}));
+    assert.equal(await page.inputValue('#prompt'),'@"Delegation ACP" ');
+    await page.keyboard.insertText('Synthetic subtask');
+    await submit('DELEGATED_two',true);
+    await page.fill('#prompt','@thi');
+    await page.press('#prompt','Tab');
+    assert.equal(await page.inputValue('#prompt'),'@"Third" ');
     await send('DELEGATE Third','DELEGATED_three',true);
     const task=[{type:'text',text:'Synthetic subtask'}];
     assert.deepEqual(delegations,[['two','delegate-id',task],['three','delegate-id',task]]);
@@ -266,6 +354,7 @@ const server = http.createServer(async (req,res) => {
     assert.deepEqual(errors,[]);
     console.log('PASS ACP direct/extension/userscript routing, streamed delegation, MCP userscript request, session isolation and migration');
   } catch (error) {
+    if(!page)throw error;
     console.error('Visible settings tabs:',await page?.getByRole('tab').allTextContents());
     console.error('Open dialogs:',await page?.locator('dialog[open]').evaluateAll(nodes=>nodes.map(node=>node.id)));
     console.error('App alerts:',await page?.locator('.ui-error').allTextContents());

@@ -7,7 +7,7 @@ const endpoint = '_wasm_agent/settings/background';
 const stateLabels = {
   queued:'ui.background.queued', running:'ui.background.running', completed:'ui.background.completed',
   scheduled:'ui.background.scheduled', failed:'ui.background.failed', expired:'ui.background.expired', interrupted:'ui.background.interrupted',
-  needs_attention:'ui.background.needs_attention', unlock_required:'ui.background.unlock_required', cancelled:'ui.background.expired', held:'ui.background.held',
+  needs_attention:'ui.background.needs_attention', unlock_required:'ui.background.unlock_required', cancelled:'ui.background.cancelled', held:'ui.background.held',
 };
 
 export function BackgroundJobs({request,tr,openSession}) {
@@ -21,28 +21,32 @@ export function BackgroundJobs({request,tr,openSession}) {
   const available=useCompanions();
   const act=(row,action)=>perform(async()=>{
     await send({action,id:row.id,due:row.due});
-    await refresh();
   });
   const send = params => request(endpoint,params);
-  const refresh = async () => {
-    const entries = await send({action:'list'});
-    setRows(entries);
-    const policy=await send({action:'policy'});
-    setEnabled(policy.enabled);
-    setDaytime(!!policy.daytime);
-    setHours({startHour:policy.startHour??8,endHour:policy.endHour??22});
-    setNotifications(policy.notifications);
-  };
+  // Pause polling during writes. A completed write triggers a fresh snapshot.
   useEffect(() => {
+    if (busy) return;
     let active = true;
-    const tick = async () => {
-      try { await refresh(); }
-      catch (error) { if (active) setNotice(String(error.message || error)); }
-    };
-    tick();
-    const timer = setInterval(tick,3500);
-    return () => { active = false; clearInterval(timer); };
-  }, []);
+    let timer;
+    async function poll() {
+      try {
+        const entries = await request(endpoint, {action:'list'});
+        if (!active) return;
+        const policy = await request(endpoint, {action:'policy'});
+        if (!active) return;
+        setRows(entries);
+        setEnabled(policy.enabled);
+        setDaytime(!!policy.daytime);
+        setHours({startHour:policy.startHour ?? 8, endHour:policy.endHour ?? 22});
+        setNotifications(policy.notifications);
+      } catch (error) {
+        if (active) setNotice(String(error.message || error));
+      }
+      if (active) timer = setTimeout(poll, 3500);
+    }
+    poll();
+    return () => { active = false; clearTimeout(timer); };
+  }, [busy, request]);
   const perform = async callback => {
     setBusy(true);
     setNotice('');
@@ -56,7 +60,6 @@ export function BackgroundJobs({request,tr,openSession}) {
         const checked = event.currentTarget.checked;
         perform(async()=>{
           await send({action:'policy',enabled:checked});
-          await refresh();
         });
       }}/>
     <Text size="sm">{tr('ui.background.description')}</Text>
@@ -69,13 +72,12 @@ export function BackgroundJobs({request,tr,openSession}) {
           const granted=await permission;
           await send({action:'policy',notifications:checked && (granted==='granted' || available.extension),locale:document.documentElement.lang});
           if(checked && 'Notification' in globalThis && granted!=='granted')setNotice('ui.background.notification_denied');
-          await refresh();
         });
       }}/>}
     <Text size="sm">{tr('ui.background.transport_details')}</Text>
     <Switch label={tr('ui.follow.daytime')} checked={daytime} disabled={busy} onChange={e=>{
       const daytime=e.currentTarget.checked;
-      perform(async()=>{await send({action:'policy',daytime});await refresh();});
+      perform(async()=>{await send({action:'policy',daytime});});
     }}/>
     {daytime && <Group>
       {['startHour','endHour'].map(key=><Select key={key} label={tr('ui.follow.'+key)}
@@ -84,7 +86,6 @@ export function BackgroundJobs({request,tr,openSession}) {
           disabled:h===hours[key==='startHour'?'endHour':'startHour']}))}
         onChange={value=>perform(async()=>{
           await send({action:'policy',...hours,[key]:Number(value)});
-          await refresh();
         })}/>)}
     </Group>}
     {rows.map(row=><Group key={row.id} justify="space-between">

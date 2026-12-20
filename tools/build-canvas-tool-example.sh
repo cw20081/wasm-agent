@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 out=${1:?usage: tools/build-canvas-tool-example.sh OUTPUT_DIRECTORY}
 mkdir -p "$out"
 for file in manifest.json index.html view.js; do

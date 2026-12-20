@@ -146,6 +146,10 @@ agent-initiated installs and updates require confirmation even in Auto-allow. Re
 Servers**. A clean machine also needs Node.js, Rust stable and the
 vendor preparation; see [deployment](docs/wiki/deployment.md).
 
+Start chats from the Local or ACP section of the sidebar. To delegate a task from a local chat, type `@` at the start of a message, pick a configured server (or filter by prefix and press Tab), then enter the task. For example, `@"Claude Code" Review the preceding code block`. This keeps the current chat local. The built-in delegation skill asks the model to summarize older context and preserve relevant passages and the request verbatim. Review the outgoing text before approval since model compliance can vary.
+
+For stdio agents, use the [ACP gateway](tools/acp-stdio-gateway.mjs) and sign in on the agent host first. The gateway bearer token only authorizes gateway access. The web client does not handle the external agent's OAuth callbacks.
+
 ## Architecture
 
 ```mermaid
@@ -155,7 +159,7 @@ flowchart TB
   Client --> Vault[("Vault: encrypted<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI plugins<br/>Worker / sandbox iframe"]
   Client <-->|"origin allowlist"| Ext["Extension 0.7.12<br/>proxy / page control / tier-A background"]
-  Client <-->|"GM mailbox"| US["Userscript 1.5.5<br/>proxy / page control / guest-http"]
+  Client <-->|"GM mailbox"| US["Userscript 1.5.7<br/>proxy / page control / guest-http"]
   Client --> Provider["Model providers / MCP / ACP<br/>direct, CORS-bound"]
   Ext --> Provider
   US --> Provider

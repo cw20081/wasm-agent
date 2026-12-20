@@ -94,8 +94,7 @@ async fn dir(root: &JsValue, parts: &[&str], create: bool) -> Result<Option<JsVa
     Ok(Some(cur))
 }
 
-/// Read a whole file as text. `Ok(None)` = no such file.
-pub async fn get(root: &JsValue, path: &str) -> Result<Option<String>, BrokerError> {
+async fn open_file(root: &JsValue, path: &str) -> Result<Option<JsValue>, BrokerError> {
     let (parts, name) = split(path)?;
     let Some(d) = dir(root, &parts, false).await? else {
         return Ok(None);
@@ -106,11 +105,18 @@ pub async fn get(root: &JsValue, path: &str) -> Result<Option<String>, BrokerErr
         Err(e) => return Err(BrokerError::Web(describe_js_error(&e))),
     };
     let file = call(&handle, "getFile", &[]).await?;
+    Ok(Some(file))
+}
+
+/// Read a whole file as text. `Ok(None)` = no such file.
+pub async fn get(root: &JsValue, path: &str) -> Result<Option<String>, BrokerError> {
+    let Some(file) = open_file(root, path).await? else {
+        return Ok(None);
+    };
     let text = call(&file, "text", &[]).await?;
     Ok(text.as_string())
 }
 
-/// Create or atomically replace a file.
 /// Strict, bounded UTF-8 read for the editor. Blob.text() silently replaces
 /// invalid bytes and would corrupt a binary file on save.
 pub async fn text_file(
@@ -118,24 +124,10 @@ pub async fn text_file(
     path: &str,
     limit: usize,
 ) -> Result<Option<crate::text_file::TextFile>, BrokerError> {
-    let (parts, name) = split(path)?;
-    let Some(d) = dir(root, &parts, false).await? else {
-        return Ok(None);
-    };
-    let handle = match call(&d, "getFileHandle", &[JsValue::from_str(name)]).await {
-        Ok(h) => h,
-        Err(e) if is_not_found(&e) => return Ok(None),
-        Err(e) => return Err(BrokerError::Web(describe_js_error(&e))),
-    };
-    let file = call(&handle, "getFile", &[]).await?;
-    let size = Reflect::get(&file, &"size".into())?
-        .as_f64()
-        .unwrap_or(f64::INFINITY);
-    if size > limit as f64 {
-        return Err(BrokerError::Agent("ui.editor.too_large".into()));
-    }
-    let bytes = js_sys::Uint8Array::new(&call(&file, "arrayBuffer", &[]).await?).to_vec();
-    Ok(Some(crate::text_file::decode(&bytes)?))
+    get_bytes(root, path, limit)
+        .await?
+        .map(|bytes| crate::text_file::decode(&bytes))
+        .transpose()
 }
 
 /// Read a whole file as raw bytes, bounded by `limit` (editor download of
@@ -145,16 +137,9 @@ pub async fn get_bytes(
     path: &str,
     limit: usize,
 ) -> Result<Option<Vec<u8>>, BrokerError> {
-    let (parts, name) = split(path)?;
-    let Some(d) = dir(root, &parts, false).await? else {
+    let Some(file) = open_file(root, path).await? else {
         return Ok(None);
     };
-    let handle = match call(&d, "getFileHandle", &[JsValue::from_str(name)]).await {
-        Ok(h) => h,
-        Err(e) if is_not_found(&e) => return Ok(None),
-        Err(e) => return Err(BrokerError::Web(describe_js_error(&e))),
-    };
-    let file = call(&handle, "getFile", &[]).await?;
     let size = Reflect::get(&file, &"size".into())?
         .as_f64()
         .unwrap_or(f64::INFINITY);
@@ -166,6 +151,7 @@ pub async fn get_bytes(
     ))
 }
 
+/// Create or atomically replace a file.
 pub async fn put(root: &JsValue, path: &str, contents: &str) -> Result<(), BrokerError> {
     let (parts, name) = split(path)?;
     let d = dir(root, &parts, true)

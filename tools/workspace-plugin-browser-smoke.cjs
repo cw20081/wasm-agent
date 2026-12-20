@@ -65,7 +65,7 @@ const fixture=esbuild.buildSync({stdin:{resolveDir:paths.resolve('app/src-web'),
   const root=createRoot(document.getElementById('root')), states={}, launch={};
   const client={pluginState:id=>states[id] || '{}',savePluginState:(id,value)=>{states[id]=value;},
     pluginLaunch:id=>JSON.stringify(launch[id] || {}),resolvePluginLaunch:(_id,value)=>value};
-  globalThis.harness={bindToolHost,packages,changePackage,installPackageSource,updateWorkspaceManifest,setPackageSandbox,async installFile(source){
+  globalThis.harness={states,bindToolHost,packages,changePackage,installPackageSource,updateWorkspaceManifest,setPackageSandbox,async installFile(source){
     const pkg=await installPackage({file:new File([source],'manifest.json',{type:'application/json'})});
     this.open(pkg.id);return pkg;
   },installManifestFile(source){
@@ -859,6 +859,19 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
       }
       return;
     }
+    const vault=await install('vault',files,{...manifest,id:'vault_test',workspaceStorage:'vault'});
+    const editor=page.frameLocator('iframe').locator('textarea');
+    await editor.evaluate(()=>localStorage.setItem('probe','saved'));
+    await page.waitForFunction(()=>JSON.parse(harness.states.vault_test||'{}').probe==='saved',null,{timeout:5000});
+    await page.evaluate(()=>harness.close());
+    await page.locator('iframe').waitFor({state:'detached'});
+    await page.evaluate(id=>harness.open(id),vault.id);
+    assert.equal(await editor.evaluate(()=>localStorage.getItem('probe')),'saved');
+    await page.evaluate(id=>harness.changePackage(id,null),vault.id);
+    await editor.evaluate(()=>localStorage.setItem('probe','stale'));
+    await page.evaluate(()=>harness.close());
+    await page.locator('iframe').waitFor({state:'detached'});
+    assert.notEqual(await page.evaluate(()=>JSON.parse(harness.states.vault_test||'{}').probe),'stale');
     let pkg=await install('sqlite',files,manifest);
     const capabilities=await page.evaluate(id=>harness.call('wasm_ui_plugin__describe',{id},'builtin:plugin-management:1'),pkg.id);
     assert.equal(capabilities.operations[0].background.status,'available');

@@ -126,6 +126,10 @@ Passkey 需要 HTTPS 或 localhost。建立 Vault（順序同上）、建 **Loca
 Node.js、Rust stable 與 vendor 準備，見
 [部署與資產](docs/wiki/deployment.md#本機開發)。
 
+在側邊欄的本機或 ACP 區塊建立對話。若要在本機對話委派單一任務，請在訊息開頭輸入 `@`，點選已設定的 ACP 伺服器，或輸入名稱前綴後按 Tab，再輸入任務，例如 `@"Claude Code" 檢查上一段程式碼`。這不會切換目前對話。內建 delegation 技能要求本機模型摘要較早的脈絡，保留相關原文與任務，透過 delegate_acp 送出。模型可能未完全遵循規則，請在核准前檢查內容。
+
+只有 stdio 的代理需透過 [ACP 閘道](tools/acp-stdio-gateway.mjs) 連接。請先在執行代理的環境登入。閘道的 Bearer 憑證僅授權存取閘道，應用程式不會代辦代理的 OAuth 回呼。
+
 ## 架構
 
 ```mermaid
@@ -135,7 +139,7 @@ flowchart TB
   Client --> Vault[("Vault：加密<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI 插件<br/>Worker / sandbox iframe"]
   Client <-->|"origin allowlist"| Ext["Extension 0.7.12<br/>代理 / 網頁控制 / tier A 背景"]
-  Client <-->|"GM 信箱"| US["Userscript 1.5.5<br/>代理 / 網頁控制 / guest-http"]
+  Client <-->|"GM 信箱"| US["Userscript 1.5.7<br/>代理 / 網頁控制 / guest-http"]
   Client --> Provider["模型 / MCP / ACP<br/>直連，受 CORS 約束"]
   Ext --> Provider
   US --> Provider

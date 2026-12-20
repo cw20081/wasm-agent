@@ -44,6 +44,7 @@ pub enum WorkspaceHandle {
     Sandbox,
     Folder(broker::fsa::DirHandle),
 }
+type EventListener = Rc<dyn Fn(Value)>;
 struct Host {
     session_client: RefCell<std::rc::Weak<SessionClient>>,
     broker: RefCell<Option<Arc<Broker>>>,
@@ -55,7 +56,7 @@ struct Host {
     next: Cell<u64>,
     opens: RefCell<HashMap<String, String>>,
     permissions: RefCell<HashMap<String, oneshot::Sender<Value>>>,
-    emit: RefCell<Option<Rc<dyn Fn(Value)>>>,
+    emit: RefCell<Option<EventListener>>,
 }
 impl Host {
     fn broker(&self) -> Result<Arc<Broker>, RpcError> {
@@ -699,7 +700,7 @@ pub struct RuntimeClient {
     remote_catalog_loading: Cell<bool>,
     host: Rc<Host>,
     state: RefCell<Snapshot>,
-    listeners: RefCell<Vec<Rc<dyn Fn(Value)>>>,
+    listeners: RefCell<Vec<EventListener>>,
     closed: Cell<bool>,
     shutdown_started: Cell<bool>,
     shutdown_waiters: RefCell<Vec<oneshot::Sender<()>>>,
@@ -1081,7 +1082,7 @@ impl RuntimeClient {
             warning: s.warning.clone(),
         }
     }
-    pub fn subscribe(&self, callback: Rc<dyn Fn(Value)>) {
+    pub fn subscribe(&self, callback: EventListener) {
         self.listeners.borrow_mut().push(callback);
     }
     fn emit(&self, v: Value) {

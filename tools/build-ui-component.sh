@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 target=${1:?usage: tools/build-ui-component.sh browser-ui|canvas-math OUTPUT_DIRECTORY}
 out=${2:?output directory required}
 case "$target" in

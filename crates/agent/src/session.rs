@@ -136,6 +136,10 @@ impl Operation<Session, Effect> for Instructions {
         let mut parts = vec![("instructions".into(), INSTRUCTIONS.into())];
         if !self.plan {
             parts.push((
+                "acp-mention".into(),
+                r#"When the current user message starts with @"server name" followed by a task, first call load_skill with name delegation and follow its ACP mention rules."#.into(),
+            ));
+            parts.push((
                 "browser-tab-skill".into(),
                 "For a website task in a browser tab, first call load_skill with name browser-tab."
                     .into(),
