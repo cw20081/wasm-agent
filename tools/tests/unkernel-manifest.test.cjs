@@ -4,11 +4,24 @@ const fs = require('node:fs');
 
 const MANIFESTS = [
   'examples/unkernel-workspace/manifest.json',
+  'examples/unkernel-workspace/manifest.gui.json',
   'examples/unkernel-workspace/manifest.base.json',
   'examples/unkernel-workspace/manifest.guest-http.json',
   'examples/unkernel-workspace/manifest.tailscale.json',
   'examples/unkernel-workspace/manifest.tailscale-base.json',
 ];
+
+test('GUI is a reproducible opt-in foreground package', () => {
+  require('node:child_process').execFileSync(process.execPath,['tools/build-unkernel-gui.cjs','--check']);
+  const pkg = require('../../examples/unkernel-workspace/manifest.gui.json');
+  assert.equal(pkg.canvasSelector, '#guest-display');
+  assert.equal(pkg.canvas, true);
+  assert.ok(!pkg.headless);
+  assert.deepEqual(pkg.workspaceLaunchDefaults.display, {width:800,height:600});
+  for (const asset of pkg.workspaceAssets.filter(a=>a.base64)) {
+    assert.equal(require('node:crypto').createHash('sha256').update(Buffer.from(asset.base64,'base64')).digest('hex'),asset.sha256);
+  }
+});
 
 for (const path of MANIFESTS) {
   test(`${path} exposes js_execute that appends Enter`, () => {

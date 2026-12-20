@@ -10,6 +10,8 @@ talks directly to the model providers and services you configure. An
 optional companion (browser extension or userscript) adds cross-origin
 proxying, web-page control, and work that continues after you close the tab.
 
+For self-hosted models, configure your own endpoint and review plugin and network destinations separately. Use Browser Controller for signed-in tabs or the [optional Linux GUI](examples/unkernel-workspace/README.md) for a separate guest. Under Settings → Extensions, `run_javascript` is off by default. Prefer reviewed WASM plugins. Respect site terms and stop at verification prompts.
+
 ## What you can do
 
 | Area | What it means |
@@ -19,7 +21,7 @@ proxying, web-page control, and work that continues after you close the tab.
 | Workspace | Files in OPFS or an authorized folder, edited in the built-in CodeMirror panel. |
 | Install WASM plugins | Core WASM, WASI Preview 1, WIT Component, Extism, and Web UI packages — including a Linux VM ([unkernel](examples/unkernel-workspace/README.md)), a Tailscale node, and the PhotoCraft / DeckCraft editors with their original interfaces plus agent tools on the same document. |
 | Connect remote agents | Named ACP v1 endpoints (including a native Goose server); delegate tasks (approval depends on mode; see Security). |
-| Control web pages | Open / snapshot / act on pages through the extension or userscript, approval cards depend on mode; Auto-allow shows no approval cards — the only exception is a stranger domain (see Security). |
+| Control web pages | Open / snapshot / act on pages through the extension or userscript, see the [tool execution architecture](docs/wiki/architecture.md) (Chinese). |
 | Background work | Scheduled recipes, reminders, and resumed turns that run with the tab closed (browser still open), bounded by signed tickets. |
 | Own your data | Encrypted vault unlocked by a WebAuthn PRF passkey or a recovery key; encrypted backup export / restore. English and Traditional Chinese UI. |
 
@@ -70,6 +72,13 @@ The vault is bound to **this origin + this browser**: another browser or
 address (even `localhost` vs `127.0.0.1`) is a new empty vault. Before
 clearing browser data or moving origins, export an encrypted backup in
 **Settings → App**; keep the backup key and recovery key separately.
+Importing a backup that includes settings requires binding the new
+device's passkey: if binding fails or is cancelled the import aborts and
+nothing is written (there is no skip option). A successful bind decouples
+the copy — the backup key and the original device's passkey stop
+unlocking it, and a fresh recovery key is issued. Copies imported before
+this rule that still accept the backup key can finish decoupling in
+**Settings → Authentication** with one click.
 
 **Which release asset?** Each push to `main` publishes a prerelease with
 four assets, plus an AMO-signed Firefox package when signing is
@@ -126,8 +135,7 @@ can fill in with one tap, or paste a manifest URL such as
 (PhotoCraft, ~32 MB; closing its panel ends the session and preferences
 are not saved). Installing asks for confirmation first and lists what
 the plugin declares (tools, network/secret/clipboard capabilities) —
-that confirm is expected, not an error; in Auto-allow mode it does not
-appear (see Security). Remote endpoints live in **Settings → Agent → ACP
+agent-initiated installs and updates require confirmation even in Auto-allow. Remote endpoints live in **Settings → Agent → ACP
 Servers**. A clean machine also needs Node.js, Rust stable and the
 vendor preparation; see [deployment](docs/wiki/deployment.md).
 
@@ -139,8 +147,8 @@ flowchart TB
   Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose loop (GDK 0.1.0-alpha.13)"]
   Client --> Vault[("Vault: encrypted<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI plugins<br/>Worker / sandbox iframe"]
-  Client <-->|"origin allowlist"| Ext["Extension 0.7.10<br/>proxy / page control / tier-A background"]
-  Client <-->|"GM mailbox"| US["Userscript 1.5.3<br/>proxy / page control / guest-http"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.11<br/>proxy / page control / tier-A background"]
+  Client <-->|"GM mailbox"| US["Userscript 1.5.4<br/>proxy / page control / guest-http"]
   Client --> Provider["Model providers / MCP / ACP<br/>direct, CORS-bound"]
   Ext --> Provider
   US --> Provider
@@ -163,12 +171,7 @@ flowchart TB
   notifications for reminders) in **Settings → Agent**, or creation
   fails with `BG_DISABLED`. Results and schedule state are in
   **Settings → Agent → Background jobs**; a reminder is a notification
-  only. **If the agent does not narrow the scope, the default ticket
-  scope is wide**: all background tools, whole-workspace read/write,
-  memory read/write, provider origins (browser/plugin origins still
-  default to none). The approval card (outside Auto) shows the
-  expanded effective scope; in Auto there is no card, so ask the agent
-  to state the scope it used.
+  only. Tickets default to no tools, files, memory, browser or plugin permissions. Model jobs retain provider connectivity. Schedule changes require confirmation even in Auto-allow.
 - **Plugins are WASM plugins.** Default-deny capabilities, opaque sandbox
   iframes or isolated workers, SHA-256-pinned manifests. `examples/` holds
   only directly installable manifest + README + pinned archive
@@ -184,18 +187,8 @@ flowchart TB
   model or remote tool is decrypted at use time and sent to that service.
 - **Approval cards.** Modes (names as in the UI): **Smart review
   (ask before changes)** — the default for a new chat; the choice is
-  remembered per conversation — **Ask every time**, **Chat only**, and
-  **Auto-allow**. **Auto-allow shows no approval cards at all** —
-  plugin tools, MCP, schedules, host plugin management
-  (install/uninstall), settings/memory writes, delegation,
-  instruction-path writes, and risky browser actions all run without
-  asking; plugin secret access and clipboard reads are also granted
-  directly (and recorded), and a code-changing plugin update restores
-  sandbox-off instead of silently keeping same-origin trust. **The
-  single exception is a stranger domain** — a browser/agent/plugin
-  network origin you have not authorized before. The retained network
-  confirms for stranger origins are that same exception, not a second
-  rule. The stranger card offers **"allow only this time (do not
+  remembered per conversation — **Ask every time**, **Chat only**,
+  **Review for me** and **Auto-allow**. Review for me uses up to six extra requests to the current model per turn to review new files and one-time reminders. These calls may incur charges. Auto-allow still asks about unfamiliar origins, memory changes, schedule changes and plugin installs or updates. Risky browser actions on approved origins and installed plugin tools may run directly. Use **Pause control** in the extension to suspend its page controls across tabs. Resuming requires a fresh snapshot. The stranger card offers **"allow only this time (do not
   remember)"** and **"allow and remember this domain"**; only the
   latter writes a persistent grant, and browsing vs agent-network are
   separate lists with separate consents (revoke each list separately
@@ -203,8 +196,7 @@ flowchart TB
   Revocation also blocks already-scheduled background tickets from
   that domain until it is authorized again; if the background sync of
   a revocation cannot be confirmed, settings says so instead of
-  pretending. Prompt injection in Auto-allow therefore has no human
-  gate except that first domain authorization; the risk is yours.
+  pretending. Prompt injection remains a risk in Auto-allow.
   Outside Auto, "always allow in this chat" covers ordinary local
   tools and, per plugin at its current revision, an installed
   plugin's own tools (the card lists them all) for the session epoch;
@@ -265,7 +257,7 @@ Full model: [security](docs/wiki/security.md) ·
 | Tier A/B/C | Where background jobs run: A = extension background (runs locked); B = this site's background (reminders / no secrets); C = this site, queued until unlock |
 | Ticket / custodian | Background jobs carry a signed ticket, not your key; credentials stay sealed in the custodian, never snapshotted into the queue |
 | Manifest | A plugin's JSON description (tools, assets, SHA-256); paste its URL to install |
-| Stranger domain | An origin (scheme + host + port) you have not authorized before for that purpose (browsing vs agent network are separate); the one thing Auto-allow still asks about |
+| Stranger domain | An origin (scheme + host + port) you have not authorized before for that purpose (browsing vs agent network are separate); Auto-allow still asks about these origins |
 
 ## Troubleshooting
 
@@ -292,8 +284,7 @@ Authoritative version sources: `extension/manifest.json`, the userscript
 - [System specification](docs/SPEC.md) ·
   [Plugin host specification](docs/wasm-agent-plugin-host.md) ·
   [Background tickets](docs/background-tickets.md) ·
-  [Deployment guide](docs/deploy/README.md) ·
-  [Backlog](docs/TODO.md)
+  [Deployment guide](docs/deploy/README.md)
 
 ## License
 

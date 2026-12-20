@@ -46,5 +46,23 @@
   },
   "ext_risk_transaction_exact": {
     "message": "交易按鈕精確偵測字詞（正規表示式）"
+  },
+  "ext_control_title": {
+    "message": "網頁控制"
+  },
+  "ext_control_hint": {
+    "message": "暫停此擴充套件所有分頁的前景及排程網頁操作。已送出的操作、其他工具及 Userscript 不受影響。恢復後代理必須重新讀取頁面。中斷的工作可能需要手動處理。"
+  },
+  "ext_control_pause": {
+    "message": "暫停控制"
+  },
+  "ext_control_resume": {
+    "message": "恢復控制"
+  },
+  "ext_control_paused": {
+    "message": "已暫停"
+  },
+  "ext_control_active": {
+    "message": "已啟用"
   }
 }

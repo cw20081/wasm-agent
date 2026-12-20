@@ -16,7 +16,6 @@ function installHostGlobals(host){
     const handlers={
       subticket:p=>host.createSubticket(p),
       browser:p=>host.browser(p),
-      javascript:p=>host.javascript(p),
       audit:p=>host.audit(p.type,p.detail),
     };
     if(!handlers[action])throw Error('BG_NEEDS_ATTENTION');
@@ -65,7 +64,7 @@ export function installBackground(cacheName) {
       };
     },
     async onNotify(job,state,policy,message) {
-      if (self.Notification?.permission !== 'granted') return;
+      if (self.Notification?.permission !== 'granted') return false;
       const locale = policy.locale === 'zh-Hant' ? 'zh-Hant' : 'en';
       const response = await (await caches.open(cacheName)).match(appUrl(`runtime/locales/${locale}.json`));
       const strings = response ? await response.json() : {};

@@ -10,6 +10,9 @@ const capturedMcpCatalogue = process.env.SYSTEM_ONE_MCP_CATALOGUE
   ? JSON.parse(fs.readFileSync(process.env.SYSTEM_ONE_MCP_CATALOGUE, 'utf8')).result.tools
   : null;
 const prefix = '/local/wasm-agent/';
+const nvidia = process.env.SYSTEM_ONE_NVIDIA === '1';
+const decisionBase = nvidia ? 'https://integrate.api.nvidia.com/v1' : 'https://decisions.example/v1/systemone';
+const decisionEndpoint = nvidia ? decisionBase + '/systemone' : decisionBase;
 const fakeToken = 'test-clef-token-not-a-credential';
 const decisionInputs = [];
 let fullModelCalls = 0;
@@ -153,11 +156,11 @@ async function main() {
     executablePath:process.env.CHROMIUM_EXECUTABLE, args:['--no-sandbox']});
   try {
     const context = await browser.newContext({serviceWorkers:'block'});
-    await context.route('https://decisions.example/**', async route => {
+    await context.route(nvidia ? 'https://integrate.api.nvidia.com/**' : 'https://decisions.example/**', async route => {
       const headers = {'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'POST, OPTIONS',
         'Access-Control-Allow-Headers':'authorization, content-type'};
       const req = route.request();
-      assert.equal(req.url(), 'https://decisions.example/v1/systemone');
+      assert.equal(req.url(), decisionEndpoint);
       if (req.method() === 'OPTIONS') return route.fulfill({status:204,headers});
       assert.equal(req.headers().authorization,'Bearer '+fakeToken);
       const body = req.postDataJSON();
@@ -275,7 +278,7 @@ async function main() {
     await page.getByRole('tab',{name:/Models|模型/}).click();
     await page.locator('#add-provider').click();
     await page.locator('#provider-name').fill('Clef test');
-    await page.locator('#provider-url').fill('https://decisions.example/v1/systemone');
+    await page.locator('#provider-url').fill(decisionBase);
     await page.locator('#provider-model').fill('any-model-name');
     await page.locator('#provider-secret').fill(fakeToken);
     await page.locator('#provider-form button[type=submit]').click();
@@ -314,7 +317,8 @@ async function main() {
     assert.equal(fullModelCalls,0);
     await send('Read /workspace/report.txt and explain its implications',/System 1 → System 2/);
     assert.equal(fullModelCalls,1);
-    const activity = page.locator('.inline-activity:not(.task-plan)');
+    const activities = page.locator('#history article[data-user=false] .turn-activity');
+    const activity = activities.last();
     await activity.locator(':scope > summary').click();
     await activity.locator('[data-id^=route-]').filter({hasText:/Model inference|模型推論/}).last().waitFor({state:'attached'});
     await page.reload();
@@ -354,11 +358,13 @@ async function main() {
     ]);
     await page.locator('#history').getByText('System 2 received the WASM result.',{exact:true}).waitFor();
     assert.equal(fullModelCalls,3, 'the adaptive WASM call returns to System 2');
+    await activity.locator('[data-id^=route-]').filter({hasText:/Decision during execution|執行中決策/})
+      .filter({hasText:'wasm_ui_fixture_math__add'}).waitFor({state:'attached'});
     await Promise.all([
       send('call wasm_ui_fixture_math__add {"a":100,"b":23}', /^ · System 1$/, 3),
       pluginPermission.getByRole('button',{name:/Deny|拒絕/}).click(),
     ]);
-    await page.locator('#history').getByText(/The user denied this action/).waitFor();
+    await page.locator('#history').getByText(/The user denied this action/).filter({visible:true}).waitFor();
     assert.equal(fullModelCalls,3, 'denied plugin calls do not fall through to System 2');
     await page.locator('#settings-toggle').click();
     await page.getByRole('tab',{name:/^Extensions$|^擴充功能$/}).click();
@@ -390,7 +396,8 @@ async function main() {
     assert.equal(decisionInputs.length - beforeTemperature,1);
     assert.equal(fullModelCalls,4, 'the existing MCP result takes one general inference');
     await activity.locator(':scope > summary').click();
-    const previous = activity.locator('.previous-activity');
+    assert.ok(await activities.count() > 1);
+    const previous = activities.nth(-2);
     await previous.waitFor();
     assert.equal(await previous.evaluate(element=>element.open),false);
     assert.equal(await activity.locator('.inline-activity-items > details[data-id]').filter({
@@ -407,7 +414,6 @@ async function main() {
     assert.equal(fullModelCalls,6);
     await activity.locator(':scope > summary').click();
     const loopDecisions = activity.locator('[data-id^=route-]').filter({hasText:/Decision during execution|執行中決策/});
-    await loopDecisions.filter({hasText:'wasm_ui_fixture_math__add'}).waitFor({state:'attached'});
     await loopDecisions.filter({hasText:'GetLiveContext'}).waitFor({state:'attached'});
     const counters = () => [decisionInputs.length, mcpCalls, fullModelCalls];
     const fallback = /System 1 → System 2/;

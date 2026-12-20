@@ -2,6 +2,29 @@ import {normalizeAppOrigin} from './origins.js';
 import './browser-page.js';
 
 const api = globalThis.browser ?? globalThis.chrome;
+const toggle = document.getElementById('control-toggle');
+const controlStatus = document.getElementById('control-status');
+function showControl(state) {
+  const paused = state?.paused === true;
+  toggle.dataset.paused = String(paused);
+  toggle.textContent = api.i18n.getMessage(paused ? 'ext_control_resume' : 'ext_control_pause');
+  controlStatus.textContent = api.i18n.getMessage(paused ? 'ext_control_paused' : 'ext_control_active');
+  toggle.disabled = false;
+}
+api.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.browserControl) showControl(changes.browserControl.newValue);
+});
+void api.storage.local.get('browserControl').then(({browserControl}) => showControl(browserControl));
+toggle.addEventListener('click', async () => {
+  toggle.disabled = true;
+  try {
+    const paused = toggle.dataset.paused !== 'true';
+    await api.storage.local.set({browserControl:{paused, epoch:crypto.randomUUID()}});
+  } catch (error) {
+    controlStatus.textContent = error.message;
+    toggle.disabled = false;
+  }
+});
 document.documentElement.lang = api.i18n.getUILanguage();
 for (const element of document.querySelectorAll('[data-i18n]')) element.textContent = api.i18n.getMessage(element.dataset.i18n);
 const field = document.getElementById('origins');

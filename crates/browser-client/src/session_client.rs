@@ -585,7 +585,16 @@ impl SessionClient {
                     })
                 }).ok_or_else(|| BrokerError::Agent("BG_INVALID".into()))?;
                 self.switching.set(true);
-                let result = self.background_session(id, &params).await;
+                let result = async {
+                    if params["original"]==true {
+                        let receipt=background_command(json!({"action":"read","id":id})).await.map_err(|e|BrokerError::Agent(e.to_string()))?;
+                        if let Some(source)=receipt["sourceSession"].as_str(){
+                            let key=self.logical("local",source);
+                            if self.binding(&key).0=="local"{return Ok(key)}
+                        }
+                    }
+                    self.background_session(id,&params).await
+                }.await;
                 self.switching.set(false);
                 let key = result?;
                 let result = Box::pin(self.request("session/load", json!({"sessionId":key,"cwd":"/workspace","mcpServers":[]}))).await?;
@@ -595,7 +604,7 @@ impl SessionClient {
                 return Ok(result);
             }
             "_wasm_agent/settings/background" => {
-                if !matches!(params["action"].as_str(), Some("policy" | "list" | "read" | "remove" | "audit-list" | "audit-verify" | "revoke" | "schedule-remove" | "schedule-list")) {
+                if !matches!(params["action"].as_str(), Some("policy" | "list" | "read" | "remove" | "audit-list" | "audit-verify" | "revoke" | "schedule-remove" | "schedule-list" | "snooze" | "acknowledge")) {
                     return Err(BrokerError::Agent("BG_INVALID".into()));
                 }
                 return background_command(params).await.map_err(|e| BrokerError::Agent(e.to_string()));
@@ -652,7 +661,7 @@ impl SessionClient {
                 }
                 return Ok(result);
             }
-            "_wasm_agent/settings/workspace" | "_wasm_agent/settings/memory" => {
+            "_wasm_agent/settings/workspace" | "_wasm_agent/settings/memory" | "_wasm_agent/settings/reviews" => {
                 return self.local.request(method, params).await;
             }
             "_wasm_agent/sessions/more" => {
@@ -930,7 +939,7 @@ impl SessionClient {
             None => label.to_owned(),
         };
         let task = response["task"].as_str().unwrap_or(&title);
-        let raw = response["text"].as_str().or_else(|| response["error"].as_str()).unwrap_or_else(|| {
+        let raw = response["error"].as_str().or_else(|| response["text"].as_str()).unwrap_or_else(|| {
             params["fallback"].as_str().unwrap_or("Background run failed")
         });
         let text = if raw == "BG_TOOL_CALLS_UNEXECUTED" || (raw.trim_start().starts_with('{') && (raw.contains("\"tool\"") || raw.contains("\"tool_calls\""))) {

@@ -8,6 +8,12 @@ const MEMORY: &str = "state/memory/v1";
 struct MemoryState {
     entries: BTreeMap<String, String>,
     #[serde(default)]
+    metadata: BTreeMap<String, Provenance>,
+    #[serde(default)]
+    bases: BTreeMap<String, u64>,
+    #[serde(default)]
+    serial: u64,
+    #[serde(default)]
     candidates: Vec<MemoryCandidate>,
     #[serde(default)]
     undo: BTreeMap<String, Option<String>>,
@@ -20,12 +26,40 @@ pub struct MemoryCandidate {
     pub session: String,
     pub turn: String,
 }
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+struct Provenance {
+    revision: u64,
+    source: String,
+    kind: String,
+    session: String,
+    turn: String,
+    scope: Option<String>,
+}
+impl MemoryState {
+    fn revision(&self, key: &str) -> u64 {
+        self.metadata.get(key).map_or(0, |m| m.revision)
+    }
+    fn update(&mut self, key: &str, mut meta: Provenance) {
+        self.serial += 1;
+        meta.revision = self.serial;
+        self.metadata.insert(key.into(), meta);
+    }
+    fn ranked(&self, query: &str) -> Vec<(u32, &String, &String)> {
+        let mut ranked: Vec<_> = self
+            .entries
+            .iter()
+            .map(|(k, v)| (search_score(query, k, v), k, v))
+            .filter(|(score, _, _)| *score > 0)
+            .collect();
+        ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+        ranked
+    }
+}
 impl MemoryCandidate {
     pub fn id(&self) -> String {
         format!("{}:{}:{}", self.session, self.turn, self.key)
     }
 }
-
 
 /// Lexical relevance for memory/chat search. This is deliberately not
 /// semantic search (no embedding model runs in the browser today); it beats
@@ -102,9 +136,76 @@ pub fn search_score(query: &str, key: &str, value: &str) -> u32 {
     score
 }
 
+// Only automatic selection filters generic labels. Manual search still uses the full key.
+fn topic_hit(query: &str, key: &str) -> bool {
+    let normalize = |s: &str| s.to_lowercase().replace(['_', '-'], " ");
+    let subject = [
+        "偏好",
+        "喜好",
+        "喜歡的",
+        "喜歡",
+        "喜爱的",
+        "喜爱",
+        "我的",
+        "preferences",
+        "preference",
+        "favorite",
+        "favourite",
+    ]
+    .iter()
+    .fold(normalize(key), |s, label| s.replace(label, " "));
+    let lower = normalize(query);
+    let words = search_tokens(&lower);
+    search_tokens(&subject).iter().any(|term| {
+        if term.is_ascii() || term.chars().count() == 1 && subject.trim().chars().count() > 1 {
+            words.contains(term)
+        } else {
+            lower.contains(term)
+        }
+    })
+}
+
+pub(crate) fn skips_memory(text: &str) -> bool {
+    let text = text.to_lowercase().replace('’', "'");
+    text.split(['，', '。', '！', '？', ',', ';', '\n'])
+        .any(|part| {
+            [
+                "記憶",
+                "记忆",
+                "偏好",
+                "喜好",
+                "memory",
+                "memories",
+                "preference",
+            ]
+            .iter()
+            .any(|word| part.contains(word))
+                && [
+                    "不要",
+                    "不用",
+                    "別用",
+                    "不使用",
+                    "忽略",
+                    "暫停",
+                    "停用",
+                    "無視",
+                    "ignore",
+                    "without",
+                    "don't use",
+                    "do not use",
+                    "skip my",
+                ]
+                .iter()
+                .any(|word| part.contains(word))
+        })
+}
+
 pub struct Services {
     pub store: Arc<dyn BlobStore>,
     pub cipher: Arc<dyn Cipher>,
+    referenced: std::sync::Mutex<Vec<String>>,
+    // Shared with local children for the duration of the parent turn.
+    pub(crate) skip_memory: std::sync::atomic::AtomicBool,
     lock: futures::lock::Mutex<()>,
 }
 impl Services {
@@ -112,6 +213,8 @@ impl Services {
         Self {
             store,
             cipher,
+            referenced: Default::default(),
+            skip_memory: Default::default(),
             lock: futures::lock::Mutex::new(()),
         }
     }
@@ -160,14 +263,59 @@ impl Services {
             {
                 continue;
             }
+            state
+                .bases
+                .insert(candidate.id(), state.revision(&candidate.key));
             state.candidates.push(candidate);
         }
         if state.candidates.len() == before {
             return Ok(());
         }
         let excess = state.candidates.len().saturating_sub(100);
-        state.candidates.drain(..excess);
+        for c in state.candidates.drain(..excess) {
+            state.bases.remove(&c.id());
+        }
         self.save(&state, head).await
+    }
+    pub async fn preferences(&self, query: &str, scope: &str) -> Result<String, String> {
+        self.referenced.lock().unwrap().clear();
+        if query.trim().is_empty() || scope.is_empty() || skips_memory(query) {
+            return Ok(String::new());
+        }
+        let (state, _) = self.memories().await?;
+        let mut selected = Vec::new();
+        let mut keys = Vec::new();
+        // Scope and topic precede ranking. A one-character CJK topic can
+        // match even when the manual search bigrams have no overlap.
+        let mut eligible: Vec<_> = state
+            .entries
+            .iter()
+            .filter_map(|(key, value)| {
+                let meta = state.metadata.get(key)?;
+                (meta.scope.as_deref() == Some(scope)
+                    && meta.kind == "preference"
+                    && topic_hit(query, key))
+                .then(|| (search_score(query, key, value), key, value, meta))
+            })
+            .collect();
+        eligible.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+        for (_, key, value, meta) in eligible {
+            selected.push(serde_json::json!({"key":key,"value":value,"source":meta.source}));
+            if serde_json::to_vec(&selected).unwrap().len() > 1024 {
+                selected.pop();
+                continue;
+            }
+            keys.push(key.clone());
+            if keys.len() == 3 {
+                break;
+            }
+        }
+        *self.referenced.lock().unwrap() = keys;
+        Ok(if selected.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(&selected).unwrap()
+        })
     }
     pub async fn memory(
         &self,
@@ -177,32 +325,26 @@ impl Services {
     ) -> Result<String, String> {
         let _guard = self.lock.lock().await;
         let (mut state, head) = self.memories().await?;
-        let candidates = || state.candidates.iter().rev().map(|candidate| serde_json::json!({
+        let candidates = || {
+            state.candidates.iter().rev().map(|candidate| serde_json::json!({
             "id":candidate.id(),"key":candidate.key,"content":candidate.content,"kind":candidate.kind,
-            "session":candidate.session,"turn":candidate.turn
-        })).collect::<Vec<_>>();
+            "session":candidate.session,"turn":candidate.turn,"stale":state.bases.get(&candidate.id()).copied()!=Some(state.revision(&candidate.key))
+        })).collect::<Vec<_>>()
+        };
         if action == "overview" {
             return Ok(serde_json::json!({
-                "entries":state.entries,"candidates":candidates(),"undo":state.undo.keys().collect::<Vec<_>>()
+                "entries":state.entries,"metadata":state.metadata,"referenced":self.referenced.lock().unwrap().clone(),"candidates":candidates(),"undo":state.undo.keys().collect::<Vec<_>>()
             }).to_string());
         }
         if action == "retrieve" {
             if key.trim().is_empty() {
                 return serde_json::to_string(&state.entries).map_err(|e| e.to_string());
             }
-            let mut ranked: Vec<(u32, &String, &String)> = state
-                .entries
-                .iter()
-                .map(|(k, v)| (search_score(key, k, v), k, v))
-                .filter(|(score, _, _)| *score > 0)
-                .collect();
-            ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
-            let results: Vec<_> = ranked
+            let results: Vec<_> = state
+                .ranked(key)
                 .into_iter()
                 .take(50)
-                .map(|(score, k, v)| {
-                    serde_json::json!({"key": k, "content": v, "score": score})
-                })
+                .map(|(score, k, v)| serde_json::json!({"key": k, "content": v, "score": score}))
                 .collect();
             return serde_json::to_string(&results).map_err(|e| e.to_string());
         }
@@ -221,14 +363,60 @@ impl Services {
                     .position(|c| c.id() == key)
                     .ok_or("Candidate no longer exists")?;
                 let candidate = state.candidates.remove(idx);
+                let base = state.bases.remove(key);
                 if action == "accept" {
+                    if base != Some(state.revision(&candidate.key)) {
+                        return Err(
+                            "Stale proposal. Review the current value and save manually.".into(),
+                        );
+                    }
+                    state.update(
+                        &candidate.key,
+                        Provenance {
+                            source: "proposal".into(),
+                            kind: candidate.kind,
+                            session: candidate.session,
+                            turn: candidate.turn,
+                            ..Default::default()
+                        },
+                    );
                     let old = state
                         .entries
                         .insert(candidate.key.clone(), candidate.content);
                     state.undo.insert(candidate.key, old);
                 }
             }
-            "remember" | "forget" | "undo" => {
+            "allow-auto" | "deny-auto" => {
+                if !state.entries.contains_key(key) {
+                    return Err("Unknown preference".into());
+                }
+                let approval: serde_json::Value =
+                    serde_json::from_str(value.unwrap_or("")).map_err(|_| "Invalid approval")?;
+                if approval["revision"].as_u64() != Some(state.revision(key)) {
+                    return Err("Preference changed. Reload.".into());
+                }
+                let mut meta = state.metadata.remove(key).unwrap_or_else(|| Provenance {
+                    source: "unknown".into(),
+                    kind: "preference".into(),
+                    ..Default::default()
+                });
+                if meta.kind != "preference" {
+                    return Err("Only preferences can be shared".into());
+                }
+                meta.scope = if action == "allow-auto" {
+                    Some(
+                        approval["scope"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .ok_or("Missing scope")?
+                            .into(),
+                    )
+                } else {
+                    None
+                };
+                state.update(key, meta);
+            }
+            "remember" | "approved-write" | "forget" | "undo" => {
                 if key.trim().is_empty() || key.len() > 256 {
                     return Err("Memory key must contain 1–256 bytes".into());
                 }
@@ -242,7 +430,7 @@ impl Services {
                         }
                     }
                 } else {
-                    if action == "remember" {
+                    if action == "remember" || action == "approved-write" {
                         let value = value.ok_or("Missing memory content")?;
                         if value.len() > 32 * 1024 {
                             return Err("Memory entry exceeds 32 KiB".into());
@@ -252,6 +440,26 @@ impl Services {
                         state.entries.remove(key);
                     }
                     state.undo.remove(key);
+                }
+                if state.entries.contains_key(key) {
+                    state.update(
+                        key,
+                        Provenance {
+                            source: action.into(),
+                            kind: "preference".into(),
+                            ..Default::default()
+                        },
+                    );
+                } else {
+                    state.metadata.remove(key);
+                    state.candidates.retain(|c| {
+                        if c.key == key {
+                            state.bases.remove(&c.id());
+                            false
+                        } else {
+                            true
+                        }
+                    });
                 }
             }
             _ => return Err("Unknown memory action".into()),
@@ -362,7 +570,7 @@ mod tests {
         let overview = service.memory("overview", "", None).await.unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&overview).unwrap(),
-            serde_json::json!({"entries":{"language":"en"},"undo":[],"candidates":[]})
+            serde_json::json!({"entries":{"language":"en"},"metadata":{},"referenced":[],"undo":[],"candidates":[]})
         );
         let candidate = MemoryCandidate {
             key: "language".into(),
@@ -415,6 +623,90 @@ mod tests {
         assert_eq!(service.memory("candidates", "", None).await.unwrap(), "[]");
     }
 
+    #[tokio::test]
+    async fn preference_lifecycle() {
+        let store = Arc::new(crate::MemoryStore::default());
+        let open = || {
+            Services::new(
+                store.clone(),
+                Arc::new(crate::log::test_support::FakeCipher),
+            )
+        };
+        let s = open();
+        let proposal = |v: &str| MemoryCandidate {
+            key: "coffee".into(),
+            content: v.into(),
+            kind: "preference".into(),
+            session: "s".into(),
+            turn: v.into(),
+        };
+        s.queue(vec![proposal("A")]).await.unwrap();
+        s.memory("accept", &proposal("A").id(), None).await.unwrap();
+        s.queue(vec![proposal("B")]).await.unwrap();
+        s.memory("remember", "coffee", Some("C")).await.unwrap();
+        assert!(s.memory("accept", &proposal("B").id(), None).await.is_err());
+        assert!(s.preferences("coffee", "p").await.unwrap().is_empty());
+        s.memory(
+            "allow-auto",
+            "coffee",
+            Some(r#"{"revision":2,"scope":"p"}"#),
+        )
+        .await
+        .unwrap();
+        assert!(
+            open()
+                .preferences("coffee", "p")
+                .await
+                .unwrap()
+                .contains("C")
+        );
+        for (query, scope) in [("", "p"), ("coffee", "other"), ("tea", "p")] {
+            assert!(s.preferences(query, scope).await.unwrap().is_empty())
+        }
+        s.memory("deny-auto", "coffee", Some(r#"{"revision":3}"#))
+            .await
+            .unwrap();
+        assert!(open().preferences("coffee", "p").await.unwrap().is_empty());
+        s.memory("forget", "coffee", None).await.unwrap();
+        assert_eq!(open().memory("candidates", "", None).await.unwrap(), "[]");
+        assert!(open().memory("undo", "coffee", None).await.is_err());
+        s.memory("remember", "茶偏好", Some("烏龍")).await.unwrap();
+        let view: serde_json::Value =
+            serde_json::from_str(&s.memory("overview", "", None).await.unwrap()).unwrap();
+        let consent =
+            serde_json::json!({"revision":view["metadata"]["茶偏好"]["revision"],"scope":"p"});
+        s.memory("allow-auto", "茶偏好", Some(&consent.to_string()))
+            .await
+            .unwrap();
+        assert!(
+            open()
+                .preferences("下午喝茶", "p")
+                .await
+                .unwrap()
+                .contains("烏龍")
+        );
+        assert!(
+            open()
+                .preferences("旅遊偏好", "p")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    #[test]
+    fn automatic_topics_exclude_generic_labels_and_respect_one_turn_opt_out() {
+        assert!(!topic_hit("音樂偏好", "咖啡偏好"));
+        assert!(topic_hit("下午喝茶", "茶偏好"));
+        assert!(topic_hit("COFFEE beans", "Coffee preferences"));
+        assert!(topic_hit("Coffee beans", "coffee_preference"));
+        assert!(!topic_hit("我的旅行的花費", "喜歡的咖啡"));
+        assert!(!topic_hit("my travel preferences", "coffee preferences"));
+        assert!(!topic_hit("show me hotels", "tea"));
+        assert!(skips_memory("Don’t use my memories for this coffee order"));
+        assert!(skips_memory("不要用我的偏好推薦餐廳"));
+        assert!(!skips_memory("依咖啡偏好推薦，不要加糖"));
+    }
+
     #[test]
     fn search_is_case_insensitive_multi_term_and_cjk_aware() {
         assert!(search_score("Coffee", "coffee", "無糖") > 0);
@@ -433,20 +725,31 @@ mod tests {
             Arc::new(crate::MemoryStore::default()),
             Arc::new(crate::log::test_support::FakeCipher),
         );
-        service.memory("remember", "coffee", Some("咖啡喝無糖")).await.unwrap();
-        service.memory("remember", "tea", Some("茶也無糖")).await.unwrap();
-        service.memory("remember", "note", Some("記得買咖啡豆")).await.unwrap();
-        let ranked: serde_json::Value = serde_json::from_str(
-            &service.memory("retrieve", "無糖咖啡", None).await.unwrap(),
-        )
-        .unwrap();
+        service
+            .memory("remember", "coffee", Some("咖啡喝無糖"))
+            .await
+            .unwrap();
+        service
+            .memory("remember", "tea", Some("茶也無糖"))
+            .await
+            .unwrap();
+        service
+            .memory("remember", "note", Some("記得買咖啡豆"))
+            .await
+            .unwrap();
+        let ranked: serde_json::Value =
+            serde_json::from_str(&service.memory("retrieve", "無糖咖啡", None).await.unwrap())
+                .unwrap();
         assert_eq!(ranked[0]["key"], "coffee");
         assert!(ranked.as_array().unwrap().len() >= 2);
         let all: serde_json::Value =
             serde_json::from_str(&service.memory("retrieve", "", None).await.unwrap()).unwrap();
         assert_eq!(all["coffee"], "咖啡喝無糖");
         assert_eq!(
-            service.memory("retrieve", "不存在的東西xyz", None).await.unwrap(),
+            service
+                .memory("retrieve", "不存在的東西xyz", None)
+                .await
+                .unwrap(),
             "[]"
         );
     }

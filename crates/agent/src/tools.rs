@@ -72,6 +72,9 @@ pub struct UiTool {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait UiTools: MaybeSend + MaybeSync {
+    async fn background_revisions(&self,_specs:&[Value])->Result<Value,String>{
+        Err("BG_PLUGIN_UNAVAILABLE: preflight unsupported".into())
+    }
     async fn list(&self) -> Result<Vec<UiTool>, String>;
     async fn call(&self, tool: &UiTool, args: &JsonObject) -> Result<Value, String>;
 }
@@ -409,6 +412,7 @@ pub struct PluginGrant {
 /// grants newly persisted by an explicit remember choice (so a later
 /// failure can roll them back).
 pub struct AllowedOutcome {
+    reviewed:bool,
     pub allowed: bool,
     pub ephemeral: Vec<BrowserTarget>,
     pub new_grants: Vec<BrowserTarget>,
@@ -803,10 +807,7 @@ fn summarize(tool: &str, args: &JsonObject) -> String {
                 .unwrap_or(false);
             // Show the EFFECTIVE scope the signed ticket will carry,
             // not only the agent's raw (possibly empty) scope object:
-            // omitted fields default wide (all background tools, whole
-            // workspace read/write, memory readwrite, provider
-            // origins) and the card must not hide that behind
-            // "scope default". Defaults mirror background_ticket in
+            // Scheduled work defaults to no workspace, tools or memory. Defaults mirror background_ticket in
             // crates/browser-client/src/client.rs — keep in sync.
             let scope = args.get("scope");
             let pick = |key: &str, default: &str| -> String {
@@ -828,17 +829,14 @@ fn summarize(tool: &str, args: &JsonObject) -> String {
             } else {
                 format!(
                     "effective scope — tools: {}; writePaths: {}; readPaths: {}; origins: {}; browserOrigins: {}; browserActions: {}; plugins: {}; memory: {}",
-                    pick(
-                        "tools",
-                        "[\"read_file\",\"write_file\",\"str_replace\",\"list_dir\",\"delete_file\",\"grep\",\"export_document\",\"todo_write\",\"todo_read\",\"glob\",\"file_info\",\"delegate\",\"propose_memory\",\"run_javascript\",\"manage_schedule\",\"browser_capabilities\",\"browser_open\",\"browser_snapshot\",\"browser_action\",\"remember\",\"retrieve\",\"forget\",\"list_skills\",\"load_skill\"] (default: all background tools)"
-                    ),
-                    pick("writePaths", "[\"\"] (default: whole workspace)"),
-                    pick("readPaths", "[\"\"] (default: whole workspace)"),
+                    pick("tools", "[]"),
+                    pick("writePaths", "[]"),
+                    pick("readPaths", "[]"),
                     pick("origins", "(default: provider origins only)"),
                     pick("browserOrigins", "[]"),
                     pick("browserActions", "[]"),
                     pick("plugins", "[]"),
-                    pick("memory", "\"readwrite\" (default)"),
+                    pick("memory", "\"none\" (default)"),
                 )
             };
             format!(
@@ -900,6 +898,7 @@ pub struct FileTools {
     services: Mutex<Option<Arc<crate::services::Services>>>,
     mcp: Mutex<Option<Arc<dyn crate::mcp::Mcp>>>,
     decision_catalogue: Mutex<HashMap<String, CachedMcp>>,
+    reviewer:Mutex<Option<Arc<crate::reviewer::Reviewer>>>,
     decision_run: Mutex<Option<Arc<crate::system_one::DecisionRun>>>,
 }
 
@@ -986,6 +985,7 @@ impl FileTools {
             services: Mutex::new(None),
             mcp: Mutex::new(None),
             decision_catalogue: Mutex::new(HashMap::new()),
+            reviewer:Mutex::new(None),
             decision_run: Mutex::new(None),
         }
     }
@@ -1017,6 +1017,10 @@ impl FileTools {
         if let Some(mcp) = mcp {
             let _ = mcp.settings(json!({"action":"list"})).await;
         }
+    }
+
+    pub(crate) fn set_reviewer(&self,reviewer:Option<Arc<crate::reviewer::Reviewer>>){
+        *self.reviewer.lock().unwrap()=reviewer;
     }
 
     pub(crate) fn set_decision_run(&self, run: Option<Arc<crate::system_one::DecisionRun>>) {
@@ -1083,6 +1087,10 @@ impl FileTools {
     pub(crate) fn policy_epoch(&self) -> u64 {
         self.policy.lock().unwrap().epoch
     }
+    fn memory_read_blocked(&self, tool: &str) -> bool {
+        matches!(tool, "retrieve" | "chatrecall") && self.services.lock().unwrap().as_ref()
+            .is_some_and(|s| s.skip_memory.load(std::sync::atomic::Ordering::Acquire))
+    }
     pub fn begin_memory_review(&self, enabled: bool) {
         *self.proposals.lock().unwrap() = enabled.then(Vec::new);
     }
@@ -1098,6 +1106,9 @@ impl FileTools {
 
     pub fn set_javascript(&self, javascript: Arc<dyn JavaScript>) {
         *self.javascript.lock().unwrap() = Some(javascript);
+    }
+    pub(crate) fn clear_javascript(&self) {
+        *self.javascript.lock().unwrap() = None;
     }
     pub fn has_javascript(&self) -> bool {
         self.javascript.lock().unwrap().is_some()
@@ -1330,6 +1341,7 @@ impl FileTools {
             Some(self.browser_gate_lock.lock().await)
         };
         let denied = AllowedOutcome {
+            reviewed:false,
             allowed: false,
             ephemeral: Vec::new(),
             new_grants: Vec::new(),
@@ -1450,11 +1462,10 @@ impl FileTools {
         } else {
             Vec::new()
         };
-        // Auto （自動允許）: no approval card for anything — plugin tools,
-        // MCP, schedules, host management, settings/memory writes,
-        // delegation, instruction-path writes, companion risk — except a
-        // stranger domain (`browser_gate`). Other modes keep the full rule.
-        let requires_approval = if mode == GooseMode::Auto {
+        // Consent for durable changes cannot come from the executing model.
+        let requires_approval = if matches!(tool,"remember"|"forget"|"wasm_ui_plugin__install"|"wasm_ui_plugin__update") || (tool=="manage_schedule" && args.get("action").and_then(Value::as_str)!=Some("list")) {
+            true
+        } else if mode == GooseMode::Auto {
             browser_gate
         } else {
             external_call
@@ -1467,6 +1478,31 @@ impl FileTools {
                     needs_approval(mode, tool)
                 })
         };
+        let reviewer=self.reviewer.lock().unwrap().clone();
+        let mut reviewed=None;
+        if mode==GooseMode::SmartApprove && requires_approval && !browser_gate && browser_risk.is_none()
+            && let Some(reviewer)=reviewer && !sensitive_write(tool,args) {
+            let eligible=match tool {
+                "manage_schedule"=>args.get("notify_only")==Some(&Value::Bool(true))
+                    && args.get("action").and_then(Value::as_str)==Some("create")
+                    && args.get("repeat_minutes").is_none_or(Value::is_null),
+                "write_file" if !fs.read_only()=> {
+                    if let Some(path)=args.get("path").and_then(Value::as_str).and_then(|p|crate::clean_path(p).ok()){
+                        !path.split('/').any(|part|part.starts_with('.')) && !is_instruction_path(&path)
+                            && matches!(fs.read(&path).await,Ok(None))
+                    }else{false}
+                }
+                "todo_write"|"run_javascript"=>true,
+                _=>false,
+            };
+            if eligible {
+                if let Some((answer,usage))=reviewer.decide(tool,&Value::Object(args.clone())).await{
+                    self.record(Event::Usage{usage}).await?;
+                    reviewed=crate::reviewer::verdict(&answer);
+                }
+                if reviewed.is_none(){summary=format!("代審無法確認，請自行核對 / Review required\n{summary}");}
+            }
+        }
         let (mut decision, mut source) = if mode == GooseMode::Chat {
             (Decision::Deny, "chat")
         } else if fs.read_only()
@@ -1485,7 +1521,9 @@ impl FileTools {
             (Decision::Deny, "read_only")
         } else if !requires_approval {
             (Decision::AllowOnce, "mode")
-        } else if remembered && rememberable && !browser_gate {
+        } else if let Some(outcome)=reviewed {
+            outcome
+        } else if remembered && rememberable && !browser_gate && self.reviewer.lock().unwrap().is_none() {
             (Decision::AllowOnce, "remembered")
         } else {
             let approver = self.approver.lock().unwrap().clone();
@@ -1587,6 +1625,7 @@ impl FileTools {
             }
         }
         Ok(AllowedOutcome {
+            reviewed:source.starts_with("review_"),
             allowed: decision != Decision::Deny,
             ephemeral: if decision != Decision::Deny && source == "user" {
                 strangers
@@ -1699,7 +1738,7 @@ impl FileTools {
             ),
             tool(
                 "manage_schedule",
-                "Manage local schedules: create needs stable id, workspace recipe path, future RFC3339 start_at (with timezone); repeat_minutes recurs. list/remove by id. Due work runs on the browser's next wake: the tab may close but the browser must stay open (nothing runs while it is fully closed), and local background execution must be enabled in Settings → Agent (creation fails with BG_DISABLED otherwise). Tell the user both facts when you create a schedule. Reminder: notify_only:true + message instead of recipe (notification only, no agent turn).",
+                "Manage local schedules: create needs stable id, workspace recipe path, future RFC3339 start_at (with timezone); repeat_minutes recurs. list/remove by id. Due work runs on the browser's next wake: the tab may close but the browser must stay open (nothing runs while it is fully closed), and local background execution must be enabled in Settings → Agent (creation fails with BG_DISABLED otherwise). Tell the user both facts when you create a schedule. Ask for a precise time and time zone if missing. Omitted tools, paths, plugin grants and memory give no access. Reminder: notify_only:true + message instead of recipe (notification only, no agent turn).",
                 json!({"action":{"type":"string","enum":["create","list","remove"]},"id":{"type":"string"},"recipe":{"type":"string"},
                     "start_at":{"type":"string"},"repeat_minutes":{"type":"integer","minimum":1,"maximum":525600},"parameters":{"type":"object"},
                     "notify_only":{"type":"boolean"},"message":{"type":"string"},
@@ -1787,7 +1826,7 @@ impl FileTools {
             ),
             tool(
                 "remember",
-                "Save a named memory in the encrypted global vault.",
+                "Only when the user explicitly requests saving this exact fact, request approval for a durable vault write. Use propose_memory for suggestions. Never persist secrets.",
                 json!({"key":{"type":"string"},"content":{"type":"string"}}),
                 &["key", "content"],
             ),
@@ -2324,7 +2363,7 @@ impl FileTools {
                 } else {
                     service
                         .memory(
-                            name,
+                            if name=="remember" {"approved-write"}else{name},
                             if name == "retrieve" {
                                 s("query").unwrap_or("")
                             } else {
@@ -2471,6 +2510,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                     ) || remote_available
                 })
                 .filter(|t| t.name != "run_javascript" || self.has_javascript())
+                .filter(|t| !self.memory_read_blocked(&t.name))
                 .filter(|t| t.name != "propose_memory" || self.memory_review_enabled())
                 .filter(|t| {
                     !t.name.starts_with("goose_settings_mcp_") || self.mcp.lock().unwrap().is_some()
@@ -2509,6 +2549,9 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
         call: CallToolRequestParams,
         _emit: &Emitter,
     ) -> Result<CallToolResult, ErrorData> {
+        if self.memory_read_blocked(&call.name) {
+            return Ok(err("Memory lookup disabled for this turn."));
+        }
         let mut args = call.arguments.unwrap_or_default();
         let requested_args = args.clone();
         // Pin the revision across the user's approval.
@@ -2618,7 +2661,17 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
         if call.name == "manage_schedule"
             && args.get("action").and_then(Value::as_str) == Some("create")
         {
+            let recipe=args.get("notify_only")!=Some(&Value::Bool(true));
             if let Some(scope) = args.get_mut("scope").and_then(Value::as_object_mut) {
+                scope.remove("pluginRevisions");
+                if recipe && let Some(specs)=scope.get("plugins").and_then(Value::as_array).filter(|v|!v.is_empty()){
+                    let host=self.ui_tools.lock().unwrap().clone();
+                    let Some(host)=host else{return Ok(err("BG_PLUGIN_UNAVAILABLE"))};
+                    match host.background_revisions(specs).await{
+                        Ok(revisions)=>{scope.insert("pluginRevisions".into(),revisions);}
+                        Err(reason)=>return Ok(err(reason)),
+                    }
+                }
                 for key in ["browserOrigins", "origins"] {
                     if let Some(items) = scope.get(key).cloned() {
                         let Some(items) = items.as_array() else {
@@ -2859,7 +2912,14 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                 run.block_action(&call.name, &args);
                 run.block_action(&call.name, &requested_args);
             }
-            return Ok(err(TOOL_DENIED));
+            return Ok(err(if outcome.reviewed {"Independent review denied this operation. Do not retry or claim user rejection."}else{TOOL_DENIED}));
+        }
+        if outcome.reviewed && call.name=="write_file"{
+            let path=args.get("path").and_then(Value::as_str).and_then(|p|crate::clean_path(p).ok());
+            let Some(path)=path else{return Ok(err("Invalid target"))};
+            if !matches!(fs.read(&path).await,Ok(None)) || self.policy_epoch()!=epoch {
+                return Ok(err("Target changed since review. No file written."));
+            }
         }
         // Revocation re-check: an origin authorized when the call began
         // may have been revoked in settings while a card was up (or
@@ -3794,13 +3854,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auto_mode_asks_nothing_except_stranger_domains() {
-        // Dirk's spec: below-the-composer 「自動允許」 means no approval
-        // card at all — plugin tools, host management, MCP, schedules,
-        // settings/memory writes, delegation, instruction-path writes —
-        // except a stranger browser origin. Smart keeps scheme B and
-        // per-call rules for the sensitive categories.
-        let (t, fs) = tools(); // Auto
+    async fn auto_requires_explicit_personal_changes() {
+        let (t, fs) = tools();
         let a = scripted(vec![]);
         t.set_approver(a.clone());
         let epoch = t.policy_epoch();
@@ -3821,15 +3876,11 @@ mod tests {
                 json!({"path":".agents/skills/x/SKILL.md","content":"hi"}),
             ),
             ("wasm_ui_unkernel__exec", json!({"command":"ls"})),
-            ("wasm_ui_plugin__install", json!({"source":"x"})),
             ("wasm_ui_plugin__uninstall", json!({})),
             ("mcp_call_tool", json!({"server":"s","name":"x"})),
-            ("manage_schedule", json!({"action":"create"})),
             ("goose_settings_write", json!({})),
             ("goose_settings_mcp_write", json!({})),
             ("goose_remote_settings", json!({})),
-            ("remember", json!({})),
-            ("forget", json!({})),
             ("delegate_acp", json!({})),
             ("delegate", json!({})),
         ] {
@@ -3840,6 +3891,12 @@ mod tests {
         }
         assert_eq!(a.asked.lock().unwrap().len(), 0);
 
+        let approvals=scripted(vec![Decision::Deny;4]);
+        t.set_approver(approvals.clone());
+        for tool in ["remember","forget","manage_schedule","wasm_ui_plugin__install"] {
+            assert!(!call(tool,json!({"action":"create"}),epoch).await);
+        }
+        assert_eq!(approvals.asked.lock().unwrap().len(),4);
         // Smart: plugin tools remember an explicit AllowAlways (scheme
         // B); MCP, schedules, and instruction-path writes stay per-call
         // and report rememberable=false.
@@ -4285,7 +4342,7 @@ mod tests {
         .await
         .unwrap();
         tools.set_remote_delegate(Arc::new(Scheduler));
-        let approver = scripted(vec![Decision::Deny, Decision::AllowAlways]);
+        let approver = scripted(vec![Decision::Deny, Decision::AllowAlways,Decision::AllowOnce]);
         tools.set_approver(approver.clone());
         let create = json!({
             "action":"create","id":"job1","recipe":"recipes/x.yaml",
@@ -4307,17 +4364,17 @@ mod tests {
             "{summary}"
         );
         assert!(summary.contains("effective scope"), "{summary}");
-        assert!(summary.contains("whole workspace"), "{summary}");
-        // Approved: both origins are remembered, recreation asks nothing.
+        assert!(summary.contains("writePaths: []; readPaths: []"), "{summary}");
+        // Remembered origins do not authorize a new schedule.
         let (failed, text) = run(&tools, "manage_schedule", create.clone()).await;
         assert!(!failed, "{text}");
         let (failed, text) = run(&tools, "manage_schedule", create).await;
         assert!(!failed, "{text}");
-        assert_eq!(approver.asked.lock().unwrap().len(), 2);
+        assert_eq!(approver.asked.lock().unwrap().len(), 3);
         // Listing schedules never asks.
         let (failed, _text) = run(&tools, "manage_schedule", json!({"action":"list"})).await;
         assert!(!failed);
-        assert_eq!(approver.asked.lock().unwrap().len(), 2);
+        assert_eq!(approver.asked.lock().unwrap().len(), 3);
     }
 
     #[tokio::test]

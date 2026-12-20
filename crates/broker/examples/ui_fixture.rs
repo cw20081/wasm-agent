@@ -48,8 +48,18 @@ fn main() {
             );
         }
     }
+    // Coupled imported copy: still carries the one-time backup slot, so
+    // settings must offer one-click decoupling. --backup-slot
+    let backup_code = if std::env::args().any(|arg| arg == "--backup-slot") {
+        let key = vault::RecoveryKey::generate().unwrap();
+        file.slots
+            .push(vault.add_recovery_slot_with_key(&key, b"backup").unwrap());
+        Some(key.to_display().to_string())
+    } else {
+        None
+    };
     println!(
         "{}",
-        serde_json::json!({"vault":file.to_json().unwrap(),"recovery":recovery.to_display().as_str()})
+        serde_json::json!({"vault":file.to_json().unwrap(),"recovery":recovery.to_display().as_str(),"backupCode":backup_code})
     );
 }

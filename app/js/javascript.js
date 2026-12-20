@@ -1,4 +1,26 @@
+(() => {
+const key = 'wasm-agent.run-javascript';
+const pending = new Set();
+globalThis.wasmAgentJavaScriptEnabled = () => {
+  try { return localStorage.getItem(key) === 'on'; }
+  catch { return false; }
+};
+const refresh = () => {
+  if (!globalThis.wasmAgentJavaScriptEnabled()) {
+    for (const cancel of pending) cancel();
+  }
+  window.dispatchEvent(new Event('wasm-agent-javascript-change'));
+};
+globalThis.wasmAgentSetJavaScriptEnabled = enabled => {
+  if (enabled === true) localStorage.setItem(key,'on');
+  else localStorage.removeItem(key);
+  refresh();
+};
+window.addEventListener('storage', event => {
+  if (event.key === key || event.key === null) refresh();
+});
 globalThis.wasmAgentRunJavaScript = (source, signal) => new Promise((resolve, reject) => {
+  if (!globalThis.wasmAgentJavaScriptEnabled()) { reject(Error('JS_DISABLED')); return; }
   if (signal.aborted) { reject(Error('JS_CANCELLED')); return; }
   const {code, input} = JSON.parse(source);
   const frame = document.createElement('iframe');
@@ -7,6 +29,7 @@ globalThis.wasmAgentRunJavaScript = (source, signal) => new Promise((resolve, re
   const channel = new MessageChannel();
   let blobUrl = null;
   const finish = (error, output) => {
+    if (!pending.delete(disable)) return;
     frame.remove();
     if (blobUrl) URL.revokeObjectURL(blobUrl);
     channel.port1.close();
@@ -14,8 +37,11 @@ globalThis.wasmAgentRunJavaScript = (source, signal) => new Promise((resolve, re
     clearTimeout(timer);
     signal.removeEventListener('abort', abort);
     if (error) reject(Error(error));
+    else if (!globalThis.wasmAgentJavaScriptEnabled()) reject(Error('JS_DISABLED'));
     else resolve(output);
   };
+  const disable = () => finish('JS_DISABLED');
+  pending.add(disable);
   const abort = () => finish('JS_CANCELLED');
   const timer = setTimeout(() => finish('JS_SANDBOX_TIMEOUT'), 4500);
   signal.addEventListener('abort', abort, {once:true});
@@ -29,7 +55,11 @@ globalThis.wasmAgentRunJavaScript = (source, signal) => new Promise((resolve, re
     catch { finish('JS_INVALID_RESULT'); return; }
     finish(null, output);
   };
-  frame.onload = () => frame.contentWindow.postMessage({type:'wasm-agent-js', code, input}, '*', [channel.port2]);
+  frame.onload = () => {
+    if (!pending.has(disable)) return;
+    if (!globalThis.wasmAgentJavaScriptEnabled()) return disable();
+    frame.contentWindow.postMessage({type:'wasm-agent-js', code, input}, '*', [channel.port2]);
+  };
   // Load the sandbox document through a blob URL: navigating an
   // opaque-origin (sandboxed) iframe straight to the same-origin document
   // is blocked by Firefox's CORP check under COEP require-corp, whatever
@@ -42,10 +72,11 @@ globalThis.wasmAgentRunJavaScript = (source, signal) => new Promise((resolve, re
       return response.text();
     })
     .then(html => {
-      if (signal.aborted) return;
+      if (!pending.has(disable)) return;
       blobUrl = URL.createObjectURL(new Blob([html], {type: 'text/html'}));
       frame.src = blobUrl;
       document.body.append(frame);
     })
     .catch(() => finish('JS_SANDBOX_LOAD'));
 });
+})();

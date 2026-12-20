@@ -10,7 +10,7 @@ export function usePackages() {
   return rows;
 }
 
-export function ToolPackages({tr,rows,client,onLaunchChange}) {
+export function ToolPackages({tr,rows,client,onLaunchChange,runningIds=[],onForceClose}) {
   // Flush uninstall tombstones before any launch/state UI can read them.
   useLayoutEffect(()=>{bindPluginVault(client);},[client]);
   const [url,setUrl]=useState('');
@@ -73,6 +73,10 @@ export function ToolPackages({tr,rows,client,onLaunchChange}) {
         <Text fw={600}>{row.builtin?tr(row.name):row.name}</Text>
         <Text size="xs" c="dimmed">{row.version}</Text>
         <Text size="xs" c="dimmed">{row.componentWorld || tr(runtimeLabels[row.runtime?.type] ?? 'ui.tools.upgrade_required')}</Text>
+        {runningIds.includes(row.id)&&<>
+          <Text size="xs" c="green">{tr('ui.tools.running')}</Text>
+          <Button size="compact-sm" variant="default" color="red" onClick={()=>onForceClose?.(row.id)}>{tr('ui.tools.force_close')}</Button>
+        </>}
       </Group>
       {!row.builtin&&<>
         {row.view&&<Text size="xs" c="dimmed">{row.workspaceManifest || new URL(row.view).origin}</Text>}

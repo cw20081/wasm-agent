@@ -10,7 +10,7 @@
 //! are enforced here (ToolGate, every call) and again custodian-side for
 //! network/browser/subticket actions.
 use agent::{
-    Agent, ApprovalRequest, Approver, BlobStore, Cipher, Decision, Fs, GooseMode, JavaScript,
+    Agent, ApprovalRequest, Approver, BlobStore, Cipher, Decision, Fs, GooseMode,
     MemFs, RemoteDelegate, ScopedFs, ToolGate,
 };
 use async_trait::async_trait;
@@ -244,7 +244,7 @@ impl Approver for TicketApprover {
 }
 
 /// Host capabilities for the background agent: schedule (sub-ticket),
-/// JavaScript sandbox, browser forwarding. All re-validated custodian-side.
+/// browser forwarding. All re-validated custodian-side.
 struct BackgroundHost {
     scope: Scope,
     ticket_id: String,
@@ -297,14 +297,12 @@ impl RemoteDelegate for BackgroundHost {
                    "browserOrigins": [], "browserActions": [], "plugins": [],
                    "memory": "none"})
         } else {
-            json!({
-                "tools": self.scope.tools, "writePaths": self.scope.write_paths,
-                "readPaths": self.scope.read_paths, "origins": self.scope.origins,
-                "browserOrigins": self.scope.browser_origins,
-                "browserActions": self.scope.browser_actions,
-                "plugins": self.scope.plugins,
-                "memory": self.scope.memory,
-            })
+            // The custodian checks this explicit subset against the parent.
+            let mut scope=params["scope"].clone();
+            if !scope.is_object(){scope=json!({});}
+            if scope["readPaths"].is_null(){scope["readPaths"]=json!([]);}
+            if scope["origins"].is_null(){scope["origins"]=json!(self.scope.origins);}
+            scope
         };
         host_call(
             "subticket",
@@ -320,17 +318,6 @@ impl RemoteDelegate for BackgroundHost {
             }),
         )
         .await
-    }
-}
-
-#[async_trait(?Send)]
-impl JavaScript for BackgroundHost {
-    async fn run(&self, code: &str, input: &Value) -> Result<String, String> {
-        let result = host_call("javascript", json!({"code": code, "input": input})).await?;
-        result
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| "BG_NEEDS_ATTENTION".into())
     }
 }
 
@@ -536,7 +523,6 @@ pub async fn run_background_local(source: String) -> Result<String, JsValue> {
         expires_at: job.ticket.expires_at,
     });
     agent.set_remote_delegate(host.clone());
-    agent.set_javascript(host.clone());
     agent.set_browser(host);
     let plugin_tools: Vec<agent::UiTool> = job
         .plugin_tools
@@ -581,6 +567,7 @@ pub async fn run_background_local(source: String) -> Result<String, JsValue> {
     };
 
     let deadline_ms = job.deadline_ms.unwrap_or(60_000).clamp(1_000, 600_000);
+    let prior_messages=agent.conversation_messages().len();
     let work = std::pin::pin!(agent.send(&input));
     let timeout = gloo_timers::future::TimeoutFuture::new(deadline_ms as u32);
     let session_log = |store: &CheckpointStore| -> Value {
@@ -597,6 +584,18 @@ pub async fn run_background_local(source: String) -> Result<String, JsValue> {
     match futures::future::select(work, timeout).await {
         futures::future::Either::Left((result, _)) => {
             let text = result.map_err(problem)?.assistant;
+            // Tool failures can be returned to the model as ordinary data.
+            // A subsequent assistant reply cannot certify a blocked operation.
+            let mut blocked=None;
+            for message in agent.conversation_messages().iter().skip(prior_messages){
+                for block in &message.content {
+                    if let Some(response)=block.as_tool_response()
+                        && response.tool_result.as_ref().map_or(true,|r|r.is_error==Some(true)){
+                        let body=block.as_tool_response_text().unwrap_or_default();
+                        blocked=Some(["BG_NETWORK_AUTHORIZATION_REQUIRED","BG_ORIGIN_REVOKED","BG_NEEDS_ATTENTION"].into_iter().find(|code|body.contains(code)).unwrap_or("BG_NEEDS_ATTENTION"));
+                    }
+                }
+            }
             let trimmed = text.trim_start();
             if trimmed.starts_with('{')
                 && (trimmed.contains("\"tool\"") || trimmed.contains("\"tool_calls\""))
@@ -606,7 +605,7 @@ pub async fn run_background_local(source: String) -> Result<String, JsValue> {
             // Full text returned; the custodian seals it chunked and pages
             // reads. No 16K truncation here.
             Ok(json!({
-                "text": text,
+                "text": text, "blocked":blocked,
                 "messages": agent.conversation_messages(),
                 "turns": 1,
                 "audit": approver.denied.lock().unwrap().clone(),

@@ -19,8 +19,8 @@ companion（extension 或 userscript）。
 | --- | --- | --- |
 | App（workspace） | 0.1.0 | `Cargo.toml` `[workspace.package]` |
 | Goose GDK | 0.1.0-alpha.13（crates.io 釘選，`goose-context-management` 本機 WASM patch） | `Cargo.toml` |
-| Extension companion | 0.7.10 | `extension/manifest.json` |
-| Userscript companion | 1.5.3 | `userscript/wasm-agent.user.js` `@version` |
+| Extension companion | 0.7.11 | `extension/manifest.json` |
+| Userscript companion | 1.5.4 | `userscript/wasm-agent.user.js` `@version` |
 | PhotoCraft 範例插件 | 0.24.6 | `examples/photocraft/manifest.json` |
 | DeckCraft 範例插件 | 0.20.0 | `examples/deckcraft/manifest.json` |
 | unkernel 範例插件 | 0.3.5 / 0.3.7 / 0.3.8-derp（依 manifest） | `examples/unkernel-workspace/manifest*.json` |
@@ -56,8 +56,7 @@ release 的資產。
 | `docs/SPEC.md` | 系統規格（架構、模型／工具、ACP、網頁控制、資料保護） | [架構](architecture.md) |
 | `docs/wasm-agent-plugin-host.md` | Plugin host 深規格（ABI、manifest、安全、guest 網路） | [Plugin 標準](plugins.md) |
 | `docs/background-tickets.md` | 背景 ticket／custodian 深規格（英文） | [背景執行](background.md) |
-| `docs/deploy/README.md` | 部署深規格（標頭、CSP、ACP、背景驗收、release 流程） | [部署與資產](deployment.md) |
-| `docs/TODO.md` | 待辦／未開發清單 | [限制](limitations.md) |
+| `docs/deploy/README.md` | 部署深規格（標頭、CSP、ACP、背景設定、release 流程） | [部署與資產](deployment.md) |
 | `extension/README.md` | Extension 安裝與權限說明 | [Companion 對照](companions.md) |
 | `userscript/README.md` | Userscript 安裝與平台落差 | [Companion 對照](companions.md) |
 | `examples/*/README.md` | 各範例插件的來源、變更、安裝、限制 | [Plugin 標準](plugins.md) |

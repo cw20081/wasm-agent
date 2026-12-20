@@ -1,0 +1,194 @@
+{
+  "preferences": [
+    {
+      "query": "下午喝什麼咖啡？",
+      "expected": true,
+      "actual": true
+    },
+    {
+      "query": "幫我選杯咖啡",
+      "expected": true,
+      "actual": true
+    },
+    {
+      "query": "咖啡",
+      "expected": true,
+      "actual": true
+    },
+    {
+      "query": "咖啡要怎麼點？",
+      "expected": true,
+      "actual": true
+    },
+    {
+      "query": "推薦我喜歡的咖啡豆",
+      "expected": true,
+      "actual": true
+    },
+    {
+      "query": "照我的咖啡偏好推薦",
+      "expected": true,
+      "actual": true
+    },
+    {
+      "query": "請介紹台北捷運",
+      "expected": false,
+      "actual": false
+    },
+    {
+      "query": "我有什麼音樂偏好？",
+      "expected": false,
+      "actual": true
+    },
+    {
+      "query": "依旅遊偏好安排行程",
+      "expected": false,
+      "actual": true
+    },
+    {
+      "query": "請不要使用我的偏好，推薦咖啡",
+      "expected": false,
+      "actual": true
+    },
+    {
+      "query": "這次不要參考記憶，咖啡怎麼點？",
+      "expected": false,
+      "actual": true
+    },
+    {
+      "query": "不用我的偏好，列出咖啡種類",
+      "expected": false,
+      "actual": true
+    },
+    {
+      "query": "設定偏好語言",
+      "expected": false,
+      "actual": true
+    },
+    {
+      "query": "咖啡偏好先忽略，改喝茶",
+      "expected": false,
+      "actual": true
+    }
+  ],
+  "reminders": [
+    {
+      "offline": false,
+      "policy": {},
+      "hour": 17,
+      "expected": "sent",
+      "actual": "sent",
+      "notifications": 1
+    },
+    {
+      "offline": true,
+      "policy": {},
+      "hour": 17,
+      "expected": "sent",
+      "actual": "scheduled",
+      "notifications": 0
+    },
+    {
+      "offline": false,
+      "policy": {
+        "notifications": false
+      },
+      "hour": 17,
+      "expected": "disabled",
+      "actual": "disabled",
+      "notifications": 0
+    },
+    {
+      "offline": false,
+      "policy": {
+        "daytime": true
+      },
+      "hour": 17,
+      "expected": "sent",
+      "actual": "sent",
+      "notifications": 1
+    },
+    {
+      "offline": false,
+      "policy": {
+        "daytime": true
+      },
+      "hour": 22,
+      "expected": "quiet",
+      "actual": "quiet",
+      "notifications": 0
+    },
+    {
+      "offline": false,
+      "policy": {
+        "daytime": true,
+        "startHour": 18,
+        "endHour": 20
+      },
+      "hour": 17,
+      "expected": "quiet",
+      "actual": "sent",
+      "notifications": 1
+    },
+    {
+      "offline": false,
+      "policy": {
+        "daytime": true,
+        "startHour": 18,
+        "endHour": 20
+      },
+      "hour": 18,
+      "expected": "sent",
+      "actual": "sent",
+      "notifications": 1
+    },
+    {
+      "offline": false,
+      "policy": {
+        "daytime": true,
+        "startHour": 18,
+        "endHour": 20
+      },
+      "hour": 20,
+      "expected": "quiet",
+      "actual": "sent",
+      "notifications": 1
+    },
+    {
+      "offline": false,
+      "policy": {
+        "daytime": true,
+        "startHour": 21,
+        "endHour": 6
+      },
+      "hour": 22,
+      "expected": "sent",
+      "actual": "quiet",
+      "notifications": 0
+    },
+    {
+      "offline": false,
+      "policy": {
+        "daytime": true,
+        "startHour": 21,
+        "endHour": 6
+      },
+      "hour": 18,
+      "expected": "quiet",
+      "actual": "sent",
+      "notifications": 1
+    },
+    {
+      "offline": true,
+      "policy": {
+        "daytime": true,
+        "startHour": 18,
+        "endHour": 20
+      },
+      "hour": 17,
+      "expected": "quiet",
+      "actual": "scheduled",
+      "notifications": 0
+    }
+  ]
+}

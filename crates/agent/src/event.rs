@@ -28,6 +28,7 @@ pub enum Event {
     DelegationOrigin {
         parent_id: String,
     },
+    SetReviewMode,
     SetMode {
         mode: goose_provider_types::goose_mode::GooseMode,
     },
@@ -156,6 +157,7 @@ pub fn apply(conversation: &mut Conversation, event: &Event) {
         | Event::Delegation { .. }
         | Event::DelegationOrigin { .. }
         | Event::Usage { .. }
+        | Event::SetReviewMode
         | Event::SetMode { .. }
         | Event::SetReadOnly { .. }
         | Event::TaskPlan { .. }

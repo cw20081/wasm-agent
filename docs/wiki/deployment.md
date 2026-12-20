@@ -52,7 +52,7 @@ trunk build --release --public-url /local/wasm-agent/ --dist ./dist
   與 session，清除前先備份。
 
 nginx／Cloudflare Pages／GitHub Pages 設定、遠端 ACP（含 stdio gateway）、
-背景驗收步驟：[部署深規格](../deploy/README.md)。
+背景設定步驟：[部署深規格](../deploy/README.md)。
 
 ## 本機開發
 

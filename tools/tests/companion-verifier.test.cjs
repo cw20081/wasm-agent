@@ -31,7 +31,7 @@ test('official userscript verifies native; one flipped byte does not', async () 
 
 test('hand-edited origin line verifies via normalization and reports custom origins', async () => {
   const text = fs.readFileSync(path.join(root, 'userscript/wasm-agent.user.js'), 'utf8')
-    .replace("const defaultAllowedOrigins = ['http://localhost:8080', 'http://127.0.0.1:8080'];",
+    .replace(/const defaultAllowedOrigins = \[[^\]]+\];/,
              "const defaultAllowedOrigins = ['https://agent.example.com'];");
   const result = await verifyCompanionFile(
     asFile('wasm-agent.user.js', Buffer.from(text)), manifest);

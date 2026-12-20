@@ -419,7 +419,7 @@ export function packages() {
         if(entry.workspaceManifest && !/^[a-f0-9]{64}$/.test(value.workspaceIntegrity ?? '')) return [];
         const artifact = value.artifact;
         if (entry.runtime && !/^[a-f0-9-]{36}$/.test(artifact ?? '')) return [];
-        return [{...entry,artifact,revision:value.revision,source,workspaceIntegrity:value.workspaceIntegrity,
+        return [{...entry,artifact,packageBytes:Number.isSafeInteger(value.packageBytes)?value.packageBytes:null,revision:value.revision,source,workspaceIntegrity:value.workspaceIntegrity,
           workspaceDownload:value.workspaceDownload===true && isWorkspaceDownload(entry.workspaceManifest),
           sandbox:entry.workspaceManifest ? value.sandbox!==false : true,
           enabled:value.enabled===true}];
@@ -550,6 +550,7 @@ export async function installPackage({url,file,binary,resolveBinary,workspaceMan
       } else if (binary) throw invalid();
       const bytes = await downloadBinary(entry,binary,signal);
       await runBinary(entry,bytes.slice(0),null,signal);
+      entry.packageBytes=bytes.byteLength;
       await saveBinary(artifact,bytes);
     } else if(entry.workspaceManifest) {
       if(download) {
@@ -560,6 +561,7 @@ export async function installPackage({url,file,binary,resolveBinary,workspaceMan
       const payload=await readWorkspacePlugin(entry,signal);
       onProgress?.({phase:'startup'});
       await validateView(entry,revision,signal,payload);
+      entry.packageBytes=payload.files.reduce((sum,item)=>sum+item.file.size,0);
       entry.workspaceIntegrity=payload.integrity;
     } else await validateView(entry,revision,signal);
     onProgress?.({phase:'save'});
@@ -672,7 +674,7 @@ export async function updateWorkspaceManifest(id,value,signal) {
   catch(error){await writable.abort().catch(()=>{});throw error;}
   const trust=confirmUpdateTrust(entry,current,
     manifestTrustFields(entry)!==manifestTrustFields(current) || entry.view!==current.view);
-  const saved={...entry,source:current.source,workspaceIntegrity:payload.integrity,workspaceDownload:current.workspaceDownload,enabled:current.enabled,sandbox:trust.sandbox,revision};
+  const saved={...entry,source:current.source,workspaceIntegrity:payload.integrity,packageBytes:payload.files.reduce((sum,item)=>sum+item.file.size,0),workspaceDownload:current.workspaceDownload,enabled:current.enabled,sandbox:trust.sandbox,revision};
   write(rows.map(row=>row.id===id?saved:row));
   applySecretConsent(id,{grant:grantSecrets,revoke:trust.revokeSecrets});
   forgetBinaryState(current.revision);
@@ -706,6 +708,48 @@ function entries() {
 export const isSupportedPlugin = row => row.manifestVersion === 2 || ['core','wasi','component','extism'].includes(row.runtime?.type);
 export const isEnabledPlugin = row => row.enabled && isSupportedPlugin(row);
 
+// Declarative compatibility only. Neither grants permissions nor runs code.
+export function compatibility(pkg, operation, {background=false, revision, grants=[], bytes=pkg?.packageBytes}={}) {
+  const result=(status,reason)=>({status,reason,revision:pkg?.revision});
+  if(!pkg)return result('unknown','missing');
+  if(revision && revision!==pkg.revision)return result('unknown','revision-changed');
+  if(!pkg.enabled)return result('unsupported','disabled');
+  if(!isSupportedPlugin(pkg))return result('unsupported','runtime');
+  if(![...pkg.tools,...(pkg.canvas?canvasTools:[])].some(tool=>tool.name===operation))return result('unsupported','operation');
+  if(background){
+    const restriction=pkg.builtin?'builtin':pkg.workspaceGuestNetwork?'guest-network':
+      pkg.workspaceNativeNetwork?'native-network':pkg.workspaceFileExchange?'file-exchange':
+      pkg.workspaceManifest && pkg.sandbox===false?'sandbox-off':null;
+    if(restriction)return result('foreground_only',restriction);
+    if(pkg.runtime || pkg.workspaceManifest){
+      if(!Number.isSafeInteger(bytes)||bytes<0)return result('unknown','size');
+      if(bytes>(pkg.runtime?8:24)*1024*1024)return result('foreground_only','size');
+    }
+  }
+  if([...manifestSecretRefs(pkg)].some(name=>!grants.includes(name)))return result('requires_consent','secret');
+  if(pkg.workspaceGuestNetwork || pkg.workspaceNativeNetwork)return result('requires_consent','destination');
+  return result('available',null);
+}
+function describeOperation(pkg,tool){
+  const grants=[...(grantedSecrets(pkg.id)??[])];
+  return {operation:tool.name,foreground:compatibility(pkg,tool.name,{grants}),
+    background:compatibility(pkg,tool.name,{background:true,grants}),
+    fileDirections:pkg.workspaceFileExchange?['to_plugin','to_workspace']:[],
+    destinations:pkg.workspaceGuestNetwork||pkg.workspaceNativeNetwork?'runtime_consent':[],
+    outputBytes:resultLimit,cancellation:'host_abort',sideEffects:'unknown'};
+}
+function requireCompatible(pkg,tool,options){
+  const check=compatibility(pkg,tool,{background:true,grants:[...(grantedSecrets(pkg?.id)??[])],...options});
+  if(check.status!=='available')throw Error((check.reason==='size'?'BG_PLUGIN_TOO_LARGE':'BG_PLUGIN_UNAVAILABLE')+': '+check.reason+' '+(pkg?.id??''));
+}
+globalThis.wasmAgentPluginPreflight=specs=>specs.map(spec=>{
+  const [id,tool]=spec.split(':');
+  const pkg=packages().find(row=>row.id===id);
+  // Older installations have no cached byte count. Resolve only size during packing.
+  if(compatibility(pkg,tool,{background:true}).reason!=='size'||pkg?.packageBytes!=null)requireCompatible(pkg,tool);
+  return pkg.revision;
+});
+
 const managementTools = [
   {name:'wasm_ui_plugin__catalog',revision:'builtin:plugin-management:1',
     description:'List installed plugins before installing or updating.',
@@ -727,7 +771,7 @@ const managementTools = [
     input_schema:record({id:{type:'string',maxLength:24},path:filePath,name:{type:'string',maxLength:255}}),
   })),
   ...[
-    ['describe','Describe an installed plugin, its runtime, granted capabilities and tool schemas.'],
+    ['describe','Check each operation before scheduling. Reports compatibility, required consent, limits and tool schemas. Recheck after updates. Missing plugins require a trusted user-approved source.'],
     ['stop','Disable an installed plugin and cancel its current call. It can be enabled again in Settings.'],
     ['uninstall','Remove an installed plugin from the registry and delete its local binary.'],
   ].map(([operation,description])=>({name:'wasm_ui_plugin__'+operation,description,
@@ -742,9 +786,10 @@ export function bindToolHost(dispatch) {
 
 globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
   const request = JSON.parse(source);
+  if(request.action==='preflight')return JSON.stringify(globalThis.wasmAgentPluginPreflight(request.specs));
   if (request.action === 'list') {
     return JSON.stringify(handler?[...managementTools,...entries().map(({tool,pkg,name})=>({
-      name,description:tool.description,revision:pkg.revision,input_schema:tool.inputSchema,
+      name,description:tool.description,compatibility:describeOperation(pkg,tool),revision:pkg.revision,input_schema:tool.inputSchema,
     }))]:[]);
   }
   const management = managementTools.find(tool=>tool.name===request.name && tool.revision===request.revision);
@@ -801,6 +846,7 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
         id:pkg.id,version:pkg.version,enabled:isEnabledPlugin(pkg),
         runtime:pkg.runtime?.type ?? 'web-component',interface:pkg.interface ?? pkg.componentWorld,
         permissions:pkg.permissions ?? (pkg.builtin ? {workspace:'editor'} : {}),
+        revision:pkg.revision,operations:[...pkg.tools,...(pkg.canvas?canvasTools:[])].map(tool=>describeOperation(pkg,tool)),
         capabilities:pluginCapabilities(pkg).capabilities,
         secretReferences:pluginCapabilities(pkg).secrets,
         sandbox:pkg.workspaceManifest?pkg.sandbox!==false:undefined,
@@ -851,6 +897,8 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
   if (!checkValue(entry.tool.inputSchema,request.arguments)) throw invalid();
   if (signal.aborted) throw Error('ui.tools.cancelled');
   const result = await handler(entry,request.arguments,signal);
+  signal.throwIfAborted();
+  if(!entries().some(item=>item.name===request.name && item.pkg.revision===request.revision))throw Error('ui.tools.unavailable');
   if (entry.tool.name === 'canvas_snapshot' && (
     !/^\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(result?.base64) ||
     ![result?.width,result?.height].every(size=>Number.isInteger(size)&&size>0&&size<=640)
@@ -884,21 +932,23 @@ const b64encode = bytes => {
 const sha256Text = async text => Array.from(
   new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))),
   byte => byte.toString(16).padStart(2, '0')).join('');
-globalThis.wasmAgentBackgroundPlugins = async specs => {
+globalThis.wasmAgentBackgroundPlugins = async (specs=[],revisions=globalThis.wasmAgentPluginPreflight(specs)) => {
   const bundles = [];
   const seen = new Set();
-  for (const spec of specs ?? []) {
+  for (const [index,spec] of specs.entries()) {
     const [id, tool] = String(spec).split(':');
     const pkg = packages().find(row => row.id === id && isEnabledPlugin(row));
     const tools = pkg ? [...pkg.tools, ...(pkg.canvas ? canvasTools : [])] : [];
     if (!pkg || pkg.builtin || !tools.some(item => item.name === tool)) {
       throw Error('BG_PLUGIN_UNAVAILABLE: ' + spec);
     }
+    const revision=revisions[index];
+    if (!revision || revision!==pkg.revision) throw Error('BG_PLUGIN_UNAVAILABLE: revision-changed '+id);
     if (seen.has(id)) continue;
     seen.add(id);
     if (pkg.runtime) {
       const bytes = await binaryBytes(pkg);
-      if (bytes.length > 8 * 1024 * 1024) throw Error('BG_PLUGIN_TOO_LARGE: ' + id);
+      requireCompatible(pkg,tool,{bytes:bytes.length,revision});
       bundles.push({
         id, revision: pkg.revision, sha256: pkg.integrity.sha256,
         pkg: {runtime: pkg.runtime, interface: pkg.interface, tools: pkg.tools,
@@ -907,19 +957,16 @@ globalThis.wasmAgentBackgroundPlugins = async specs => {
       });
       continue;
     }
-    if (pkg.workspaceGuestNetwork) throw Error('BG_PLUGIN_UNAVAILABLE: guest-network ' + id);
-    if (pkg.workspaceNativeNetwork) throw Error('BG_PLUGIN_UNAVAILABLE: native-network ' + id);
-    if (pkg.workspaceFileExchange) throw Error('BG_PLUGIN_UNAVAILABLE: file-exchange ' + id);
+    requireCompatible(pkg,tool,{bytes:pkg.packageBytes??0,revision});
     let viewPkg;
     if (pkg.workspaceManifest) {
-      if (pkg.sandbox === false) throw Error('BG_PLUGIN_UNAVAILABLE: sandbox-off ' + id);
       const payload = await readWorkspacePlugin(pkg, AbortSignal.timeout(120000));
       let total = 0;
       const files = [];
       for (const {path, file} of payload.files) {
         const bytes = new Uint8Array(await file.arrayBuffer());
         total += bytes.length;
-        if (total > 24 * 1024 * 1024) throw Error('BG_PLUGIN_TOO_LARGE: ' + id);
+        requireCompatible(pkg,tool,{bytes:total,revision});
         files.push({path, b64: b64encode(bytes)});
       }
       let launchConfig;
@@ -958,6 +1005,10 @@ globalThis.wasmAgentBackgroundPlugins = async specs => {
     if (pkgJson.length > 34 * 1024 * 1024) throw Error('BG_PLUGIN_TOO_LARGE: ' + id);
     bundles.push({kind: 'view', id, revision: pkg.revision,
       sha256: await sha256Text(pkgJson), pkgJson});
+  }
+  for(const bundle of bundles){
+    if(!packages().some(pkg=>pkg.id===bundle.id && isEnabledPlugin(pkg) && pkg.revision===bundle.revision))
+      throw Error('BG_PLUGIN_UNAVAILABLE: revision-changed '+bundle.id);
   }
   return bundles;
 };

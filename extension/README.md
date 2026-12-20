@@ -8,6 +8,12 @@ Chrome／Edge（121+）及 Firefox（140+）共用的 MV3 extension，現行版�
 從原始碼安裝前，在 repo 根目錄執行 `sh tools/build-extension.sh` 產生
 WASM 資產。
 
+## 暫停與恢復網頁控制
+
+點擴充套件圖示，在「網頁控制」按「暫停控制」。這會阻擋此擴充套件所有前景與背景工作的新開頁、快照與動作。設定保存在本機。按「恢復控制」後必須重新讀取頁面，舊操作不能重送。已經送出的動作無法撤回，暫停不會停止模型、HTTP、其他插件或 Userscript。工作可能已中斷，請檢查結果後再決定是否繼續。
+
+## Provider 設定
+
 Provider 設定可明確選「Broker 直連」或「Extension 代理（CORS 時使用）」；
 既有設定保留直連，不會自動切換。代理模式由 extension 執行 OAuth 固定
 路由及 broker 建立的一般 provider HTTP；broker 仍建立請求、驗證身分、

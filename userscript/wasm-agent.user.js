@@ -160,7 +160,7 @@ void (async () => {
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = 'a0b403d424630c246243127795df2a4f927cd75ceccc7739c8246412373bc813';
+  const companionBuildHash = '49606eba150ab7e33196fb995247bcc1db03ab8a2e369dee1a4cec786145c750';
   const companionIdentity = () => ({kind: 'userscript',
     version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.4',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
@@ -173,7 +173,14 @@ void (async () => {
   const clip = (value, limit = 120) => String(value ?? '').replace(/\s+/gu, ' ').trim().slice(0, limit);
   const random = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
   const sensitive = el => el.matches('input[type=password],input[type=file],input[type=hidden],[autocomplete^="cc-" i],[autocomplete="one-time-code" i],[autocomplete$="password" i]');
+  function* shadowHosts(el) {
+    for (let host = el.getRootNode?.().host; host; host = host.getRootNode().host) yield host;
+  }
   const box = el => {
+    for (const host of shadowHosts(el)) {
+      if (host.closest('[hidden],[inert],[aria-hidden=true],[data-wasm-agent-browser-ui]') ||
+          Number(getComputedStyle(host).opacity) === 0) return null;
+    }
     const r = el.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.bottom <= 0 ||
         r.left >= innerWidth || r.top >= innerHeight || el.closest('[hidden],[inert],[aria-hidden=true]')) return null;
@@ -181,10 +188,15 @@ void (async () => {
     if (css.visibility !== 'visible' || Number(css.opacity) === 0) return null;
     return {x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height)};
   };
+  const referencedLabel = el => (el.getAttribute('aria-labelledby') || '').trim().split(/\s+/, 8)
+    .filter(Boolean).map(id => {
+      const ref = el.getRootNode().getElementById(id);
+      return ref && !sensitive(ref) && !ref.matches('script,style,template') ? clip(ref.textContent) : '';
+    }).filter(Boolean).join(' ');
   const label = el => clip(el.getAttribute('aria-label') ||
     [...(el.labels ?? [])].map(label => label.textContent).join(' ') ||
     el.getAttribute('placeholder') || (el instanceof HTMLInputElement ?
-      (['button','submit','reset'].includes(el.type) ? el.value : '') : el.textContent));
+      (['button','submit','reset'].includes(el.type) ? el.value : '') : el.textContent?.trim()) || referencedLabel(el));
   const disabled = el => el.matches(':disabled') || !!el.closest('[aria-disabled=true]');
   // formaction="" is valid HTML and means the document URL; treating
   // the empty string as the destination made new URL('') throw (or
@@ -194,8 +206,13 @@ void (async () => {
     ? el.href : (el.form ? formDestination(el) : '');
   const isObscured = el => {
     const rect = el.getBoundingClientRect();
-    const at = document.elementFromPoint((Math.max(rect.left, 0) + Math.min(rect.right, innerWidth)) / 2,
-      (Math.max(rect.top, 0) + Math.min(rect.bottom, innerHeight)) / 2);
+    const x = (Math.max(rect.left, 0) + Math.min(rect.right, innerWidth)) / 2;
+    const y = (Math.max(rect.top, 0) + Math.min(rect.bottom, innerHeight)) / 2;
+    let at = document.elementFromPoint(x, y);
+    for (const host of [...shadowHosts(el)].reverse()) {
+      if (at !== host) return true;
+      at = host.shadowRoot?.elementFromPoint?.(x, y);
+    }
     return !at || !el.contains(at);
   };
   const personal = /\b(?:e[ -]?mail|phone|mobile|first[ _-]?name|last[ _-]?name|full[ _-]?name|given[ _-]?name|family[ _-]?name|street|bday|address|postal|zip|passport|birthday|birth|identity|username|contact)\b|姓名|名字|姓氏|電話|手機|郵件|信箱|地址|郵遞區號|護照|生日|身分證|身份證|聯絡|个人资料|氏名|住所|電話番号/i;
@@ -299,19 +316,35 @@ void (async () => {
     const page = (tabId, op, request, scopedOrigins, currentRiskPolicy = riskPolicy) => {
       if (op === 'capabilities') return {version: 1, available: true, actions, reason: null};
       if (op === 'end') { lease = undefined; return null; }
+      // Recheck at dispatch too. A verification prompt can appear after a snapshot.
+      if (['snapshot','inspect','action'].includes(op) &&
+          (/^(?:just a moment(?:…|\.{3})|verify you are human|attention required!.*cloudflare|人機驗證|安全性驗證|429 too many requests|403 forbidden)$/i.test(document.title?.trim()) ||
+           Array.from(document.querySelectorAll?.('iframe[src*="/recaptcha/api2/bframe"],iframe[src*="challenges.cloudflare.com/"],iframe[src*="hcaptcha.com"][title*="challenge" i],#challenge-running,#challenge-stage') ?? []).some(box))) {
+        lease = undefined;
+        return clear('BROWSER_MANUAL_VERIFICATION_REQUIRED: stop automation and ask the user to take over');
+      }
       if (op === 'snapshot') {
         const binding = {tab_id: tabId, frame_id: 0, origin: location.origin, nonce: random(), expires_ms: Date.now() + 120000};
         const nodes = [], elements = new Map();
         let count = 0, optionBudget = 96, truncated = false;
-        const walker = document.createTreeWalker(document.body ?? document.documentElement, 1, {
+        const walk = root => document.createTreeWalker(root, 1, {
           acceptNode(el) {
             if (el.matches('script,style,template,iframe,svg,[data-wasm-agent-browser-ui]')) return 2;
             return 1;
           }
         });
-        for (let el; (el = walker.nextNode());) {
-          if (++count > 6000 || nodes.length >= 65) { truncated = true; break; }
+        const stack = [walk(document.body ?? document.documentElement)];
+        while (stack.length) {
+          const el = stack[stack.length - 1].nextNode();
+          if (!el) { stack.pop(); continue; }
+          if (++count > 6000) { truncated = true; break; }
+          if (el.shadowRoot) stack.push(walk(el.shadowRoot));
           const interactive = el.matches(controls);
+          if (nodes.length >= 65) {
+            truncated = true;
+            if (elements.size >= 65) break;
+            if (!interactive) continue;
+          }
           const inlineText = el.matches('div,span') && !el.firstElementChild;
           if ((!interactive && !el.matches(textBlocks) && !inlineText) || sensitive(el) ||
               (!interactive && el.closest(controls))) continue;
@@ -319,7 +352,9 @@ void (async () => {
           if (!rect) continue;
           const name = label(el);
           if (!interactive && !name) continue;
-          const id = 'n' + (nodes.length + 1);
+          // Reuse only a text slot, never an existing action binding.
+          const id = nodes.length < 65 ? 'n' + (nodes.length + 1) :
+            nodes.splice(nodes.findLastIndex(n => !n.interactive), 1)[0].id;
           if (interactive) elements.set(id, {el, name, destination: target(el)});
           const node = {id, role: clip(el.getAttribute('role') || (el.tagName === 'INPUT' ? 'input:' + el.type : el.localName), 32),
             name, value: null, rect, interactive, disabled: interactive && disabled(el)};
@@ -458,6 +493,10 @@ void (async () => {
       return {version: 1, request_id: request.request_id, binding: current.binding, success: true, error: null};
     };
     window.addEventListener('pagehide', () => { lease = undefined; });
+    // A human may have changed the form while the agent was thinking.
+    for (const type of ['pointerdown','keydown','beforeinput']) {
+      window.addEventListener(type, event => { if (event.isTrusted) lease = undefined; }, true);
+    }
     return page;
   };
 })();

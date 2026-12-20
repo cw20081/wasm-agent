@@ -26,8 +26,8 @@ flowchart TB
     SW -.-> Worker
   end
   subgraph Companion["Companion（選用）"]
-    Ext["Extension 0.7.10<br/>代理 / 網頁控制 / 背景 custodian (tier A)"]
-    US["Userscript 1.5.3<br/>代理 / 網頁控制 / guest-http（前景）"]
+    Ext["Extension 0.7.11<br/>代理 / 網頁控制 / 背景 custodian (tier A)"]
+    US["Userscript 1.5.4<br/>代理 / 網頁控制 / guest-http（前景）"]
   end
   Client <-->|"origin allowlist 橋樑"| Ext
   Client <-->|"GM 信箱 / XHR"| US
@@ -76,10 +76,39 @@ flowchart TB
 - **資料**：Passkey（WebAuthn PRF）或復原金鑰解鎖 Vault；加密備份匯出／
   在空白環境還原；介面英文／正體中文。
 
-不在範圍／未完成：原生 Goose 的 shell extensions、完整 Open Plugins、
-進階 Recipe（sub-recipes、response schema、settings／retry）、A2UI 接線、
-儲存同步（S3／R2）。完整清單見[限制](limitations.md) 與
-[TODO](../TODO.md)。
+支援範圍見[功能限制](limitations.md)。
+
+## 工具執行與資料流
+
+```mermaid
+flowchart TB
+  UI["Web App"] --> A["本機 Agent · Rust / WASM"]
+  A <--> V["加密 Vault 與工作區"]
+  A <--> M["使用者設定的模型端點"]
+  A --> G["工具權限、核准與版本檢查"]
+  G --> J["選配 JavaScript 沙盒 · 僅限前景"]
+  G --> P["WASM 與 Web 插件宿主"]
+  G --> S["MCP 工具與 ACP 委派"]
+  G --> D["Browser Controller"]
+  D --> E["Extension · 暫停與快照檢查"]
+  D --> U["Userscript · 分頁配對與快照檢查"]
+  E --> T["已綁定分頁的 DOM 與登入狀態"]
+  U --> T
+  P --> L["unkernel · 前景 Linux"]
+  L <--> F["選配 GUI · framebuffer 與 evdev"]
+  L --> H["Guest HTTP / HTTPS · 插件終止 TLS"]
+  H --> N["核對目的地、方法與授權"]
+  N --> C["Companion 代理"] --> W["外部或內部服務"]
+```
+
+| 工作 | 執行方式 | 資料邊界 |
+|---|---|---|
+| 使用企業 API | 串接 MCP 或已授權插件 | 依服務端點與工具權限傳送資料 |
+| 操作已登入網站 | Browser Controller 綁定分頁 | 沿用分頁登入狀態，頁面變更後重新取得快照 |
+| 使用 Linux 命令或圖形程式 | [unkernel 終端機與 GUI](../../examples/unkernel-workspace/README.md) | Guest HTTP 不沿用分頁 Cookie。GUI 透過畫面與鍵鼠操作客體 |
+| 轉換結構化資料 | 限權 WASM 插件或[選配 JavaScript 沙盒](security.md) | 工具輸出可能回傳給模型 |
+
+使用地端模型時，模型端點、插件來源、DNS、MCP 和網站仍各自建立連線。限制外連的部署需分別配置允許的服務與套件來源。unkernel 預設 HTTPS 模式使用 `dns.google` 解析網域。
 
 ## 原始碼地圖
 

@@ -152,6 +152,7 @@ async function sendBrowser(target, owner, op, request, signal, origin, appOrigin
   while (!signal.aborted) {
     const tab = await api.tabs.get(target.tabId).catch(() => null);
     if (!tab) throw Error('TARGET_CLOSED');
+    if (tab.discarded || tab.frozen) throw Error('TARGET_UNAVAILABLE');
     if (tab.status === 'loading' || (tab.pendingUrl && tab.pendingUrl !== tab.url)) {
       if (op !== 'snapshot' && op !== 'capabilities') throw Error('STALE_SNAPSHOT');
       if (Date.now() >= deadline) throw Error('TARGET_LOADING');
@@ -166,8 +167,16 @@ async function sendBrowser(target, owner, op, request, signal, origin, appOrigin
       if (action?.type === 'navigate') browserUrl(action.url, origin, appOrigins);
     }
     if (signal.aborted) break;
-    const response = await api.tabs.sendMessage(target.tabId, {type:'wasm-agent-browser-target-v1',
-      tabId:target.tabId, origin:observed.origin, owner, op, request}, {frameId:0});
+    // The target handler is synchronous; no answer within 20s means the
+    // page main thread is blocked/frozen or the document was replaced.
+    // Without this bound the call hung until the page-side 180s bridge
+    // timeout, which read as "extension not responding".
+    let timer;
+    const response = await Promise.race([
+      api.tabs.sendMessage(target.tabId, {type:'wasm-agent-browser-target-v1',
+        tabId:target.tabId, origin:observed.origin, owner, op, request}, {frameId:0}),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(Error('TARGET_UNAVAILABLE')), 20000); }),
+    ]).finally(() => clearTimeout(timer));
     if (!response || response.error) throw Error(response?.error ?? 'TARGET_UNAVAILABLE');
     return response.value;
   }
@@ -180,6 +189,8 @@ async function browser(origin, source, appOrigins, payload, signal) {
   const key = keyFor(source.id, payload.turn);
   const op = payload.op;
   const {[key]: pinned} = await api.storage.session.get(key);
+  const {browserControl} = await api.storage.local.get('browserControl');
+  if (browserControl?.paused && op !== 'end') throw Error('BROWSER_CONTROL_PAUSED');
   if (op === 'end') {
     await clearTarget(key, pinned);
     if (pinned?.owned) {
@@ -191,7 +202,7 @@ async function browser(origin, source, appOrigins, payload, signal) {
           if (name.startsWith(sessionPrefix) && value?.tabId === pinned.tabId)
             await api.storage.session.remove(name);
         }
-        await api.tabs.remove(pinned.tabId).catch(() => {});
+        if (!browserControl?.paused) await api.tabs.remove(pinned.tabId).catch(() => {});
       }
     }
     return null;
@@ -275,7 +286,16 @@ api.runtime.onConnect.addListener(port => {
   let started = false, reader, pulling = false, appOrigins = [];
   const abort = new AbortController();
   const send = message => { try { port.postMessage(message); } catch { abort.abort(); } };
-  port.onDisconnect.addListener(() => { abort.abort(); void reader?.cancel().catch(() => {}); });
+  // Chrome kills an MV3 service worker after ~30s without extension API
+  // activity, even mid-operation with a port open. The page heartbeat
+  // cannot be relied on: a hidden app tab gets its timers throttled to
+  // once a minute, so the worker died halfway through browser operations
+  // and the port disconnected. Keep the worker alive from this side for
+  // exactly the lifetime of the connected port (same mechanism the
+  // background-job runtime already uses); disconnect stops it.
+  const keepalive = setInterval(() => { try { void api.runtime.getPlatformInfo().catch(() => {}); } catch { /* older engines */ } }, 20000);
+  keepalive.unref?.();
+  port.onDisconnect.addListener(() => { clearInterval(keepalive); abort.abort(); void reader?.cancel().catch(() => {}); });
   const authorized = (async () => {
     ({appOrigins = []} = await api.storage.local.get('appOrigins'));
     if (!allowedAppOrigin(origin, appOrigins)) { port.disconnect(); return false; }

@@ -87,10 +87,7 @@ worker，所以 tier B/C 沒有背景插件 host；userscript 也沒有（見
   不能操作；敏感動作需要前景核准 UI。目的地不明的 click（頁面 JS
   可能導轉任意處）與 back 在背景一律拒絕——不能驗證落地就不執行。
 - 排程怎麼建：自然語言交代 agent 即可；先在設定 → 代理開背景執行
-  （提醒另開通知），結果在設定 → 代理 → 背景工作看。**預設 scope
-  風險**：agent 不收窄時 ticket 預設全部背景工具、整個工作區
-  讀寫、記憶 readwrite、provider origins（browser／插件 origin
-  預設空）；核准卡顯示展開後 effective scope，自動允許無卡。
+  （提醒另開通知），結果在設定 → 代理 → 背景工作看。預設不授予工具、工作區、記憶、瀏覽或插件權限。模型任務保留供應商連線。純提醒不需模型。排程異動在自動允許下也會要求確認。
   scope origin 在簽 ticket 前正規化，卡、授權清單、ticket 三者
   同一寫法；陌生 scope origin 在建立時跳陌生卡（僅本次則背景
   執行時封鎖），建立失敗會撤回本次新記住的授權。
@@ -125,5 +122,5 @@ worker，所以 tier B/C 沒有背景插件 host；userscript 也沒有（見
 | `BG_PROVIDER_CHANGED` | provider／金鑰已變更，舊 ticket 失效 | 重新授權排程（排程保留不刪除） |
 | `BG_INVALID_TASK`／`BG_UNKNOWN_ACTION` | 任務文字或 action 不合法 | 依訊息修正 |
 
-深規格：[background-tickets.md](../background-tickets.md)；部署與驗收步驟見
+深規格：[background-tickets.md](../background-tickets.md)；部署與設定步驟見
 [部署文件](../deploy/README.md#本機-agent-背景工作)。

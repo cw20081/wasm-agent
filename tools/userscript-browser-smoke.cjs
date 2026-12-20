@@ -1,10 +1,13 @@
 const {chromium}=require(process.env.PLAYWRIGHT_PACKAGE||'playwright');
-const {webcrypto}=require('crypto'), http=require('http'), fs=require('fs'), assert=require('assert/strict');
+const http=require('http'), fs=require('fs'), assert=require('assert/strict');
 (async()=>{
- const server=http.createServer((req,res)=>{if(req.url.startsWith('/redirect')||req.url.startsWith('/disallowed')){const host=req.url.startsWith('/disallowed')?'evil.localhost':'www.localhost';res.writeHead(302,{location:`http://${host}:${server.address().port}/final`});res.end();return;}res.writeHead(200,{'content-type':'text/html','cache-control':'no-store'});res.end('<!doctype html><title>Browser target</title><body><button>Search</button></body>');});
+ let injection;
+ const server=http.createServer((req,res)=>{
+   if(req.url==='/driver.js'){res.setHeader('Content-Type','application/javascript');res.end(injection);return;}
+   if(req.url.startsWith('/redirect')||req.url.startsWith('/disallowed')){const host=req.url.startsWith('/disallowed')?'evil.localhost':'www.localhost';res.writeHead(302,{location:`http://${host}:${server.address().port}/final`});res.end();return;}res.writeHead(200,{'content-type':'text/html','cache-control':'no-store'});res.end('<!doctype html><script src="/driver.js"></script><title>Browser target</title><body><button>Search</button></body>');});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
  const origin=`http://127.0.0.1:${server.address().port}`, store=new Map();
- const browser=await chromium.launch({headless:true,args:['--no-sandbox','--disable-popup-blocking']});
+ const browser=await chromium.launch({headless:true,args:['--disable-popup-blocking']});
  try {
   const context=await browser.newContext();
   await context.exposeBinding('__gmGet',(_source,key)=>store.get(key));
@@ -12,7 +15,7 @@ const {webcrypto}=require('crypto'), http=require('http'), fs=require('fs'), ass
   await context.exposeBinding('__gmDelete',(_source,key)=>{store.delete(key);});
   const driver=fs.readFileSync('extension/browser-page.js','utf8');
   const pairing=fs.readFileSync('userscript/browser-pairing.js','utf8');
-  await context.addInitScript({content:`if(location.pathname!=='/no-script'){globalThis.GM={getValue:(k,f)=>__gmGet(k).then(v=>v===undefined?f:v),setValue:(k,v)=>__gmSet(k,v),deleteValue:k=>__gmDelete(k)};\n${driver}\n${pairing}\nconst start=()=>globalThis.testBridge=createUserscriptBrowser(location.pathname==='/app',u=>u.port===location.port && ['127.0.0.1','localhost','www.localhost','evil.localhost'].includes(u.hostname) && u.pathname!=='/app'); if(location.pathname==='/slow')setTimeout(start,9000);else start();}`});
+  injection=`if(location.protocol==='http:' && location.pathname!=='/no-script'){globalThis.GM={getValue:(k,f)=>__gmGet(k).then(v=>v===undefined?f:v),setValue:(k,v)=>__gmSet(k,v),deleteValue:k=>__gmDelete(k)};\n${driver}\n${pairing}\nconst gmApi=globalThis.GM,safariManager=false,verbose=false,debug=false,browserRiskEnabled=true,allowCrossHostRedirects=false,useManagerTabInBackground=false; const start=()=>globalThis.testBridge=createUserscriptBrowser(location.pathname==='/app',u=>u.port===location.port && ['127.0.0.1','localhost','www.localhost','evil.localhost'].includes(u.hostname) && u.pathname!=='/app'); if(location.pathname==='/slow')setTimeout(start,9000);else start();}`;
   const page=await context.newPage();await page.goto(origin+'/app');
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   const popupPromise=page.waitForEvent('popup');
@@ -45,7 +48,10 @@ const {webcrypto}=require('crypto'), http=require('http'), fs=require('fs'), ass
   assert.equal(await failed,'USERSCRIPT_TARGET_PAIRING_TIMEOUT');
   const retry=await page.evaluate(async url=>{try{await testBridge({op:'open',request:{url},turn:'c'.repeat(32),session:'unpaired',window_options:{foreground:true}},()=>false);return 'unexpected success';}catch(e){return e.message;}},origin+'/no-script');
   assert.equal(retry,'USERSCRIPT_TARGET_NOT_PAIRED_REUSE_BLOCKED');assert.equal(context.pages().length,2);
-  const failedClosed=failedPopup.waitForEvent('close');await page.evaluate(()=>testBridge({op:'end',turn:'c'.repeat(32),session:'unpaired'},()=>false));await failedClosed;
+  // An unpaired popup has no trusted channel to close itself. Verify session cleanup.
+  await page.evaluate(()=>testBridge({op:'end',turn:'c'.repeat(32),session:'unpaired'},()=>false));
+  assert.deepEqual(await page.evaluate(async()=> (await testBridge({op:'capabilities',turn:'c'.repeat(32),session:'unpaired'},()=>false)).actions),['open']);
+  if(!failedPopup.isClosed())await failedPopup.close();
   const slowEvent=page.waitForEvent('popup');
   const slow=page.evaluate(async url=>{try{await testBridge({op:'open',request:{url},turn:'e'.repeat(32),session:'slow'},()=>false);return 'unexpected success';}catch(e){return e.message;}},origin+'/slow');
   const slowPopup=await slowEvent;assert.equal(await slow,'USERSCRIPT_TARGET_PAIRING_TIMEOUT');

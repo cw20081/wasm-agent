@@ -96,6 +96,114 @@ async function provision(queue, credentials = [bundle()]) {
   await queue.handle({action: 'provision', macKey: b64(macRaw), credentials}, 'owner', () => {});
 }
 
+test('offline provider jobs wait for connectivity and run once after reconnect', async () => {
+  let calls=0;
+  const queue=makeQueue('offline-provider',{runtime:async()=>{
+    calls++;
+    return JSON.stringify({text:'online'});
+  }});
+  await provision(queue);
+  navigator.onLine=false;
+  try {
+    await queue.handle({action:'enqueue',ticket:await ticket(),payload:{task:'wait'}},'owner',()=>{});
+    await queue.wake();
+    assert.equal(calls,0);
+  } finally {
+    navigator.onLine=true;
+  }
+  await queue.wake();
+  await queue.wake();
+  assert.equal(calls,1);
+});
+
+test('invalid notification hours leave previous preferences intact',async()=>{
+  const queue=makeQueue('hours-policy');
+  const policy=async fields=>{
+    let response;
+    await queue.handle({action:'policy',...fields},'owner',row=>{response=row});
+    return response;
+  };
+  const before=await policy({daytime:true,startHour:23,endHour:7});
+  for(const startHour of [-1,24,1.5,'08',null,7]){
+    await assert.rejects(policy({startHour}),/BG_INVALID/);
+    assert.deepEqual(await policy({}),before);
+  }
+});
+
+test('blocked runtime never reports success or silently repeats an action', async t => {
+  for (const code of ['BG_NEEDS_ATTENTION','BG_NETWORK_AUTHORIZATION_REQUIRED','BG_ORIGIN_REVOKED']) {
+    const name = 'blocked-' + code;
+    let calls = 0;
+    const queue = makeQueue(name, {runtime: async () => {
+      calls++;
+      throw Error(code);
+    }});
+    await provision(queue);
+    let created;
+    await queue.handle({action:'enqueue',ticket:await ticket(),payload:{task:'probe'}},
+      'owner', row => { created = row; });
+    const row = jobRows(name).find(r => r.id === created.id);
+    t.diagnostic(JSON.stringify({code,state:row.state,error:row.error,hasPayload:!!row.payload}));
+    assert.equal(calls, 1);
+    assert.equal(row.state,'needs_attention');
+    assert.equal(row.error,code);
+    assert.equal(row.payload,null);
+    const reboot=makeQueue(name);
+    await reboot.wake();
+    await reboot.handle({action:'list'},'owner',rows=>assert.equal(rows.find(r=>r.id===created.id).error,code));
+    assert.ok(row.resultRef);
+  }
+});
+
+test('fixed-instant reminders across zones, snooze, cancellation, missed wake and two owners', async t=>{
+  let now=Date.parse('2026-12-17T09:00:00+08:00');
+  t.mock.method(Date,'now',()=>now);
+  const notifications=[],name='follow-day',queue=makeQueue(name,{notifications});
+  await provision(queue,[]);
+  const send=async message=>{let result;await queue.handle(message,'tab1',value=>{result=value});return result;};
+  const startAt='2026-12-18T09:00:00+08:00';
+  const create=async id=>send({action:'schedule-create',schedule:{id},due:Date.parse(startAt),
+    ticket:await ticket({providerRef:null,secret:false,expiresAt:now+7*86400000,
+      scope:scope({tools:[],writePaths:[],readPaths:[],origins:[],memory:'none'})}),
+    payload:{task:'decaf-unique',sourceTurn:'turn',sourceSession:'session',startAt}});
+  const a=await create('friday'), b=await create('cancel');
+  await send({action:'remove',id:b.id});
+  await send({action:'snooze',id:a.id,due:a.due});
+  await assert.rejects(send({action:'snooze',id:a.id,due:a.due}),/BG_INVALID/);
+  now=Date.parse('2026-12-17T17:00:00-08:00');
+  await queue.wake();
+  assert.equal(notifications.length,0);
+  now+=3600000;
+  await Promise.all([makeQueue(name,{notifications}).wake(),makeQueue(name,{notifications}).wake()]);
+  assert.deepEqual(notifications.map(n=>n.message),['decaf-unique']);
+  const rows=await send({action:'list'});
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].due,a.due+600000);
+  assert.equal(rows[0].delivery,'sent');
+  assert.ok(!JSON.stringify(rows).includes('decaf-unique'));
+  const result=await send({action:'read',id:rows[0].id});
+  assert.equal(result.sourceTurn,'turn');
+  assert.equal(result.startAt,startAt);
+  assert.equal(result.processedAt,now);
+  await send({action:'acknowledge',id:rows[0].id});
+  assert.equal((await send({action:'list'}))[0].acknowledged,true);
+});
+test('tool blocks and uncertain external checkpoint cannot report success or replay',async()=>{
+  for(const [result,error] of [[{text:'ok',blocked:'BG_NETWORK_AUTHORIZATION_REQUIRED'},'BG_NETWORK_AUTHORIZATION_REQUIRED'],[{yielded:true},'BG_RESULT_UNKNOWN'],[{error:'other'},'BG_LOCAL_FAILED']]){
+    let count=0;
+    const name='returned-'+error;
+    const queue=makeQueue(name,{runtime:async()=>{count++;return result}});
+    await provision(queue);
+    await queue.handle({action:'enqueue',ticket:await ticket({scope:scope({browserActions:['click']})}),payload:{task:'check'}},'tab',()=>{});
+    await queue.wake();
+    assert.equal(count,1);
+    const row=jobRows(name).find(row=>row.ticket);
+    assert.equal(row.error,error);
+    assert.equal(row.state,error==='BG_LOCAL_FAILED'?'failed':'needs_attention');
+    assert.equal(row.payload,null);
+  }
+});
+
 test('reminder ticket fires without provider; tampered MAC is rejected', async () => {
   const notifications = [];
   const queue = makeQueue('t-reminder', {notifications,
@@ -376,6 +484,11 @@ test('plugin scope: provisioned bundle callable only for granted id:tool', async
   assert.equal(result.text, 'plugin=42 denied=BG_NEEDS_ATTENTION denied2=BG_NEEDS_ATTENTION');
   assert.deepEqual(calls, [{id: 'bgcalc', tool: 'add', args: {a: 20, b: 22}}]);
   assert.deepEqual(seenTools.map(t => t.name), ['wasm_ui_bgcalc__add']);
+  await queue.handle({action:'enqueue',ticket:await ticket({scope:scope({plugins:['bgcalc:add']}),
+    pluginRevisions:['old-revision']}),payload:{task:'stale revision'}},'owner',row=>{created=row;});
+  const stale=jobRows('t-plugin').find(row=>row.id===created.id);
+  assert.equal(stale.state,'needs_attention');
+  assert.equal(calls.length,1);
   // Child scope cannot widen plugin grants.
   assert.equal(scopeSubset(scope({plugins: ['bgcalc:add', 'x:y']}),
     scope({plugins: ['bgcalc:add']})), false);

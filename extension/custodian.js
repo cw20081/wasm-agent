@@ -4,7 +4,7 @@
 // sealed credentials and the audit chain in the extension origin. This
 // module only provides the executor host surface: per-job network
 // authorization, browser forwarding with custodian-side origin
-// re-validation, sub-ticket creation and the JS sandbox (via the queue).
+// re-validation and sub-ticket creation.
 import './browser-page.js';
 const api = globalThis.browser ?? globalThis.chrome;
 
@@ -69,6 +69,8 @@ async function sendToTab(tabId, owner, op, request, allowedOrigins, revokedOrigi
 export async function custodianBrowserCall(request) {
   const {op, ticketId, allowedOrigins, revokedOrigins, grantsSynced, windowOptions} = request ?? {};
   const owner = 'background-ticket:' + ticketId;
+  const {browserControl} = await api.storage.local.get('browserControl');
+  if (browserControl?.paused && op !== 'end') throw Error('BROWSER_CONTROL_PAUSED');
   if (op === 'capabilities') {
     return {version: 1, available: true,
       actions: ['click', 'fill', 'select', 'scroll', 'navigate', 'submit', 'back'], reason: null};
@@ -143,7 +145,7 @@ export async function custodianBrowserCall(request) {
     targets.delete(ticketId);
     // Close the popup/tab the background job opened; it must not linger
     // over the user's windows after the run finishes.
-    await api.tabs.remove(tabId).catch(() => {});
+    if (!browserControl?.paused) await api.tabs.remove(tabId).catch(() => {});
     return null;
   }
   throw Error('BG_NEEDS_ATTENTION');
@@ -160,71 +162,12 @@ export function installHostGlobals(host) {
       subticket: p => host.createSubticket(p),
       browser: p => host.browser(p),
       plugin: p => host.plugin(p),
-      javascript: p => host.javascript(p),
       audit: p => host.audit(p.type, p.detail),
     };
     const handler = handlers[action];
     if (!handler) throw Error('BG_NEEDS_ATTENTION');
     return JSON.stringify(await handler(params) ?? null);
   };
-}
-
-// run_javascript sandbox for background tickets. Extension-page CSP
-// forbids eval/Function and blob-module imports in workers, so the code
-// runs in a manifest sandbox page (unique origin, sandbox CSP,
-// like the app's js-sandbox.html) which spawns a disposable blob Worker
-// with network surfaces removed. Firefox event page has a DOM; Chrome
-// MV3 delegates to the offscreen document (plugin-offscreen.js), which
-// runs this same function there.
-
-
-export async function custodianJavascriptCall(request) {
-  if (typeof document === 'undefined') {
-    // Chrome MV3 service worker: delegate to the offscreen document.
-    if (!api.offscreen?.createDocument) throw Error('BG_NEEDS_ATTENTION');
-    try {
-      await api.offscreen.createDocument({
-        url: 'plugin-offscreen.html', reasons: ['WORKERS'],
-        justification: 'Run ticket-scoped run_javascript sandbox for a background job',
-      });
-    } catch (error) {
-      if (!String(error?.message ?? error).includes('single offscreen')) throw error;
-    }
-    const response = await api.runtime.sendMessage(
-      {type: 'wasm-agent-js-run-v1', request});
-    if (!response || response.error) throw Error(response?.error ?? 'BG_NEEDS_ATTENTION');
-    return response.result;
-  }
-  return new Promise((resolve, reject) => {
-    const frame = document.createElement('iframe');
-    frame.hidden = true;
-    frame.sandbox = 'allow-scripts';
-    frame.referrerPolicy = 'no-referrer';
-    const channel = new MessageChannel();
-    const finish = (error, output) => {
-      clearTimeout(timer);
-      channel.port1.close();
-      frame.remove();
-      if (error) reject(Error(error));
-      else resolve(output);
-    };
-    const timer = setTimeout(() => finish('JS_SANDBOX_TIMEOUT'), 6000);
-    channel.port1.onmessage = ({data}) => {
-      if (data?.error) finish(data.error);
-      else if (typeof data?.output !== 'string' || data.output.length > 65536) {
-        finish('JS_INVALID_RESULT');
-      } else finish(null, data.output);
-    };
-    frame.onload = () => {
-      frame.contentWindow.postMessage(
-        {type: 'wasm-agent-js', code: request.code, input: request.input},
-        '*', [channel.port2]);
-    };
-    // Manifest sandbox page: unique origin, eval/blob allowed by the
-    // sandbox CSP, no extension API access.
-    frame.src = api.runtime.getURL('js-sandbox.html');
-    document.documentElement.append(frame);
-  });
 }
 
 export function clearHostGlobals() {

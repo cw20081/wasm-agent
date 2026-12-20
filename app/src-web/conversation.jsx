@@ -34,8 +34,9 @@ function Sessions({sessions, labels, onSelect, onRename, onDelete, remoteCanDele
     </div></details>
   </div>);
 }
-function Transcript({messages, labels, eventsFor, onCopy, systems, systemLabel}) {
-  return messages.map(([user,text], i) => <article data-message-index={i} data-user={String(user)} key={i}><strong>{user ? labels.user : labels.assistant}</strong>{!user&&systems?.[i]&&<span className="message-system"> · {systemLabel(systems[i])}</span>}<button onClick={() => onCopy(text)}>{labels.copy}</button><Markdown events={eventsFor(text)} copyLabel={labels.copyCode} onCopy={onCopy}/></article>);
+function Transcript({messages, labels, eventsFor, onCopy, activity, routes, pendingActivity, activityLabels, tr}) {
+  return <>{messages.map(([user,text], i) => <article data-message-index={i} data-user={String(user)} key={i}><strong>{user ? labels.user : labels.assistant}</strong>{!user&&<MessageActivity details={activity?.[i]||[]} route={routes?.[i]} labels={activityLabels} tr={tr}/>}<button onClick={() => onCopy(text)}>{labels.copy}</button><Markdown events={eventsFor(text)} copyLabel={labels.copyCode} onCopy={onCopy}/></article>)}
+    <MessageActivity details={pendingActivity||[]} labels={activityLabels} tr={tr}/></>;
 }
 function TaskPlan({plan, tr, onOpen, busy}) {
   if (!plan?.items?.length) return null;
@@ -59,19 +60,13 @@ function TaskPlan({plan, tr, onOpen, busy}) {
 function Activity({details, labels, tr}) {
   return details.map(d => <details data-id={d.id} key={d.id}><summary>{d.kind === 'thought' ? labels.thought : d.kind === 'route' ? tr(d.title) : d.title} · {d.kind === 'route' ? tr(d.status) : labels[d.status] || labels.running}</summary><pre>{d.kind === 'tool' && d.input !== null ? labels.input+'\n'+d.input+(d.output !== null ? '\n\n'+labels.output+'\n'+d.output : '') : d.body}</pre></details>);
 }
-function TurnActivity({details, turnStart, route, labels, tr}) {
-  const current = details.slice(turnStart);
-  const previous = details.slice(0, turnStart);
+function MessageActivity({details, route, labels, tr}) {
   if (!details.length && !route) return null;
-  return <details className="inline-activity">
-    <summary>{tr('ui.tools_reasoning.d2255ad9')} · {current.length}</summary>
+  return <details className="inline-activity turn-activity">
+    <summary>{tr('ui.tools_reasoning.d2255ad9')} · {details.length}{route&&<span className="message-system"> · {tr('ui.system_one.route.'+route)}</span>}</summary>
     <div className="inline-activity-items">
       {route && <div>{tr('ui.system_one.turn_route')}：{tr('ui.system_one.route.'+route)}</div>}
-      <Activity tr={tr} details={current} labels={labels}/>
-      {previous.length > 0 && <details className="previous-activity">
-        <summary>{tr('ui.system_one.previous_activity')} · {previous.length}</summary>
-        <Activity tr={tr} details={previous} labels={labels}/>
-      </details>}
+      <Activity tr={tr} details={details} labels={labels}/>
     </div>
   </details>;
 }
@@ -91,4 +86,4 @@ function Permission({frame, labels, onSelect}) {
   return <><h2>{frame.params.backend === 'goose' ? 'ACP · ' : 'Local · '}{frame.params.toolCall.title}</h2>{frame.params.options.map(option => <button key={option.optionId} data-kind={option.kind} onClick={() => onSelect(option)}>{label(option)}</button>)}</>;
 }
 
-export {Sessions, Transcript, Activity, TurnActivity, Permission, TaskPlan};
+export {Sessions, Transcript, Activity, MessageActivity, Permission, TaskPlan};

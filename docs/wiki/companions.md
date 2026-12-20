@@ -4,15 +4,21 @@ Companion 是瀏覽器端的選用放大器：跨來源 HTTP 代理（繞 CORS�
 OAuth 登入、artifact 下載、guest-http（unkernel／插件網路橋）、ACP／MCP HTTP 代理、網頁控制。
 不用 companion 也能用：直連 provider（受 CORS 約束）+ PWA 背景 tier。
 
-現行版本：**Extension 0.7.10**、**Userscript 1.5.3**。Userscript 的
+現行版本：**Extension 0.7.11**、**Userscript 1.5.4**。Userscript 的
 **主要前景功能**與 extension 對齊，但不是全部：網頁控制 https-only、
 OAuth callback 手動貼、無既有分頁列舉；安全保證亦不對齊（轉址只能
 事後偵測、無自我完整性檢查，見下表）。其餘落差為平台限制。
 iPad Safari 實機尚未驗證，該路徑屬實驗性。
 
+## 暫停與恢復網頁控制
+
+網站可能辨識自動操作。請遵守網站條款與頻率限制。控制器在讀取及操作頁面時，若辨識到人機驗證提示，會拒絕操作並使快照失效。偵測範圍有限，遇到其他驗證或拒絕存取時也請停止自動操作，由使用者接手。
+
+點擴充套件圖示，在「網頁控制」按「暫停控制」。這會阻擋此擴充套件所有前景與背景工作的新開頁、快照與動作。設定保存在本機。按「恢復控制」後必須重新讀取頁面，舊操作不能重送。已經送出的動作無法撤回，暫停不會停止模型、HTTP、其他插件或 Userscript。工作可能已中斷，請檢查結果後再決定是否繼續。
+
 ## 對照表
 
-| 能力 | Extension 0.7.10 | Userscript 1.5.3 |
+| 能力 | Extension 0.7.11 | Userscript 1.5.4 |
 | --- | --- | --- |
 | Provider／OAuth HTTP 代理 | fetch，轉址事前拒絕（`redirect: error`） | GM XHR；Safari 忽略 redirect／anonymous，只能事後以 final URL 偵測拒絕（轉址請求已送出） |
 | ChatGPT OAuth 登入 | webRequest 攔 loopback callback 自動完成；裝置碼 | 手動貼 callback；裝置碼 |

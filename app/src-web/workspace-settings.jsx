@@ -7,7 +7,7 @@ const MEMORY = '_wasm_agent/settings/memory';
 const REMOTE = '_wasm_agent/settings/remote';
 const LIMIT = 128 * 1024;
 
-export function WorkspaceSettings({request, remoteSession, acpServer, insertCommand, category, tr, companions}) {
+export function WorkspaceSettings({request, remoteSession, acpServer, insertCommand, category, tr, companions, settingsOpen}) {
   const scoped = (local, remote) => !acpServer ? local : <Tabs defaultValue="local" keepMounted={false}>
     <Tabs.List><Tabs.Tab value="local">Local</Tabs.Tab><Tabs.Tab value="acp">ACP · {acpServer.name}</Tabs.Tab></Tabs.List>
     <Tabs.Panel value="local" pt="md">{local}</Tabs.Panel><Tabs.Panel value="acp" pt="md">{remote}</Tabs.Panel>
@@ -27,7 +27,7 @@ export function WorkspaceSettings({request, remoteSession, acpServer, insertComm
       [tr('ui.settings.extension_skills'), () => scoped(local('plugin'), remoteSession ? <RemoteExtensions key={remoteSession} {...{request,tr,remoteSession}}/> : needSession)],
     ],
     agent: [
-      [tr('ui.memory.c3963aed'), () => <><MemoryReviewToggle {...{request,tr}}/><Memory {...{request,tr}}/></>],
+      [tr('ui.memory.c3963aed'), () => settingsOpen && <><MemoryReviewToggle {...{request,tr}}/><Memory {...{request,tr}}/></>],
       [tr('ui.hook.536ff505'), () => local('hook')],
       ...(acpServer ? [[tr('ui.settings.acp_files'), () => <RemoteWorkspace key={acpServer.id} {...{request,tr,remoteSession}} kind="files"/>]] : []),
     ],
@@ -144,7 +144,7 @@ function MemoryReviewToggle({request,tr}) {
 function Memory({request, tr}) {
   const {busy, notice, setNotice, run} = useOperation();
   const [overview, setOverview] = useState(null);
-  const {entries={},candidates=[],undo=[]} = overview || {};
+  const {entries={},metadata={},referenced=[],scope,candidates=[],undo=[]} = overview || {};
   const [key, setKey] = useState(''), [value, setValue] = useState('');
   const [selected,setSelected] = useState(null);
   const load = async () => {
@@ -167,6 +167,17 @@ function Memory({request, tr}) {
   });
   return <Stack gap="sm">
     <Text size="sm">{tr('ui.settings.memory_description')}</Text>
+    <Text size="xs">{tr('ui.memory.retention')}</Text>
+    {referenced.length>0 && <Text size="sm">{tr('ui.memory.referenced')} · {referenced.join('、')}</Text>}
+    {selected && <Text size="xs">{metadata[selected]?.source ?? 'unknown'} · {metadata[selected]?.session} {metadata[selected]?.turn}</Text>}
+    {selected && metadata[selected]?.kind!=='workflow' && <Switch label={tr('ui.memory.auto')}
+      description={scope ? tr('ui.memory.autoDetail')+' '+JSON.parse(scope).slice(2,4).join(' · ') : tr('ui.memory.sandboxOnly')}
+      disabled={busy || !scope || entries[selected]!==value}
+      checked={!!scope && metadata[selected]?.scope===scope}
+      onChange={e=>{
+        const action=e.currentTarget.checked?'allow-auto':'deny-auto';
+        run(async()=>{await request(MEMORY,{action,key:selected,scope,revision:metadata[selected]?.revision??0});await load();});
+      }}/>}
     {overview && !Object.keys(entries).length && <Text size="sm" c="dimmed">{tr('ui.no_local_memories_have_been_saved.3745ba7a')}</Text>}
     <Group align="end">
       <Select comboboxProps={{withinPortal:false}} label={tr('ui.encrypted_memories.8c87096c')} data={Object.keys(entries)} value={selected} searchable disabled={busy || !overview}
@@ -187,9 +198,10 @@ function Memory({request, tr}) {
       <Text fw={500}>{candidate.key} · {tr(candidate.kind === 'workflow' ? 'ui.memory.kind_workflow' : 'ui.memory.kind_preference')}</Text>
       <Text size="xs" c="dimmed">{tr('ui.memory.source',{session:candidate.session,turn:candidate.turn})}</Text>
       <Code block>{candidate.content}</Code>
-      {Object.hasOwn(entries,candidate.key) && <Text size="sm">{tr('ui.memory.replace')}</Text>}
+      {Object.hasOwn(entries,candidate.key) && <Text size="sm">{tr('ui.memory.replace')} · {entries[candidate.key]}</Text>}
       <Group>
-        <Button variant="default" disabled={busy} onClick={()=>review('accept',candidate.id)}>{tr('ui.memory.accept')}</Button>
+        {candidate.stale && <Text size="sm">{tr('ui.memory.stale')}</Text>}
+        <Button variant="default" disabled={busy || candidate.stale} onClick={()=>review('accept',candidate.id)}>{tr('ui.memory.accept')}</Button>
         <Button variant="subtle" disabled={busy} onClick={()=>review('dismiss',candidate.id)}>{tr('ui.memory.dismiss')}</Button>
       </Group>
     </Stack>)}
@@ -356,7 +368,7 @@ function RemoteSkills({request,tr,remoteSession}) {
     <Text size="sm">{tr('ui.remote_skills_are_written_to_the.b543e9b4')}</Text>
     {!busy && !skills.length && <Text size="sm" c="dimmed">{tr('ui.goose_returned_no_skills_check_the.c61ba13a')}</Text>}
     <Button variant="default" disabled={busy} onClick={()=>run(load)}>{tr('ui.refresh.5f451c71')}</Button>
-    <Select comboboxProps={{withinPortal:false}} label={tr('ui.remote_skills.da1fe01a')} searchable value={path} disabled={busy}
+    <Select comboboxProps={{withinPortal:false}} label={tr('ui.remote_skills.da1fe01a')} searchable value={path} disabled={busy||!skills.length}
       data={skills.map(skill=>({value:skill.path,label:skill.global?skill.name+' · Global':skill.name}))}
       onChange={id=>select(skills.find(skill=>skill.path===id))}/>
     <Button variant="default" disabled={busy} onClick={()=>select(null)}>{tr('ui.new_skill.467910ac')}</Button>

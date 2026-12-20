@@ -13,6 +13,10 @@ const {chromium}=require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
 const sql=process.env.SQLJS_DIST;
 const guestHttp=process.env.GUEST_HTTP === '1';
 const guestHttps=process.env.GUEST_HTTPS === '1';
+function guestDialog(dialog, allowed) {
+  const match = /^Allow (?:agent connection|.+ to connect) to (\S+) \(([^)]+)\)\?/.exec(dialog.message());
+  return match && allowed.includes(match[1]) ? dialog.accept() : dialog.dismiss();
+}
 const tailscale=process.env.TAILSCALE_ASSETS_DIR;
 const tailscaleExample=process.env.TAILSCALE_EXAMPLE_INSTALL === '1';
 const tailscaleExampleOrigin=process.env.TAILSCALE_EXAMPLE_ORIGIN;
@@ -61,7 +65,7 @@ const fixture=esbuild.buildSync({stdin:{resolveDir:paths.resolve('app/src-web'),
   const root=createRoot(document.getElementById('root')), states={}, launch={};
   const client={pluginState:id=>states[id] || '{}',savePluginState:(id,value)=>{states[id]=value;},
     pluginLaunch:id=>JSON.stringify(launch[id] || {}),resolvePluginLaunch:(_id,value)=>value};
-  globalThis.harness={packages,changePackage,installPackageSource,updateWorkspaceManifest,setPackageSandbox,async installFile(source){
+  globalThis.harness={bindToolHost,packages,changePackage,installPackageSource,updateWorkspaceManifest,setPackageSandbox,async installFile(source){
     const pkg=await installPackage({file:new File([source],'manifest.json',{type:'application/json'})});
     this.open(pkg.id);return pkg;
   },installManifestFile(source){
@@ -73,7 +77,7 @@ const fixture=esbuild.buildSync({stdin:{resolveDir:paths.resolve('app/src-web'),
   },open(id,visible,generation,settings){
     const selected=packages().find(pkg=>pkg.id===id);
     if(settings)launch[id]=settings;
-    root.render(<MantineProvider><ToolPanel client={client} tr={value=>value} locale="en" workspace="test" selected={selected} visible={visible} generation={generation} packages={[selected]} onClose={()=>root.render(null)} /></MantineProvider>);
+    root.render(<MantineProvider><ToolPanel key={id} client={client} tr={value=>value} locale="en" workspace="test" selected={selected} visible={visible} generation={generation} packages={[selected]} onClose={()=>root.render(null)} /></MantineProvider>);
   },close(){root.render(null);}};
 `},bundle:true,format:'iife',write:false}).outputFiles[0].contents;
 const mime={html:'text/html',js:'text/javascript',json:'application/json',wasm:'application/wasm',css:'text/css'};
@@ -116,7 +120,7 @@ const server=http.createServer((req,res)=>{
   if(path==='chatgpt-plan.js' || path==='network-policy.js')
     return res.end(fs.readFileSync('app/js/'+path));
   if(path==='pwa/network-policy.js')return res.end(fs.readFileSync('app/'+path));
-  if (['javascript-plugin.js','javascript-plugin-start.js','wasm-tool-view.js'].includes(path))
+  if (['javascript-plugin.js','javascript-plugin-start.js','wasm-tool-view.js','canvas-plugin.js'].includes(path))
     return res.end(fs.readFileSync('app/js/'+path));
   if (['runtime/ui-plugin/browser-ui.js','runtime/ui-plugin/browser-ui.core.wasm'].includes(path))
     return res.end(fs.readFileSync('app/'+path));
@@ -141,7 +145,8 @@ const server=http.createServer((req,res)=>{
     workspaceAssets:[{path:'assets/missing.js',url:'missing.js',sha256:'0'.repeat(64)}]}));
   if(path.startsWith('download/') && files.has(path.slice(9)))return res.end(files.get(path.slice(9)));
   if(path){res.statusCode=404;return res.end();}
-  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; frame-src 'self'; connect-src 'self'"+(tailscaleExampleOrigin ? ' '+new URL(tailscaleExampleOrigin).origin : ''));
+  const policy=fs.readFileSync('app/index.html','utf8').match(/http-equiv="Content-Security-Policy" content="([^"]+)"/)[1];
+  res.setHeader('Content-Security-Policy',policy);
   res.end('<!doctype html><div id="root"></div><script src="/chatgpt-plan.js"></script><script src="/network-policy.js"></script><script src="/fixture.js"></script>');
 });
 if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=>{
@@ -171,9 +176,16 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
   let browser,context;
   try {
     if(artifacts) {
-      const extension=paths.resolve('extension');
-      context=await chromium.launchPersistentContext('',{executablePath:process.env.CHROMIUM_EXECUTABLE,headless:true,args:['--no-sandbox',...(process.env.TEST_SELF_SIGNED_DERP ? ['--ignore-certificate-errors'] : []),`--disable-extensions-except=${extension}`,`--load-extension=${extension}`]});
+      const extension=paths.resolve(process.env.COMPANION_DIR || 'extension');
+      context=await chromium.launchPersistentContext('',{channel:'chromium',ignoreDefaultArgs:['--disable-extensions'],executablePath:process.env.CHROMIUM_EXECUTABLE,headless:true,args:['--no-sandbox',...(process.env.TEST_SELF_SIGNED_DERP ? ['--ignore-certificate-errors'] : []),`--disable-extensions-except=${extension}`,`--load-extension=${extension}`]});
     } else browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE,headless:true,args:['--no-sandbox']});
+    if (artifacts) {
+      // The disposable profile must trust only this run's application origin.
+      const worker = context.serviceWorkers().find(item => item.url().startsWith('chrome-extension:'))
+        ?? await context.waitForEvent('serviceworker', {predicate: item => item.url().startsWith('chrome-extension:')});
+      await worker.evaluate(origin => chrome.storage.local.set({appOrigins:[origin]}),
+        'http://127.0.0.1:' + server.address().port);
+    }
     const page=await (context || browser).newPage();
     page.on('requestfailed',r=>console.error('REQUEST FAILED',r.url(),r.failure()?.errorText));
     const openedWebSockets=[];
@@ -384,7 +396,8 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
       if(guestHttp && !artifacts)throw Error('Use REAL_EXTENSION=1 for the cross-origin guest HTTP test');
       const companion=artifacts && await page.evaluate(async()=>JSON.parse(await wasmAgentPlan('auto','probe','{}')));
       if(artifacts) await page.evaluate(value=>{globalThis.wasmAgentCompanions={extension:value.http,extensionGuestHttp:value.guestHttp};},companion);
-      const example=process.env.GUEST_BASE ? 'manifest.base.json' : guestHttp?'manifest.guest-http.json':tailscale?(process.env.TAILSCALE_TEST_BASE?'manifest.tailscale-base.json':'manifest.tailscale.json'):'manifest.json';
+      const gui=process.env.GUEST_GUI==='1';
+      const example=gui ? 'manifest.gui.json' : process.env.GUEST_BASE ? 'manifest.base.json' : guestHttp?'manifest.guest-http.json':tailscale?(process.env.TAILSCALE_TEST_BASE?'manifest.tailscale-base.json':'manifest.tailscale.json'):'manifest.json';
       const source=JSON.parse(fs.readFileSync('examples/unkernel-workspace/'+example,'utf8'));
       if(process.env.UNKERNEL_SDK_ARCHIVE) {
         const origin=artifacts?'http://127.0.0.1:'+artifacts.address().port:page.url();
@@ -400,8 +413,31 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
         const assetOrigin = 'http://127.0.0.1:' + artifacts.address().port;
         const allowed = [assetOrigin,'https://raw.githubusercontent.com','https://github.com',
           'https://release-assets.githubusercontent.com','https://registry.npmjs.org','https://dns.google','https://httpbingo.org'];
-        page.on('dialog', dialog => allowed.some(origin => dialog.message().endsWith(origin + '?')) ? dialog.accept() : dialog.dismiss());
+        page.on('dialog', dialog => guestDialog(dialog, allowed));
         const pkg = await page.evaluate(source => harness.installManifestFile(JSON.stringify(source)), source);
+        if (gui) {
+          await page.evaluate(id => harness.open(id,true),pkg.id);
+          const call=(name,args={})=>page.evaluate(({pkg,name,args})=>
+            harness.call('wasm_ui_unkernel_gui__'+name,args,pkg.revision),{pkg,name,args});
+          const devices=await call('js_exec',{command:'ls /dev/fb0 /dev/input/event*; command -v firefox firefox-esr chromium Xorg Xvfb || true',stdin:''});
+          console.log('Guest display devices and installed programs:',JSON.stringify(devices));
+          assert.match(devices.stdout,/\/dev\/fb0/);
+          await call('js_write',{text:"sudo -n sh -c 'for f in /dev/input/event*; do timeout 25 cat $f >/tmp/${f##*/} & done; exec 3<>/dev/fb0; dd if=/dev/zero bs=3200 count=600 >&3; sleep 25'\r"});
+          const frame=page.frames().find(f=>f!==page.mainFrame());
+          await frame.waitForFunction(()=>document.querySelector('#guest-display')?.width===800,null,{timeout:18000});
+          const image=await call('canvas_snapshot');
+          assert(image.width>0 && image.height>0 && image.base64.length>100);
+          await call('canvas_click',{x:0.5,y:0.5});
+          assert(await frame.evaluate(()=>document.activeElement.id==='guest-display'));
+          await call('canvas_type',{text:'a'});
+          await call('js_write',{text:'\x03'});
+          const events=await call('js_exec',{command:'sudo -n od -An -v -tu2 -w24 /tmp/event*',stdin:''});
+          const rows=events.stdout.trim().split('\n').map(row=>row.trim().split(/\s+/).map(Number));
+          const down=code=>rows.some(row=>row[8]===1 && row[9]===code && row[10]===1);
+          assert(down(30) && down(272),JSON.stringify(events).slice(0,1200));
+          console.log('PASS: Debian framebuffer, canvas snapshot and guest evdev KEY_A + BTN_LEFT');
+          return;
+        }
         await page.evaluate(id => harness.open(id), pkg.id);
         const run = (command) => page.evaluate(({command,pkg}) =>
           harness.call('wasm_ui_unkernel_terminal__js_exec',{command,stdin:''},pkg.revision),{command,pkg});
@@ -571,8 +607,8 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
           const repoOrigin='http://127.0.0.1:'+repo.address().port;
           source.workspaceLaunchDefaults.packageHttpRoutes={'packages.test.invalid':repoOrigin};
           const assetOrigin='http://127.0.0.1:'+artifacts.address().port;
-          const dialogOrigins=new Set([repoOrigin,assetOrigin]);
-          page.on('dialog',dialog=>[...dialogOrigins].some(origin=>dialog.message().endsWith(origin+'?'))?dialog.accept():dialog.dismiss());
+          const dialogOrigins=new Set([repoOrigin,assetOrigin,'https://github.com','https://release-assets.githubusercontent.com','https://registry.npmjs.org']);
+          page.on('dialog',dialog=>guestDialog(dialog,[...dialogOrigins]));
           const pkg=await page.evaluate(source=>harness.installManifestFile(JSON.stringify(source)),source);
           await page.evaluate(id=>harness.open(id),pkg.id);
           let direct=0;
@@ -614,14 +650,20 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
           }
           assert(hits.some(path=>path.endsWith('/Packages')) && hits.some(path=>path.endsWith('.deb')),JSON.stringify(hits));
           assert.equal(direct,0);
-          const frame=page.frames().find(frame=>frame.url().includes('plugin-frame'));
-          assert.ok(frame);
-          const post=await frame.evaluate(async origin=>{
+          // Workspace frames can use blob URLs. Locate the actual guest bridge.
+          const guests=[];
+          for (const candidate of page.frames()) {
+            if (candidate !== page.mainFrame() && await candidate.evaluate(() =>
+              typeof globalThis.wasmAgentGuestNet?.fetch === 'function')) guests.push(candidate);
+          }
+          assert.equal(guests.length,1);
+          const [frame]=guests;
+          await assert.rejects(frame.evaluate(async origin=>{
             const response=await wasmAgentGuestNet.fetch(origin+'/post-probe',{method:'POST',body:'GUEST_POST_OK'});
             return response.text();
-          },repoOrigin);
-          assert.equal(post,'GUEST_POST_OK');
-          console.log('PASS: guest broker POST body traverses the extension');
+          },repoOrigin),/private addresses are refused/);
+          assert(!hits.includes('/post-probe'));
+          console.log('PASS: loopback POST refused before network access');
           assert.equal(await frame.evaluate(async origin=>{
             const response=await wasmAgentGuestNet.fetch(origin+'/missing',{method:'HEAD'});
             return response.status;
@@ -772,7 +814,55 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
     console.log('PASS: same Linux session in hidden and visible panel, binary workspace transfer, and reboot with 2 CPUs, memory and disk settings');
       return;
     }
+    if(process.env.CONTRACT_ONLY){
+      for(const [id,expression,expected] of [
+        ['cafe_search',"['decaf','latte'].find(s=>s.includes('decaf'))",'decaf'],
+        ['code_check',"('let x=1'.includes('let ')?'variable':'other')",'variable']
+      ]){
+        const pkg=await install(id,new Map([['index.html',Buffer.from('<!doctype html><script>window.probe=()=>'+expression+'</script>')]]),
+          {...manifest,id,workspaceMethods:{js_read:{path:['probe'],arguments:[]}}});
+        const name='wasm_ui_'+id+'__js_read';
+        const call=()=>page.evaluate(({name,pkg})=>harness.call(name,{},pkg.revision),{name,pkg});
+        assert.equal(await call(),expected);
+        const result=await page.evaluate(async({name,id,revision,manifest})=>{
+          const query=()=>harness.call('wasm_ui_plugin__describe',{id},'builtin:plugin-management:1');
+          const initial=await query();
+          const spec=[id+':js_read'];
+          const revisions=wasmAgentPluginPreflight(spec);
+          const request=JSON.stringify({action:'call',name,arguments:{},revision});
+          const failure=async fn=>{try{await fn();return 'unexpected success'}catch(e){return e.message}};
+          const controller=new AbortController();
+          const unbind=harness.bindToolHost(async()=>({bad:true}));
+          const invalid=await failure(()=>wasmAgentUiTools(request,controller.signal));
+          const denied=await failure(()=>wasmAgentUiTools(request,AbortSignal.abort()));
+          unbind();harness.bindToolHost(async()=>null);
+          harness.close();
+          const updated=await harness.updateWorkspaceManifest(id,{...manifest,id,version:'1.1.0',
+            workspaceLaunchDefaults:{token:'!secret.contract_fixture'},
+            workspaceMethods:{js_read:{path:['probe'],arguments:[]}}});
+          const consent=(await query()).operations[0].foreground.status;
+          const missingGrant=await failure(()=>wasmAgentPluginPreflight(spec));
+          const oldCall=await failure(()=>harness.call(name,{},revision));
+          harness.setPackageSandbox(id,false);
+          const unavailable=(await query()).operations[0].background.status;
+          const stale=await failure(()=>wasmAgentBackgroundPlugins(spec,revisions));
+          await harness.changePackage(id,false);
+          const disabled=(await query()).operations[0].foreground.status;
+          return {initial:initial.operations[0].foreground.status,invalid,denied,unavailable,stale,disabled,
+            updated:updated.version,oldCall,consent,missingGrant};
+        },{id,name,revision:pkg.revision,manifest});
+        assert.deepEqual(result,{initial:'available',invalid:'ui.tools.invalid_result',denied:'ui.tools.cancelled',
+          updated:'1.1.0',oldCall:'ui.tools.unavailable',consent:'requires_consent',missingGrant:'BG_PLUGIN_UNAVAILABLE: secret '+id,
+          unavailable:'foreground_only',stale:'BG_PLUGIN_UNAVAILABLE: revision-changed '+id,disabled:'unsupported'});
+        console.log('PASS plugin contract',id);
+        await page.reload();
+      }
+      return;
+    }
     let pkg=await install('sqlite',files,manifest);
+    const capabilities=await page.evaluate(id=>harness.call('wasm_ui_plugin__describe',{id},'builtin:plugin-management:1'),pkg.id);
+    assert.equal(capabilities.operations[0].background.status,'available');
+    assert.equal(capabilities.revision,pkg.revision);
     const frame=page.frameLocator('iframe');
     await frame.locator('textarea').fill('SELECT 6 * 7 AS answer');
     await frame.locator('button').click();
