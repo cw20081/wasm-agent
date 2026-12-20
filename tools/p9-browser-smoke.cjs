@@ -131,7 +131,7 @@ const server = http.createServer(async (req,res) => {
     return res.end(fs.readFileSync(assets.get(route)));
   }
   res.setHeader('Content-Type','text/html');
-  res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; frame-ancestors 'none'");
+  res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: 'sha256-w0WmC1X07ytJaCWYi7qbG13HSzBmDxIg0jzPC4Sg9l8='; worker-src 'self' blob:; frame-src 'self' blob:; frame-ancestors 'none'");
   res.end('<!doctype html><body><script src="/network-policy.js"></script><script src="/javascript.js"></script><script src="/pwa.js"></script></body>');
 });
 
@@ -152,6 +152,13 @@ const server = http.createServer(async (req,res) => {
     const execute = (code,input) => page.evaluate(async ({code,input}) => {
       return JSON.parse(await wasmAgentRunJavaScript(JSON.stringify({code,input}),new AbortController().signal));
     },{code,input});
+    await assert.rejects(execute('return 42;',{}),/JS_DISABLED/);
+    await page.evaluate(()=>wasmAgentSetJavaScriptEnabled(true));
+    const running = assert.rejects(execute('for (;;) {}',{}),/JS_DISABLED/);
+    await page.waitForSelector('iframe',{state:'attached'});
+    await page.evaluate(()=>wasmAgentSetJavaScriptEnabled(false));
+    await running;
+    await page.evaluate(()=>wasmAgentSetJavaScriptEnabled(true));
     assert.equal(await execute('return input.reduce((x,y)=>x+y,0);',[9,15,18]),42);
     assert.deepEqual(await execute("try { await Object.getPrototypeOf(self).fetch(input); return 'allowed'; } catch { return [typeof indexedDB,typeof document]; }",origin+'/forbidden'),['undefined','undefined']);
     await assert.rejects(execute('return "x".repeat(70000);'),/JS_OUTPUT_LIMIT/);
@@ -164,6 +171,11 @@ const server = http.createServer(async (req,res) => {
     const provider = JSON.stringify([{kind:'openai',base_url:crossOrigin+'/v1',model:'test-local',requires_auth:true},'local-test-key']);
     await assert.rejects(call('hold',{job:{provider,task:'disabled task',read_workspace:false}}),/BG_DISABLED/);
     await call('policy',{enabled:true});
+    if (process.env.JS_POLICY_ONLY === '1') {
+      await assert.rejects(call('hold',{job:{provider,task:'unsigned',read_workspace:false}}),/BG_TICKET_INVALID/);
+      console.log('PASS default deny, active cancellation, JSON, network isolation, output limit, timeout and unsigned job rejection');
+      return;
+    }
     const job = await call('hold',{job:{provider,task:'test-plaintext-marker',read_workspace:false}});
     await call('wake');
     assert.equal(job.state,'held');

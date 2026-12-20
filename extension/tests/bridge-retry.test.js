@@ -95,3 +95,24 @@ test('persistent connect failure still reports not_found after retries', async (
   await rejection;
   assert.equal(attempts, 3);
 });
+
+test('every pull has a deadline but slow consumers do not trigger a timeout or replay', async () => {
+  let attempts = 0, pulls = 0;
+  const {window,fireTimers} = await loadBridge(peer => {
+    attempts++;
+    peer.onmessage = ({data}) => {
+      if (data.type === 'http') peer.postMessage({type:'ready',status:200});
+      if (data.type === 'pull' && ++pulls === 1) peer.postMessage({type:'chunk',bytes:[42]});
+    };
+    peer.postMessage({type:'connected'});
+  });
+  const stream = await window.wasmAgentPlan('auto','http','{}');
+  await fireTimers();
+  assert.equal((await stream.reader.read()).value[0],42);
+  await fireTimers();
+  const stalled = assert.rejects(stream.reader.read(),/auth\.bridge\.timeout/);
+  await fireTimers();
+  await stalled;
+  assert.equal(pulls,2);
+  assert.equal(attempts,1);
+});

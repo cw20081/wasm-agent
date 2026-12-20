@@ -88,6 +88,12 @@ test('Chrome opens a background tab, follows its new origin, and resumes its ID 
       });
       receive({type:'browser',payload:{op,turn,session:'conversation',request,window_options}});
     });
+    local.browserControl = {paused:true,epoch:'human'};
+    assert.equal((await request('open',{url:opened.url})).error,'BROWSER_CONTROL_PAUSED');
+    assert.equal((await request('snapshot')).error,'BROWSER_CONTROL_PAUSED');
+    const {custodianBrowserCall}=await import('../custodian.js');
+    await assert.rejects(custodianBrowserCall({op:'open',ticketId:'scheduled'}),/BROWSER_CONTROL_PAUSED/);
+    local.browserControl = {paused:false,epoch:'returned'};
     assert.equal((await request('inspect_open',{url:opened.url})).value.risk,null);
     assert.equal((await request('open',{url:opened.url})).value.tab_id,22);
     assert.equal((await request('snapshot')).type,'result');

@@ -27,17 +27,16 @@
         event.data?.type !== 'wasm-agent-plan-connect-v1' || event.ports.length !== 1) return;
     if (event.data.extensionId !== 'auto' && event.data.extensionId !== api.runtime.id) return;
     const page = event.ports[0];
-    // Buffer page messages until the runtime port exists: assigning the
-    // handler only after the async origin check lost an early cancel
-    // (and any ping), leaving a zombie connection behind.
-    const queued = [];
-    let forward = message => queued.push(message.data);
+    // A request is sent only after 'connected'. Before authorization
+    // retain only cancellation, never a queue of untrusted messages.
+    let cancelled = false;
+    let forward = ({data}) => { if (data?.type === 'cancel') cancelled = true; };
     page.onmessage = message => forward(message);
     page.start();
     void (async () => {
       // Unauthorized origin: stay silent. The page sees the same timeout as
       // when the extension is not installed at all.
-      if (!await isAppOrigin()) return;
+      if (!await isAppOrigin() || cancelled) { page.close(); return; }
       const port = api.runtime.connect({name: 'wasm-agent-plan-v1'});
       let closed = false, connected = false;
       forward = message => {
@@ -45,7 +44,6 @@
         if (message.data?.type === 'cancel') { closed = true; port.disconnect(); page.close(); }
         else port.postMessage(message.data);
       };
-      for (const data of queued.splice(0)) forward({data});
       // {type:'connected'} comes from the background only after it re-checks
       // the sender origin against the allowlist; never answer it here.
       port.onMessage.addListener(message => {

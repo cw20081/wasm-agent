@@ -189,6 +189,8 @@ async function browser(origin, source, appOrigins, payload, signal) {
   const key = keyFor(source.id, payload.turn);
   const op = payload.op;
   const {[key]: pinned} = await api.storage.session.get(key);
+  const {browserControl} = await api.storage.local.get('browserControl');
+  if (browserControl?.paused && op !== 'end') throw Error('BROWSER_CONTROL_PAUSED');
   if (op === 'end') {
     await clearTarget(key, pinned);
     if (pinned?.owned) {
@@ -200,7 +202,7 @@ async function browser(origin, source, appOrigins, payload, signal) {
           if (name.startsWith(sessionPrefix) && value?.tabId === pinned.tabId)
             await api.storage.session.remove(name);
         }
-        await api.tabs.remove(pinned.tabId).catch(() => {});
+        if (!browserControl?.paused) await api.tabs.remove(pinned.tabId).catch(() => {});
       }
     }
     return null;

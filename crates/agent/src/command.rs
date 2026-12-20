@@ -8,6 +8,7 @@ pub enum Command<'a> {
     Clear,
     Compact,
     Mode(Option<GooseMode>),
+    ReviewMode,
     Model {
         name: Option<&'a str>,
         effort: Option<&'a str>,
@@ -100,7 +101,7 @@ pub async fn workspace_shortcuts(fs: &dyn crate::Fs) -> Result<Vec<Shortcut>, St
         .map(Option::unwrap_or_default)
 }
 
-pub const HELP: &str = "/export 匯出目前對話為加密檔（同一 vault 才能開啟）\n/import 工作區路徑：匯入加密檔或 Goose JSON 為新對話（純文字紀錄）\n/clear 清除目前對話\n/compact 摘要上下文（會呼叫模型）\n/mode [auto|approve|smart|chat] 查看或切換權限\n/worker [模型|inherit] [none|minimal|low|medium|high|xhigh] 查看或切換子代理模型\n/model [模型] [none|minimal|low|medium|high|xhigh] 查看或切換模型與推理強度\n/plan 需求：只產生計畫\n/recipe 路徑 [參數 JSON]\n/skill 名稱 [需求]\n/skills [名稱…] 列出或載入技能\n/prompts [--extension server] 列出 MCP prompts\n/prompt server/name [--info | key=value ... | JSON] 執行 MCP prompt\n// 送出以 / 開頭的普通訊息";
+pub const HELP: &str = "/export 匯出目前對話為加密檔（同一 vault 才能開啟）\n/import 工作區路徑：匯入加密檔或 Goose JSON 為新對話（純文字紀錄）\n/clear 清除目前對話\n/compact 摘要上下文（會呼叫模型）\n/mode [auto|approve|smart|review|chat] 查看或切換權限\n/worker [模型|inherit] [none|minimal|low|medium|high|xhigh] 查看或切換子代理模型\n/model [模型] [none|minimal|low|medium|high|xhigh] 查看或切換模型與推理強度\n/plan 需求：只產生計畫\n/recipe 路徑 [參數 JSON]\n/skill 名稱 [需求]\n/skills [名稱…] 列出或載入技能\n/prompts [--extension server] 列出 MCP prompts\n/prompt server/name [--info | key=value ... | JSON] 執行 MCP prompt\n// 送出以 / 開頭的普通訊息";
 
 pub fn parse(text: &str) -> Result<Command<'_>, String> {
     let text = text.trim();
@@ -137,13 +138,14 @@ pub fn parse(text: &str) -> Result<Command<'_>, String> {
             empty()?;
             Command::Compact
         }
+        "/mode" if rest=="review" => Command::ReviewMode,
         "/mode" => Command::Mode(match rest {
             "" => None,
             "auto" => Some(GooseMode::Auto),
             "approve" => Some(GooseMode::Approve),
             "smart" | "smart_approve" => Some(GooseMode::SmartApprove),
             "chat" => Some(GooseMode::Chat),
-            _ => return Err("用法：/mode [auto|approve|smart|chat]".into()),
+            _ => return Err("用法：/mode [auto|approve|smart|review|chat]".into()),
         }),
         "/model" | "/worker" => {
             let mut words = rest.split_whitespace();

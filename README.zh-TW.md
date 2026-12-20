@@ -8,6 +8,8 @@ SDK 迴圈，編譯成 WASM）在頁面內執行，資料加密存在你的裝�
 直接連你設定的模型供應商與服務。選用的 companion（extension 或
 userscript）補上跨來源代理、網頁控制，以及關閉分頁後繼續工作的能力。
 
+使用地端模型時，請分別核對推論端點、插件與網路目的地。已登入的網站可用 Browser Controller，獨立工作環境可用 [Linux GUI 插件](examples/unkernel-workspace/README.md)。設定 → 擴充功能中的 `run_javascript` 預設關閉，建議優先用已審核的 WASM 插件。請遵守網站規範，遇到驗證就停止並接手。
+
 ## 能做什麼
 
 | 項目 | 說明 |
@@ -17,7 +19,7 @@ userscript）補上跨來源代理、網頁控制，以及關閉分頁後繼續�
 | 工作區 | OPFS 或授權資料夾的檔案，在內建 CodeMirror 面板編輯。 |
 | 安裝 WASM 插件 | Core WASM、WASI Preview 1、WIT Component、Extism、Web UI 套件——含 Linux VM（[unkernel](examples/unkernel-workspace/README.md)）、Tailscale 節點，以及 PhotoCraft／DeckCraft 原介面 + agent 工具操作同一文件。 |
 | 連遠端 agent | 具名 ACP v1 端點（含原生 Goose server）；委派是否核准依模式而定（見安全段）。 |
-| 操作網頁 | 經 extension 或 userscript 開啟／快照／操作頁面，核准卡依模式而定；自動允許不跳授權卡，唯一例外是陌生網域（見安全段）。 |
+| 操作網頁 | 經 extension 或 userscript 開啟／快照／操作頁面，核准卡依模式而定；擴充套件支援全域暫停及恢復。詳見[工具執行架構](docs/wiki/architecture.md)。 |
 | 背景工作 | 排程 recipe、提醒、未完成回合接續，分頁關閉（瀏覽器還開著）時執行，受簽章 ticket 約束。 |
 | 資料自己管 | 加密 Vault 以 WebAuthn PRF passkey 或復原金鑰解鎖；加密備份匯出／還原。介面英文／正體中文。 |
 
@@ -112,7 +114,7 @@ Passkey 需要 HTTPS 或 localhost。建立 Vault（順序同上）、建 **Loca
 `https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/photocraft/manifest.json`
 （PhotoCraft，約 32 MB；關閉面板結束 session、偏好不保存）。
 安裝前會跳確認並列出插件宣告（工具、網路／secret／剪貼簿能力）——
-這是預期流程、不是錯誤；自動允許模式下不會出現（見安全段）。遠端
+代理提出的安裝或更新在自動允許模式下也要確認。遠端
 端點在**設定 → 代理 → ACP 伺服器**。乾淨機器從原始碼跑還需要
 Node.js、Rust stable 與 vendor 準備，見
 [部署與資產](docs/wiki/deployment.md#本機開發)。
@@ -125,8 +127,8 @@ flowchart TB
   Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose 迴圈 (GDK 0.1.0-alpha.13)"]
   Client --> Vault[("Vault：加密<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI 插件<br/>Worker / sandbox iframe"]
-  Client <-->|"origin allowlist"| Ext["Extension 0.7.10<br/>代理 / 網頁控制 / tier A 背景"]
-  Client <-->|"GM 信箱"| US["Userscript 1.5.3<br/>代理 / 網頁控制 / guest-http"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.11<br/>代理 / 網頁控制 / tier A 背景"]
+  Client <-->|"GM 信箱"| US["Userscript 1.5.4<br/>代理 / 網頁控制 / guest-http"]
   Client --> Provider["模型 / MCP / ACP<br/>直連，受 CORS 約束"]
   Ext --> Provider
   US --> Provider
@@ -144,11 +146,7 @@ flowchart TB
 - **排程怎麼用、預設 scope 風險。** 直接用自然語言說（「每個平日
   早上 9 點整理我的筆記」），agent 會建排程；先到**設定 → 代理**
   開背景執行（提醒另開通知），否則建立失敗 `BG_DISABLED`。結果與
-  排程狀態在**設定 → 代理 → 背景工作**看；提醒只是通知。**agent
-  若不收窄 scope，預設 ticket scope 很寬**：全部背景工具、整個
-  工作區讀寫、記憶讀寫、provider origins（browser／插件 origin
-  仍預設為空）。非自動允許時核准卡會顯示展開後的 effective
-  scope；自動允許沒有卡，請要求 agent 說明它用了什麼 scope。
+  排程狀態在**設定 → 代理 → 背景工作**看；提醒只是通知。預設不授予工具、工作區、記憶、瀏覽或插件權限。模型任務保留供應商連線。純提醒不需模型。排程異動需要確認。
 - **插件就是 WASM 插件。** Default-deny 能力、opaque sandbox iframe 或
   隔離 Worker、SHA-256 釘選 manifest。`examples/` 只放可直接安裝的
   manifest + README + 釘選 archive（例外——unkernel、tailscale 與
@@ -162,19 +160,12 @@ flowchart TB
   模型或遠端工具的資料在使用時解密並送往該服務。
 - **核准卡。** 模式（與 UI 名稱一致）：**智慧審核（修改前詢問）**
   ——新對話的預設，選擇會依對話記住——**每次詢問**、**僅聊天**、
-  **自動允許**。**自動允許不跳任何授權卡**——插件工具、MCP、排程、
-  host 插件管理（含安裝／移除）、設定／記憶寫入、委派、指令檔
-  寫入、高風險 browser 動作全不詢問；插件 secret 存取與剪貼簿
-  讀取亦直接授權（並記錄），碼變更的插件更新會恢復 sandbox-off、
-  不靜默保留同源信任。**唯一例外是陌生網域**——你未曾授權過的
-  browser／agent／插件網路 origin；保留的陌生 origin 網路 confirm
-  就是同一個例外，不是第二條規則。陌生卡提供**「僅本次允許
+  **代我核准**、**自動允許**。**代我核准**會用目前模型另開請求，根據本輪需求和操作參數審查一般新檔與單次純提醒。每輪最多六次額外呼叫，可能產生費用。不確定時轉人工。自動允許仍會詢問陌生網域、記憶變更、排程異動及插件安裝或更新。已授權網域上的高風險瀏覽操作、MCP 和已安裝插件工具仍可能直接執行。陌生卡提供**「僅本次允許
   （不記住）」**與**「允許並記住此網域」**，只有後者寫入持久
   授權；瀏覽與 agent 連線是兩份分開的清單、各自同意（要完全切斷
   一個網域，兩份都要在設定 → 網路權限分別撤銷）。撤銷亦會擋下已
   排程背景工作存取該網域，重新授權後恢復；撤銷的背景同步若無法
-  確認，設定頁會明示、不假裝成功。自動允許下 prompt injection 除
-  首次網域授權外無人工閘門，風險自負。非自動允許時，「本次對話
+  確認，設定頁會明示、不假裝成功。自動允許仍有提示注入風險。非自動允許時，「本次對話
   一律允許」適用一般本機工具與已安裝插件自有工具（以 plugin 目前
   revision 為單位、卡上列全部工具、本 session epoch 內）；host
   管理、MCP、委派、排程、設定／記憶寫入、browser 動作與指令類
@@ -224,7 +215,7 @@ flowchart TB
 | tier A／B／C | 背景執行位置：A = extension 背景（鎖定也能跑）；B = 本站背景（提醒／無 secret）；C = 本站排隊等解鎖 |
 | ticket／custodian | 背景工作拿簽章「票」而非你的金鑰；金鑰密封在 custodian（保管庫），佇列裡沒有憑證快照 |
 | manifest | 插件的說明檔（JSON）：宣告工具、資產與 SHA-256，貼它的 URL 就能安裝 |
-| 陌生網域 | 你未曾為該用途授權過的 origin（scheme + host + port）；瀏覽與 agent 連線分開算，是自動允許唯一還會問的事 |
+| 陌生網域 | 你未曾為該用途授權過的 origin（scheme + host + port）；瀏覽與 agent 連線分開算，自動允許仍會詢問 |
 
 ## 疑難排解
 
@@ -250,8 +241,7 @@ flowchart TB
 - [系統規格](docs/SPEC.md) ·
   [Plugin host 規格](docs/wasm-agent-plugin-host.md) ·
   [背景 ticket](docs/background-tickets.md) ·
-  [部署指南](docs/deploy/README.md) ·
-  [待辦](docs/TODO.md)
+  [部署指南](docs/deploy/README.md)
 
 ## 授權
 

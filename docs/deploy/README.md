@@ -1,6 +1,6 @@
 # 靜態部署與隔離標頭
 
-> 總覽見 [Wiki](../wiki/README.md)；本文件是部署深規格（標頭、CSP、ACP、背景驗收、companion release 流程）。
+> 總覽見 [Wiki](../wiki/README.md)；本文件是部署深規格（標頭、CSP、ACP、背景設定、companion release 流程）。
 
 先在 `app/` 執行 `trunk build --release --public-url /local/wasm-agent/ --dist ./dist`，再將 `app/dist/` 發布到對應路徑。公開 URL 要與實際掛載路徑一致，並使用 HTTPS（本機 localhost 可供開發）。以支援 WebAssembly 的 MIME type 提供 `.wasm`。
 
@@ -111,7 +111,7 @@ App 只需部署 Trunk 靜態產物。背景工作的執行位置由 Provider �
 
 `pwa/js-sandbox.html` 需要嵌入 App 的 opaque-origin iframe，且已有自己的嚴格 CSP。若站台套用上一節產出的 CSP 或 X-Frame-Options 到所有資源，請對該 HTML 路徑另作設定。允許 App 的 origin 嵌入這一頁，並讓頁面內建的 CSP 管理 script hash、隔離 Worker 編譯與網路限制。不要對其他頁面放寬 CSP。此方式不需要額外跨來源資源。
 
-### 靜態部署與背景工作驗收
+### 靜態部署與背景工作設定
 
 在 repo 根目錄建置擴充功能，再以 `trunk serve` 或任何靜態主機提供 App。
 
@@ -126,7 +126,6 @@ trunk serve
 1. 啟用 **設定 → 代理 → 背景工作**，使用支援 CORS 的 Provider 選直連，或使用啟用網站存取權的新版 Extension。
 2. 請 Agent 建立排程，或在本機文字回合進行中關閉唯一的 App 分頁。重新開啟 App 後檢查背景工作與原 Session。
 3. 啟用「背景工作結束時發送通知」。直連使用網站通知權限，Extension 使用擴充功能的通知權限。通知只回報成功或失敗。點擊可打開 App。
-4. 自動驗證：`node tools/extension-background-smoke.cjs` 確認靜態站台、零 App 分頁推論、排程、加密存放與通知（環境變數 `BACKGROUND_DIST`、`PLAYWRIGHT_PACKAGE`、`CHROMIUM_EXECUTABLE`；Firefox 另用 `FIREFOX_EXECUTABLE` 與 `GECKODRIVER`）。
 
 ### 文字編輯器與資料維護
 

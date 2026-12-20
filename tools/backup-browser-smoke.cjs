@@ -4,7 +4,6 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),http=require('node:http'),cp=require('node:child_process');
 const {chromium}=require(process.env.PLAYWRIGHT_PACKAGE||'playwright');
 const dist=path.resolve(process.env.EDITOR_DIST||'app/dist'),scope='/local/wasm-agent/';
-const shots=process.env.BACKUP_SHOTS||'/tmp/backup-shots';fs.mkdirSync(shots,{recursive:true});
 const server=http.createServer((req,res)=>{const pathname=new URL(req.url,'http://test').pathname;if(!pathname.startsWith(scope)){res.writeHead(404).end();return;}const rel=decodeURIComponent(pathname.slice(scope.length))||'index.html',file=path.resolve(dist,rel);if(!file.startsWith(dist+path.sep)||!fs.existsSync(file)||fs.statSync(file).isDirectory()){res.writeHead(404).end();return;}res.setHeader('Cross-Origin-Opener-Policy','same-origin');res.setHeader('Cross-Origin-Embedder-Policy','require-corp');res.setHeader('Cross-Origin-Resource-Policy','same-origin');res.setHeader('Cache-Control','no-store');res.setHeader('Content-Type',file.endsWith('.js')?'text/javascript':file.endsWith('.wasm')?'application/wasm':file.endsWith('.json')?'application/json':file.endsWith('.css')?'text/css':file.endsWith('.html')?'text/html':'application/octet-stream');res.end(fs.readFileSync(file));});
 const fixture=(origin,extra=[])=>JSON.parse(cp.execFileSync('cargo',['run','--quiet','--offline','-p','broker','--example','ui_fixture','--',origin+'/v1',...extra],{encoding:'utf8'}));
 async function virtualAuth(ctx,page,hasPrf=true){
@@ -54,7 +53,6 @@ const snapshot=page=>page.evaluate(async()=>{
   await p.getByRole('dialog').getByRole('button',{name:'匯入備份',exact:true}).click();
   await p.getByRole('button',{name:'綁定此裝置的 Passkey 並匯入'}).waitFor({timeout:15000});
   assert.equal(await p.getByRole('button',{name:/略過綁定/}).count(),0,'skip option must be gone');
-  await p.screenshot({path:shots+'/1-bind-stage-no-skip.png'});
   const before=await snapshot(p);
   const noPrf=await virtualAuth(fresh,p,false);
   await p.getByRole('button',{name:'綁定此裝置的 Passkey 並匯入'}).click();
@@ -65,7 +63,6 @@ const snapshot=page=>page.evaluate(async()=>{
   const after=await snapshot(p);
   assert.deepEqual(after,before,'storage must be unchanged after binding failure');
   assert.equal(await p.evaluate(()=>localStorage.getItem('wasm-agent/vault/v1')),null);
-  await p.screenshot({path:shots+'/2-bind-failed-aborted.png'});
   console.log('B failure path ok: storage unchanged',JSON.stringify(after));
 
   // B2: with a PRF virtual authenticator the same stage binds and imports
@@ -73,7 +70,6 @@ const snapshot=page=>page.evaluate(async()=>{
   await p.getByRole('button',{name:'綁定此裝置的 Passkey 並匯入'}).click();
   const newRecovery=await p.locator('.backup-dialog[open]').getByLabel('備份復原金鑰').inputValue({timeout:30000});
   assert(newRecovery&&newRecovery!==key);
-  await p.screenshot({path:shots+'/3-bound-new-recovery.png'});
   await p.getByRole('button',{name:'完成，重新載入'}).click();
   await p.waitForFunction(()=>document.documentElement.dataset.clientReady==='true');
   // backup code must no longer unlock
@@ -86,7 +82,6 @@ const snapshot=page=>page.evaluate(async()=>{
   await p.locator('#settings-toggle').click();await p.getByRole('tab',{name:'驗證'}).click();
   await p.waitForTimeout(500);
   assert.equal(await p.getByRole('button',{name:'綁定此裝置 Passkey 並解離'}).count(),0,'decoupled copy must not offer decoupling');
-  await p.screenshot({path:shots+'/4-imported-decoupled-settings.png'});
   await fresh.close();console.log('B success path ok: bound, backup code rejected, new recovery unlocks, workspace intact');
 
   // C: coupled copy (backup slot retained) -> settings one-click decoupling
@@ -98,7 +93,6 @@ const snapshot=page=>page.evaluate(async()=>{
   await q.locator('#key').fill(fix2.backupCode);await q.locator('#recovery').click();await q.locator('#prompt').waitFor({timeout:15000});
   await q.locator('#settings-toggle').click();await q.getByRole('tab',{name:'驗證'}).click();
   await q.getByRole('heading',{name:'備份副本尚未解離'}).waitFor({timeout:10000});
-  await q.screenshot({path:shots+'/5-settings-decouple-offered.png'});
   // failure first: no authenticator yet -> error, vault bytes unchanged
   const vaultBefore=await q.evaluate(()=>localStorage.getItem('wasm-agent/vault/v1'));
   const noPrf2=await virtualAuth(ctx2,q,false);
@@ -111,7 +105,6 @@ const snapshot=page=>page.evaluate(async()=>{
   await q.locator('#new-recovery').waitFor({state:'visible',timeout:30000});
   const freshRecovery=(await q.locator('#new-recovery').textContent()).trim();
   assert(freshRecovery&&freshRecovery!==fix2.backupCode&&freshRecovery!==fix2.recovery);
-  await q.screenshot({path:shots+'/6-decoupled-new-recovery.png'});
   await q.locator('#close-recovery').click();
   await q.waitForTimeout(500);
   assert.equal(await q.getByRole('button',{name:'綁定此裝置 Passkey 並解離'}).count(),0,'decoupling offer must disappear');
@@ -119,7 +112,6 @@ const snapshot=page=>page.evaluate(async()=>{
   await q.locator('#key').fill(fix2.backupCode);await q.locator('#recovery').click();await q.waitForTimeout(1500);
   assert.equal(await q.locator('#prompt').isVisible().catch(()=>false),false,'backup code must stop working after decoupling');
   await q.locator('#key').fill(freshRecovery);await q.locator('#recovery').click();await q.locator('#prompt').waitFor({timeout:15000});
-  await q.screenshot({path:shots+'/7-decoupled-unlocked.png'});
   await ctx2.close();console.log('C success path ok: decoupled in settings, backup code rejected, fresh recovery unlocks');
   console.log('ALL BACKUP E2E PASSED');
  }finally{await browser?.close();server.close();}

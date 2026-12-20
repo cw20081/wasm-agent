@@ -14,7 +14,7 @@ import {SystemOneSettings} from './system-one.jsx';
 import {useCompanions,CompanionSettings} from './companions.jsx';
 import React, {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {HtmlView} from './html-view.js';
-import {MantineProvider, Popover, Button, ActionIcon, Combobox, TextInput, Loader, Modal, Tabs, Switch, useCombobox} from '@mantine/core';
+import {MantineProvider, Popover, Button, ActionIcon, Combobox, TextInput, Loader, Modal, Tabs, Select, Switch, useCombobox} from '@mantine/core';
 import {AcpSettings,acpSettings} from './acp-settings.jsx';
 import {BackgroundJobs} from './background-jobs.jsx';
 import {WorkspaceSettings} from './workspace-settings.jsx';
@@ -24,6 +24,22 @@ import {recognitionCtor, startRecognition, speak, stopSpeaking, synthesisSupport
 
 const defaults={openai:'https://api.openai.com/v1',anthropic:'https://api.anthropic.com',chatgptplan:'https://api.openai.com/v1',google:'https://generativelanguage.googleapis.com/v1beta',openrouter:'https://openrouter.ai/api/v1',responses:'https://api.openai.com/v1',cloudflaredecision:'https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1'};
 const initial={client:null,busy:false,snapshot:null,prefs:{locale:'zh-Hant',light:false,idle_minutes:15},status:'ui.locked.4bd7d013',prompt:'',stream:'',sidebar:false,dialog:'',provider:{},providerAction:'setup',providerOriginal:{},acp:{servers:[],selected:''},model:'',appliedModel:'',effort:'',catalog:[],modelQuery:'',profiles:null,passkeys:[],backupPending:false,workspaceName:'ui.sandbox.05fdf304',recovery:'',recoveryDescription:'',pending:[],optimistic:{},forceLocal:false};
+
+function ReviewHistory({request,tr,busy}) {
+  const [rows,setRows]=useState(null);
+  const [error,setError]=useState('');
+  const load=async()=>{
+    try{setRows(await request('_wasm_agent/settings/reviews',{}));setError('');}
+    catch(e){setError(e.message);}
+  };
+  return <div>
+    <p>{tr('ui.reviewer.info')}</p>
+    <Button variant="default" disabled={busy} onClick={load}>{tr('ui.reviewer.history')}</Button>
+    {error && <p role="alert">{error}</p>}
+    {rows?.length===0 && <p>{tr('ui.reviewer.empty')}</p>}
+    {rows?.map((row,i)=><p key={i}>{new Date(row.at).toLocaleString()} · {row.tool} · {tr('ui.reviewer.'+row.source)}</p>)}
+  </div>;
+}
 
 export function HtmlApp({AcpClient, i18n}) {
   const [data,setData]=useState(initial), ref=useRef(data), activity=useRef(Date.now()), history=useRef([]), historyIndex=useRef(-1), draft=useRef(''), scroll=useRef({follow:true,loading:false}), explicitLocale=useRef(false), dialogs=useRef({});
@@ -49,7 +65,7 @@ export function HtmlApp({AcpClient, i18n}) {
   const restartPlugin=id=>setLaunchGenerations(current=>({...current,[id]:(current[id]??0)+1}));
   const [selectedId,setSelectedTool]=useState(editorPackage.id);
   const selectedTool=enabledTools.find(row=>row.id===selectedId)||editorPackage;
-  const activeTool=useRef(selectedTool),cancelTool=useRef(()=>{});
+  const activeTool=useRef(selectedTool),cancelTool=useRef(()=>{}), pendingTool=useRef(null);
   const closeToolPanel=()=>{cancelTool.current();setEditorOpen(false);};
   // A plugin is running while its panel is open or its headless frame is
   // mounted for agent calls. Closing the panel unmounts the visible frame
@@ -62,7 +78,8 @@ export function HtmlApp({AcpClient, i18n}) {
   const forceClosePlugin=id=>{
     const pkg=tools.find(row=>row.id===id);
     if(!pkg)return;
-    cancelTool.current();
+    if(id===editorPackage.id && !discardEditor())return;
+    if(pendingTool.current?.revision===pkg.revision)pendingTool.current.abort();
     disconnectTool(pkg.revision);
     forgetBinaryState(pkg.revision);
     setHeadlessRevisions(current=>current.filter(revision=>revision!==pkg.revision));
@@ -92,6 +109,7 @@ export function HtmlApp({AcpClient, i18n}) {
       const cancel=new AbortController();
       const abort=()=>cancel.abort(Error('ui.tools.cancelled'));
       busy=true;
+      pendingTool.current={revision:pkg.revision,abort};
       if(!pkg.headless)cancelTool.current=abort;
       currentCall.signal.addEventListener('abort',abort,{once:true});
       signal.addEventListener('abort',abort,{once:true});
@@ -111,7 +129,8 @@ export function HtmlApp({AcpClient, i18n}) {
       } finally {
         unwatch();
         busy=false;
-        cancelTool.current=()=>{};
+        if(pendingTool.current?.abort===abort)pendingTool.current=null;
+        if(cancelTool.current===abort)cancelTool.current=()=>{};
         currentCall.signal.removeEventListener('abort',abort);
         signal.removeEventListener('abort',abort);
       }
@@ -122,6 +141,12 @@ export function HtmlApp({AcpClient, i18n}) {
   const [attachments,setAttachments]=useState({});
   const [online,setOnline]=useState(navigator.onLine);
   const [commands,setCommands]=useState([]);
+  const [allowJS,setAllowJS]=useState(()=>globalThis.wasmAgentJavaScriptEnabled?.()===true);
+  useEffect(()=>{
+    const sync=()=>setAllowJS(globalThis.wasmAgentJavaScriptEnabled()===true);
+    window.addEventListener('wasm-agent-javascript-change',sync);
+    return ()=>window.removeEventListener('wasm-agent-javascript-change',sync);
+  },[]);
   const [browserOptions,setBrowserOptions]=useState(()=>{try{return JSON.parse(localStorage.getItem('wasm-agent-browser-controller')) || {};}catch{return {};}});
   const saveBrowserOption=(key,value)=>setBrowserOptions(current=>{const next={...current,[key]:value};localStorage.setItem('wasm-agent-browser-controller',JSON.stringify(next));return next;});
   const [commandReply,setCommandReply]=useState('');
@@ -136,9 +161,9 @@ export function HtmlApp({AcpClient, i18n}) {
   const request=(method,params={})=>ref.current.client.request(method,JSON.stringify(params));
   const scoped=async fn=>{if(ref.current.busy)return;update({busy:true});try{await fn();}finally{if(ref.current.client)update({busy:!!state().running});else update({busy:false});}};
   const [jobToOpen,setJobToOpen]=useState(()=>new URLSearchParams(location.hash.slice(1)).get('background'));
-  const openBackground=async id=>{
+  const openBackground=async (id,original=false)=>{
     await request('_wasm_agent/background/open',{
-      id, title:tr('ui.background.session_title'), fallback:tr('ui.background.run_failed'), toolFailure:tr('BG_TOOL_CALLS_UNEXECUTED'),
+      id, original, title:tr('ui.background.session_title'), fallback:tr('ui.background.run_failed'), toolFailure:tr('BG_TOOL_CALLS_UNEXECUTED'),
     });
     scroll.current.follow=true;
     update({dialog:''});
@@ -295,7 +320,7 @@ export function HtmlApp({AcpClient, i18n}) {
   const showPending=pendingMessage?.text&&!transcript.slice(pendingMessage.base).some(([user,text])=>user&&text===pendingMessage.text);
   const sessionLabels={newChat:tr('ui.new_chat.a09bb84d'),options:tr('ui.conversation_options.5b12342a'),rename:tr('ui.rename.a605609f'),delete:tr('ui.delete.3c8f5b36')};
   const sessionProps={labels:sessionLabels,remoteCanDelete:s.remote_can_delete,onSelect:item=>{update({sidebar:false});if(!item.active)doSession('session/load',{sessionId:item.id,cwd:'/workspace',mcpServers:[]});},onRename:item=>run(async()=>{const title=window.prompt(tr('ui.chat_title.2bdacec2'),item.title);if(title?.trim()){await request('_wasm_agent/session/rename',{sessionId:item.id,title:title.trim()});refresh();}}),onDelete:item=>run(async()=>{if(confirm(tr('ui.delete_this_conversation.f8edf104'))){await request('_wasm_agent/session/delete',{sessionId:item.id});refresh();}})};
-  const snapshotMode=s.backend==='goose'?(s.modes||[]):[{id:'smart',name:tr('ui.ask_before_changes.a8d65832')},{id:'approve',name:tr('ui.ask_every_time.cf7aef73')},{id:'auto',name:tr('ui.run_automatically.b1360bce')},{id:'chat',name:tr('ui.chat_only.585bf7c5')}];
+  const snapshotMode=s.backend==='goose'?(s.modes||[]):[{id:'review',name:tr('ui.review_for_me')},{id:'smart',name:tr('ui.ask_before_changes.a8d65832')},{id:'approve',name:tr('ui.ask_every_time.cf7aef73')},{id:'auto',name:tr('ui.run_automatically.b1360bce')},{id:'chat',name:tr('ui.chat_only.585bf7c5')}];
   const copy=text=>run(()=>navigator.clipboard.writeText(text));
   const language=id=><label className="language-setting">{tr('ui.language.df028fd6')} <select id={id} value={data.prefs.locale} onChange={e=>{if(!discardEditor())return;closeToolPanel();const prefs={...ref.current.prefs,locale:e.target.value};i18n.setLocale(prefs.locale);explicitLocale.current=!ref.current.client;if(ref.current.client)ref.current.client.savePreferences(JSON.stringify(prefs));update({prefs});}}><option value="zh-Hant">正體中文</option><option value="en">English</option></select></label>;
   const searchLocal=()=>run(async()=>{setSearch(x=>({...x,busy:true,error:''}));try{const results=JSON.parse(await request('_wasm_agent/settings/memory',{action:'recall',key:search.query.trim()}));setSearch(x=>({...x,results,searched:true,busy:false}));}catch(e){setSearch(x=>({...x,busy:false,error:String(e?.message||e)}));}});
@@ -385,21 +410,27 @@ export function HtmlApp({AcpClient, i18n}) {
         {language('language-auth')}{data.error&&<p role="alert">{tr(data.error)}</p>}</>;
     }
     if(node.props.id==='auth')children=<>{children}<Backup tr={tr} AcpClient={AcpClient} locked/><Maintenance tr={tr} stop={stopForMaintenance} compact/></>;
-    if(node.props.id==='workspace'){props.className=(node.props.className||'layout')+(editorOpen?' editor-open':'')+(sidebarCollapsed?' sidebar-collapsed':'')+(resizing?' panel-resizing':'');props.ref=layoutRef;props.style={...props.style,'--editor-ratio':panelRatio};children=<><button id="sidebar-toggle" aria-controls="session-sidebar" aria-expanded={data.sidebar} aria-label={tr('ui.open_conversations.9b5a774f')} onClick={()=>update({sidebar:!data.sidebar})}><Icon name="menu"/></button><ActionIcon id="editor-toggle" className="editor-toggle" aria-label={tr('ui.editor.expand')} title={tr('ui.editor.expand')} aria-expanded={editorOpen} variant="subtle" onClick={()=>setEditorOpen(true)}><Icon name="panel"/></ActionIcon>{children}{editorOpen&&data.client&&<div className="panel-resize" role="separator" tabIndex={0} aria-orientation="vertical" aria-label={tr('ui.editor.resize')} aria-valuemin={20} aria-valuemax={80} aria-valuenow={Math.round(panelRatio*100)} onPointerDown={e=>{if(e.button!==0)return;e.currentTarget.setPointerCapture(e.pointerId);setResizing(true);updatePanelWidth(e.clientX);}} onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))updatePanelWidth(e.clientX);}} onPointerUp={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);setResizing(false);}} onLostPointerCapture={()=>setResizing(false)} onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();setPanelRatio(value=>Math.max(.2,Math.min(.8,value+(e.key==='ArrowLeft'?.02:-.02))));}}}/ >}{editorOpen&&data.client&&!selectedTool.headless&&<ToolPanel client={data.client} tr={tr} locale={data.prefs.locale} workspace={data.workspaceName} selected={selectedTool} generation={launchGenerations[selectedTool.id]} packages={enabledTools} onSelect={selectTool} onDirty={value=>{editorDirty.current=value;}} onClose={closeToolPanel}/>}{data.client&&enabledTools.filter(pkg=>pkg.headless&&(headlessRevisions.includes(pkg.revision)||(editorOpen&&selectedTool.id===pkg.id))).map(pkg=><ToolPanel key={pkg.revision} client={data.client} tr={tr} locale={data.prefs.locale} workspace={data.workspaceName} selected={pkg} generation={launchGenerations[pkg.id]} visible={editorOpen&&selectedTool.id===pkg.id} packages={enabledTools} onSelect={selectTool} onClose={closeToolPanel}/>)}</>;}
+    if(node.props.id==='workspace'){props.className=(node.props.className||'layout')+(editorOpen?' editor-open':'')+(sidebarCollapsed?' sidebar-collapsed':'')+(resizing?' panel-resizing':'');props.ref=layoutRef;props.style={...props.style,'--editor-ratio':panelRatio};children=<><button id="sidebar-toggle" aria-controls="session-sidebar" aria-expanded={data.sidebar} aria-label={tr('ui.open_conversations.9b5a774f')} onClick={()=>update({sidebar:!data.sidebar})}><Icon name="menu"/></button><ActionIcon id="editor-toggle" className="editor-toggle" aria-label={tr('ui.editor.expand')} title={tr('ui.editor.expand')} aria-expanded={editorOpen} variant="subtle" onClick={()=>setEditorOpen(true)}><Icon name="panel"/></ActionIcon>{children}{editorOpen&&data.client&&<div className="panel-resize" role="separator" tabIndex={0} aria-orientation="vertical" aria-label={tr('ui.editor.resize')} aria-valuemin={20} aria-valuemax={80} aria-valuenow={Math.round(panelRatio*100)} onPointerDown={e=>{if(e.button!==0)return;e.currentTarget.setPointerCapture(e.pointerId);setResizing(true);updatePanelWidth(e.clientX);}} onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))updatePanelWidth(e.clientX);}} onPointerUp={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);setResizing(false);}} onLostPointerCapture={()=>setResizing(false)} onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();setPanelRatio(value=>Math.max(.2,Math.min(.8,value+(e.key==='ArrowLeft'?.02:-.02))));}}}/ >}{editorOpen&&data.client&&!selectedTool.headless&&<ToolPanel key={selectedTool.revision} client={data.client} tr={tr} locale={data.prefs.locale} workspace={data.workspaceName} selected={selectedTool} generation={launchGenerations[selectedTool.id]} packages={enabledTools} onSelect={selectTool} onDirty={value=>{editorDirty.current=value;}} onClose={closeToolPanel}/>}{data.client&&enabledTools.filter(pkg=>pkg.headless&&(headlessRevisions.includes(pkg.revision)||(editorOpen&&selectedTool.id===pkg.id))).map(pkg=><ToolPanel key={pkg.revision} client={data.client} tr={tr} locale={data.prefs.locale} workspace={data.workspaceName} selected={pkg} generation={launchGenerations[pkg.id]} visible={editorOpen&&selectedTool.id===pkg.id} packages={enabledTools} onSelect={selectTool} onClose={closeToolPanel}/>)}</>;}
     if(node.props.id==='graphics-settings'||node.props.id==='goose-capabilities')return null;
     if(node.props.className==='settings-content'){
       const fields=React.Children.toArray(children);
       const field=id=>fields.find(child=>child.props?.id===id);
-      const workspace=category=><WorkspaceSettings {...{category,tr,insertCommand,acpServer}} companions={availableCompanions} request={settingsRequest}
+      const workspace=category=><WorkspaceSettings settingsOpen={data.dialog==='settings'} {...{category,tr,insertCommand,acpServer}} companions={availableCompanions} request={settingsRequest}
         remoteSession={s.backend==='goose'?s.active:null}/>;
       const tabs=[
-        ['models','ui.settings.models'],['agent','ui.settings.agent'],
+        ['models','ui.settings.models'],['chat','ui.settings.chat'],['agent','ui.settings.agent'],
         ['prompts','ui.settings.prompts'],['extensions','ui.settings.extensions'],['recipes','ui.settings.recipes'],
         ['keyboard','ui.settings.keyboard'],['auth','ui.settings.auth'],['app','ui.settings.app'],
       ];
       children=<Tabs defaultValue="models" keepMounted={false}>
         <Tabs.List>{tabs.map(([value,label])=><Tabs.Tab key={value} value={value}>{tr(label)}</Tabs.Tab>)}</Tabs.List>
         <Tabs.Panel value="models"><h3>{tr('ui.system_one.system2_title')}</h3>{field('settings-models')}{data.client&&<SystemOneSettings key={data.providerRevision||0} request={settingsRequest} tr={tr} companions={availableCompanions}/>}</Tabs.Panel>
+        <Tabs.Panel value="chat"><section className="settings-block">
+          <Select label={tr('ui.permissions.2133803e')} value={s.mode||'smart'} comboboxProps={{withinPortal:false}}
+            data={snapshotMode.map(mode=>({value:mode.id,label:tr(mode.name)}))}
+            disabled={busy||!snapshotMode.length} onChange={modeId=>{if(modeId)doSession('session/set_mode',{sessionId:s.active,modeId});}}/>
+          {s.backend==='local' && <ReviewHistory key={s.active} request={settingsRequest} tr={tr} busy={busy}/>}
+        </section></Tabs.Panel>
         <Tabs.Panel value="agent">
           <section className="settings-block"><AcpSettings catalog={data.acp} updateCatalog={updateAcp} companions={availableCompanions} disabled={busy||s.sessions_loading} tr={tr}/></section>
           {field('settings-workspace')}
@@ -410,7 +441,15 @@ export function HtmlApp({AcpClient, i18n}) {
         <Tabs.Panel value="extensions">
           {workspace('extensions')}
           <section className="settings-block">
+            <Switch id="allow-run-javascript" label={tr('ui.javascript.enable')} checked={allowJS} onChange={e=>{
+              const enabled=e.currentTarget.checked;
+              run(()=>globalThis.wasmAgentSetJavaScriptEnabled(enabled));
+            }}/>
+            <p>{tr('ui.javascript.warning')}</p>
+          </section>
+          <section className="settings-block">
             <h3>{tr('ui.browser_controller.163d0907')}</h3>
+            <p>{tr('ui.browser_controller.rules')}</p>
             <label htmlFor="browser-controller-transport">{tr('ui.browser_control_companion.07e55989')}</label>
             <select id="browser-controller-transport" value={availableCompanions[(browserOptions.transport||'extension')+'Browser']?(browserOptions.transport||'extension'):''} onChange={e=>saveBrowserOption('transport',e.currentTarget.value)}>
               <option value="" disabled>{tr('ui.proxy.unavailable')}</option>

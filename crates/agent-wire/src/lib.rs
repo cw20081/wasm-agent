@@ -216,7 +216,7 @@ pub fn initialize_response() -> Value {
     json!({"protocolVersion":1,"agentInfo":{"name":"wasm-agent","version":"0.1.0"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":false,"audio":false,"embeddedContext":false},"_meta":{"wasm-agent/browser-host":1}},"authMethods":[]})
 }
 pub fn mode(mode: &str) -> Result<(), RpcError> {
-    if ["auto", "approve", "smart", "chat"].contains(&mode) {
+    if ["auto", "approve", "smart", "review", "chat"].contains(&mode) {
         Ok(())
     } else {
         Err(RpcError::invalid("invalid session mode"))

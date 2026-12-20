@@ -26,6 +26,18 @@ const STORE = 'jobs';
 const BLOBS = 'blobs';
 const CUSTODIAN_STORE = 'custodian';
 const POLICY = 'background-policy';
+function reminderHours(policy) {
+  const {startHour=8,endHour=22}=policy;
+  if (![startHour,endHour].every(h=>Number.isInteger(h)&&h>=0&&h<24) || startHour===endHour)
+    throw Error('BG_INVALID');
+  return {startHour,endHour};
+}
+function withinHours(policy,hour) {
+  const {startHour,endHour}=reminderHours(policy);
+  return startHour<endHour ? hour>=startHour && hour<endHour : hour>=startHour || hour<endHour;
+}
+// A local reminder has no provider, external actions or network dependency.
+const runnable = row => navigator.onLine !== false || row.ticket?.providerRef === null;
 const DAY = 86400000;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -157,7 +169,21 @@ export function validateBudget(budget) {
   return value;
 }
 
+export function failureReason(error) {
+  const code = String(error?.message ?? error)
+    .match(/\bBG_(?:LOCAL_TIMEOUT|LOGIN_REQUIRED|PLAN_EXPIRED|EXTENSION_REQUIRED|USERSCRIPT_REQUIRES_PAGE|TOOL_CALLS_UNEXECUTED|TICKET_[A-Z_]+|ORIGIN_(?:REVOKED|GRANTS_[A-Z]+)|PROVIDER_CHANGED|BUDGET_EXHAUSTED|NEEDS_ATTENTION|NETWORK_AUTHORIZATION_REQUIRED|RESULT_UNKNOWN)\b/)?.[0] ?? 'BG_LOCAL_FAILED';
+  const next = code === 'BG_NETWORK_AUTHORIZATION_REQUIRED' ? 'authorize'
+    : code === 'BG_RESULT_UNKNOWN' ? 'verify'
+    : code.endsWith('_REVOKED') ? 'revoked'
+    : /^BG_(NEEDS_ATTENTION|USERSCRIPT_REQUIRES_PAGE|EXTENSION_REQUIRED)/.test(code) ? 'foreground'
+    : /^BG_(TICKET_|ORIGIN_|PROVIDER_CHANGED|LOGIN_REQUIRED|PLAN_EXPIRED|BUDGET_EXHAUSTED)/.test(code) ? 'review' : null;
+  return {code,next,state:next ? 'needs_attention' : 'failed'};
+}
+const external = ticket => !!(ticket?.scope?.browserActions?.length || ticket?.scope?.plugins?.length ||
+  ticket?.scope?.tools?.includes('manage_schedule'));
 const status = row => ({
+  next:row.error ? failureReason(row.error).next : null, receipt:!!row.resultRef,
+  reminder:!!row.ticket && !row.ticket.providerRef, delivery:row.delivery, acknowledged:row.acknowledged,
   id: row.id, state: row.state, created: row.created, changed: row.changed, due: row.due,
   source: row.source, repeatMs: row.repeatMs ?? null, scheduleId: row.scheduleId ?? null,
   ticketId: row.ticket?.ticketId ?? null, tier: row.ticket?.tier ?? row.tier ?? null,
@@ -168,51 +194,10 @@ const status = row => ({
   needsAttention: row.state === 'needs_attention' || row.state === 'unlock_required',
 });
 
-// run_javascript in a disposable Worker with network surfaces removed.
-// The worker has no DOM, no filesystem and (after the prelude) no
-// fetch/XHR/WebSocket/importScripts; it is terminated on timeout.
-export function runJavascriptSandbox(code, input) {
-  return new Promise((resolve, reject) => {
-    if (typeof Worker === 'undefined' || typeof Blob === 'undefined') {
-      reject(Error('BG_NEEDS_ATTENTION'));
-      return;
-    }
-    const prelude = `'use strict';
-      for (const name of ['fetch','XMLHttpRequest','WebSocket','EventSource','importScripts','Worker','SharedWorker','indexedDB','caches']) {
-        try { Object.defineProperty(globalThis, name, {value: undefined, configurable: false}); } catch {}
-      }
-      onmessage = async event => {
-        try {
-          const fn = new Function('input', '"use strict"; return (async () => {' + event.data.code + '})()');
-          const output = await fn(event.data.input);
-          postMessage({output: JSON.stringify(output ?? null)});
-        } catch (error) { postMessage({error: String(error?.message ?? error).slice(0, 512)}); }
-      };`;
-    const url = URL.createObjectURL(new Blob([prelude], {type: 'text/javascript'}));
-    const worker = new Worker(url);
-    const finish = (error, output) => {
-      clearTimeout(timer);
-      worker.terminate();
-      URL.revokeObjectURL(url);
-      if (error) reject(Error(error));
-      else resolve(output);
-    };
-    const timer = setTimeout(() => finish('JS_SANDBOX_TIMEOUT'), 4500);
-    worker.onmessage = event => {
-      const {output, error} = event.data ?? {};
-      if (error) finish(error);
-      else if (typeof output !== 'string' || output.length > 65536) finish('JS_INVALID_RESULT');
-      else finish(null, output);
-    };
-    worker.onerror = () => finish('JS_SANDBOX_LOAD');
-    worker.postMessage({code, input});
-  });
-}
-
 export function createJobQueue({
   database, custodianDatabase = database + ':custodian', tier = 'B',
   owners, loadRuntime, onNotify, onDue, onEnqueue = async () => {},
-  browserCall = null, pluginCall = null, javascriptCall = null, leaseMs = 30000,
+  browserCall = null, pluginCall = null, leaseMs = 30000,
 }) {
   let running;
   let runtime;
@@ -423,6 +408,11 @@ export function createJobQueue({
       // running job whose lease lapsed is re-queued, bounded by budget.
       if (row.state === 'running' && row.lease && row.lease.expiresAt < now) {
         row.state = (row.runs ?? 0) < (row.ticket?.budget?.maxRuns ?? 1) ? 'queued' : 'interrupted';
+        if (external(row.ticket)) {
+          row.state='needs_attention';
+          row.error='BG_RESULT_UNKNOWN';
+          row.payload=null;
+        }
         row.lease = null;
         row.changed = now;
         store.put(row);
@@ -773,7 +763,7 @@ export function createJobQueue({
 
   // ---- execution ----------------------------------------------------------
   async function claim() {
-    if (maintenance || navigator.onLine === false) return null;
+    if (maintenance) return null;
     const clients = await owners();
     return transactJobs((store, rows) => {
       if (maintenance || !enabled(rows)) return null;
@@ -789,7 +779,7 @@ export function createJobQueue({
       }
       if (jobs.some(row => row.state === 'running')) return null;
       const candidates = jobs.filter(row =>
-        (row.state === 'queued' || row.state === 'scheduled') && row.due <= now)
+        (row.state === 'queued' || row.state === 'scheduled') && row.due <= now && runnable(row))
         .sort((a, b) => a.due - b.due || a.created - b.created);
       const job = candidates[0];
       if (!job) return null;
@@ -805,7 +795,7 @@ export function createJobQueue({
         claimed.id = crypto.randomUUID();
         claimed.occurrenceOf = job.id;
         claimed.created = now;
-        claimed.due = now;
+        claimed.due = job.due;
         delete claimed.repeatMs;
       }
       store.put(claimed);
@@ -870,7 +860,7 @@ export function createJobQueue({
     let payload = {};
     const fail = async (error, state = 'failed', detail = null) => {
       const output = {error, detail: detail ? String(detail).slice(0, 300) : null,
-        task: payload.task, sessionId: payload.sessionId, scheduleId: job.scheduleId ?? null};
+        task: payload.task, sourceSession:payload.sourceSession, sessionId: payload.sessionId, scheduleId: job.scheduleId ?? null};
       let resultRef = null;
       try {
         const key = await jobKey(job);
@@ -898,13 +888,20 @@ export function createJobQueue({
       if (!ticket.providerRef) {
         // Reminder: provider-less ticket, tools=[]; notification is the work.
         const output = {output: payload.task, text: payload.task, task: payload.task,
+          sourceSession:payload.sourceSession,startAt:payload.startAt,sourceTurn:payload.sourceTurn,due:job.due,processedAt:started,
           sessionId: payload.sessionId ?? null, scheduleId: job.scheduleId ?? null};
         const resultRef = await storeSealedChunks(job, key, 'result', JSON.stringify(output));
-        await finish(job, {state: 'completed', error: null, resultRef, payload: null,
-          summary: payload.task.slice(0, 512), runs: (job.runs ?? 0) + 1,
-          usage: {wallMs: (job.usage?.wallMs ?? 0) + (Date.now() - started), turns: job.usage?.turns ?? 0}});
-        await audit('run-completed', ticket.ticketId, {reminder: true});
-        await notify(job, 'completed', payload.task);
+        // Win the lease before notifying. A crash after commit leaves an
+        // unknown delivery, never a second send for this occurrence.
+        if (!await finish(job, {state:'completed',error:null,resultRef,payload:null,
+          summary:null,delivery:'unknown',runs:(job.runs??0)+1,
+          usage:{wallMs:(job.usage?.wallMs??0)+(Date.now()-started),turns:0}})) return true;
+        const delivery=await notify(job,'completed',payload.task).catch(()=> 'unknown');
+        await transactJobs((store,rows)=>{
+          const row=rows.find(item=>item.id===job.id);
+          if(row)store.put({...row,delivery});
+        }).catch(()=>{});
+        await audit('run-completed', ticket.ticketId, {reminder:true,delivery}).catch(()=>{});
         return true;
       }
       const credential = await credentialFor(ticket);
@@ -977,6 +974,10 @@ export function createJobQueue({
       for (const entry of parsed.audit ?? []) {
         await audit(entry.type ?? 'tool-call', ticket.ticketId, entry.detail ?? {});
       }
+      if (parsed.error || parsed.blocked || (parsed.yielded && external(ticket))) {
+        const reason=failureReason(parsed.error || parsed.blocked || 'BG_RESULT_UNKNOWN');
+        return fail(reason.code,reason.state,parsed.detail);
+      }
       if (parsed.yielded) {
         // Segment deadline: checkpoint and re-queue; the turn is not lost.
         const checkpointRef = await storeSealedChunks(job, key, 'checkpoint',
@@ -992,7 +993,7 @@ export function createJobQueue({
         await audit('run-yielded', ticket.ticketId, {wallMs, turns, exhausted});
         return true;
       }
-      const output = {...parsed, task: payload.task, sessionId: payload.sessionId ?? null,
+      const output = {...parsed,sourceSession:payload.sourceSession,sourceTurn:payload.sourceTurn,task: payload.task, sessionId: payload.sessionId ?? null,
         scheduleId: job.scheduleId ?? null,
         ...(Object.keys(pluginStates).length ? {pluginStates} : {})};
       delete output.audit;
@@ -1009,11 +1010,8 @@ export function createJobQueue({
       return true;
     } catch (error) {
       runtime = undefined;
-      const code = String(error?.message ?? error)
-        .match(/BG_(?:LOCAL_TIMEOUT|LOGIN_REQUIRED|PLAN_EXPIRED|EXTENSION_REQUIRED|USERSCRIPT_REQUIRES_PAGE|TOOL_CALLS_UNEXECUTED|TICKET_[A-Z_]+|ORIGIN_(?:REVOKED|GRANTS_[A-Z]+)|PROVIDER_CHANGED|BUDGET_EXHAUSTED|NEEDS_ATTENTION)/)?.[0]
-        || 'BG_LOCAL_FAILED';
-      return fail(code, code.startsWith('BG_TICKET') || code.startsWith('BG_ORIGIN_')
-        ? 'needs_attention' : 'failed', error?.message ?? error);
+      const {code,state}=failureReason(error);
+      return fail(code,state,error?.message ?? error);
     }
   }
 
@@ -1033,6 +1031,8 @@ export function createJobQueue({
     for (const spec of ticket.scope.plugins ?? []) {
       const [pluginId, toolName] = spec.split(':');
       const bundle = await pluginBundle(pluginId).catch(() => null);
+      if(ticket.pluginRevisions && (!bundle || bundle.revision!==ticket.pluginRevisions[ticket.scope.plugins.indexOf(spec)]))
+        throw Error('BG_NEEDS_ATTENTION: plugin revision changed');
       const pkg = bundle?.kind === 'view'
         ? JSON.parse(bundle.pkgJson) : bundle?.pkg;
       const tool = pkg?.tools?.find(item => item.name === toolName);
@@ -1131,6 +1131,8 @@ export function createJobQueue({
           throw Error('BG_NEEDS_ATTENTION');
         }
         const bundle = await pluginBundle(request.pluginId);
+        if(ticket.pluginRevisions && bundle?.revision!==ticket.pluginRevisions[ticket.scope.plugins.indexOf(spec)])
+          throw Error('BG_NEEDS_ATTENTION: plugin revision changed');
         if (!bundle) {
           await audit('plugin-needs-attention', ticket.ticketId, {spec, reason: 'not-provisioned'});
           throw Error('BG_NEEDS_ATTENTION');
@@ -1160,13 +1162,6 @@ export function createJobQueue({
       },
       async createSubticket(request) {
         return createSubticket(job, request, payload.browserWindow);
-      },
-      async javascript(request) {
-        // Extension CSP forbids blob workers; the custodian supplies a
-        // shipped sandbox worker there. PWA tier uses the blob worker.
-        return javascriptCall
-          ? javascriptCall(request)
-          : runJavascriptSandbox(request.code, request.input);
       },
       async audit(type, detail) { await audit(type, ticket.ticketId, detail ?? {}); },
       async heartbeat() { await heartbeat(job); },
@@ -1199,6 +1194,7 @@ export function createJobQueue({
       tier: parent.tier, scope, budget,
       expiresAt: request.expiresAt, revokeEpoch: parent.revokeEpoch ?? 0,
     };
+    if(parent.pluginRevisions)ticket.pluginRevisions=scope.plugins.map(spec=>parent.pluginRevisions[parent.scope.plugins.indexOf(spec)]);
     const child = await enqueue({
       ticket, due: request.due, schedule: request.schedule ?? null,
       payload: {task: request.task, context: request.context ?? null, browserWindow},
@@ -1209,7 +1205,10 @@ export function createJobQueue({
 
   async function notify(job, state, message) {
     const policy = await transactJobs((store, rows) => rows.find(row => row.id === POLICY));
-    if (policy?.notifications) await onNotify(job, state, policy, message).catch(() => {});
+    if (!policy?.notifications) return 'disabled';
+    if (message && policy.daytime && !withinHours(policy,new Date().getHours())) return 'quiet';
+    try {return await onNotify(job,state,policy,message)===false ? 'denied' : 'sent';}
+    catch {return 'failed';}
   }
 
   async function scheduleWake() {
@@ -1219,7 +1218,10 @@ export function createJobQueue({
       return jobs.reduce((earliest, row) => {
         if (row.state === 'held') return Math.min(earliest, Date.now() + 30000);
         if (row.state === 'running') return Math.min(earliest, (row.lease?.expiresAt ?? row.changed) + 1000);
-        if (['queued', 'scheduled'].includes(row.state)) return Math.min(earliest, row.due);
+        if (['queued', 'scheduled'].includes(row.state)) {
+          const due = runnable(row) ? row.due : Math.max(row.due,Date.now()+60000);
+          return Math.min(earliest,due);
+        }
         return earliest;
       }, Infinity);
     });
@@ -1304,6 +1306,9 @@ export function createJobQueue({
     } else if (message.action === 'policy') {
       const result = await transactJobs((store, rows) => {
         const policy = {...rows.find(row => row.id === POLICY), id: POLICY};
+        if(typeof message.daytime==='boolean')policy.daytime=message.daytime;
+        if ('startHour' in message || 'endHour' in message)
+          Object.assign(policy,reminderHours({...policy,...message}));
         if (typeof message.enabled === 'boolean') policy.enabled = message.enabled;
         if (typeof message.notifications === 'boolean') policy.notifications = message.notifications;
         if (['en', 'zh-Hant'].includes(message.locale)) policy.locale = message.locale;
@@ -1313,7 +1318,7 @@ export function createJobQueue({
             if (['held', 'queued', 'failed', 'interrupted', 'unlock_required'].includes(row.state)) store.delete(row.id);
           }
         }
-        return {enabled: !!policy.enabled, notifications: !!policy.notifications, locale: policy.locale};
+        return {enabled: !!policy.enabled, notifications: !!policy.notifications, daytime:!!policy.daytime, ...reminderHours(policy), locale: policy.locale};
       });
       reply(result);
       if (message.enabled) await wake();
@@ -1344,6 +1349,20 @@ export function createJobQueue({
       // (already migrated/invalidated) are affected. Returns 0 deletions.
       await audit('provider-change-noted', null, {});
       reply(0);
+    } else if (['snooze','acknowledge'].includes(message.action)) {
+      await transactJobs((store,rows)=>{
+        const row=expire(store,rows).find(item=>item.id===message.id);
+        if (!row?.ticket || row.ticket.providerRef || !row.scheduleId) throw Error('BG_INVALID');
+        if(message.action==='snooze'){
+          if(row.state!=='scheduled'||row.repeatMs||row.due+600000>row.ticket.expiresAt||row.due!==message.due) throw Error('BG_INVALID');
+          store.put({...row,due:row.due+600000,changed:Date.now()});
+        }else{
+          if(row.state!=='completed')throw Error('BG_INVALID');
+          store.put({...row,acknowledged:true,changed:Date.now()});
+        }
+      });
+      reply(null);
+      await scheduleWake();
     } else if (message.action === 'schedule-remove') {
       const result = await transactJobs((store, rows) => {
         const schedule = rows.find(row => row.scheduleId === message.id &&
@@ -1461,7 +1480,7 @@ export function createJobQueue({
       await transactJobs((store, rows) => {
         if (rows.length) throw Error('ui.backup.not_empty');
         if (data.policy) store.add({id: POLICY, enabled: data.policy.enabled,
-          notifications: !!data.policy.notifications, locale: data.policy.locale === 'zh-Hant' ? 'zh-Hant' : 'en'});
+          notifications: !!data.policy.notifications, daytime:!!data.policy.daytime, ...reminderHours(data.policy), locale: data.policy.locale === 'zh-Hant' ? 'zh-Hant' : 'en'});
         for (const row of records) store.add(row);
       });
       reply(true);

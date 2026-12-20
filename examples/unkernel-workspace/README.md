@@ -1,7 +1,10 @@
-# unkernel 終端機
+# unkernel 終端機與選配 GUI
+
+這是前景插件。Guest HTTP 不帶瀏覽器 Cookie，無法接手已登入分頁。互動網站請搭配 Browser Controller。關閉瀏覽器後 Linux 也會停止。詳見[工具執行架構](../../docs/wiki/architecture.md)。
 
 | 用途 | 匯入的 manifest | 預設啟動 |
 | --- | --- | --- |
+| 使用 Linux 圖形程式 | [manifest.gui.json](manifest.gui.json) | Debian，800 × 600，前景插件 |
 | 下載開發套件、呼叫公開 HTTP／HTTPS API | [manifest.json](manifest.json) | Debian，1 CPU，1024 MiB，MITM |
 | iPad 或低記憶體裝置先試 base shell | [manifest.base.json](manifest.base.json) | Base shell，1 CPU，512 MiB，MITM + curl |
 | 連 tailnet 或透過 Exit Node 出網（iPad／Base shell） | [manifest.tailscale-base.json](manifest.tailscale-base.json) | 僅 Base shell，不下載 distro 與多核心 kernel |
@@ -14,9 +17,15 @@
 
 來源：unkernel SDK 來自 [pithings/unkernel](https://github.com/pithings/unkernel) 的 `v0.3.0-261130-3ef745b` release；各 manifest 以 SHA-256 釘選其 archive 與本目錄的 `terminal.html`、`guest-tls/` 資產。
 
+## GUI 操作
+
+匯入 `manifest.gui.json` 並開啟 `unkernel_gui`。在終端啟動支援 /dev/fb0 的程式，顯示啟用後點畫面取得焦點。鍵盤與滑鼠由 [gui.js](gui.js) 送到 guest 的 evdev。Agent 可用 `canvas_snapshot`、`canvas_click`、`canvas_drag`、`canvas_scroll`、`canvas_type`，每步重新讀畫面確認。文字輸入前先點客體畫面，避免把鍵盤事件送到終端。視覺操作需要可處理影像的模型。畫面可能含敏感資訊，請先確認模型目的地。
+
+這份 Debian 未預裝圖形桌面、Firefox 或 Chromium。若要在客體內瀏覽網頁，需自行提供圖形工作階段和瀏覽器。網路沿用下節的規則，HTTP 代理不會帶入外層分頁的登入狀態。從專案根目錄執行 `node tools/build-unkernel-gui.cjs` 重新產生插件，附加 `--check` 可核對版本。一般終端安裝不會啟動 GUI。
+
 ## MITM，不需 Tailscale
 
-1. 安裝並啟用與應用程式配套的 native companion：wasm-agent extension（現行 0.7.10）或 userscript（現行 1.5.3；Safari 轉址只能事後偵測拒絕）。companion 預設只允許本機開發 origin；GitHub Pages（`https://cw20081.github.io`）或自架部署需把網站 origin 加入允許清單（不要加路徑），儲存後重新整理應用頁。此範例的 guest DNS、HTTP 和 HTTPS 走 companion 的 guest-http，成功日誌會顯示 `via extension`（userscript 路徑同樣經 broker 授權）。
+1. 安裝並啟用與應用程式配套的 native companion：wasm-agent extension（現行 0.7.11）或 userscript（現行 1.5.4；Safari 轉址只能事後偵測拒絕）。companion 預設只允許本機開發 origin；GitHub Pages（`https://cw20081.github.io`）或自架部署需把網站 origin 加入允許清單（不要加路徑），儲存後重新整理應用頁。此範例的 guest DNS、HTTP 和 HTTPS 走 companion 的 guest-http，成功日誌會顯示 `via extension`（userscript 路徑同樣經 broker 授權）。
 2. 安裝一般版或 base shell 版，保留其預設啟動設定。一般版的 `distro` 可用 `debian`、`alpine` 或 `none`。要使用附有 curl 的 base shell，請匯入 **base shell 專用清單**，其中包含 curl 資產及其啟動設定。
 3. 開啟終端機，按需核准插件使用的網域。DNS 走 `https://dns.google`，外站依目的 origin 個別授權。啟動時會自動把本次掛載的公開 CA 放進 guest。等終端顯示 `[ca-provision] ... exit=0` 後測試。
 

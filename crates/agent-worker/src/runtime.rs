@@ -56,7 +56,11 @@ impl agent::RemoteDelegate for Remote {
     async fn servers(&self) -> Result<Value, String> {
         self.call("_wasm_agent/remote/servers", json!({})).await
     }
-    async fn schedule(&self, params: Value) -> Result<Value, String> {
+    async fn schedule(&self, mut params: Value) -> Result<Value, String> {
+        if let Some(turn)=self.browser_turn.borrow().as_ref(){
+            params["sessionId"]=json!(turn.session);
+            params["sourceTurn"]=json!(turn.id);
+        }
         self.call("_wasm_agent/background/schedule", params).await
     }
     async fn settings(&self, params: Value) -> Result<Value, String> {
@@ -77,6 +81,9 @@ impl agent::JavaScript for Remote {
 }
 #[async_trait(?Send)]
 impl agent::UiTools for Remote {
+    async fn background_revisions(&self,specs:&[Value])->Result<Value,String>{
+        self.call("_wasm_agent/ui_tools",json!({"action":"preflight","specs":specs})).await
+    }
     async fn list(&self) -> Result<Vec<agent::UiTool>, String> {
         let value = self
             .call("_wasm_agent/ui_tools", json!({"action":"list"}))
@@ -614,7 +621,7 @@ impl Runtime {
             transcript_systems: agent.as_ref().map(|a| a.transcript_systems()).unwrap_or_default(),
             mode: agent
                 .as_ref()
-                .map(|a| mode(a.mode()).into())
+                .map(|a| session_mode(a).into())
                 .unwrap_or("smart".into()),
             read_only: agent.as_ref().is_some_and(|a| a.read_only()),
             local_read_only: agent.as_ref().is_some_and(|a| a.read_only()),
@@ -674,7 +681,6 @@ impl Runtime {
         a.set_browser(Arc::new(self.remote.clone()));
         a.set_browser_origin_grants(Arc::new(self.remote.clone()));
         a.set_mcp(Arc::new(self.remote.clone()));
-        a.set_javascript(Arc::new(self.remote.clone()));
         a.set_ui_tools(Arc::new(self.remote.clone()));
         a.set_remote_delegate(Arc::new(self.remote.clone()));
         a.set_approver(Arc::new(Approval {
@@ -897,7 +903,7 @@ impl Runtime {
                 let id = self.sessions().create(&mut idx).await.map_err(err)?;
                 *self.index.borrow_mut() = idx;
                 self.open(&id).await?;
-                Ok(json!({"sessionId":id,"modes":mode_state(self.current()?.mode())}))
+                Ok(json!({"sessionId":id,"modes":mode_state(session_mode(self.current()?.as_ref()))}))
             }
             "session/load" => {
                 if p["cwd"] != "/workspace"
@@ -920,15 +926,16 @@ impl Runtime {
                 for (user, text) in self.current()?.transcript() {
                     self.peer.notify("session/update",json!({"sessionId":id,"update":{"sessionUpdate":if user{"user_message_chunk"}else{"agent_message_chunk"},"content":{"type":"text","text":text}}}));
                 }
-                Ok(json!({"modes":mode_state(self.current()?.mode())}))
+                Ok(json!({"modes":mode_state(session_mode(self.current()?.as_ref()))}))
             }
             "session/set_mode" => {
                 let a = self.verify_session(&p)?;
                 let m = text(&p, "modeId")?;
                 agent_wire::mode(&m)?;
-                a.save_mode(goose_mode(&m)).await.map_err(err)?;
+                a.save_policy(goose_mode(&m),m=="review").await.map_err(err)?;
                 Ok(json!({}))
             }
+            "_wasm_agent/settings/reviews" => Ok(json!(self.current()?.review_history().await.map_err(err)?)),
             "_wasm_agent/settings/commands" => {
                 let mut commands = agent::command::BUILTINS
                     .iter()
@@ -963,7 +970,12 @@ impl Runtime {
                 let services = agent.services();
                 let action = text(&p, "action")?;
                 let key = p["key"].as_str().unwrap_or_default();
-                let result = if action == "recall" {
+                if action=="allow-auto" && (p["scope"]!=p["preferenceScope"] || !p["scope"].is_string()){
+                    return Err(err("Provider or workspace changed. Reload settings."));
+                }
+                let result = if matches!(action.as_str(),"allow-auto"|"deny-auto"){
+                    services.memory(&action,key,Some(&json!({"revision":p["revision"],"scope":p["preferenceScope"]}).to_string())).await
+                }else if action == "recall" {
                     services.recall(key).await
                 } else {
                     services.memory(&action, key, p["content"].as_str()).await
@@ -973,7 +985,9 @@ impl Runtime {
                     action.as_str(),
                     "recall" | "retrieve" | "candidates" | "undo-list" | "overview"
                 ) {
-                    serde_json::from_str(&result).map_err(err)
+                    let mut data:Value=serde_json::from_str(&result).map_err(err)?;
+                    if action=="overview"{data["scope"]=p["preferenceScope"].clone();}
+                    Ok(data)
                 } else {
                     Ok(json!({}))
                 }
@@ -1034,6 +1048,11 @@ impl Runtime {
             return Err(err("session is busy"));
         }
         let _busy = Busy(&self.busy);
+        if p["javascriptEnabled"] == true {
+            agent.set_javascript(Arc::new(self.remote.clone()));
+        } else {
+            agent.clear_javascript();
+        }
         let blocks = p["prompt"]
             .as_array()
             .ok_or_else(|| RpcError::invalid("prompt required"))?;
@@ -1065,7 +1084,7 @@ impl Runtime {
             selected_transport: None,
         });
         let result = self
-            .run_input(&agent, &input, p["_meta"]["wasm_agent"]["handoff"].as_str())
+            .run_input(&agent, &input, p["_meta"]["wasm_agent"]["handoff"].as_str(),p["preferenceScope"].as_str())
             .await;
         drop(browser_turn);
         self.load_index().await;
@@ -1091,6 +1110,7 @@ impl Runtime {
         agent: &Rc<Agent>,
         input: &str,
         handoff: Option<&str>,
+        scope:Option<&str>,
     ) -> Result<String, RpcError> {
         use agent::command::{Command, HELP, parse};
         let prepared;
@@ -1148,11 +1168,15 @@ impl Runtime {
                             }
                         });
                 }
+                Command::ReviewMode => {
+                    agent.save_policy(GooseMode::SmartApprove,true).await.map_err(err)?;
+                    return Ok("權限模式：review".into())
+                }
                 Command::Mode(m) => {
                     if let Some(m) = m {
                         agent.save_mode(m).await.map_err(err)?;
                     }
-                    return Ok(format!("權限模式：{}", mode(agent.mode())));
+                    return Ok(format!("權限模式：{}", session_mode(agent)));
                 }
                 Command::Worker { name, effort } => {
                     if let Some(name) = name {
@@ -1395,6 +1419,8 @@ impl Runtime {
         };
         let result = if plan {
             agent.plan_with(text, &mut event).await
+        } else if text==input && !input.trim_start().starts_with('/') {
+            agent.send_personal(text,&mut event,handoff,scope.unwrap_or_default()).await
         } else if let Some(job) = handoff {
             agent.send_with_handoff(text, &mut event, job).await
         } else {
@@ -1434,8 +1460,9 @@ fn goose_mode(m: &str) -> GooseMode {
         _ => GooseMode::SmartApprove,
     }
 }
-fn mode_state(m: GooseMode) -> Value {
-    json!({"currentModeId":mode(m),"availableModes":[{"id":"auto","name":"ui.run_automatically.b1360bce"},{"id":"approve","name":"ui.ask_every_time.cf7aef73"},{"id":"smart","name":"智慧審核"},{"id":"chat","name":"ui.chat_only.585bf7c5"}]})
+fn session_mode(agent:&Agent)->&'static str {if agent.reviews_for_user(){"review"}else{mode(agent.mode())}}
+fn mode_state(m: &str) -> Value {
+    json!({"currentModeId":m,"availableModes":[{"id":"review","name":"ui.review_for_me"},{"id":"auto","name":"ui.run_automatically.b1360bce"},{"id":"approve","name":"ui.ask_every_time.cf7aef73"},{"id":"smart","name":"智慧審核"},{"id":"chat","name":"ui.chat_only.585bf7c5"}]})
 }
 #[wasm_bindgen(start)]
 pub fn start() -> Result<(), JsValue> {

@@ -46,5 +46,23 @@
   },
   "ext_risk_transaction_exact": {
     "message": "Exact transaction button patterns"
+  },
+  "ext_control_title": {
+    "message": "Web page control"
+  },
+  "ext_control_hint": {
+    "message": "Pause foreground and scheduled browser actions in this extension across all tabs. Already sent actions, other tools and userscripts are unaffected. After resuming, the agent needs a fresh snapshot. Interrupted tasks may need your attention."
+  },
+  "ext_control_pause": {
+    "message": "Pause control"
+  },
+  "ext_control_resume": {
+    "message": "Resume control"
+  },
+  "ext_control_paused": {
+    "message": "Paused"
+  },
+  "ext_control_active": {
+    "message": "Active"
   }
 }

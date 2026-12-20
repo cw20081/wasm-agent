@@ -5,27 +5,66 @@ use crate::{Broker, BrokerError, ProviderConfig, STORAGE_KEY, profiles, storage}
 
 const LABEL: &str = "system_one";
 
+trait DecisionFactory: Sync {
+    fn endpoint(&self, cfg: &ProviderConfig, url: &url::Url) -> Result<(String, String), BrokerError>;
+}
+
+struct DefaultFactory;
+struct NvidiaFactory;
+struct CloudflareFactory;
+static DEFAULT_FACTORY: DefaultFactory = DefaultFactory;
+static NVIDIA_FACTORY: NvidiaFactory = NvidiaFactory;
+static CLOUDFLARE_FACTORY: CloudflareFactory = CloudflareFactory;
+
+// Explicit profile selection takes precedence; host matching preserves existing profiles.
+const FACTORIES: &[(&str, &str, &dyn DecisionFactory)] = &[
+    ("cloudflare", "api.cloudflare.com", &CLOUDFLARE_FACTORY),
+    ("nvidia", "integrate.api.nvidia.com", &NVIDIA_FACTORY),
+];
+
+fn invalid_url() -> BrokerError { BrokerError::Agent("ui.system_one.invalid_url".into()) }
+
+impl DecisionFactory for DefaultFactory {
+    fn endpoint(&self, cfg: &ProviderConfig, url: &url::Url) -> Result<(String, String), BrokerError> {
+        Ok((url.as_str().trim_end_matches('/').to_owned(), cfg.model.clone()))
+    }
+}
+
+impl DecisionFactory for NvidiaFactory {
+    fn endpoint(&self, cfg: &ProviderConfig, url: &url::Url) -> Result<(String, String), BrokerError> {
+        let mut endpoint = url.clone();
+        if endpoint.path().trim_end_matches('/') == "/v1" {
+            endpoint.set_path("/v1/systemone");
+        }
+        Ok((endpoint.as_str().trim_end_matches('/').to_owned(), cfg.model.clone()))
+    }
+}
+
+impl DecisionFactory for CloudflareFactory {
+    fn endpoint(&self, cfg: &ProviderConfig, url: &url::Url) -> Result<(String, String), BrokerError> {
+        if url.host_str() != Some("api.cloudflare.com") || !url.path().starts_with("/client/v4/accounts/") {
+            return Err(invalid_url());
+        }
+        let path = url.path().trim_end_matches('/');
+        let root = path.strip_suffix("/ai/v1").or_else(|| path.strip_suffix("/ai/run"))
+            .or_else(|| path.split_once("/ai/run/").map(|(root, _)| root)).ok_or_else(invalid_url)?;
+        let model = cfg.model.trim();
+        let model_path = if model.contains('/') { model.to_owned() } else { format!("@cf/cloudflare/{model}") };
+        let mut endpoint = url.clone();
+        endpoint.set_path(&format!("{root}/ai/run/{model_path}"));
+        Ok((endpoint.to_string(), model.rsplit('/').next().unwrap_or(model).to_owned()))
+    }
+}
+
 fn decision_endpoint(cfg: &ProviderConfig) -> Result<(String, String), BrokerError> {
     let base = llm::normalize_base_url(&cfg.base_url)?;
-    let parsed = url::Url::parse(&base).map_err(|_| BrokerError::Agent("ui.system_one.invalid_url".into()))?;
-    let cloudflare = parsed.host_str() == Some("api.cloudflare.com")
-        && parsed.path().starts_with("/client/v4/accounts/");
-    if cfg.decision_api.as_deref() == Some("cloudflare") && !cloudflare {
-        return Err(BrokerError::Agent("ui.system_one.invalid_url".into()));
-    }
-    if cloudflare {
-        let path = parsed.path().trim_end_matches('/');
-        let root = path.strip_suffix("/ai/v1").or_else(|| path.strip_suffix("/ai/run"))
-            .or_else(|| path.split_once("/ai/run/").map(|(root, _)| root));
-        if let Some(root) = root {
-            let model = cfg.model.trim();
-            let model_path = if model.contains('/') { model.to_owned() } else { format!("@cf/cloudflare/{model}") };
-            return Ok((format!("{}://{}{}{}{}", parsed.scheme(), parsed.host_str().unwrap(), root, "/ai/run/", model_path),
-                model.rsplit('/').next().unwrap_or(model).to_owned()));
-        }
-        return Err(BrokerError::Agent("ui.system_one.invalid_url".into()));
-    }
-    Ok((base, cfg.model.clone()))
+    let url = url::Url::parse(&base).map_err(|_| invalid_url())?;
+    let factory = if let Some(kind) = cfg.decision_api.as_deref() {
+        FACTORIES.iter().find(|(name, _, _)| *name == kind).map(|(_, _, factory)| *factory).ok_or_else(invalid_url)?
+    } else {
+        FACTORIES.iter().find(|(_, host, _)| url.host_str() == Some(*host)).map(|(_, _, factory)| *factory).unwrap_or(&DEFAULT_FACTORY)
+    };
+    factory.endpoint(cfg, &url)
 }
 
 fn decision_payload(cfg: &ProviderConfig, body: &Value) -> Result<(String, Value), BrokerError> {
@@ -225,6 +264,17 @@ mod tests {
         assert_eq!(payload["state"], "hello");
         assert_eq!(payload["questions"], input["questions"]);
         assert!(decision_payload(&cfg, &json!({"messages":[]})).is_err());
+    }
+
+    #[test]
+    fn nvidia_base_and_explicit_endpoint_use_systemone() {
+        let mut cfg = ProviderConfig::new(llm::ProviderKind::OpenAi, "nvidia/nemotron-3.5-decision-8b");
+        for base in ["https://integrate.api.nvidia.com/v1", "https://integrate.api.nvidia.com/v1/", "https://integrate.api.nvidia.com/v1/systemone"] {
+            cfg.base_url = base.into();
+            let (endpoint, payload) = decision_payload(&cfg, &compatibility_test_body()).unwrap();
+            assert_eq!(endpoint, "https://integrate.api.nvidia.com/v1/systemone");
+            assert_eq!(payload["model"], cfg.model);
+        }
     }
 
     #[test]

@@ -203,6 +203,10 @@ globalThis.wasmAgentBackgroundRequest = async source => {
       // background protocol. Loopback development permits unpacked builds.
       const bundle=request.provision?.credentials?.[0];
       if (bundle?.userscriptProxy) throw Error('BG_USERSCRIPT_REQUIRES_PAGE');
+      const pluginSpecs=request.ticket?.scope?.plugins??[];
+      const revisions=pluginSpecs.length?globalThis.wasmAgentPluginPreflight(pluginSpecs):[];
+      if(revisions.some((rev,i)=>rev!==request.ticket.pluginRevisions?.[i]))
+        throw Error('BG_PLUGIN_UNAVAILABLE: revision-changed');
       const create=async()=>{
         const policy=await direct({action:'policy'});
         if (!policy.enabled) throw Error('BG_DISABLED');
@@ -222,9 +226,8 @@ globalThis.wasmAgentBackgroundRequest = async source => {
         localStorage.setItem(extensionState,'1');
         await extensionRequest({action:'policy',...policy},{id});
         // Plugin bundles follow the same companion check as credentials.
-        const pluginSpecs = request.ticket?.scope?.plugins ?? [];
         const plugins = pluginSpecs.length
-          ? await globalThis.wasmAgentBackgroundPlugins(pluginSpecs) : [];
+          ? await globalThis.wasmAgentBackgroundPlugins(pluginSpecs,revisions) : [];
         const provisioned = await extensionRequest({action:'provision',...provision,plugins,originGrants},{id});
         if (provisioned?.pluginStates) {
           globalThis.wasmAgentApplyPluginStates?.(provisioned.pluginStates);
@@ -294,6 +297,8 @@ globalThis.wasmAgentBackgroundRequest = async source => {
       }
       break;
     }
+    case 'snooze':
+    case 'acknowledge':
     case 'finish':
     case 'remove':
     case 'revoke':
@@ -315,7 +320,7 @@ globalThis.wasmAgentBackgroundRequest = async source => {
       });
       break;
     case 'policy': {
-      const change=['enabled','notifications','locale'].some(key=>key in request);
+      const change=['enabled','notifications','locale','daytime','startHour','endHour'].some(key=>key in request);
       result=change ? await navigator.locks.request('wasm-agent/background-policy:'+appScope,async()=>{
         if (extensionUsed()) await sendExtension(request);
         return direct(request);

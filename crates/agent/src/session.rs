@@ -297,6 +297,7 @@ pub struct Agent {
     control: futures::lock::Mutex<()>,
     workspace: Mutex<Arc<dyn Fs>>,
     read_only: Mutex<bool>,
+    review_mode: Mutex<bool>,
 }
 
 #[derive(Debug)]
@@ -378,13 +379,15 @@ impl Agent {
         if let Some(grants) = execution.browser_origin_grants.lock().unwrap().clone() {
             tools.set_browser_origin_grants(grants);
         }
+        let mut review_mode=false;
         let mut read_only = false;
         let mut worker_selection = selection;
         let mut task_plan = None;
         for event in &events {
             match event {
                 Event::WorkerSelection { selection } => worker_selection = selection.clone(),
-                Event::SetMode { mode } => tools.set_mode(*mode),
+                Event::SetMode { mode } => {review_mode=false;tools.set_mode(*mode)},
+                Event::SetReviewMode => {review_mode=true;tools.set_mode(crate::GooseMode::SmartApprove)},
                 Event::SetReadOnly { read_only: value } => read_only = *value,
                 Event::SetTodo { content } => tools.restore_todo(content.clone()),
                 Event::TaskPlan { plan } => task_plan = plan.clone(),
@@ -418,6 +421,7 @@ impl Agent {
             delegations,
             workspace: Mutex::new(workspace),
             read_only: Mutex::new(read_only),
+            review_mode:Mutex::new(review_mode),
             control: futures::lock::Mutex::new(()),
             blocked: Mutex::new(problem.clone()),
             active_cancel: Mutex::new(None),
@@ -455,10 +459,24 @@ impl Agent {
     }
 
     pub fn set_mode(&self, mode: crate::GooseMode) {
+        *self.review_mode.lock().unwrap()=false;
         self.tools.set_mode(mode);
     }
 
-    pub async fn save_mode(&self, mode: crate::GooseMode) -> Result<()> {
+    /// Redacted history: never return arguments, user prompts or tool results.
+    pub async fn review_history(&self)->Result<Vec<Value>,String>{
+        let events=self.log.load().await?;
+        Ok(events.into_iter().rev().filter_map(|event|match event{
+            Event::Approval{tool,source,at_ms,decision,..} if source.starts_with("review_")=>
+                Some(serde_json::json!({"tool":tool,"source":source,"at":at_ms,"decision":decision})),
+            _=>None,
+        }).take(50).collect())
+    }
+
+    pub fn reviews_for_user(&self)->bool{*self.review_mode.lock().unwrap()}
+    pub async fn save_mode(&self,mode:crate::GooseMode)->Result<()>{self.save_policy(mode,false).await}
+    pub async fn save_policy(&self, mode: crate::GooseMode,review:bool) -> Result<()> {
+        if review && mode!=crate::GooseMode::SmartApprove{return Err(anyhow!("Invalid review mode"))}
         let _control = self
             .control
             .try_lock()
@@ -467,10 +485,11 @@ impl Agent {
             return Err(anyhow!(why));
         }
         self.log
-            .append(&[Event::SetMode { mode }])
+            .append(&[if review {Event::SetReviewMode}else{Event::SetMode { mode }}])
             .await
             .map_err(anyhow::Error::msg)?;
         self.tools.set_mode(mode);
+        *self.review_mode.lock().unwrap()=review;
         Ok(())
     }
     pub fn workspace_fs(&self) -> Arc<dyn Fs> {
@@ -520,6 +539,10 @@ impl Agent {
         self.tools.set_ui_tools(host);
     }
 
+    pub fn clear_javascript(&self) {
+        *self.delegations.execution.javascript.lock().unwrap() = None;
+        self.tools.clear_javascript();
+    }
     pub fn set_javascript(&self, javascript: Arc<dyn crate::JavaScript>) {
         *self.delegations.execution.javascript.lock().unwrap() = Some(javascript.clone());
         self.tools.set_javascript(javascript);
@@ -698,7 +721,7 @@ impl Agent {
         let read_only = *self.read_only.lock().unwrap();
         self.log
             .reset(&[
-                Event::SetMode { mode: self.mode() },
+                if self.reviews_for_user(){Event::SetReviewMode}else{Event::SetMode { mode: self.mode() }},
                 Event::SetReadOnly { read_only },
                 Event::WorkerSelection {
                     selection: self.worker_selection(),
@@ -792,11 +815,11 @@ impl Agent {
     /// Like [`send`](Self::send), but hands every GDK event (streamed message chunks, usage…) to
     /// `on_event` while the turn is running, so a UI can render the reply as it arrives.
     pub async fn send_with(&self, text: &str, on_event: &mut EventCallback<'_>) -> Result<Turn> {
-        self.send_inner(text, on_event, false, None).await
+        self.send_inner(text, on_event, false, None,None).await
     }
 
     pub async fn plan_with(&self, text: &str, on_event: &mut EventCallback<'_>) -> Result<Turn> {
-        self.send_inner(text, on_event, true, None).await
+        self.send_inner(text, on_event, true, None,None).await
     }
 
     pub async fn send_with_handoff(
@@ -805,7 +828,7 @@ impl Agent {
         on_event: &mut EventCallback<'_>,
         job: &str,
     ) -> Result<Turn> {
-        self.send_inner(text, on_event, false, Some(job)).await
+        self.send_inner(text, on_event, false, Some(job),None).await
     }
 
     pub async fn integrate_background_reply(&self, job: &str, text: &str) -> Result<bool> {
@@ -843,12 +866,18 @@ impl Agent {
         Ok(eligible)
     }
 
+    /// Local foreground only. Do not propagate this capability to children.
+    pub async fn send_personal(&self,text:&str,on_event:&mut EventCallback<'_>,handoff:Option<&str>,scope:&str)->Result<Turn>{
+        self.send_inner(text,on_event,false,handoff,Some(scope)).await
+    }
+
     async fn send_inner(
         &self,
         text: &str,
         on_event: &mut EventCallback<'_>,
         plan: bool,
         handoff: Option<&str>,
+        preference_scope:Option<&str>,
     ) -> Result<Turn> {
         let _control = self
             .control
@@ -884,7 +913,18 @@ impl Agent {
                 .flatten()
                 .and_then(|text| crate::workspace_config::browser_hooks(&text).ok())
                 .is_some_and(|hook| hook.review_durable_updates);
-        self.tools.begin_memory_review(review);
+        let skip_memory = preference_scope.is_some() && crate::services::skips_memory(text);
+        let _memory_guard = skip_memory.then(|| {
+            struct Restore<'a>(&'a std::sync::atomic::AtomicBool);
+            impl Drop for Restore<'_> {
+                fn drop(&mut self) {
+                    self.0.store(false, std::sync::atomic::Ordering::Release);
+                }
+            }
+            self.services.skip_memory.store(true, std::sync::atomic::Ordering::Release);
+            Restore(&self.services.skip_memory)
+        });
+        self.tools.begin_memory_review(review && !skip_memory);
         self.delegations.begin();
         let runtime = self.runtime();
         let before = self.conversation.lock().unwrap().messages().clone();
@@ -909,12 +949,22 @@ impl Agent {
             .await?;
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let router = Arc::new(crate::system_one::TurnProvider::new(
+        let mut router = crate::system_one::TurnProvider::new(
             self.provider.clone(), self.provider.backend(), text, &turn_id, !plan, self.tools.clone(), tx.clone(),
-        ));
+        );
+        if let Some(scope)=preference_scope{
+            router.preferences=self.services.preferences(text,scope).await.unwrap_or_default();
+        }
+        let router=Arc::new(router);
+        if self.reviews_for_user() && preference_scope.is_some() && !plan {
+            self.tools.set_reviewer(Some(Arc::new(crate::reviewer::Reviewer{
+                provider:self.provider.clone(),model:self.provider.effective_model_config(&self.model),
+                request:text.into(),remaining:std::sync::atomic::AtomicUsize::new(6),
+            })));
+        }
         struct DecisionScope<'a>(&'a FileTools);
         impl Drop for DecisionScope<'_> {
-            fn drop(&mut self) { self.0.set_decision_run(None); }
+            fn drop(&mut self) { self.0.set_decision_run(None);self.0.set_reviewer(None); }
         }
         let _decision_scope = DecisionScope(&self.tools);
         struct PlanScope<'a>(&'a crate::delegation::PlanTracker);

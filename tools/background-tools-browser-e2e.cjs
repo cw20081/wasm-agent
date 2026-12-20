@@ -8,7 +8,7 @@ const {chromium} = require(process.env.PLAYWRIGHT_PACKAGE ||
   require.resolve('playwright',{paths:[__dirname,path.resolve('app')]}));
 
 const dist = path.resolve(process.env.BACKGROUND_DIST || 'app/dist-background-e2e');
-const output = path.resolve(process.env.BACKGROUND_VIDEO_DIR || 'app/verification');
+const output = path.resolve(process.env.BACKGROUND_TEST_DIR || 'app/verification');
 const prefix = '/local/wasm-agent/';
 const {version:extensionVersion}=require('../extension/manifest.json');
 const packagePath = path.resolve(process.argv[2] ||
@@ -45,6 +45,7 @@ const fixtureFiles = new Map([
   ['/fixtures/index.html',view],['/fixtures/math.wasm',wasm],
 ]);
 
+const blocked=process.env.BLOCKED_CLICK==='1';
 async function main() {
   fs.mkdirSync(output,{recursive:true});
   const addOn = fs.mkdtempSync(path.join(output,'extension-'));
@@ -69,12 +70,21 @@ async function main() {
     if (req.method==='OPTIONS') return res.writeHead(204).end();
     const route = url.pathname.startsWith(prefix) ? '/'+url.pathname.slice(prefix.length) : url.pathname;
     if (route==='/pressed') {clickCount++; return res.end('ok');}
+    if (route==='/manual') {
+      res.setHeader('Content-Type',mime['.html']);
+      return res.end('<button onclick="this.textContent=\'Done\'">Find</button>');
+    }
     if (route==='/controlled') {
       res.setHeader('Content-Type',mime['.html']);
       return res.end(`<!doctype html><title>Background Browser Controller</title>
       <body style="font:24px system-ui;padding:40px"><h1>Browser Controller fixture</h1>
-      <button type="button" style="font:inherit;padding:12px" onclick="this.nextElementSibling.textContent='Click received';fetch('/pressed')">Run browser check</button>
-      <p role="status">Waiting for background task</p></body>`);
+      <${blocked?'button type="button"':'a href="/controlled#ok"'} style="font:inherit;padding:12px" onclick="this.nextElementSibling.textContent='Click received';fetch('/pressed')">Run browser check</${blocked?'button':'a'}>
+      <p role="status">Waiting for background task</p>
+      ${process.env.SHADOW_TARGET==='1' ? `<script>
+        const host = document.body.appendChild(document.createElement('section'));
+        const root = host.attachShadow({mode:'open'});
+        root.append(document.querySelector('a,button'),document.querySelector('p'));
+      </script>` : ''}</body>`);
     }
     if (route==='/v1/chat/completions') {
       let body=''; for await (const chunk of req) body+=chunk;
@@ -84,9 +94,9 @@ async function main() {
       const background = messages.some(message=>message.role==='user' && String(message.content).includes(task));
       const reminder = String(messages.findLast(message=>message.role==='user')?.content).includes('reminder');
       const schedule = reminder ? ['manage_schedule',{action:'create',id:'pwa-reminder-e2e',
-        notify_only:true,message:reminderText,start_at:new Date(Date.now()+20000).toISOString()}] :
+        notify_only:true,message:reminderText,start_at:new Date(Date.now()+50000).toISOString()}] :
         ['manage_schedule',{action:'create',id:'background-tools-e2e',
-        recipe:'.goose/recipes/background-e2e.yaml',start_at:new Date(Date.now()+15000).toISOString(),
+        recipe:'.goose/recipes/background-e2e.yaml',start_at:new Date(Date.now()+45000).toISOString(),
         scope:{tools:['browser_open','browser_snapshot','browser_action'],
           browserActions:['click'],
           plugins:['test_math:add','test_view:js_read','test_view:canvas_snapshot','test_view:canvas_click']}}];
@@ -127,7 +137,10 @@ async function main() {
           next=['browser_action',{transport:'extension',request:{version:1,request_id:'e2e-click',
             binding:snapshot.binding,action:{type:'click',node:node.id}}}];
         }
-        if (step===8) {
+        if (step===8 && blocked) {
+          assert.match(JSON.stringify(last.content),/BG_NETWORK_AUTHORIZATION_REQUIRED/);
+          reply='No click made';
+        }else if (step===8) {
           assert.match(JSON.stringify(last.content),/"?success"?.*true/);
           const deadline=Date.now()+3000;
           while (clickCount!==1 && Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,100));
@@ -175,12 +188,41 @@ async function main() {
   try {
     context=await chromium.launchPersistentContext('',{headless:true,channel:'chromium',
       ignoreDefaultArgs:['--disable-extensions'],
-      viewport:{width:1280,height:800},recordVideo:{dir:output,size:{width:1280,height:800}},
+      viewport:{width:1280,height:800},
       executablePath:process.env.CHROMIUM_EXECUTABLE,
       args:['--no-sandbox','--disable-dev-shm-usage','--disable-extensions-except='+addOn,'--load-extension='+addOn]});
     const worker=context.serviceWorkers().find(item=>item.url().startsWith('chrome-extension:'))
-      ?? await context.waitForEvent('serviceworker');
+      ?? await context.waitForEvent('serviceworker',{predicate:item=>item.url().startsWith('chrome-extension:')});
     await worker.evaluate(origin=>chrome.storage.local.set({appOrigins:[origin]}),origin);
+    if (process.env.TEST_HANDOFF==='1') {
+      const target=await context.newPage(), settings=await context.newPage();
+      await target.goto(controlledOrigin+'/manual');
+      await settings.goto(new URL('/options.html',worker.url()).href);
+      const toggle=settings.locator('#control-toggle');
+      const send=(op,request)=>worker.evaluate(async ({origin,op,request})=>{
+        const tab=(await chrome.tabs.query({})).find(tab=>tab.url===origin+'/manual');
+        return chrome.tabs.sendMessage(tab.id,{type:'wasm-agent-browser-target-v1',
+          origin,owner:'manual',tabId:tab.id,op,request},{frameId:0});
+      },{origin:controlledOrigin,op,request});
+      const action=({value})=>({request:{version:1,request_id:'manual',binding:value.binding,
+        action:{type:'click',node:value.nodes.find(n=>n.name==='Find').id}}});
+      const old=action(await send('snapshot'));
+      await toggle.click();
+      await settings.waitForSelector('#control-toggle[data-paused=true]');
+      assert.equal((await send('action',old)).error,'BROWSER_CONTROL_PAUSED');
+      await settings.reload();
+      await settings.waitForSelector('#control-toggle[data-paused=true]');
+      assert.equal((await send('snapshot')).error,'BROWSER_CONTROL_PAUSED');
+      await toggle.click();
+      await settings.waitForSelector('#control-toggle[data-paused=false]');
+      assert.equal((await send('action',old)).error,'STALE_SNAPSHOT');
+      assert.equal(await target.locator('button').textContent(),'Find');
+      assert.equal((await send('action',action(await send('snapshot')))).value.success,true);
+      assert.equal(await target.locator('button').textContent(),'Done');
+      await settings.close();
+      await target.close();
+      console.log('PASS: extension pause persists, blocks reads and clicks, resume requires fresh snapshot');
+    }
     await context.grantPermissions(['notifications'],{origin});
     context.on('page',page=>{
       if(page!==agent && page!==witness) {
@@ -224,6 +266,26 @@ async function main() {
       await writer.close();
       await wasmAgentBackgroundRequest(JSON.stringify({action:'policy',enabled:true,notifications:true,locale:'en'}));
     },{origin,task});
+    if (!blocked) {
+      await agent.locator('#settings-toggle').click();
+      await agent.getByRole('tab',{name:/^(Agent|代理)$/}).click();
+      const panel=agent.locator('#settings-background');
+      const toggle=panel.getByText(/Limit reminders to local hours|提醒限裝置當地時段/);
+      await toggle.click();
+      for(const [name,hour] of [[/Start \(inclusive\)|開始通知/,'21:00'],[/End \(exclusive\)|停止通知/,'06:00']]){
+        const field=panel.getByRole('textbox',{name});
+        await field.click();
+        await panel.getByRole('option',{name:hour,exact:true}).click();
+        await agent.waitForFunction(([id,hour])=>document.getElementById(id)?.value===hour,
+          [await field.getAttribute('id'),hour]);
+      }
+      await toggle.click();
+      await panel.getByRole('textbox',{name:/Start \(inclusive\)|開始通知/}).waitFor({state:'hidden'});
+      const policy=await agent.evaluate(async()=>JSON.parse(await wasmAgentBackgroundRequest('{"action":"policy"}')));
+      assert.deepEqual([policy.daytime,policy.startHour,policy.endHour],[false,21,6]);
+      await agent.locator('#settings-close').click();
+      console.log('PASS reminder window in application settings');
+    }
     const scheduleThroughChat = async (prompt,response) => {
       await agent.locator('#prompt').fill(prompt);
       await agent.locator('#send').click();
@@ -267,7 +329,7 @@ async function main() {
           await witness.locator('#state').evaluate((el,text)=>{el.textContent=text;},reminderText);
         }
       }
-      if(Object.keys(notices).length && pwaNotified) break;
+      if(!blocked && Object.keys(notices).length && pwaNotified) break;
       const queue=await worker.evaluate(async scope=>{
         const db=await new Promise((resolve,reject)=>{
           const request=indexedDB.open('wasm-agent-job:'+scope);
@@ -286,6 +348,12 @@ async function main() {
       if (JSON.stringify(queue)!==previousState) {
         previousState=JSON.stringify(queue);
         console.log('Extension queue:',previousState);
+      }
+      if(blocked && queue.some(row=>row.state==='needs_attention')){
+        assert(queue.some(row=>row.error==='BG_NETWORK_AUTHORIZATION_REQUIRED' && row.attempts===1));
+        assert.equal(clickCount,0);
+        console.log('PASS: unknown button destination blocked, exact receipt, zero external clicks');
+        return;
       }
       assert(!queue.some(row=>['needs_attention','failed','expired'].includes(row.state)),previousState);
       await new Promise(resolve=>setTimeout(resolve,250));
@@ -314,17 +382,8 @@ async function main() {
     await resultPage.locator('.inline-activity summary').filter({hasText:'browser_action'}).waitFor();
     await resultPage.waitForTimeout(2100);
     console.log('PASS: packaged extension, signed schedule, real binary and canvas WASM, controller click, notification and reopened result');
-    const videos=[agent,witness,popup,resultPage].filter(Boolean).map(page=>page.video());
     await context.close();
     context=null;
-    const parts=await Promise.all(videos.map(video=>video.path()));
-    const file=path.join(output,'background-tools-e2e.mp4');
-    execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-y',
-      ...parts.flatMap(part=>['-i',part]),'-filter_complex',
-      parts.map((_,index)=>'['+index+':v]').join('')+'concat=n='+parts.length+':v=1:a=0[out]',
-      '-map','[out]','-c:v','libx264','-pix_fmt','yuv420p',
-      '-movflags','+faststart',file]);
-    console.log('Recording:',file);
   } finally {
     await context?.close();
     server.close();

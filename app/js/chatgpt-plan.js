@@ -59,7 +59,7 @@ const attempt = () => new Promise((resolve, reject) => {
     // The timeout measures silence, not total duration: a long model
     // stream or download that keeps producing data must not be killed
     // at a fixed wall-clock deadline.
-    if (connected && ['download-progress', 'progress', 'chunk', 'ready'].includes(message.type)) armTimer();
+    if (connected && ['download-progress', 'progress'].includes(message.type)) armTimer();
     if (message.type === 'download-progress') { onDownloadProgress?.(message.loaded, message.total); return; }
     if (message.type === 'progress') { show(message.messageId ? bridgeText(message.messageId, message.args || {}) : message.text); return; }
     if (message.error) { fail(message.error, message.status, message.retry_after_ms); return; }
@@ -78,9 +78,10 @@ const attempt = () => new Promise((resolve, reject) => {
       resolve({url:message.url,status:message.status,headers:message.headers,reader: {read() {
         if (failure) return Promise.reject(failure);
         if (closed) return Promise.resolve({done: true});
-        return new Promise((resolve, reject) => { waiting = {resolve, reject}; port.postMessage({type: 'pull'}); });
+        return new Promise((resolve, reject) => { waiting = {resolve, reject}; armTimer(); port.postMessage({type: 'pull'}); });
       }}, cancel});
     } else if (message.type === 'chunk' && waiting) {
+      clearTimeout(timer); // Backpressure between reads is not a stalled download.
       const current = waiting; waiting = undefined;
       current.resolve({done: message.done, value: new Uint8Array(message.bytes || [])});
       if (message.done) cancel();

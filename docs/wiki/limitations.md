@@ -5,6 +5,8 @@
 
 ## 平台限制
 
+- 網頁控制只掃描頂層文件和開放式 Shadow DOM。每次掃描至多 6,000 個元素，回傳至多 65 個節點。若空間不足，優先保留互動元件。真人按鍵、按下指標或輸入前會使舊快照失效。如要持續停止新操作，請用[擴充套件的暫停控制](companions.md#暫停與恢復網頁控制)。
+
 - **瀏覽器完全關閉時不執行任何背景工作**；喚醒時機由瀏覽器決定，
   best-effort。分頁關閉但瀏覽器開著才是背景執行的定義。
 - **Userscript 沒有背景環境**：無 tier A custodian／ticket／密封 secret／
@@ -39,12 +41,7 @@
   簽章／驗證器）。Userscript identity（含 `buildHash`）由 script
   自報，app 無法讀取已安裝 script 計算雜湊：改過的 script 回報
   相同 `buildHash` 仍判 native。逐檔自我完整性檢查僅 extension 有。
-- 核准卡：自動允許不跳任何授權卡（插件／MCP／排程／host 管理／
-  設定／記憶／委派／指令檔寫入／高風險 browser 動作全放行，
-  secret／clipboard 直接授權並記錄；sandbox-off 於碼變更更新時
-  自動恢復），唯一例外是陌生網域（含分頁實際落地 origin、排程
-  scope origin 與保留的插件／agent 網路 stranger confirm，同一
-  例外）。陌生卡可選「僅本次（不記住）」或「允許並記住」；瀏覽
+- 自動允許仍會詢問陌生網域、記憶變更、排程異動及插件安裝或更新。已授權網域上的高風險瀏覽操作、MCP 和已安裝插件工具仍可能直接執行。陌生卡可選「僅本次（不記住）」或「允許並記住」；瀏覽
   與 agent 連線兩份清單分開、分別撤銷才完全切斷；撤銷於下一次
   呼叫生效，已發行背景 ticket 執行時與目前清單取交集、撤銷即
   擋；撤銷背景同步失敗時設定頁明示未確認。prompt injection
@@ -53,9 +50,7 @@
   模式依對話保存。非自動允許時外部呼叫先核准，「本次對話一律
   允許」適用一般本機工具與已安裝插件自有工具（綁 plugin
   revision、卡列全部工具、epoch 記憶），host 管理／MCP／
-  委派／排程／設定／記憶／指令類路徑逐次。排程預設 scope 很寬
-  （全部背景工具、整個工作區、記憶 readwrite），卡顯示展開後
-  effective scope；自動允許無卡。遠端 Goose backend 的
+  委派／排程／設定／記憶／指令類路徑逐次。背景工作預設不授予工具、工作區、記憶、瀏覽或插件權限。模型任務保留供應商連線。純提醒不需模型。遠端 Goose backend 的
   permission 由遠端決定，本機自動允許管不到。
 - 插件：Component async／resource、WASI Preview 2、WASIX、通用串流／
   backpressure 未完成；任意套件不保證相容。PhotoCraft／DeckCraft 關閉
@@ -63,26 +58,19 @@
   經 companion 有 128 MiB 路由上限，userscript 整包進記憶體可能 OOM，
   大套件請同源提供。
 - Guest 網路：MITM 路徑上傳 ≤1 MiB、回應 ≤128 MiB；憑證釘選、HTTP/3、
-  任意 TCP 不支援；guest CA 每次掛載重新產生（還原路徑在出貨建置未完整
-  驗證）。Tailscale 路徑是 DERP 中繼，不是 WebRTC 直連；exit node／DNS
-  需在你的部署實測，文件中的驗證是本機隔離環境結果。
+  任意 TCP 不支援。guest CA 每次掛載重新產生。Tailscale 使用 DERP 中繼，
+  exit node 與 DNS 取決於部署設定。
 - MCP OAuth 探索與自動換票未支援；進階 Recipe、Open Plugins、A2UI、
-  儲存同步（S3／R2）未開發。見 [TODO](../TODO.md)。
+  儲存同步（S3／R2）不支援。
 - 編輯器限 2 MiB 純文字；GPUI 是獨立選用建置，不是主介面。
 
-## 未驗證／待實機確認
+## 平台相容性
 
-- iPad Safari 實機尚未驗證：Safari 特有行為（BFCache、window.open
-  分頁、event page 喚醒延遲、back／snapshot 延遲）未經實機確認，
-  iPad 路徑標示為實驗性。
-- Chrome MV3 offscreen 背景插件 host 已接線，尚未完整 E2E 驗證。
-- 更多實體 Passkey／PRF、行動裝置檔案授權、跨分頁互斥、損毀與備份
-  復原矩陣未完整驗證（見 TODO）。
+- iPad Safari 支援屬實驗性。分頁開啟、頁面快取和背景喚醒可能影響操作。
+- Passkey 解鎖需要瀏覽器與驗證器支援 WebAuthn PRF。
 
-## 刻意不做
+## 安全邊界
 
-- 不在 examples 放開發工具冒充可安裝範例；不為單一插件寫 host 專屬
-  程式碼。
 - 不把憑證快照放進背景佇列；不靜默刪除到期排程；不靜默丟棄背景
   MCP／插件請求（一律明確拒絕 + audit）。
 - Hash 只證明完整性，不等於來源可信；網路授權不等於防火牆；

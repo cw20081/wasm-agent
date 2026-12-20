@@ -142,12 +142,3 @@ credential provision/rotation, sub-ticket issue/deny, usage. Readable via
 - Tier A workspace: the app snapshots files under `readPaths` into the
   ticket payload (bounded) and applies returned `workspaceWrites` to
   OPFS once when the result is read.
-
-## Verification
-
-`tools/background-tools-browser-e2e.cjs` exercises this specification end
-to end: it builds the extension package and app from the same checkout,
-installs the package in Chromium, schedules through the UI against a local
-deterministic provider fixture, closes the app tab, and checks the WASM
-results, canvas operations, browser click, notification, and reopened
-session.

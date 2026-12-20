@@ -28,6 +28,7 @@ mod task_plan;
 pub use task_plan::TaskPlan;
 pub mod recipes;
 pub mod services;
+mod reviewer;
 mod session;
 pub mod skills;
 mod tools;

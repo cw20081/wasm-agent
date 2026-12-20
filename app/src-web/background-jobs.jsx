@@ -1,5 +1,5 @@
 import React, {useEffect, useState} from 'react';
-import {Button, Group, Stack, Switch, Text} from '@mantine/core';
+import {Button, Group, Select, Stack, Switch, Text} from '@mantine/core';
 import {useCompanions} from './companions.jsx';
 
 const endpoint = '_wasm_agent/settings/background';
@@ -16,13 +16,21 @@ export function BackgroundJobs({request,tr,openSession}) {
   const [notice,setNotice] = useState('');
   const [busy,setBusy] = useState(false);
   const [notifications,setNotifications] = useState(false);
+  const [daytime,setDaytime]=useState(false);
+  const [hours,setHours]=useState({startHour:8,endHour:22});
   const available=useCompanions();
+  const act=(row,action)=>perform(async()=>{
+    await send({action,id:row.id,due:row.due});
+    await refresh();
+  });
   const send = params => request(endpoint,params);
   const refresh = async () => {
     const entries = await send({action:'list'});
     setRows(entries);
     const policy=await send({action:'policy'});
     setEnabled(policy.enabled);
+    setDaytime(!!policy.daytime);
+    setHours({startHour:policy.startHour??8,endHour:policy.endHour??22});
     setNotifications(policy.notifications);
   };
   useEffect(() => {
@@ -65,14 +73,33 @@ export function BackgroundJobs({request,tr,openSession}) {
         });
       }}/>}
     <Text size="sm">{tr('ui.background.transport_details')}</Text>
+    <Switch label={tr('ui.follow.daytime')} checked={daytime} disabled={busy} onChange={e=>{
+      const daytime=e.currentTarget.checked;
+      perform(async()=>{await send({action:'policy',daytime});await refresh();});
+    }}/>
+    {daytime && <Group>
+      {['startHour','endHour'].map(key=><Select key={key} label={tr('ui.follow.'+key)}
+        value={String(hours[key])} allowDeselect={false} disabled={busy} comboboxProps={{withinPortal:false}}
+        data={Array.from({length:24},(_,h)=>({value:String(h),label:String(h).padStart(2,'0')+':00',
+          disabled:h===hours[key==='startHour'?'endHour':'startHour']}))}
+        onChange={value=>perform(async()=>{
+          await send({action:'policy',...hours,[key]:Number(value)});
+          await refresh();
+        })}/>)}
+    </Group>}
     {rows.map(row=><Group key={row.id} justify="space-between">
-      <Text size="sm">{row.scheduleId && <>{row.scheduleId} · </>}{tr(stateLabels[row.state] || row.state)} · {new Date(row.due ?? row.created).toLocaleString()}
+      <Text size="sm">{row.scheduleId && <>{row.scheduleId} · </>}{row.reminder && row.delivery ? tr('ui.follow.'+(row.acknowledged?'done':row.delivery)) : tr(stateLabels[row.state] || row.state)} · {new Date(row.due ?? row.created).toLocaleString()}
         {row.tier && <> · {tr({A:'ui.background.tier_a',B:'ui.background.tier_b',C:'ui.background.tier_c'}[row.tier] || ('tier '+row.tier))}</>}
         {row.error && <> · {row.error}</>}
+        {row.next && <> · {tr('ui.follow.'+row.next)}</>}
         {row.renewalDue && <> · {tr('ui.background.renewal_due',{date:new Date(row.expiresAt).toLocaleDateString()})}</>}
       </Text>
       <Group gap="xs">
-        {['completed','failed'].includes(row.state) && <Button variant="default" disabled={busy} onClick={()=>perform(()=>openSession(row.id))}>{tr('ui.background.open_session')}</Button>}
+        {row.reminder && row.state==='scheduled' && !row.repeatMs && <Button disabled={busy} onClick={()=>act(row,'snooze')}>{tr('ui.follow.snooze')}</Button>}
+        {row.state==='scheduled' && <Button disabled={busy} onClick={()=>act(row,'remove')}>{tr('ui.follow.cancel')}</Button>}
+        {row.reminder && row.delivery && !row.acknowledged && <Button disabled={busy} onClick={()=>act(row,'acknowledge')}>{tr('ui.follow.confirm')}</Button>}
+        {row.receipt && row.scheduleId && <Button variant="default" disabled={busy} onClick={()=>perform(()=>openSession(row.id,true))}>{tr('ui.follow.source')}</Button>}
+        {row.receipt && <Button variant="default" disabled={busy} onClick={()=>perform(()=>openSession(row.id))}>{tr('ui.background.open_session')}</Button>}
       </Group>
     </Group>)}
     {notice && <Text role="status" size="sm">{tr(notice.match(/BG_[A-Z_]+/)?.[0] || notice)}</Text>}

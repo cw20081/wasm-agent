@@ -71,7 +71,7 @@ v1 用於二進位套件，允許 `core`、`component`、`wasi` 和 `extism`。v
 - unkernel 及多執行緒套件須確認 JSPI、SharedArrayBuffer、Cross-Origin Isolation 與 iframe 部署條件。
 - 實際支援範圍以本文件的相容性表及宿主的安裝驗證為準。
 
-## 8. 目前實作與驗收範圍
+## 8. 支援的插件與介面
 
 本節定義目前可安裝的能力範圍。Agent 的 `wasm-plugin` skill 依此檢查任意可讀取的 HTTP／HTTPS 連結或工作區檔案，並以清單及實際呼叫驗證相容性。
 
@@ -83,7 +83,7 @@ v1 用於二進位套件，允許 `core`、`component`、`wasi` 和 `extism`。v
 | Extism | 內建固定 Extism host ABI 子集，支援無外部能力的文字輸入和輸出；匯入超出允許清單或匯出簽名不相容時拒絕安裝。每次呼叫獨立 Worker，記憶體區塊合計上限 1 MiB。 |
 | Web UI / WIT | 延用 v2 Web Package 橋接及內建 CodeMirror 編輯器。第三方是 opaque sandbox iframe，專屬 MessagePort 綁定 frame。新橋接版本增加 nonce，既有 v2 套件仍使用 frame 和 port 配對。v2 的遠端資源由發布者託管，尚未鎖定整組資源的內容。 |
 | 套件生命週期 | Core 二進位存入 App 的 OPFS，登錄在原有 Registry。更新重驗新內容後切換版本並回收舊檔。停用和卸載會撤銷呼叫及 UI，取消／逾時終止 Core Worker。 |
-| 尚未完成 | 跨呼叫的 Component resource、async、WASI Preview 2、WASIX、遠端直接掛載的 Web Package 依賴完整性、通用事件與串流／backpressure。wRPC 僅在雙端相容時採用。 |
+| 不支援 | 跨呼叫的 Component resource、async、WASI Preview 2、WASIX、遠端直接掛載的 Web Package 依賴完整性、通用事件與串流／backpressure。wRPC 僅在雙端相容時採用。 |
 
 WASIX 目前一律拒絕安裝，不以 Preview 1 替代。官方 `@wasmer/sdk` 0.19.1 的瀏覽器 wasm-bindgen glue 包含 `new Function` 與以 Blob 產生的執行碼，不符合本專案禁止動態產生 Host 程式碼的規範；支援 WASIX 需先提供固定且不啟用這些入口的 adapter，並驗證隔離與生命週期。
 
@@ -149,7 +149,7 @@ Agent 可用 `wasm_ui_plugin__inspect` 掃描工作區套件的靜態相依，�
 
 JavaScript bridge 的 workspace manifest 可選擇宣告 `workspaceStartupError` CSS selector。當宣告的元素出現時，host 將其文字作為啟動錯誤回傳，不再只等待操作逾時。獨立示例清單可宣告上游的 `#boot-error:not([hidden])`；只有上游應用實際呈現錯誤時才能取得原因，沒有呈現錯誤時仍會回報逾時。安裝驗證失敗不會將插件註冊為可用。
 
-JavaScript 方法可宣告 `append`，在單一字串參數後加上固定字串。unkernel 五份 manifest 的 `js_execute` 用此功能在指令後送出換行（Enter），Agent 在互動終端機執行指令應使用 `js_execute`（不需自帶換行），或用 `js_exec` 在獨立 shell 取得 stdout/stderr/exit status；`js_write` 維持原始輸入、不會按 Enter，沒有結尾換行的指令只會停在提示行不執行，僅供 Ctrl+C、回答提示等原始輸入。`js_read` 是畫面文字，不是完整終端輸出或退出狀態；輸入成功也不代表命令完成。更新已安裝的工作區插件時可呼叫 `wasm_ui_plugin__update`，提供插件 id 與新 manifest 來源；宿主重新核驗現有檔案和宣告的 SHA-256，驗證成功後更新 manifest 和註冊資訊，不需重新下載資源。重新掛載會使運行中的記憶體狀態重置。設定中的已下載套件也能透過更新按鈕選取新 manifest。
+JavaScript 方法可宣告 `append`，在單一字串參數後加上固定字串。unkernel 各份 manifest 的 `js_execute` 用此功能在指令後送出換行（Enter），Agent 在互動終端機執行指令應使用 `js_execute`（不需自帶換行），或用 `js_exec` 在獨立 shell 取得 stdout/stderr/exit status；`js_write` 維持原始輸入、不會按 Enter，沒有結尾換行的指令只會停在提示行不執行，僅供 Ctrl+C、回答提示等原始輸入。`js_read` 是畫面文字，不是完整終端輸出或退出狀態；輸入成功也不代表命令完成。更新已安裝的工作區插件時可呼叫 `wasm_ui_plugin__update`，提供插件 id 與新 manifest 來源；宿主重新核驗現有檔案和宣告的 SHA-256，驗證成功後更新 manifest 和註冊資訊，不需重新下載資源。重新掛載會使運行中的記憶體狀態重置。設定中的已下載套件也能透過更新按鈕選取新 manifest。
 
 ### 套件邊界
 
@@ -185,26 +185,6 @@ JavaScript 工作區插件宣告 `workspaceFileExchange: true` 後，可在側�
 - **Guest 套件下載** 使用 `examples/unkernel-workspace/manifest.guest-http.json`。範例預設啟動單核心 Debian，透過上游 SDK 的 `fetchRoutes` 將指定 hostname 的 guest HTTP GET／HEAD 送到 `packageHttpRoutes` 設定的 upstream origin。預設列出 Debian 和 Alpine 官方套件鏡像，使用 HTTPS 上游。guest 的套件來源須設定為 `http://`，並維持 apt 或 apk 的簽章驗證。companion 以獨立 HTTP 路由保留上游的狀態碼、Range 及快取驗證標頭。安裝時的工具驗證在離線 frame 進行，掛載後首次請求每一個 origin 時才詢問授權。每個回應上限 128 MiB，可同時執行 8 個請求。上游轉址會中止，鏡像應設定為可直接取得內容的 origin。
 - **Guest HTTPS** 使用 `examples/unkernel-workspace/manifest.json`，預設啟動 Debian。需可用的 native companion 和核准 DNS、目標站的 origin。插件內的 Rustls WASM 終止 guest 在 443 的 TLS，再將 HTTP/1.1 請求交給宿主 broker。broker 透過瀏覽器驗證外站 TLS，並對每個 origin 檢查授權。guest CA 每次掛載重新產生，私鑰留在 WASM 記憶體，只有公開憑證安裝到 guest。host 不攜帶瀏覽器憑證，guest 的 Authorization 僅在 HTTPS 轉送，Cookie 不轉送。支援 Fetch 可發出的 method，CONNECT、TRACE、TRACK 受 Fetch 規範禁止。上傳上限 1 MiB，回應上限 128 MiB。跨站重新導向不會自動跟隨，憑證釘選、HTTP/3 與任意 TCP 不在此介面範圍。
 - **Base shell 安裝** 使用 `examples/unkernel-workspace/manifest.base.json`。此清單不下載 Alpine 或 Debian 映像，預設單核心及 512 MiB 記憶體，並使用與一般清單相同的插件 ID。Base shell 啟動時將短期 MITM CA 寫入憑證庫，並安裝經 SHA-256 驗證的靜態 aarch64 curl；使用 curl 存取 HTTPS。BusyBox wget 的內建 TLS 不驗證憑證。要使用 Alpine 或 Debian，需安裝一般清單，並在啟動設定選擇對應 distro。iPad 的實際記憶體限制與安裝結果仍需在裝置上驗證。
-- **驗證範圍。** 以下能力已在 Chromium 與本機隔離的 Headscale／DERP
-  測試部署中驗證，未涵蓋手機與使用者實際部署環境；測試使用本機自簽
-  TLS 與瀏覽器憑證例外，不代表生產環境應停用憑證驗證：
-  - Debian guest 經指定路由完成 apt 安裝與 curl GET。上游 `fetchRoutes`
-    只支援 GET／HEAD，guest 送 POST 回 405；broker 的 POST 能力不等於
-    guest 的 POST 能力。
-  - 官方 tsconnect WASM 插件經 DERP 以 MagicDNS 完整名稱請求原生對端
-    成功，重新掛載後 Tailscale IP 不變；獨立 tsconnect 插件沒有 exit
-    node 設定。
-  - unkernel Debian guest 完成 WireGuard 握手，經原生 exit node 通過
-    內網 HTTP、DNS 解析、HTTPS GET 與 HTTPS POST。
-  - `examples/tailscale/bridge` 以固定上游版本建構 HTTP 與 TCP WASM，
-    經 extension、plugin host、DERP 與 MagicDNS 驗證 HTTP／HTTPS 二進位
-    POST、HTTP 回應分段、TCP、憑證驗證的 TLS TCP，以及重新掛載保留
-    節點位址。agent-wire 訊息上限 32 MiB，HTTP 上傳仍受單筆 RPC 限制；
-    尚未接入網站瀏覽、WebSocket 與正式發佈網址。
-- **Tailscale 網頁瀏覽尚未提供。** 現有官方套件的 GET 文字介面不足以
-  承載完整網頁瀏覽；實作須補齊帶 method、headers、binary body 的 HTTP
-  與雙向 TCP，並隔離受控網站與應用程式的憑證和儲存，明確處理跨來源、
-  redirect、cookie、HTTPS 與 WebSocket。在真實瀏覽器驗證通過前，不宣稱
-  任意網站可用。後續工作見 [待辦](TODO.md)。
+- **網路介面限制** 套件鏡像的 `fetchRoutes` 僅支援 GET 與 HEAD。需要其他 HTTP 方法時請使用 Guest HTTPS。Tailscale 的節點連線與網站瀏覽設定見 [Tailscale 插件說明](../examples/tailscale/README.md)。
 - **WebSocket** 由 `workspaceNativeNetwork: true` 和啟動設定的 `nativeNetworkOrigins` 共同選擇。僅允許列出的完整 `ws://` 或 `wss://` origin，掛載前逐一詢問，並在 plugin 程式執行前套用 CSP。完成撤銷後需重新掛載才能更新該 frame 的 CSP。這項限制管的是 WebSocket 端點，Tailscale 的 peer 和 exit node 路由仍由 tailnet ACL 與網路設定決定。
 - **一般 terminal** 使用 `examples/unkernel-workspace/manifest.json`，從指定的上游 release 安裝，保留 Alpine、Debian 與 base shell 啟動選項。

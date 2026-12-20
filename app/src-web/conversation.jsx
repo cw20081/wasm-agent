@@ -63,7 +63,7 @@ function Activity({details, labels, tr}) {
 function MessageActivity({details, route, labels, tr}) {
   if (!details.length && !route) return null;
   return <details className="inline-activity turn-activity">
-    <summary>{tr('ui.tools_reasoning.d2255ad9')} · {details.length}</summary>
+    <summary>{tr('ui.tools_reasoning.d2255ad9')} · {details.length}{route&&<span className="message-system"> · {tr('ui.system_one.route.'+route)}</span>}</summary>
     <div className="inline-activity-items">
       {route && <div>{tr('ui.system_one.turn_route')}：{tr('ui.system_one.route.'+route)}</div>}
       <Activity tr={tr} details={details} labels={labels}/>

@@ -23,6 +23,8 @@ extern "C" {
     ) -> Result<js_sys::Promise, JsValue>;
     #[wasm_bindgen(catch, js_name = wasmAgentBrowserOrigins)]
     fn browser_origins(source: &str) -> Result<String, JsValue>;
+    #[wasm_bindgen(catch, js_name = wasmAgentJavaScriptEnabled)]
+    fn javascript_enabled() -> Result<bool, JsValue>;
     #[wasm_bindgen(catch, js_name = wasmAgentRunJavaScript)]
     fn run_javascript(
         source: &str,
@@ -266,6 +268,11 @@ impl Host {
                         let reminder = p["notify_only"] == true;
                         let task = field(&p, "task")?;
                         let mut scope = p["scope"].clone();
+                        if !scope.is_object(){scope=json!({});}
+                        for key in ["tools","writePaths","readPaths"]{
+                            if scope[key].is_null(){scope[key]=json!([]);}
+                        }
+                        if scope["memory"].is_null(){scope["memory"]=json!("none");}
                         if !reminder {
                             // Recipes are resolved before they reach this host. Capture explicit
                             // URLs now, while the user can approve them and before the ticket
@@ -299,9 +306,7 @@ impl Host {
                             if !origins.is_empty() {
                                 if !scope.is_object() { scope = json!({}); }
                                 scope["browserOrigins"] = json!(origins);
-                                if scope["browserActions"].is_null() {
-                                    scope["browserActions"] = json!(["click", "fill", "select", "scroll", "navigate", "submit"]);
-                                }
+
                             }
                         }
                         let (ticket, provision) = background_ticket(
@@ -316,7 +321,7 @@ impl Host {
                         background_command(json!({"action":"schedule-create",
                             "schedule":{"id":id,"repeatMs":repeat},
                             "ticket":ticket,"provision":provision,"due":due as u64,
-                            "payload":{"task":task,"source":"schedule",
+                            "payload":{"task":task,"source":"schedule","sourceSession":p["sessionId"],"sourceTurn":p["sourceTurn"],"startAt":date,
                                        "readWorkspace":matches!(*self.workspace.borrow(), WorkspaceHandle::Sandbox)}})).await
                     }
                     _ => Err(RpcError::invalid(
@@ -1017,6 +1022,19 @@ impl RuntimeClient {
         }
         if self.is_remote() {
             return self.request_remote(method, params).await;
+        }
+        let mut params=params;
+        if method == "session/prompt" && params.is_object() {
+            params["javascriptEnabled"] = json!(javascript_enabled().unwrap_or(false));
+        }
+        if matches!(method,"session/prompt"|"_wasm_agent/settings/memory") && params.is_object(){
+            // Folder handles have no persistent, trustworthy identity.
+            params["preferenceScope"]=Value::Null;
+            if matches!(*self.host.workspace.borrow(),WorkspaceHandle::Sandbox)
+                && let Ok(b)=self.host.broker() && let Ok(profiles)=b.profiles(){
+                let cfg=b.current_config();
+                params["preferenceScope"]=json!(json!([profiles.active,cfg.kind,cfg.base_url,cfg.model,"sandbox"]).to_string());
+            }
         }
         self.peer
             .request(method, params)
@@ -1774,7 +1792,6 @@ const BACKGROUND_TOOLS: &[&str] = &[
     "file_info",
     "delegate",
     "propose_memory",
-    "run_javascript",
     "manage_schedule",
     "browser_capabilities",
     "browser_open",
@@ -1924,6 +1941,12 @@ async fn background_ticket(
         "expiresAt": expires_at,
         "revokeEpoch": revoke_epoch,
     });
+    if !reminder && let Some(plugins)=ticket["scope"]["plugins"].as_array().filter(|v|!v.is_empty()){
+        if !scope_override["pluginRevisions"].as_array().is_some_and(|revisions| revisions.len()==plugins.len() && revisions.iter().all(Value::is_string)){
+            return Err(RpcError::invalid("BG_PLUGIN_UNAVAILABLE: missing revision"));
+        }
+        ticket["pluginRevisions"]=scope_override["pluginRevisions"].clone();
+    }
     let mac = broker.sign_ticket(&ticket).map_err(error)?;
     ticket["mac"] = json!(mac);
     let provision = json!({

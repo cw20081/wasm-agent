@@ -37,3 +37,9 @@ __pycache__/
 .DS_Store
 Thumbs.db
 *:Zone.Identifier
+
+# Local planning and review notes
+/docs/internal/
+/docs/TODO.md
+/docs/*-review*.md
+/docs/wiki/*-comparison.md
