@@ -11,8 +11,8 @@ const capturedMcpCatalogue = process.env.SYSTEM_ONE_MCP_CATALOGUE
   : null;
 const prefix = '/local/wasm-agent/';
 const nvidia = process.env.SYSTEM_ONE_NVIDIA === '1';
-const decisionBase = nvidia ? 'https://integrate.api.nvidia.com/v1' : 'https://decisions.example/v1/systemone';
-const decisionEndpoint = nvidia ? decisionBase + '/systemone' : decisionBase;
+const decisionEndpoint = nvidia ? 'https://integrate.api.nvidia.com/v1/systemone' : 'https://decisions.example/v1/systemone';
+const decisionBase = decisionEndpoint;
 const fakeToken = 'test-clef-token-not-a-credential';
 const decisionInputs = [];
 let fullModelCalls = 0;
@@ -151,7 +151,7 @@ async function main() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = 'http://127.0.0.1:'+server.address().port+prefix;
   const fixture = JSON.parse(execFileSync('cargo',['run','--quiet','--offline','-p','broker',
-    '--example','ui_fixture','--',base+'v1'], {encoding:'utf8'}));
+    '--example','ui_fixture','--',nvidia ? decisionEndpoint : base+'v1'], {encoding:'utf8'}));
   const browser = await chromium.launch({headless:true,
     executablePath:process.env.CHROMIUM_EXECUTABLE, args:['--no-sandbox']});
   try {
@@ -160,6 +160,15 @@ async function main() {
       const headers = {'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'POST, OPTIONS',
         'Access-Control-Allow-Headers':'authorization, content-type'};
       const req = route.request();
+      if (nvidia && req.url() === 'https://integrate.api.nvidia.com/v1/chat/completions') {
+        if (req.method() === 'OPTIONS') return route.fulfill({status:204,headers});
+        const body = req.postDataJSON();
+        assert.equal(body.stream, true);
+        assert.ok(Array.isArray(body.messages));
+        assert.equal(req.headers().authorization, 'Bearer p5-fake-api-key');
+        const response = await route.fetch({url:base+'v1/chat/completions'});
+        return route.fulfill({response,headers:{...response.headers(),...headers}});
+      }
       assert.equal(req.url(), decisionEndpoint);
       if (req.method() === 'OPTIONS') return route.fulfill({status:204,headers});
       assert.equal(req.headers().authorization,'Bearer '+fakeToken);

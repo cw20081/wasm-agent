@@ -274,6 +274,11 @@ mod tests {
             let (endpoint, payload) = decision_payload(&cfg, &compatibility_test_body()).unwrap();
             assert_eq!(endpoint, "https://integrate.api.nvidia.com/v1/systemone");
             assert_eq!(payload["model"], cfg.model);
+            assert_eq!(payload["questions"], compatibility_test_body()["questions"]);
+            let mut chat = cfg.clone();
+            chat.model = "nvidia/nemotron-3-super-120b-a12b".into();
+            let request = llm::build_request(&chat, &[llm::ChatMessage::user("hello")], "key").unwrap();
+            assert_eq!(request.url, "https://integrate.api.nvidia.com/v1/chat/completions");
         }
     }
 

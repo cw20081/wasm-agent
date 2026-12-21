@@ -3,6 +3,30 @@ use llm::{ChatMessage, ProviderConfig, ProviderKind, catalog, wire};
 use serde_json::json;
 
 #[test]
+fn nvidia_chat_and_models_use_the_api_root_with_saved_endpoint_urls() {
+    let mut cfg = ProviderConfig::new(ProviderKind::OpenAi, "nvidia/nemotron-3-super-120b-a12b");
+    for suffix in ["", "/v1/", "/v1/systemone", "/v1/chat/completions/"] {
+        cfg.base_url = format!("https://integrate.api.nvidia.com{suffix}");
+        let body = wire::request(&cfg, "instructions", &[Message::user().with_text("hello")], &[])
+            .unwrap();
+        let chat = llm::build_raw_request(&cfg, &body, "key").unwrap();
+        assert_eq!(chat.url, "https://integrate.api.nvidia.com/v1/chat/completions");
+        assert_eq!(body["model"], cfg.model);
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert_eq!(body["stream"], true);
+        assert_eq!(
+            llm::models_request(&cfg, "key", None).unwrap().url,
+            "https://integrate.api.nvidia.com/v1/models"
+        );
+        let probe = llm::build_request(&cfg, &[ChatMessage::user("hello")], "key").unwrap();
+        assert_eq!(probe.url, chat.url);
+        let body: serde_json::Value = serde_json::from_slice(&probe.body).unwrap();
+        assert_eq!(body["stream"], false);
+        assert!(body.get("stream_options").is_none());
+    }
+}
+
+#[test]
 fn new_engines_use_goose_formats_fixed_routes_and_header_only_secrets() {
     for (kind, model, suffix) in [
         (
