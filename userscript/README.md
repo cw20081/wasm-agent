@@ -116,3 +116,16 @@ extension 對齊，但轉址只能事後偵測、callback 需手動貼、瀏覽�
 ## Safari 相容性
 
 ACP、MCP 串流會先透過 `responseURL` 或 `finalUrl` 核對目的地。配對時，系統為 `GM.getTab` 和 `GM.saveTab` 各保留八秒。若管理器缺少分頁儲存 API、未回應或缺少目標網站權限，跨站後可能需要重新配對。
+
+### 在實際 iPad 上跑控制器驗收
+
+以下指令產生三份靜態網頁，可放到你控制的三個不同 HTTPS origin 的根目錄。請把範例網址換成實際網址。
+
+```sh
+node tools/userscript-parity-e2e.cjs --export-device /tmp/ipad-fixture \
+  https://app-test.example.org https://target-a.example.org https://target-b.example.org
+```
+
+依序將 `app`、`target-a`、`target-b` 目錄發佈到對應的 origin。在 iPad 啟用 App Store 的 Userscripts，安裝與本次建置相同的 `wasm-agent.user.js`，並允許擴充功能在這三個網站執行。加上 `#wasm-agent-userscript-config` 開啟驗收頁，將驗收頁的 origin 加到 app origins。若已限制 target origins，請加入兩個測試目標。重新開啟驗收頁並點「開始三輪測試」。
+
+頁面會核對 Userscript 版本、配對結果、跨站後的目標內容、表單與返回、選單、捲動、過期快照、取消與鎖定後重新配對。第一輪會提示切到其他 App 再返回，以及手動關閉目標分頁。完成或遇到錯誤後可下載 JSON 結果，報告留在裝置上。這項測試直接走 Userscripts 的訊息橋接，正式 app 中由模型發出工具呼叫的流程仍需另外驗收。

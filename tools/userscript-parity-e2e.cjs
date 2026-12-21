@@ -15,6 +15,7 @@ const FIREFOX = process.env.FIREFOX || 'firefox';
 const BUNDLE = process.env.BUNDLE || path.join(__dirname,'../userscript/wasm-agent.user.js');
 const MODE = process.env.MODE || 'main'; // main | config
 
+
 // WebKitGTK uses real windows and navigation. The test fixture models one
 // physical target tab and asynchronous manager storage shared across origins.
 function webkitManager(appOrigin) {
@@ -57,7 +58,21 @@ async function waitForClosed(count){
   }
   throw Error('Target tab did not close');
 }
-const check = (name, ok, detail='') => { results.push([name, !!ok, String(detail)]); console.log((ok?'PASS':'FAIL'), name, detail); };
+const report = document.getElementById('result');
+let step = 'probe';
+const check = (name, ok, detail='') => {
+  results.push([name, !!ok, String(detail)]);
+  console.log((ok?'PASS':'FAIL'), name, detail);
+  if(report)report.textContent += (ok?'PASS ':'FAIL ')+name+' '+detail+'\\n';
+};
+async function pauseDevice(text) {
+  const button=document.getElementById('run');
+  button.textContent=text;
+  button.disabled=false;
+  await new Promise(resolve=>button.addEventListener('click',resolve,{once:true}));
+  button.disabled=true;
+  button.textContent='測試執行中';
+}
 const call = (operation, payload, cancel=false) => new Promise((resolve, reject) => {
   const channel = new MessageChannel(); const port = channel.port1;
   const chunks = []; let ready = null;
@@ -88,17 +103,21 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
 });
 (async () => {
   try {
+    if(CFG.device)await pauseDevice('開始三輪測試');
     if (CFG.mode === 'config') {
       const probe = await call('probe', {});
       check('async GM origins config (quoid)', probe.http===true && probe.browser===true, JSON.stringify(probe.identity));
     } else {
-      const session='e2e';
+      const session=CFG.device?crypto.randomUUID():'e2e';
       let turn='a'.repeat(32);
       const browserCall=(op,request)=>call('browser',{op,request,turn,session,window_options:{foreground:false}});
       const probe = await call('probe', {});
       check('probe http+browser', probe.http===true && probe.browser===true, JSON.stringify(probe));
       check('unsafe manager does not advertise guestHttp', probe.guestHttp===false, 'guestHttp='+probe.guestHttp);
       check('probe identity', probe.identity?.kind==='userscript' && probe.identity?.integrity===null);
+      if(CFG.device && probe.identity?.version!==CFG.version)throw Error('預期 Userscript '+CFG.version+'，實際收到 '+probe.identity?.version);
+      if(CFG.device && probe.identity?.buildHash!==CFG.buildHash)throw Error('Userscript 建置不符，請重新安裝驗收版本');
+      if(CFG.device && !probe.browser)throw Error('Userscripts 未提供 browser controller');
       try {
         await call('http',{route:'guest-http',url:CFG.echo+'/redir',method:'GET',headers:[]});
         check('unsafe manager refuses guest-http before request', false);
@@ -145,6 +164,7 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
         if(actual!==expected)throw Error('expected '+expected+' got '+actual);
       };
       for(let cycle=1;cycle<=CFG.cycles;cycle++){
+        step='cycle '+cycle+' open';
         const opened=await browserCall('open',{url:CFG.first});
         if(!opened.tab_id||opened.tab_id===priorTab)throw Error('old tab reused after end');
         priorTab=opened.tab_id;
@@ -155,6 +175,7 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
         await new Promise(resolve=>setTimeout(resolve,500));
         await snapshot('First page');
         check('cycle '+cycle+' isolation, approval, cancel and retry',true);
+        step='cycle '+cycle+' form controls';
         let controls=await snapshot('First page');
         await act(controls,{type:'select',node:node(controls,'Theme'),value:'dark'});
         controls=await snapshot('First page');
@@ -171,6 +192,7 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
         check('cycle '+cycle+' select, scroll, approved submit and back',true);
         for(let round=1;round<=CFG.rounds;round++){
           const label=cycle+'.'+round;
+          step='cycle.round '+label;
           const previousTurn=turn;
           turn=(cycle*10+round).toString(16).padStart(32,'0');
           await snapshot('First page');
@@ -191,7 +213,27 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
           await snapshot('First page');
           check('cycle.round '+label+' fill, stale binding, JS navigation, marked navigation, reuse',true);
         }
-        if (cycle===1 && CFG.nativeTabs) {
+        step='cycle '+cycle+' cleanup';
+        if (CFG.device && cycle===1) {
+          step='device resume';
+          let hiddenAt, hiddenMs=0;
+          const recordVisibility=()=>{
+            if(document.hidden)hiddenAt=Date.now();
+            else if(hiddenAt!==undefined){
+              hiddenMs+=Date.now()-hiddenAt;
+              hiddenAt=undefined;
+            }
+          };
+          document.addEventListener('visibilitychange',recordVisibility);
+          await pauseDevice('切換到其他 App 至少 60 秒，回到本頁後點此驗證恢復');
+          document.removeEventListener('visibilitychange',recordVisibility);
+          if(hiddenMs<60000)throw Error('測試頁離開前景時間不足 60 秒');
+          await snapshot('First page');
+          check('device resume snapshot',true,'hidden '+Math.round(hiddenMs/1000)+' seconds');
+          step='device manual tab closure';
+          await pauseDevice('手動關閉測試目標分頁，再回這個測試頁點此繼續');
+          await browserCall('end',null);
+        } else if (cycle===1 && CFG.nativeTabs) {
           window.postMessage({type:'fixture-close-target'},location.origin);
           await waitForClosed(cycle);
           await browserCall('end',null);
@@ -206,11 +248,56 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
       }
     }
   } catch (e) {
-    check('sequence completed', false, e.message);
+    check(step, false, e.message);
+  }
+  if(CFG.device){
+    const json=JSON.stringify({userAgent:navigator.userAgent,version:CFG.version,buildHash:CFG.buildHash,results},null,2);
+    const link=document.getElementById('download');
+    link.href=URL.createObjectURL(new Blob([json],{type:'application/json'}));
+    link.hidden=false;
+    document.getElementById('run').textContent=results.some(([,ok])=>!ok)?'驗收失敗':'驗收完成';
+    return;
   }
   await fetch('/results', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(results)});
 })();
 `;
+
+// Mimic a site's startup router replacing the fragment while settings load.
+const startupRouter = `<script>setTimeout(()=>{
+    if(location.hash.includes('__wasm_agent_tab_v2='))history.replaceState(null,'','#site-route');
+  },250)</script>`;
+const firstPage=(second,submitted='/submitted',method='post')=>`${startupRouter}<h1>First page</h1><select aria-label="Theme"><option value="light">Light</option><option value="dark">Dark</option></select><form action="${submitted}" method="${method}"><button>Submit fixture</button></form><input aria-label="City" oninput="document.querySelector('h2').textContent=this.value"><h2></h2><button onclick="location.assign('${second}')">Go second</button><a href="${second}">Link second</a><div style="height:1800px"></div>`;
+const secondPage=first=>`<h1>Second page</h1><button onclick="location.assign('${first}')">Go first</button>`;
+const submittedPage='<h1>Submitted page</h1>';
+
+function exportDeviceFixture([directory, app, targetA, targetB]) {
+  const origins = [app,targetA,targetB].map(value=>{
+    const url=new URL(value);
+    if(url.protocol!=='https:'||url.origin!==value)throw Error('Use exact HTTPS origins without trailing slash');
+    return url.origin;
+  });
+  if(new Set(origins).size!==3)throw Error('The app and both targets require distinct origins');
+  const first=targetA+'/index.html', second=targetB+'/index.html';
+  const bundle=fs.readFileSync(BUNDLE,'utf8');
+  const version=bundle.match(/@version\s+(\S+)/)?.[1];
+  const buildHash=bundle.match(/companionBuildHash = '([a-f0-9]{64})'/)?.[1];
+  if(!version||!buildHash)throw Error('Userscript version or build hash missing');
+  const cfg={device:true,version,buildHash,cycles:3,rounds:2,first,second,echo:targetA};
+  const write=(role,file,title,body)=>{
+    const root=path.join(directory,role);
+    fs.mkdirSync(root,{recursive:true});
+    fs.writeFileSync(path.join(root,file),`<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><body>${body}</body></html>`);
+  };
+  write('app','index.html','Userscripts iPad 驗收',`<h1>Userscripts iPad 驗收</h1><p>請啟用正式版 Userscripts 並授權這三個網站，將本頁 origin 加入腳本的 app origins。測試只會操作指定的測試頁。</p><p>${origins.join(' · ')}</p><button id="run" type="button">開始</button> <a id="download" download="userscripts-ipad-results.json" hidden>下載 JSON 結果</a><pre id="result" style="white-space:pre-wrap"></pre><script>${clientJs(cfg)}</script>`);
+  write('target-a','index.html','First',firstPage(second,'/submitted.html','get'));
+  write('target-a','submitted.html','Submitted',submittedPage);
+  write('target-b','index.html','Second',secondPage(first));
+}
+
+if(process.argv[2]==='--export-device'){
+  exportDeviceFixture(process.argv.slice(3));
+  return;
+}
 
 (async () => {
   const work = fs.mkdtempSync(path.join(ROOT, 'ff-'));
@@ -240,19 +327,15 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
   };
   const inject=()=>webkit?'<script>('+webkitManager+')('+JSON.stringify(appUrl)+')</script><script src="/bundle.js"></script>':'';
   const page = (t,b)=>`<!doctype html><meta charset="utf-8"><title>${t}</title>${inject()}<body>${b}</body>`;
-  // Mimic a site's startup router replacing the fragment while settings load.
-  const startupRouter = `<script>setTimeout(()=>{
-    if(location.hash.includes('__wasm_agent_tab_v2='))history.replaceState(null,'','#site-route');
-  },250)</script>`;
   const target = https.createServer(tls,(req,res)=>{
     if(['/bundle.js','/manager'].includes(req.url))return manager(req,res);
     if(req.url==='/favicon.ico')return res.writeHead(204).end();
     const u=new URL(req.url,'https://x');
     if (u.pathname==='/results') return collect(req,res);
     res.writeHead(200,{'content-type':'text/html','cache-control':'no-store'});
-    if (u.pathname==='/first') res.end(page('First',`${startupRouter}<h1>First page</h1><select aria-label="Theme"><option value="light">Light</option><option value="dark">Dark</option></select><form action="/submitted" method="post"><button>Submit fixture</button></form><input aria-label="City" oninput="document.querySelector('h2').textContent=this.value"><h2></h2><button onclick="location.assign('https://[::1]:${httpsPort}/second')">Go second</button><a href="https://[::1]:${httpsPort}/second">Link second</a><div style="height:1800px"></div>`));
-    else if (u.pathname==='/submitted') res.end(page('Submitted','<h1>Submitted page</h1>'));
-    else if (u.pathname==='/second') res.end(page('Second',`<h1>Second page</h1><button onclick="location.assign('https://127.0.0.1:${httpsPort}/first')">Go first</button>`));
+    if (u.pathname==='/first') res.end(page('First',firstPage(`https://[::1]:${httpsPort}/second`)));
+    else if (u.pathname==='/submitted') res.end(page('Submitted',submittedPage));
+    else if (u.pathname==='/second') res.end(page('Second',secondPage(`https://127.0.0.1:${httpsPort}/first`)));
     else if (u.pathname==='/app') res.end(page('App',`<h1>app</h1><script>${clientJs({mode:MODE})}<\/script>`));
     else res.end(page('Other','<h1>other</h1>'));
   });
