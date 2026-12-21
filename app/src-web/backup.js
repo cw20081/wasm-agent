@@ -59,6 +59,10 @@ function validate(p){
  for(const [k,v] of Object.entries(p.settings))if(!p.selection.settings||!['wasm-agent-browser-controller','wasm-agent-renderer'].includes(k)||typeof v!=='string')throw Error('ui.backup.invalid');
  if(p.selection.settings&&(!p.background||!Array.isArray(p.background.schedules)||(p.background.extension!=null&&!Array.isArray(p.background.extension.schedules)))||!p.selection.settings&&p.background!==null)throw Error('ui.backup.invalid');
 }
+// Import requires an empty local environment. Check before the passkey
+// binding ceremony so a non-empty device is rejected without creating an
+// orphan credential the user then has to clean up.
+export async function assertImportFresh(){await assertFresh(await navigator.storage.getDirectory());}
 // Step 1: open the envelope (wrong code fails the AEAD check here) and
 // validate, without writing anything. canBind means the payload vault
 // carries a backup slot, so the code alone can rebind a new passkey.
@@ -75,6 +79,7 @@ export function prepareImport(AcpClient,archive,recovery){
 export async function commitImport(AcpClient,payload,recovery,{bind=false}={}){
  const canBind=AcpClient.backupCanBind(payload.vault);
  if(canBind&&!bind)throw Error('ui.backup.bind_required');
+ await assertImportFresh();
  let vaultJson=payload.vault,outcome={passkeyBound:false,legacy:!canBind,recovery:null};
  if(canBind){
   try{outcome=JSON.parse(await AcpClient.rebindBackupVault(payload.vault,recovery));}

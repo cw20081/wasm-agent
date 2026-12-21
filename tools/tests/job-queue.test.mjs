@@ -437,6 +437,26 @@ test('backup export carries no credential payload', async () => {
   assert.equal(exported.schedules[0].ticket.mac, undefined);
 });
 
+test('policy read does not poison backup export/import', async () => {
+  // Regression: opening the background settings reads the policy; that
+  // read used to store a row without `enabled`, and the exported backup
+  // then failed import with BG_INVALID.
+  const queue = makeQueue('t-backup-policy');
+  await queue.handle({action: 'policy'}, 'owner', () => {});
+  assert.equal(jobRows('t-backup-policy').some(row => row.id === 'background-policy'), false);
+  await queue.maintain({action: 'prepare'}, () => {});
+  let exported;
+  await queue.maintain({action: 'backup-export'}, r => { exported = r; });
+  assert.equal(exported.policy, null);
+  // Legacy archives already carrying the malformed policy still import.
+  const legacy = {schedules: [], policy: {id: 'background-policy'}};
+  const fresh = makeQueue('t-backup-policy-fresh');
+  await fresh.maintain({action: 'prepare'}, () => {});
+  await fresh.maintain({action: 'backup-import', data: legacy}, () => {});
+  const row = jobRows('t-backup-policy-fresh').find(r => r.id === 'background-policy');
+  assert.equal(row.enabled, false);
+});
+
 test('plugin scope: provisioned bundle callable only for granted id:tool', async () => {
   const wasm = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
   const sha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', wasm))]

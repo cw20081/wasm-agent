@@ -81,7 +81,7 @@ pub async fn manage(fs: &dyn Fs, p: &Value) -> Result<Value, String> {
     let path = p["path"]
         .as_str()
         .filter(|p| editable(p))
-        .ok_or("Unsupported settings file path")?;
+        .ok_or("ui.error.unsupported_settings_path")?;
     match operation {
         "read" => {
             let content = fs.read(path).await?;
@@ -91,7 +91,7 @@ pub async fn manage(fs: &dyn Fs, p: &Value) -> Result<Value, String> {
             Ok(json!({"content":content,"readOnly":fs.read_only()}))
         }
         "write" => {
-            let content = p["content"].as_str().ok_or("File content required")?;
+            let content = p["content"].as_str().ok_or("ui.error.file_content_required")?;
             if content.len() > 128 * 1024 {
                 return Err("ui.settings_file_exceeds_128_kib.6282f3cd".into());
             }
@@ -99,7 +99,7 @@ pub async fn manage(fs: &dyn Fs, p: &Value) -> Result<Value, String> {
             if p.get("previous").is_none()
                 || fs.read(path).await?.as_deref() != p["previous"].as_str()
             {
-                return Err("Settings file changed. Reload it before saving.".into());
+                return Err("ui.error.settings_file_changed_save".into());
             }
             if let Some((name, "SKILL.md")) = skill_file(path) {
                 skills::validate(content, name)?;
@@ -121,12 +121,12 @@ pub async fn manage(fs: &dyn Fs, p: &Value) -> Result<Value, String> {
             if p.get("previous").is_none()
                 || fs.read(path).await?.as_deref() != p["previous"].as_str()
             {
-                return Err("Settings file changed. Reload it before deleting.".into());
+                return Err("ui.error.settings_file_changed_delete".into());
             }
             fs.delete(path).await?;
             Ok(json!({}))
         }
-        _ => Err("Unknown workspace settings action".into()),
+        _ => Err("ui.error.unknown_workspace_action".into()),
     }
 }
 

@@ -160,7 +160,7 @@ void (async () => {
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = '82c501859ef51eb01518c8a0ae8911930a2f83b9ffd47e0abf0be2c72ffb478c';
+  const companionBuildHash = 'c17e301b7385d95e2b750a9307d60b9b451829afb0b905207229e02864daf476';
   const companionIdentity = () => ({kind: 'userscript',
     version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.5',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
@@ -274,6 +274,14 @@ void (async () => {
       (el.form && el.matches('button:not([type]),button[type=submit],input[type=submit],input[type=image]'));
     if (submits) {
       if (el.form && Array.from(el.form.elements).some(field => isPersonalField(field, personal))) return 'personal_data';
+      // The form destination itself gets the same check as a link or
+      // navigate target: a preset query (POST sends it verbatim) or a
+      // transaction path must card even when the button reads "Search"
+      // and the GET search exemption below would otherwise apply.
+      try {
+        const risk = navigationRisk(new URL(formDestination(el), location.href), policy);
+        if (risk) return risk;
+      } catch { /* destination validation reports the bad URL later */ }
       if (!(search.test(own) && (el.form?.method ?? 'get') === 'get' && (el.getAttribute('formmethod') ?? 'get').toLowerCase() === 'get'))
         return 'submission';
     }

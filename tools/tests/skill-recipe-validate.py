@@ -12,7 +12,7 @@ import re, sys
 from pathlib import Path
 import yaml
 
-ROOT = Path("/home/hatch/workspace/wasm-agent")
+ROOT = Path(__file__).resolve().parents[2]
 errors, notes = [], []
 
 tools_rs = (ROOT / "crates/agent/src/tools.rs").read_text()
@@ -43,7 +43,8 @@ NON_TOOLS = {"goals", "json", "md", "csv", "yaml", "content", "description",
              "input_file", "output_file", "rows", "label", "value", "total",
              "sheets", "slides", "sections", "chart", "headers", "bullets",
              "paragraphs", "heading", "labels", "series", "values", "glossary",
-             "translate", "places-map", "data-analysis", "meeting-notes"}
+             "translate", "places-map", "data-analysis", "meeting-notes",
+             "needs_attention", "origins", "submit"}
 
 skill_dirs = sorted(p for p in (ROOT / "skills").iterdir() if p.is_dir())
 notes.append(f"{len(skill_dirs)} skill dirs")
@@ -77,6 +78,8 @@ for d in skill_dirs:
         if tok in tool_names:
             continue
         if tok.startswith("wasm_ui_"):
+            if tok == "wasm_ui_bgcalc__add":
+                continue  # worked example of scope.tools naming, not a dependency
             if d.name in SCOPE:
                 errors.append(f"{d.name}: references plugin tool `{tok}`")
             continue

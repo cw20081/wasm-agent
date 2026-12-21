@@ -26,7 +26,7 @@ exports.launchFirefox=async (driver,binary,xpi)=>{
  }
  try{
   const {sessionId}=await command('/session',{capabilities:{alwaysMatch:{
-   browserName:'firefox','moz:firefoxOptions':{binary,args:['-headless'],prefs:{'permissions.default.desktop-notification':1}},
+   browserName:'firefox','moz:firefoxOptions':{binary,args:['-headless','-remote-allow-system-access'],prefs:{'permissions.default.desktop-notification':1}},
   }}});
   const call=(path,body,method)=>command('/session/'+sessionId+path,body,method);
   await call('/moz/addon/install',{path:xpi,temporary:true});
@@ -46,7 +46,24 @@ exports.launchFirefox=async (driver,binary,xpi)=>{
    const handles=await call('/window',undefined,'DELETE');
    if(handles.length)await call('/window',{handle:handles[0]});
   };
-  return {evaluate,begin,closeTab,
+  // Seed the extension's appOrigins allowlist the way a user would in the
+  // options page, so a test app on a non-default loopback port can reach
+  // the bridge (unauthorized origins get silence by design).
+  const authorizeOrigins=async(addonId,origins)=>{
+   await call('/moz/context',{context:'chrome'});
+   let hostname;
+   try {
+    hostname=await evaluate(id=>WebExtensionPolicy.getByID(id)?.mozExtensionHostname,addonId);
+   } finally { await call('/moz/context',{context:'content'}); }
+   if(!hostname)throw Error('extension hostname not found for '+addonId);
+   await begin('moz-extension://'+hostname+'/options.html');
+   await evaluate(async list=>{
+    const api=globalThis.browser??globalThis.chrome;
+    await api.storage.local.set({appOrigins:list});
+   },origins);
+   await closeTab();
+  };
+  return {evaluate,begin,closeTab,authorizeOrigins,
    close:async()=>{await call('',undefined,'DELETE').catch(()=>{});process.kill();}};
  }catch(error){process.kill();throw error;}
 };

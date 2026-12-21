@@ -160,7 +160,8 @@ impl RemoteGoose {
             return Ok(());
         }
         let url =
-            url::Url::parse(&self.endpoint).map_err(|_| BrokerError::Corrupt("invalid ACP URL"))?;
+            url::Url::parse(&self.endpoint)
+            .map_err(|_| BrokerError::Agent("ui.acp.invalid_url".into()))?;
         let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
         if !(url.scheme() == "https" || (url.scheme() == "http" && local))
             || !url.username().is_empty()
@@ -168,17 +169,15 @@ impl RemoteGoose {
             || url.query().is_some()
             || url.fragment().is_some()
         {
-            return Err(BrokerError::Corrupt(
-                "ACP requires HTTPS without URL credentials/query; HTTP allowed only on loopback",
-            ));
+            return Err(BrokerError::Agent("ui.acp.https_required".into()));
         }
         if self.enabled
             && (self.secret.contains(['\r', '\n'])
                 || (!self.cwd.is_empty() && !self.cwd.starts_with('/'))
                 || self.cwd.contains('\0'))
         {
-            return Err(BrokerError::Corrupt(
-                "ACP requires a valid credential if supplied and an absolute workspace path if specified",
+            return Err(BrokerError::Agent(
+                "ui.acp.invalid_credential_or_path".into(),
             ));
         }
         Ok(())

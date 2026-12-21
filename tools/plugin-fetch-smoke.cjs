@@ -14,7 +14,8 @@ const {chromium}=require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
   const app=http.createServer((req,res)=>{
     if(req.url==='/plugin-fetch.js') return res.writeHead(200,{'content-type':'text/javascript'}).end(fs.readFileSync('app/src-web/plugin-fetch.js'));
     if(req.url==='/chatgpt-plan.js') return res.writeHead(200,{'content-type':'text/javascript'}).end(fs.readFileSync('app/js/chatgpt-plan.js'));
-    res.writeHead(200,{'content-type':'text/html'}).end('<script src="/chatgpt-plan.js"></script>');
+    if(req.url==='/network-policy.js') return res.writeHead(200,{'content-type':'text/javascript'}).end(fs.readFileSync('app/js/network-policy.js'));
+    res.writeHead(200,{'content-type':'text/html'}).end('<script src="/network-policy.js"></script><script src="/chatgpt-plan.js"></script>');
   });
   await Promise.all([app,artifact].map(server=>new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))));
   const origin=`http://127.0.0.1:${app.address().port}`, target=`http://127.0.0.1:${artifact.address().port}/redirect`;
@@ -34,7 +35,13 @@ const {chromium}=require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
   try {
     const extension=path.resolve('extension');
     context=await chromium.launchPersistentContext('',{headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox',`--disable-extensions-except=${extension}`,`--load-extension=${extension}`]});
-    const page=await context.newPage();await page.goto(origin);
+    // Seed this run's random-port origin into the bridge allowlist (the
+    // defaults are only the two :8080 loopback origins).
+    const worker=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker');
+    await worker.evaluate(o=>chrome.storage.local.set({appOrigins:[o]}),origin);
+    const page=await context.newPage();
+    page.on('dialog',dialog=>dialog.accept());
+    await page.goto(origin);
     let pageRequests=0;
     page.on('request',request=>{if(request.url().startsWith(`http://127.0.0.1:${artifact.address().port}/`))pageRequests++;});
     const result=await run(page,'extension');
@@ -61,7 +68,9 @@ const {chromium}=require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
       const response=await fetch(url);return {status:response.status,finalUrl:response.url,data:Buffer.from(await response.arrayBuffer()).toString('base64')};
     });
     await context.addInitScript({content:`globalThis.GM_xmlhttpRequest=options=>{let cancelled=false; __privilegedDownload(options.url).then(result=>{if(cancelled)return;const binary=atob(result.data);const data=Uint8Array.from(binary,c=>c.charCodeAt(0));options.onload({status:result.status,finalUrl:result.finalUrl,response:data.buffer});}).catch(()=>options.onerror());return {abort(){cancelled=true;}}};\n${script}`});
-    const userPage=await context.newPage();await userPage.goto(origin);
+    const userPage=await context.newPage();
+    userPage.on('dialog',dialog=>dialog.accept());
+    await userPage.goto(origin);
     let userPageRequests=0;
     userPage.on('request',request=>{if(request.url().startsWith(`http://127.0.0.1:${artifact.address().port}/`))userPageRequests++;});
     const userResult=await run(userPage,'userscript');

@@ -39,20 +39,39 @@ function SettingsBlock({title,render}) {
   return <details className="settings-block" onToggle={e => setOpen(e.currentTarget.open)}><summary>{title}</summary>{open && <div className="settings-block-content">{render()}</div>}</details>;
 }
 
-function useOperation() {
+function useOperation(tr) {
   const [busy, setBusy] = useState(false), [notice, setNotice] = useState('');
   const run = async callback => {
     setBusy(true);
     setNotice('');
     try { await callback(); }
-    catch (error) { setNotice(String(error.message || error)); }
+    catch (error) { setNotice(translateError(tr, error)); }
     finally { setBusy(false); }
   };
   return {busy, notice, setNotice, run};
 }
+// Backend validation errors that are not message IDs yet: map the known
+// raw strings (and detail-carrying prefixes) so notices follow the UI
+// language instead of leaking Rust/JS error text.
+function translateError(tr, error) {
+  const raw = String(error?.message || error);
+  const exact = {
+    'skill frontmatter 名稱與目錄不符': 'ui.skill.name_mismatch',
+    'SKILL.md 缺少 YAML frontmatter': 'ui.skill.missing_frontmatter',
+    'SKILL.md frontmatter 未結束': 'ui.skill.unterminated_frontmatter',
+  }[raw];
+  if (exact) return tr(exact);
+  for (const [prefix, key] of [['Recipe YAML/JSON: ', 'ui.recipe.invalid'], ['skill frontmatter：', 'ui.skill.invalid_frontmatter']])
+    if (raw.startsWith(prefix)) return tr(key, {detail: raw.slice(prefix.length)});
+  return raw;
+}
+function parseMcpJson(text) {
+  try { return JSON.parse(text); }
+  catch { throw Error('ui.mcp.invalid_json'); }
+}
 
 function LocalWorkspace({request, tr, insertCommand, kind}) {
-  const {busy, notice, setNotice, run} = useOperation();
+  const {busy, notice, setNotice, run} = useOperation(tr);
   const [catalog, setCatalog] = useState({skills:[], recipes:[]});
   const [catalogLoading, setCatalogLoading] = useState(false);
   const templates={skill:'.agents/skills/example/SKILL.md',recipe:'.goose/recipes/example.yaml',plugin:'.agents/plugins/example/skills/example/SKILL.md',hook:'.goose/browser-hooks.json',workspace:'AGENTS.md'};
@@ -117,7 +136,7 @@ function LocalWorkspace({request, tr, insertCommand, kind}) {
 }
 
 function MemoryReviewToggle({request,tr}) {
-  const {busy,notice,run} = useOperation();
+  const {busy,notice,run} = useOperation(tr);
   const path = '.goose/browser-hooks.json';
   const [file,setFile] = useState(null);
   const load = async () => setFile(await request(WORKSPACE,{action:'read',path}));
@@ -142,7 +161,7 @@ function MemoryReviewToggle({request,tr}) {
 }
 
 function Memory({request, tr}) {
-  const {busy, notice, setNotice, run} = useOperation();
+  const {busy, notice, setNotice, run} = useOperation(tr);
   const [overview, setOverview] = useState(null);
   const {entries={},metadata={},referenced=[],scope,candidates=[],undo=[]} = overview || {};
   const [key, setKey] = useState(''), [value, setValue] = useState('');
@@ -210,7 +229,7 @@ function Memory({request, tr}) {
 }
 
 function RemoteWorkspace({request, remoteSession, tr, kind}) {
-  const {busy, notice, setNotice, run} = useOperation();
+  const {busy, notice, setNotice, run} = useOperation(tr);
   const [info, setInfo] = useState(null);
   const [route, setRoute] = useState(''), [mcp, setMcp] = useState('[]');
   const [path, setPath] = useState('');
@@ -229,7 +248,7 @@ function RemoteWorkspace({request, remoteSession, tr, kind}) {
     : <TextInput label={tr('ui.remote_file_service_route.f76fb6bc')} value={route} placeholder="/workspace-files"
       disabled={busy || !info?.configured} onChange={e => setRoute(e.currentTarget.value)}/>}
     <Button disabled={busy || !info?.configured} onClick={() => run(async () => {
-      apply(await request(REMOTE,{action:'save', options:mcpSettings ? {mcp:JSON.parse(mcp)} : {files_route:route.trim()}}));
+      apply(await request(REMOTE,{action:'save', options:mcpSettings ? {mcp:parseMcpJson(mcp)} : {files_route:route.trim()}}));
       setNotice(tr('ui.saved.2a4c3223'));
     })}>{tr('ui.save.dba44ed3')}</Button>
     {!mcpSettings && <><Text size="sm">{tr('ui.the_server_administrator_enables_file_uploads.d26c6b72')}</Text>
@@ -248,7 +267,7 @@ function RemoteWorkspace({request, remoteSession, tr, kind}) {
 }
 
 function RemoteRecipes({request, tr}) {
-  const {busy, notice, setNotice, run} = useOperation();
+  const {busy, notice, setNotice, run} = useOperation(tr);
   const [entries, setEntries] = useState([]);
   const [id, setId] = useState(null);
   const [content, setContent] = useState('');
@@ -304,7 +323,7 @@ function RemoteRecipes({request, tr}) {
 }
 
 function LocalMcp({request,tr,companions}) {
-  const {busy, notice, setNotice, run}=useOperation();
+  const {busy, notice, setNotice, run}=useOperation(tr);
   const [servers,setServers]=useState([]);
   const [config,setConfig]=useState('[]');
   const [server,setServer]=useState(null);
@@ -331,7 +350,7 @@ function LocalMcp({request,tr,companions}) {
     <Textarea label="Streamable HTTP (JSON)" description={tr('ui.secrets.mcp_example')}
       value={config} disabled={busy} rows={6} onChange={e=>setConfig(e.currentTarget.value)}/>
     <Button disabled={busy} onClick={()=>run(async()=>{
-      await save(JSON.parse(config));
+      await save(parseMcpJson(config));
     })}>{tr('ui.save.dba44ed3')}</Button>
     <Text size="sm"><Code>connection</Code> {tr('ui.mcp.connection_values')}</Text>
     {transportNotice && <Text size="sm" c="dimmed">{transportNotice}</Text>}
@@ -350,7 +369,7 @@ function LocalMcp({request,tr,companions}) {
 }
 
 function RemoteSkills({request,tr,remoteSession}) {
-  const {busy,notice,setNotice,run}=useOperation();
+  const {busy,notice,setNotice,run}=useOperation(tr);
   const [skills,setSkills]=useState([]);
   const [path,setPath]=useState(null);
   const [name,setName]=useState(''), [description,setDescription]=useState(''), [content,setContent]=useState('');
@@ -393,7 +412,7 @@ function RemoteSkills({request,tr,remoteSession}) {
 }
 
 function RemoteExtensions({request,tr,remoteSession}) {
-  const {busy,notice,run}=useOperation();
+  const {busy,notice,run}=useOperation(tr);
   const [catalog,setCatalog]=useState(null);
   const [choice,setChoice]=useState(null);
   const call=(action,key)=>request('_wasm_agent/settings/remote-extensions',{action,key,sessionId:remoteSession});

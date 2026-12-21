@@ -1312,7 +1312,11 @@ export function createJobQueue({
         if (typeof message.enabled === 'boolean') policy.enabled = message.enabled;
         if (typeof message.notifications === 'boolean') policy.notifications = message.notifications;
         if (['en', 'zh-Hant'].includes(message.locale)) policy.locale = message.locale;
-        store.put(policy);
+        // A bare read must not create a policy row: a row without a
+        // boolean `enabled` later breaks backup export/import.
+        const writes = ['daytime','startHour','endHour','enabled','notifications','locale']
+          .some(field => field in message);
+        if (writes) store.put({...policy, enabled: !!policy.enabled});
         if (message.enabled === false) {
           for (const row of rows) {
             if (['held', 'queued', 'failed', 'interrupted', 'unlock_required'].includes(row.state)) store.delete(row.id);
@@ -1437,7 +1441,12 @@ export function createJobQueue({
           schedules.push({...base, ticket: {...row.ticket, mac: undefined}});
         }
       }
-      reply({policy: rows.find(row => row.id === POLICY) ?? null, schedules, version: 2});
+      const storedPolicy = rows.find(row => row.id === POLICY);
+      reply({policy: storedPolicy ? {id: POLICY, enabled: !!storedPolicy.enabled,
+        notifications: !!storedPolicy.notifications, daytime: !!storedPolicy.daytime,
+        ...reminderHours(storedPolicy),
+        locale: storedPolicy.locale === 'zh-Hant' ? 'zh-Hant' : 'en'} : null,
+        schedules, version: 2});
       return;
     }
     if (message.action === 'backup-import') {
@@ -1476,10 +1485,12 @@ export function createJobQueue({
             error: 'BG_REIMPORT_REQUIRES_REAUTHORIZE'});
         }
       }
-      if (data.policy && (data.policy.id !== POLICY || typeof data.policy.enabled !== 'boolean')) throw Error('BG_INVALID');
+      if (data.policy && (data.policy.id !== POLICY ||
+          (data.policy.enabled !== undefined && typeof data.policy.enabled !== 'boolean')))
+        throw Error('BG_INVALID');
       await transactJobs((store, rows) => {
         if (rows.length) throw Error('ui.backup.not_empty');
-        if (data.policy) store.add({id: POLICY, enabled: data.policy.enabled,
+        if (data.policy) store.add({id: POLICY, enabled: !!data.policy.enabled,
           notifications: !!data.policy.notifications, daytime:!!data.policy.daytime, ...reminderHours(data.policy), locale: data.policy.locale === 'zh-Hant' ? 'zh-Hant' : 'en'});
         for (const row of records) store.add(row);
       });

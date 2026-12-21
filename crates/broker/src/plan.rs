@@ -604,7 +604,11 @@ pub async fn browser_bridge(
         Some("action") if payload.pointer("/request/request/action/type").and_then(|v| v.as_str()) == Some("navigate") => payload.pointer("/request/request/action/url").and_then(|v| v.as_str()),
         _ => None,
     };
-    if let Some(url) = navigation { crate::fetch::authorize_network(url).await?; }
+    // Browsing navigation checks the BROWSER grant list, never the
+    // agent-network list: the two purposes are separate consents, and
+    // authorizing a domain for browsing must not mint a standing
+    // agent-connection grant (or prompt for one) as a side effect.
+    if let Some(url) = navigation { crate::fetch::authorize_browser_origin(url).await?; }
     let mut payload = payload.clone();
     if payload.get("op").and_then(|v| v.as_str()) == Some("open") {
         let settings = web_sys::window()

@@ -108,6 +108,14 @@
       (el.form && el.matches('button:not([type]),button[type=submit],input[type=submit],input[type=image]'));
     if (submits) {
       if (el.form && Array.from(el.form.elements).some(field => isPersonalField(field, personal))) return 'personal_data';
+      // The form destination itself gets the same check as a link or
+      // navigate target: a preset query (POST sends it verbatim) or a
+      // transaction path must card even when the button reads "Search"
+      // and the GET search exemption below would otherwise apply.
+      try {
+        const risk = navigationRisk(new URL(formDestination(el), location.href), policy);
+        if (risk) return risk;
+      } catch { /* destination validation reports the bad URL later */ }
       if (!(search.test(own) && (el.form?.method ?? 'get') === 'get' && (el.getAttribute('formmethod') ?? 'get').toLowerCase() === 'get'))
         return 'submission';
     }

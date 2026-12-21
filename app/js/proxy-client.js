@@ -99,11 +99,13 @@ if (typeof globalThis.wasmAgentPlan === 'function' && !globalThis.wasmAgentPlan.
           ['submit', 'click'].includes(payload.request?.request?.action?.type))
         capability = 'browser-submit';
     } catch { /* malformed payloads fail in the bridge as before */ }
-    if (capability && status === undefined && globalThis.wasmAgentProbeCompanions) {
+    if (capability && status === undefined && globalThis.wasmAgentProbeCompanion) {
       // No probe has completed yet: probe once instead of failing closed on
-      // a companion that may well be native.
+      // a companion that may well be native. Only this kind is awaited: an
+      // absent other companion takes the full connect-timeout/retry cycle
+      // (~16s) to report not_found, and must not stall this operation.
       let inner;
-      const pending = globalThis.wasmAgentProbeCompanions()
+      const pending = globalThis.wasmAgentProbeCompanion(kind)
         .then(() => { inner = gated(extensionId, operation, json, onDownloadProgress); return inner; });
       pending.cancel = () => inner?.cancel?.();
       return pending;
@@ -126,10 +128,17 @@ if (typeof globalThis.wasmAgentPlan === 'function' && !globalThis.wasmAgentPlan.
   globalThis.wasmAgentPlan = gated;
 }
 
-globalThis.wasmAgentProbeCompanions = async () => {
-  const entries = await Promise.all(['extension','userscript'].map(async kind => {
+// Probe one companion kind and publish its slice of the state as soon as
+// it lands. Concurrent probes of the same kind share one in-flight probe:
+// the load/focus/interval refresh, the gate, and settings can all ask at
+// once, and an absent companion otherwise gets a connect storm (each
+// probe retries the 5s connect timeout three times).
+const probeInFlight = {};
+globalThis.wasmAgentProbeCompanion = kind => {
+  probeInFlight[kind] ??= (async () => {
+    let value;
     try {
-      let value, legacy = false;
+      let legacy = false;
       try { value = JSON.parse(await globalThis.wasmAgentPlan(kind === 'extension' ? 'auto' : kind, 'probe', '{}')); }
       catch (error) {
         // Firefox's signed 0.5.2 package has the foreground protocol but predates probe.
@@ -141,26 +150,31 @@ globalThis.wasmAgentProbeCompanions = async () => {
         legacy = true;
       }
       const status = globalThis.wasmAgentClassifyCompanion(kind, value, legacy);
-      return [kind, {http:value.http===true,rpcHttp:value.rpcHttp===true,browser:value.browser===true,artifact:value.artifact===true,
+      value = {http:value.http===true,rpcHttp:value.rpcHttp===true,browser:value.browser===true,artifact:value.artifact===true,
         // The extension must advertise guest HTTP even during development.
         guestHttp:value.guestHttp===true && (status === 'native' || globalThis.wasmAgentLocalDevelopment()),
-        background:value.background, status, identity:value.identity ?? null, detected:true}];
-    } catch { return [kind,{status:'unknown',identity:null,detected:false}]; }
-  }));
-  const state = {};
-  for (const [kind, value] of entries) {
-    state[kind] = !!value.http;
-    state[kind + 'RpcHttp'] = !!value.rpcHttp;
-    state[kind + 'Browser'] = !!value.browser;
-    state[kind + 'Artifact'] = !!value.artifact;
-    state[kind + 'GuestHttp'] = !!value.guestHttp;
-    state[kind + 'Status'] = value.status;
-    state[kind + 'Identity'] = value.identity;
-    state[kind + 'Detected'] = value.detected;
-  }
-  globalThis.wasmAgentCompanions = state;
-  dispatchEvent(new CustomEvent('wasm-agent-companions', {detail:state}));
-  return state;
+        background:value.background, status, identity:value.identity ?? null, detected:true};
+    } catch { value = {status:'unknown',identity:null,detected:false}; }
+    const state = {...globalThis.wasmAgentCompanions,
+      [kind]: !!value.http,
+      [kind + 'RpcHttp']: !!value.rpcHttp,
+      [kind + 'Browser']: !!value.browser,
+      [kind + 'Artifact']: !!value.artifact,
+      [kind + 'GuestHttp']: !!value.guestHttp,
+      [kind + 'Status']: value.status,
+      [kind + 'Identity']: value.identity,
+      [kind + 'Detected']: value.detected};
+    globalThis.wasmAgentCompanions = state;
+    dispatchEvent(new CustomEvent('wasm-agent-companions', {detail:state}));
+    return state;
+  })().finally(() => { delete probeInFlight[kind]; });
+  return probeInFlight[kind];
+};
+
+globalThis.wasmAgentProbeCompanions = async () => {
+  await Promise.all(['extension','userscript'].map(kind =>
+    globalThis.wasmAgentProbeCompanion(kind)));
+  return globalThis.wasmAgentCompanions;
 };
 
 const refresh = () => globalThis.wasmAgentProbeCompanions().catch(() => {});

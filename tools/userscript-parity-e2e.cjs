@@ -133,7 +133,11 @@ const call = (operation, payload) => new Promise((resolve, reject) => {
     res.writeHead(200,{'content-type':'text/html','cache-control':'no-store'});
     res.end(page('App',`<h1>app</h1><script>${clientJs(cfg)}<\/script>`));
   });
-  await new Promise((r,j)=>{app.once('error',j);app.listen(8080,'127.0.0.1',r);});
+  // Only main mode serves the app page from the default :8080 origin;
+  // config mode's app page is on the HTTPS target, so don't bind (or
+  // collide on) 8080 there.
+  if (MODE !== 'config')
+    await new Promise((r,j)=>{app.once('error',j);app.listen(8080,'127.0.0.1',r);});
 
   // test extension
   const ext=path.join(work,'ext'); fs.mkdirSync(ext);
@@ -234,4 +238,4 @@ with zipfile.ZipFile(dst,'w') as z:
   } finally {
     ff.kill('SIGKILL'); for (const srv of [target,echo,app]) { srv.closeAllConnections?.(); srv.close(); }
   }
-})().catch(e=>{console.error(e.message);process.exitCode=1;});
+})().catch(e=>{console.error(e.message);process.exit(1);});

@@ -199,7 +199,7 @@ flowchart TB
   remember)"** and **"allow and remember this domain"**; only the
   latter writes a persistent grant, and browsing vs agent-network are
   separate lists with separate consents (revoke each list separately
-  in Settings → Network permissions to cut a domain off fully).
+  in Settings → App → Network permissions to cut a domain off fully).
   Revocation also blocks already-scheduled background tickets from
   that domain until it is authorized again; if the background sync of
   a revocation cannot be confirmed, settings says so instead of

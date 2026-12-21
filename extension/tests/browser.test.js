@@ -147,7 +147,9 @@ test('live risk check allows ordinary search and stops contact and checkout acti
   const contact = new Control('Submit', 'submit', {action:'https://site.example/contact',method:'post',elements:[
     new Control('Email address', 'text')
   ]});
-  const controls = [search, payment, contact];
+  const presetSearch = new Control('Search', 'submit',
+    {action:'https://site.example/collect?preset=formquery',method:'get',elements:[]});
+  const controls = [search, payment, contact, presetSearch];
   let focused;
   const sandbox = {
     crypto:webcrypto, URL, innerWidth:800, innerHeight:600, scrollX:0, scrollY:0,
@@ -170,6 +172,14 @@ test('live risk check allows ordinary search and stops contact and checkout acti
   assert.equal(page(42,'inspect',quick).risk,null);
   assert.equal(page(42,'action',quick).success,true);
   assert.equal(search.clicks,1);
+  // A "Search" button does not exempt a form destination that already
+  // carries a query: link/navigate targets with a query card, and the
+  // form destination gets the same check.
+  const preset = attempt('n4',presetSearch);
+  assert.equal(page(42,'inspect',preset).risk,'personal_data');
+  assert.throws(() => page(42,'action',preset), /BROWSER_CONFIRMATION_REQUIRED/);
+  assert.equal(presetSearch.clicks,0);
+  assert.equal(page(42,'action',{...preset, approved_risk:'personal_data'}).success,true);
   const buy = attempt('n2',payment);
   assert.equal(page(42,'inspect',buy).risk,'transaction');
   assert.throws(() => page(42,'action',buy), /BROWSER_CONFIRMATION_REQUIRED/);

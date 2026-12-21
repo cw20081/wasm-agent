@@ -562,4 +562,4 @@ with zipfile.ZipFile(dst,'w') as z:
   } finally {
     ff.kill('SIGKILL'); for (const srv of [target,echo,app]) { srv.closeAllConnections?.(); srv.close(); }
   }
-})().catch(e=>{console.error(e.message);process.exitCode=1;});
+})().catch(e=>{console.error(e.message);process.exit(1);});
