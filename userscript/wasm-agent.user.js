@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         wasm-agent provider bridge
 // @namespace    wasm-agent
-// @version      1.5.7
+// @version      1.5.8
 // @downloadURL  https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @updateURL    https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @description  OAuth and HTTP bridge for the wasm-agent application
@@ -73,6 +73,8 @@ void (async () => {
     } catch { return fallback; }
   };
   if (window.top !== window.self) return;
+  // The site may replace its fragment while the manager reads GM settings.
+  const initialBrowserHash = location.hash;
   // Boot awaits GM storage, but the app may post its connect message as soon
   // as it parses. Capture connects synchronously at document-start and replay
   // them once origins are known and the real handler is installed; dropping
@@ -160,9 +162,9 @@ void (async () => {
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = '1b7189f268b09c30b60c0ed64ff41c6d991984c5930e608aec951c14aa97c1f3';
+  const companionBuildHash = '5f7fee1fd4d4da776d65da9dd282ea75a5a0f6ec083ffae9122cd210200c06b4';
   const companionIdentity = () => ({kind: 'userscript',
-    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.7',
+    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.8',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
 // Shared by the extension content script and the bundled userscript.
 (() => {
@@ -516,6 +518,8 @@ function createUserscriptBrowser(isApp, isTarget) {
   const saveTab = typeof GM_getTab === 'function' && typeof GM_saveTab === 'function'
     ? tab => GM_saveTab(tab) : gm?.saveTab?.bind(gm);
   const safariUserscripts = safariManager;
+  const openSafariTab = safariUserscripts && typeof gm?.openInTab === 'function'
+    ? gm.openInTab.bind(gm) : null;
   const unavailable = reason => ({version:1, available:false, actions:[], reason});
   // Diagnostics are console-only; never insert a status banner into target pages.
   const status = text => {
@@ -533,6 +537,7 @@ function createUserscriptBrowser(isApp, isTarget) {
   }
 
   const marker = '__wasm_agent_tab_v2';
+  let startupHash = initialBrowserHash;
   const encoder = new TextEncoder(), decoder = new TextDecoder();
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const random = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, '0')).join('');
@@ -601,12 +606,12 @@ function createUserscriptBrowser(isApp, isTarget) {
     // some managers (Userscripts fetches the script from its native layer
     // after document-start), so page code may already have appended its own
     // hash parameters after the marker by the time this runs.
-    const match = url.hash.match(new RegExp('(?:^#|&)' + marker + '=([a-f0-9]{32})[.]([a-f0-9]{32})(?=&|$)'));
+    const markerPattern = new RegExp('(?:^#|&)' + marker + '=([a-f0-9]{32})[.]([a-f0-9]{32})(?=&|$)');
+    const currentMatch = url.hash.match(markerPattern);
+    const match = currentMatch ?? startupHash.match(markerPattern);
+    startupHash = '';
     let tab;
     if (match) {
-      const rest = url.hash.slice(match.index + match[0].length).replace(/^&/, '');
-      const before = url.hash.slice(0, match.index).replace(/&$/, '');
-      url.hash = before && rest ? before + '&' + rest : (before || (rest ? '#' + rest : ''));
       const [,id,locator] = match;
       const key = prefix(id) + 'ticket';
       let ticket = await get(key);
@@ -636,8 +641,13 @@ function createUserscriptBrowser(isApp, isTarget) {
       else if (ticket && !(ticket.expiry > Date.now())) { redirectedWithinHost = false; why = 'ticket_expired'; }
       if (ticket?.id === locator && redirectedWithinHost && ticket.expiry > Date.now()) {
         await del(key);
-        // Stripping the marker must never lose the claim itself.
-        try { history.replaceState(history.state, '', url.href); } catch { /* keep tab */ }
+        // If the site already replaced the fragment, leave its new URL alone.
+        if (currentMatch && location.href === url.href) {
+          const rest = url.hash.slice(match.index + match[0].length).replace(/^&/, '');
+          const before = url.hash.slice(0, match.index).replace(/&$/, '');
+          url.hash = before && rest ? before + '&' + rest : (before || (rest ? '#' + rest : ''));
+          try { history.replaceState(history.state, '', url.href); } catch { /* keep tab */ }
+        }
         tab = id;
         status('ticket accepted');
       } else {
@@ -947,7 +957,11 @@ function createUserscriptBrowser(isApp, isTarget) {
         if (window_options?.private === true) {
           // Manager-specific capability: some implementations ignore incognito.
           target.handle = await openTab(href, {active:!!window_options?.foreground, incognito:true, setParent:true});
-        } else if (!safariUserscripts && useManagerTabInBackground && openTab && !window_options?.foreground) {
+        } else if (openSafariTab) {
+          // Userscripts takes a boolean. Its native tab API avoids moving
+          // the app into the background when background mode is requested.
+          target.handle = await openSafariTab(href, window_options?.foreground !== true);
+        } else if (useManagerTabInBackground && !safariUserscripts && openTab && !window_options?.foreground) {
           target.handle = await openTab(href, {active:false, insert:true, setParent:true});
         } else {
           // Open straight at the final URL: the browser itself performs the navigation. The previous
@@ -965,6 +979,7 @@ function createUserscriptBrowser(isApp, isTarget) {
           // Safari: match the tested V5 window.open path without an extra focus request.
           if (!safariUserscripts && !window_options?.foreground) { try { window.focus(); } catch {} }
         }
+        if (isClosed() || openedAt !== epoch) throw Error('BROWSER_CANCELLED');
         await contact(target, 'capabilities', null, turn, () => isClosed() || sessions.get(session) !== target);
         target.paired = true;
         if (existing) void remove(existing).catch(() => {});

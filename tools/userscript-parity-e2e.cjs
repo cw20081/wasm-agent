@@ -24,7 +24,13 @@ function webkitManager(appOrigin) {
   };
   window.GM={
     info:{scriptHandler:'Userscripts'},
-    getValue:async(key,fallback)=>key==='wasm-agent:allowedOrigins'?[appOrigin]:(await storage('get',key)??fallback),
+    getValue:async(key,fallback)=>{
+      if(key==='wasm-agent:allowedOrigins'){
+        if(location.pathname==='/first')await new Promise(r=>setTimeout(r,1200));
+        return [appOrigin];
+      }
+      return (await storage('get',key))??fallback;
+    },
     setValue:(key,value)=>storage('set',key,value),
     deleteValue:key=>storage('delete',key),
     getTab:async()=>{
@@ -81,7 +87,7 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
     } else {
       const session='e2e';
       let turn='a'.repeat(32);
-      const browserCall=(op,request)=>call('browser',{op,request,turn,session,window_options:{foreground:true}});
+      const browserCall=(op,request)=>call('browser',{op,request,turn,session,window_options:{foreground:false}});
       const probe = await call('probe', {});
       check('probe http+browser', probe.http===true && probe.browser===true, JSON.stringify(probe));
       check('unsafe manager does not advertise guestHttp', probe.guestHttp===false, 'guestHttp='+probe.guestHttp);
@@ -204,13 +210,17 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
   };
   const inject=()=>webkit?'<script>('+webkitManager+')('+JSON.stringify(appUrl)+')</script><script src="/bundle.js"></script>':'';
   const page = (t,b)=>`<!doctype html><meta charset="utf-8"><title>${t}</title>${inject()}<body>${b}</body>`;
+  // Mimic a site's startup router replacing the fragment while settings load.
+  const startupRouter = `<script>setTimeout(()=>{
+    if(location.hash.includes('__wasm_agent_tab_v2='))history.replaceState(null,'','#site-route');
+  },250)</script>`;
   const target = https.createServer(tls,(req,res)=>{
     if(['/bundle.js','/manager'].includes(req.url))return manager(req,res);
     if(req.url==='/favicon.ico')return res.writeHead(204).end();
     const u=new URL(req.url,'https://x');
     if (u.pathname==='/results') return collect(req,res);
     res.writeHead(200,{'content-type':'text/html','cache-control':'no-store'});
-    if (u.pathname==='/first') res.end(page('First',`<h1>First page</h1><input aria-label="City" oninput="document.querySelector('h2').textContent=this.value"><h2></h2><button onclick="location.assign('https://[::1]:${httpsPort}/second')">Go second</button><a href="https://[::1]:${httpsPort}/second">Link second</a>`));
+    if (u.pathname==='/first') res.end(page('First',`${startupRouter}<h1>First page</h1><input aria-label="City" oninput="document.querySelector('h2').textContent=this.value"><h2></h2><button onclick="location.assign('https://[::1]:${httpsPort}/second')">Go second</button><a href="https://[::1]:${httpsPort}/second">Link second</a>`));
     else if (u.pathname==='/second') res.end(page('Second',`<h1>Second page</h1><button onclick="location.assign('https://127.0.0.1:${httpsPort}/first')">Go first</button>`));
     else if (u.pathname==='/app') res.end(page('App',`<h1>app</h1><script>${clientJs({mode:MODE})}<\/script>`));
     else res.end(page('Other','<h1>other</h1>'));
@@ -224,9 +234,14 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
   await new Promise(r=>echo.listen(0,'127.0.0.1',r)); echoPort=echo.address().port;
   const cfg={mode:MODE,cycles:3,rounds:2, echo:`http://127.0.0.1:${echoPort}`,
     first:`https://127.0.0.1:${httpsPort}/first`, second:`https://[::1]:${httpsPort}/second`};
+  let managerOpens=0;
   const app=http.createServer((req,res)=>{
     if(['/bundle.js','/manager'].includes(req.url))return manager(req,res);
     if(req.url==='/results') return collect(req,res);
+    if(req.method==='POST'&&req.url==='/manager-opened'){
+      managerOpens++;
+      return res.writeHead(204).end();
+    }
     if(req.url==='/favicon.ico')return res.writeHead(204).end();
     res.writeHead(200,{'content-type':'text/html','cache-control':'no-store'});
     res.end(page('App',`<h1>app</h1><script>${clientJs(cfg)}<\/script>`));
@@ -245,6 +260,9 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
       for(const [name,ok,detail] of results)console.log(ok?'PASS':'FAIL',name,ok?'':detail);
       const expected=MODE==='config'?1:4+cfg.cycles*(cfg.rounds+2);
       if(results.length!==expected||results.some(([,ok])=>!ok))throw Error('Incomplete controller run');
+      if (!webkit && MODE==='main' && managerOpens!==cfg.cycles) {
+        throw Error('Expected one native background tab per cycle, got '+managerOpens);
+      }
       console.log(results.length+'/'+expected+' passed ('+(webkit?'WebKitGTK':'Firefox')+', '+MODE+')');
     } finally {
       clearTimeout(timer);
@@ -276,7 +294,12 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
         return tabRecords.get(sender.tab.id) ?? null;
       }
       if (msg.name==='saveTab') { tabRecords.set(sender.tab.id, msg.obj); return true; }
-      if (msg.name==='openInTab') { const t=await browser.tabs.create({url:msg.url,active:!msg.background}); return {id:t.id}; }
+      if (msg.name==='openInTab') {
+        if (msg.background !== true) throw Error('Expected Userscripts background mode');
+        const tab=await browser.tabs.create({url:msg.url,active:false});
+        await fetch('${appUrl}/manager-opened',{method:'POST'});
+        return {id:tab.id};
+      }
       if (msg.name==='closeTab') { await browser.tabs.remove(msg.tabId || sender.tab.id); return true; }
       if (msg.name==='xhr') {
         const o=msg.opts;
@@ -307,7 +330,10 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
       globalThis.GM={
         info:{scriptHandler:'Userscripts',version:'4.8.2',script:{version:'__BUNDLE_VERSION__',name:'wasm-agent provider bridge'}},
         getValue:async(k,f)=>{
-          if(k==='wasm-agent:allowedOrigins')await browser.runtime.sendMessage({name:'ready'});
+          if(k==='wasm-agent:allowedOrigins'){
+            await browser.runtime.sendMessage({name:'ready'});
+            if(location.pathname==='/first')await new Promise(r=>setTimeout(r,1200));
+          }
           const values=await browser.storage.local.get(k);
           return k in values ? values[k] : f;
         },

@@ -1,6 +1,6 @@
 # wasm-agent userscript
 
-現行版本 **1.5.7**，為無法安裝 extension 的環境（尤其 iPad／iPhone
+現行版本 **1.5.8**，為無法安裝 extension 的環境（尤其 iPad／iPhone
 Safari）提供 provider／OAuth 代理、插件資源下載（`artifact` 路由）、
 guest HTTP 與瀏覽器控制。與 extension 的完整對照見
 [Wiki：Companion 對照](../docs/wiki/companions.md)。
@@ -57,10 +57,9 @@ Tampermonkey 4.19.6180 以上版本啟用；Safari Userscripts 和其他未確�
 分頁操作見 [網頁控制](../docs/SPEC.md#網頁控制)；此功能另外使用加密的
 GM 信箱，目標限 HTTPS（extension 另允許 HTTP）。
 
-一般模式會要求瀏覽器建立 900×720 的彈出視窗；若被封鎖，請在瀏覽器
-允許此 app 的彈出視窗，再重試。每個 session 重用同一個視窗，目標連線
-後立即顯示藍色外框。背景選項會嘗試把焦點還給 app；焦點及行動裝置
-是否使用真正的小視窗由瀏覽器決定。
+Safari 上的 Userscripts 若提供 `GM.openInTab`，會依照設定開啟前景或背景
+分頁。其他管理器預設要求瀏覽器開啟彈出視窗。若瀏覽器封鎖彈窗，需要
+允許 app 的彈出視窗。每個 session 重用目標分頁，並在配對成功後顯示藍色外框。
 
 無痕選項透過 `GM_openInTab({incognito:true, active:...})` 要求無痕
 **分頁**，不保證是小視窗。管理器必須支援該選項，且需允許其在無痕視窗
