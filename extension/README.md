@@ -27,7 +27,7 @@ Release 附未簽章的 `wasm-agent-companion-<version>.xpi`（供暫時載入�
 簽章版判 native；見
 [部署文件](../docs/deploy/README.md#companion-原生驗證與-release-流程)）。
 AMO 拒絕同一版本重複簽章，重新簽章必須先更新版本；不要把舊版套件改名
-冒充新版。無法安裝 extension 時，可改用 userscript（現行 1.5.7，前景
+冒充新版。無法安裝 extension 時，可改用 userscript（現行 1.5.8，前景
 功能大致對齊但非全部，見 [userscript README](../userscript/README.md)
 與 [Wiki：Companion 對照](../docs/wiki/companions.md)）。
 

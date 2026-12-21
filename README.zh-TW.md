@@ -139,7 +139,7 @@ flowchart TB
   Client --> Vault[("Vault：加密<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI 插件<br/>Worker / sandbox iframe"]
   Client <-->|"origin allowlist"| Ext["Extension 0.7.12<br/>代理 / 網頁控制 / tier A 背景"]
-  Client <-->|"GM 信箱"| US["Userscript 1.5.7<br/>代理 / 網頁控制 / guest-http"]
+  Client <-->|"GM 信箱"| US["Userscript 1.5.8<br/>代理 / 網頁控制 / guest-http"]
   Client --> Provider["模型 / MCP / ACP<br/>直連，受 CORS 約束"]
   Ext --> Provider
   US --> Provider

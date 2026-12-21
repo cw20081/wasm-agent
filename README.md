@@ -159,7 +159,7 @@ flowchart TB
   Client --> Vault[("Vault: encrypted<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI plugins<br/>Worker / sandbox iframe"]
   Client <-->|"origin allowlist"| Ext["Extension 0.7.12<br/>proxy / page control / tier-A background"]
-  Client <-->|"GM mailbox"| US["Userscript 1.5.7<br/>proxy / page control / guest-http"]
+  Client <-->|"GM mailbox"| US["Userscript 1.5.8<br/>proxy / page control / guest-http"]
   Client --> Provider["Model providers / MCP / ACP<br/>direct, CORS-bound"]
   Ext --> Provider
   US --> Provider

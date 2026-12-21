@@ -1,6 +1,6 @@
 # wasm-agent userscript
 
-現行版本 **1.5.7**，為無法安裝 extension 的環境（尤其 iPad／iPhone
+現行版本 **1.5.8**，為無法安裝 extension 的環境（尤其 iPad／iPhone
 Safari）提供 provider／OAuth 代理、插件資源下載（`artifact` 路由）、
 guest HTTP 與瀏覽器控制。與 extension 的完整對照見
 [Wiki：Companion 對照](../docs/wiki/companions.md)。
@@ -57,10 +57,9 @@ Tampermonkey 4.19.6180 以上版本啟用；Safari Userscripts 和其他未確�
 分頁操作見 [網頁控制](../docs/SPEC.md#網頁控制)；此功能另外使用加密的
 GM 信箱，目標限 HTTPS（extension 另允許 HTTP）。
 
-一般模式會要求瀏覽器建立 900×720 的彈出視窗；若被封鎖，請在瀏覽器
-允許此 app 的彈出視窗，再重試。每個 session 重用同一個視窗，目標連線
-後立即顯示藍色外框。背景選項會嘗試把焦點還給 app；焦點及行動裝置
-是否使用真正的小視窗由瀏覽器決定。
+Safari 上的 Userscripts 若提供 `GM.openInTab`，會依照設定開啟前景或背景
+分頁。其他管理器預設要求瀏覽器開啟彈出視窗。若瀏覽器封鎖彈窗，需要
+允許 app 的彈出視窗。每個 session 重用目標分頁，並在配對成功後顯示藍色外框。
 
 無痕選項透過 `GM_openInTab({incognito:true, active:...})` 要求無痕
 **分頁**，不保證是小視窗。管理器必須支援該選項，且需允許其在無痕視窗
@@ -117,3 +116,16 @@ extension 對齊，但轉址只能事後偵測、callback 需手動貼、瀏覽�
 ## Safari 相容性
 
 ACP、MCP 串流會先透過 `responseURL` 或 `finalUrl` 核對目的地。配對時，系統為 `GM.getTab` 和 `GM.saveTab` 各保留八秒。若管理器缺少分頁儲存 API、未回應或缺少目標網站權限，跨站後可能需要重新配對。
+
+### 在實際 iPad 上跑控制器驗收
+
+以下指令產生三份靜態網頁，可放到你控制的三個不同 HTTPS origin 的根目錄。請把範例網址換成實際網址。
+
+```sh
+node tools/userscript-parity-e2e.cjs --export-device /tmp/ipad-fixture \
+  https://app-test.example.org https://target-a.example.org https://target-b.example.org
+```
+
+依序將 `app`、`target-a`、`target-b` 目錄發佈到對應的 origin。在 iPad 啟用 App Store 的 Userscripts，安裝與本次建置相同的 `wasm-agent.user.js`，並允許擴充功能在這三個網站執行。加上 `#wasm-agent-userscript-config` 開啟驗收頁，將驗收頁的 origin 加到 app origins。若已限制 target origins，請加入兩個測試目標。重新開啟驗收頁並點「開始三輪測試」。
+
+頁面會核對 Userscript 版本、配對結果、跨站後的目標內容、表單與返回、選單、捲動、過期快照、取消與鎖定後重新配對。第一輪會提示切到其他 App 再返回，以及手動關閉目標分頁。完成或遇到錯誤後可下載 JSON 結果，報告留在裝置上。這項測試直接走 Userscripts 的訊息橋接，正式 app 中由模型發出工具呼叫的流程仍需另外驗收。

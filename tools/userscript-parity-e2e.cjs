@@ -15,6 +15,7 @@ const FIREFOX = process.env.FIREFOX || 'firefox';
 const BUNDLE = process.env.BUNDLE || path.join(__dirname,'../userscript/wasm-agent.user.js');
 const MODE = process.env.MODE || 'main'; // main | config
 
+
 // WebKitGTK uses real windows and navigation. The test fixture models one
 // physical target tab and asynchronous manager storage shared across origins.
 function webkitManager(appOrigin) {
@@ -24,7 +25,13 @@ function webkitManager(appOrigin) {
   };
   window.GM={
     info:{scriptHandler:'Userscripts'},
-    getValue:async(key,fallback)=>key==='wasm-agent:allowedOrigins'?[appOrigin]:(await storage('get',key)??fallback),
+    getValue:async(key,fallback)=>{
+      if(key==='wasm-agent:allowedOrigins'){
+        if(location.pathname==='/first')await new Promise(r=>setTimeout(r,1200));
+        return [appOrigin];
+      }
+      return (await storage('get',key))??fallback;
+    },
     setValue:(key,value)=>storage('set',key,value),
     deleteValue:key=>storage('delete',key),
     getTab:async()=>{
@@ -44,7 +51,28 @@ function webkitManager(appOrigin) {
 const clientJs = (cfg) => `
 const CFG = ${JSON.stringify(cfg)};
 const results = [];
-const check = (name, ok, detail='') => { results.push([name, !!ok, String(detail)]); console.log((ok?'PASS':'FAIL'), name, detail); };
+async function waitForClosed(count){
+  for(let attempt=0;attempt<50;attempt++){
+    if(Number(await (await fetch('/manager-closed')).text())>=count)return;
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  throw Error('Target tab did not close');
+}
+const report = document.getElementById('result');
+let step = 'probe';
+const check = (name, ok, detail='') => {
+  results.push([name, !!ok, String(detail)]);
+  console.log((ok?'PASS':'FAIL'), name, detail);
+  if(report)report.textContent += (ok?'PASS ':'FAIL ')+name+' '+detail+'\\n';
+};
+async function pauseDevice(text) {
+  const button=document.getElementById('run');
+  button.textContent=text;
+  button.disabled=false;
+  await new Promise(resolve=>button.addEventListener('click',resolve,{once:true}));
+  button.disabled=true;
+  button.textContent='測試執行中';
+}
 const call = (operation, payload, cancel=false) => new Promise((resolve, reject) => {
   const channel = new MessageChannel(); const port = channel.port1;
   const chunks = []; let ready = null;
@@ -75,17 +103,21 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
 });
 (async () => {
   try {
+    if(CFG.device)await pauseDevice('開始三輪測試');
     if (CFG.mode === 'config') {
       const probe = await call('probe', {});
       check('async GM origins config (quoid)', probe.http===true && probe.browser===true, JSON.stringify(probe.identity));
     } else {
-      const session='e2e';
+      const session=CFG.device?crypto.randomUUID():'e2e';
       let turn='a'.repeat(32);
-      const browserCall=(op,request)=>call('browser',{op,request,turn,session,window_options:{foreground:true}});
+      const browserCall=(op,request)=>call('browser',{op,request,turn,session,window_options:{foreground:false}});
       const probe = await call('probe', {});
       check('probe http+browser', probe.http===true && probe.browser===true, JSON.stringify(probe));
       check('unsafe manager does not advertise guestHttp', probe.guestHttp===false, 'guestHttp='+probe.guestHttp);
       check('probe identity', probe.identity?.kind==='userscript' && probe.identity?.integrity===null);
+      if(CFG.device && probe.identity?.version!==CFG.version)throw Error('預期 Userscript '+CFG.version+'，實際收到 '+probe.identity?.version);
+      if(CFG.device && probe.identity?.buildHash!==CFG.buildHash)throw Error('Userscript 建置不符，請重新安裝驗收版本');
+      if(CFG.device && !probe.browser)throw Error('Userscripts 未提供 browser controller');
       try {
         await call('http',{route:'guest-http',url:CFG.echo+'/redir',method:'GET',headers:[]});
         check('unsafe manager refuses guest-http before request', false);
@@ -115,11 +147,11 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
         if(!snap.nodes.some(n=>n.name===title))throw Error('expected '+title+' got '+snap.title);
         return snap;
       };
-      const act=async(snap,action)=>{
+      const act=async(snap,action,risk=null)=>{
         const request={version:1,request_id:'step-'+(++sequence),binding:snap.binding,action};
         const inspected=await browserCall('inspect',{request});
-        if(inspected.risk!==null)throw Error('unexpected confirmation');
-        const result=await browserCall('action',{request,approved_risk:null});
+        if(inspected.risk!==risk)throw Error('unexpected confirmation '+inspected.risk);
+        const result=await browserCall('action',{request,approved_risk:risk});
         if(!result.success||result.request_id!==request.request_id)throw Error('wrong action result');
       };
       const node=(snap,name)=>{
@@ -132,6 +164,7 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
         if(actual!==expected)throw Error('expected '+expected+' got '+actual);
       };
       for(let cycle=1;cycle<=CFG.cycles;cycle++){
+        step='cycle '+cycle+' open';
         const opened=await browserCall('open',{url:CFG.first});
         if(!opened.tab_id||opened.tab_id===priorTab)throw Error('old tab reused after end');
         priorTab=opened.tab_id;
@@ -142,8 +175,24 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
         await new Promise(resolve=>setTimeout(resolve,500));
         await snapshot('First page');
         check('cycle '+cycle+' isolation, approval, cancel and retry',true);
+        step='cycle '+cycle+' form controls';
+        let controls=await snapshot('First page');
+        await act(controls,{type:'select',node:node(controls,'Theme'),value:'dark'});
+        controls=await snapshot('First page');
+        if (!controls.nodes.find(n=>n.name==='Theme')?.options?.some(o=>o.value==='dark'&&o.selected))throw Error('Selection was not applied');
+        await act(controls,{type:'scroll',x:0,y:400});
+        controls=await browserCall('snapshot',null);
+        if(controls.viewport.scroll_y<350)throw Error('Scroll was not applied');
+        await act(controls,{type:'scroll',x:0,y:-400});
+        controls=await snapshot('First page');
+        await act(controls,{type:'submit',node:node(controls,'Submit fixture')},'submission');
+        controls=await snapshot('Submitted page');
+        await act(controls,{type:'back'},'personal_data');
+        await snapshot('First page');
+        check('cycle '+cycle+' select, scroll, approved submit and back',true);
         for(let round=1;round<=CFG.rounds;round++){
           const label=cycle+'.'+round;
+          step='cycle.round '+label;
           const previousTurn=turn;
           turn=(cycle*10+round).toString(16).padStart(32,'0');
           await snapshot('First page');
@@ -164,17 +213,91 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
           await snapshot('First page');
           check('cycle.round '+label+' fill, stale binding, JS navigation, marked navigation, reuse',true);
         }
-        await browserCall('end',null);
+        step='cycle '+cycle+' cleanup';
+        if (CFG.device && cycle===1) {
+          step='device resume';
+          let hiddenAt, hiddenMs=0;
+          const recordVisibility=()=>{
+            if(document.hidden)hiddenAt=Date.now();
+            else if(hiddenAt!==undefined){
+              hiddenMs+=Date.now()-hiddenAt;
+              hiddenAt=undefined;
+            }
+          };
+          document.addEventListener('visibilitychange',recordVisibility);
+          await pauseDevice('切換到其他 App 至少 60 秒，回到本頁後點此驗證恢復');
+          document.removeEventListener('visibilitychange',recordVisibility);
+          if(hiddenMs<60000)throw Error('測試頁離開前景時間不足 60 秒');
+          await snapshot('First page');
+          check('device resume snapshot',true,'hidden '+Math.round(hiddenMs/1000)+' seconds');
+          step='device manual tab closure';
+          await pauseDevice('手動關閉測試目標分頁，再回這個測試頁點此繼續');
+          await browserCall('end',null);
+        } else if (cycle===1 && CFG.nativeTabs) {
+          window.postMessage({type:'fixture-close-target'},location.origin);
+          await waitForClosed(cycle);
+          await browserCall('end',null);
+        } else if (cycle===2) {
+          window.dispatchEvent(new Event('wasm-agent-browser-lock-v1'));
+          if(CFG.nativeTabs)await waitForClosed(cycle);
+        } else {
+          await browserCall('end',null);
+        }
         await expectError(browserCall('snapshot',null),'USERSCRIPT_OPEN_TAB_FIRST');
         check('cycle '+cycle+' clean shutdown',true);
       }
     }
   } catch (e) {
-    check('sequence completed', false, e.message);
+    check(step, false, e.message);
+  }
+  if(CFG.device){
+    const json=JSON.stringify({userAgent:navigator.userAgent,version:CFG.version,buildHash:CFG.buildHash,results},null,2);
+    const link=document.getElementById('download');
+    link.href=URL.createObjectURL(new Blob([json],{type:'application/json'}));
+    link.hidden=false;
+    document.getElementById('run').textContent=results.some(([,ok])=>!ok)?'驗收失敗':'驗收完成';
+    return;
   }
   await fetch('/results', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(results)});
 })();
 `;
+
+// Mimic a site's startup router replacing the fragment while settings load.
+const startupRouter = `<script>setTimeout(()=>{
+    if(location.hash.includes('__wasm_agent_tab_v2='))history.replaceState(null,'','#site-route');
+  },250)</script>`;
+const firstPage=(second,submitted='/submitted',method='post')=>`${startupRouter}<h1>First page</h1><select aria-label="Theme"><option value="light">Light</option><option value="dark">Dark</option></select><form action="${submitted}" method="${method}"><button>Submit fixture</button></form><input aria-label="City" oninput="document.querySelector('h2').textContent=this.value"><h2></h2><button onclick="location.assign('${second}')">Go second</button><a href="${second}">Link second</a><div style="height:1800px"></div>`;
+const secondPage=first=>`<h1>Second page</h1><button onclick="location.assign('${first}')">Go first</button>`;
+const submittedPage='<h1>Submitted page</h1>';
+
+function exportDeviceFixture([directory, app, targetA, targetB]) {
+  const origins = [app,targetA,targetB].map(value=>{
+    const url=new URL(value);
+    if(url.protocol!=='https:'||url.origin!==value)throw Error('Use exact HTTPS origins without trailing slash');
+    return url.origin;
+  });
+  if(new Set(origins).size!==3)throw Error('The app and both targets require distinct origins');
+  const first=targetA+'/index.html', second=targetB+'/index.html';
+  const bundle=fs.readFileSync(BUNDLE,'utf8');
+  const version=bundle.match(/@version\s+(\S+)/)?.[1];
+  const buildHash=bundle.match(/companionBuildHash = '([a-f0-9]{64})'/)?.[1];
+  if(!version||!buildHash)throw Error('Userscript version or build hash missing');
+  const cfg={device:true,version,buildHash,cycles:3,rounds:2,first,second,echo:targetA};
+  const write=(role,file,title,body)=>{
+    const root=path.join(directory,role);
+    fs.mkdirSync(root,{recursive:true});
+    fs.writeFileSync(path.join(root,file),`<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><body>${body}</body></html>`);
+  };
+  write('app','index.html','Userscripts iPad 驗收',`<h1>Userscripts iPad 驗收</h1><p>請啟用正式版 Userscripts 並授權這三個網站，將本頁 origin 加入腳本的 app origins。測試只會操作指定的測試頁。</p><p>${origins.join(' · ')}</p><button id="run" type="button">開始</button> <a id="download" download="userscripts-ipad-results.json" hidden>下載 JSON 結果</a><pre id="result" style="white-space:pre-wrap"></pre><script>${clientJs(cfg)}</script>`);
+  write('target-a','index.html','First',firstPage(second,'/submitted.html','get'));
+  write('target-a','submitted.html','Submitted',submittedPage);
+  write('target-b','index.html','Second',secondPage(first));
+}
+
+if(process.argv[2]==='--export-device'){
+  exportDeviceFixture(process.argv.slice(3));
+  return;
+}
 
 (async () => {
   const work = fs.mkdtempSync(path.join(ROOT, 'ff-'));
@@ -210,8 +333,9 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
     const u=new URL(req.url,'https://x');
     if (u.pathname==='/results') return collect(req,res);
     res.writeHead(200,{'content-type':'text/html','cache-control':'no-store'});
-    if (u.pathname==='/first') res.end(page('First',`<h1>First page</h1><input aria-label="City" oninput="document.querySelector('h2').textContent=this.value"><h2></h2><button onclick="location.assign('https://[::1]:${httpsPort}/second')">Go second</button><a href="https://[::1]:${httpsPort}/second">Link second</a>`));
-    else if (u.pathname==='/second') res.end(page('Second',`<h1>Second page</h1><button onclick="location.assign('https://127.0.0.1:${httpsPort}/first')">Go first</button>`));
+    if (u.pathname==='/first') res.end(page('First',firstPage(`https://[::1]:${httpsPort}/second`)));
+    else if (u.pathname==='/submitted') res.end(page('Submitted',submittedPage));
+    else if (u.pathname==='/second') res.end(page('Second',secondPage(`https://127.0.0.1:${httpsPort}/first`)));
     else if (u.pathname==='/app') res.end(page('App',`<h1>app</h1><script>${clientJs({mode:MODE})}<\/script>`));
     else res.end(page('Other','<h1>other</h1>'));
   });
@@ -222,11 +346,20 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
     res.end(JSON.stringify({method:req.method,url:req.url,body:b,range:req.headers.range||null}));
   });});
   await new Promise(r=>echo.listen(0,'127.0.0.1',r)); echoPort=echo.address().port;
-  const cfg={mode:MODE,cycles:3,rounds:2, echo:`http://127.0.0.1:${echoPort}`,
+  const cfg={mode:MODE,cycles:3,rounds:2,nativeTabs:!webkit, echo:`http://127.0.0.1:${echoPort}`,
     first:`https://127.0.0.1:${httpsPort}/first`, second:`https://[::1]:${httpsPort}/second`};
+  let managerOpens=0,managerCloses=0;
   const app=http.createServer((req,res)=>{
     if(['/bundle.js','/manager'].includes(req.url))return manager(req,res);
     if(req.url==='/results') return collect(req,res);
+    if(req.url==='/manager-closed'){
+      if(req.method==='POST')managerCloses++;
+      return res.end(String(managerCloses));
+    }
+    if(req.method==='POST'&&req.url==='/manager-opened'){
+      managerOpens++;
+      return res.writeHead(204).end();
+    }
     if(req.url==='/favicon.ico')return res.writeHead(204).end();
     res.writeHead(200,{'content-type':'text/html','cache-control':'no-store'});
     res.end(page('App',`<h1>app</h1><script>${clientJs(cfg)}<\/script>`));
@@ -243,8 +376,11 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
         browser.once('exit',code=>reject(Error('Browser exited '+code+' '+log())));
       })]);
       for(const [name,ok,detail] of results)console.log(ok?'PASS':'FAIL',name,ok?'':detail);
-      const expected=MODE==='config'?1:4+cfg.cycles*(cfg.rounds+2);
+      const expected=MODE==='config'?1:4+cfg.cycles*(cfg.rounds+3);
       if(results.length!==expected||results.some(([,ok])=>!ok))throw Error('Incomplete controller run');
+      if (!webkit && MODE==='main' && managerOpens!==cfg.cycles) {
+        throw Error('Expected one native background tab per cycle, got '+managerOpens);
+      }
       console.log(results.length+'/'+expected+' passed ('+(webkit?'WebKitGTK':'Firefox')+', '+MODE+')');
     } finally {
       clearTimeout(timer);
@@ -269,6 +405,11 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
   fs.writeFileSync(ext+'/background.js', `
     const seeded = browser.storage.local.set({'wasm-agent:allowedOrigins':JSON.stringify(['${configuredOrigin}'])});
     const tabRecords = new Map();
+    const managedTabs = new Set();
+    browser.tabs.onRemoved.addListener(id=>{
+      tabRecords.delete(id);
+      if(managedTabs.delete(id))return fetch('${appUrl}/manager-closed',{method:'POST'});
+    });
     browser.runtime.onMessage.addListener(async (msg, sender) => {
       if (msg.name==='ready') { await seeded; return true; }
       if (msg.name==='getTab') {
@@ -276,7 +417,17 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
         return tabRecords.get(sender.tab.id) ?? null;
       }
       if (msg.name==='saveTab') { tabRecords.set(sender.tab.id, msg.obj); return true; }
-      if (msg.name==='openInTab') { const t=await browser.tabs.create({url:msg.url,active:!msg.background}); return {id:t.id}; }
+      if (msg.name==='openInTab') {
+        if (msg.background !== true) throw Error('Expected Userscripts background mode');
+        const tab=await browser.tabs.create({url:msg.url,active:false});
+        managedTabs.add(tab.id);
+        await fetch('${appUrl}/manager-opened',{method:'POST'});
+        return {id:tab.id};
+      }
+      if (msg.name==='fixture-close-target') {
+        for (const id of managedTabs)await browser.tabs.remove(id);
+        return true;
+      }
       if (msg.name==='closeTab') { await browser.tabs.remove(msg.tabId || sender.tab.id); return true; }
       if (msg.name==='xhr') {
         const o=msg.opts;
@@ -292,6 +443,11 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
     });`);
   fs.writeFileSync(ext+'/shim.js', (`
     (() => {
+      if(location.origin==='${appUrl}')addEventListener('message',event=>{
+        if(event.origin===location.origin&&event.data?.type==='fixture-close-target'){
+          void browser.runtime.sendMessage({name:'fixture-close-target'});
+        }
+      });
       const xhr=(details)=>{
         const dataB64=details.data instanceof ArrayBuffer?btoa(String.fromCharCode(...new Uint8Array(details.data)))
           :(ArrayBuffer.isView(details.data)?btoa(String.fromCharCode(...new Uint8Array(details.data.buffer,details.data.byteOffset,details.data.byteLength))):undefined);
@@ -307,7 +463,10 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
       globalThis.GM={
         info:{scriptHandler:'Userscripts',version:'4.8.2',script:{version:'__BUNDLE_VERSION__',name:'wasm-agent provider bridge'}},
         getValue:async(k,f)=>{
-          if(k==='wasm-agent:allowedOrigins')await browser.runtime.sendMessage({name:'ready'});
+          if(k==='wasm-agent:allowedOrigins'){
+            await browser.runtime.sendMessage({name:'ready'});
+            if(location.pathname==='/first')await new Promise(r=>setTimeout(r,1200));
+          }
           const values=await browser.storage.local.get(k);
           return k in values ? values[k] : f;
         },

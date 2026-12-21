@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         wasm-agent provider bridge
 // @namespace    wasm-agent
-// @version      1.5.7
+// @version      1.5.8
 // @downloadURL  https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @updateURL    https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @description  OAuth and HTTP bridge for the wasm-agent application
@@ -73,6 +73,8 @@ void (async () => {
     } catch { return fallback; }
   };
   if (window.top !== window.self) return;
+  // The site may replace its fragment while the manager reads GM settings.
+  const initialBrowserHash = location.hash;
   // Boot awaits GM storage, but the app may post its connect message as soon
   // as it parses. Capture connects synchronously at document-start and replay
   // them once origins are known and the real handler is installed; dropping
@@ -160,9 +162,9 @@ void (async () => {
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = '1b7189f268b09c30b60c0ed64ff41c6d991984c5930e608aec951c14aa97c1f3';
+  const companionBuildHash = '580356dfad8c585c7db53150431d87c6c3a93d6fdda29b85b9d72526292865fa';
   const companionIdentity = () => ({kind: 'userscript',
-    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.7',
+    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.8',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
   /* BROWSER_BLOCK */
 
