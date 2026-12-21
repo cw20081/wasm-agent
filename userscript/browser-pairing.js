@@ -313,9 +313,12 @@ function createUserscriptBrowser(isApp, isTarget) {
     const base = prefix(target.id);
     await Promise.all(['registration','hello','ticket'].map(key => del(base + key)));
   };
+  const dispose = async target => {
+    await Promise.all([closeHandle(target), remove(target).catch(() => {})]);
+  };
   function disconnect() {
     epoch++;
-    for (const target of sessions.values()) void remove(target).catch(() => {});
+    for (const target of sessions.values()) void dispose(target);
     sessions.clear();
   }
   window.addEventListener('pagehide', disconnect);
@@ -333,7 +336,7 @@ function createUserscriptBrowser(isApp, isTarget) {
     clearTimeout(target.timer);
     target.timer = setTimeout(() => {
       if (sessions.get(session) === target) sessions.delete(session);
-      void remove(target).catch(() => {});
+      void dispose(target);
     }, ttl);
   }
 
@@ -351,7 +354,7 @@ function createUserscriptBrowser(isApp, isTarget) {
           // misreporting the snapshot as stale.
           navigatedAt ||= Date.now();
           const result = await channel?.read('out');
-          if (result?.id === id) {
+          if (!isClosed() && result?.id === id) {
             if (result.error) throw Error(result.error);
             return result.value;
           }
@@ -370,7 +373,7 @@ function createUserscriptBrowser(isApp, isTarget) {
           await channel.send('in', {id, deadline, op, request, turn});
         }
         const result = await channel?.read('out');
-        if (result?.id === id) {
+        if (!isClosed() && result?.id === id) {
           if (result.error) throw Error(result.error);
           if (op === 'snapshot') {
             if ((await get(base + 'hello'))?.doc !== sentDoc) continue;
@@ -429,12 +432,17 @@ function createUserscriptBrowser(isApp, isTarget) {
           const result = await contact(existing, 'navigate', {url:url.href}, turn, () => isClosed() || sessions.get(session) !== existing);
           if (result.waitForDocument) {
             const deadline = Date.now() + (safariUserscripts ? 20000 : 8000);
-            while (!isClosed() && sessions.get(session) === existing && Date.now() < deadline) {
+            let ready = false;
+            while (Date.now() < deadline) {
               const peer = await get(prefix(existing.id) + 'hello');
-              if (validId(peer?.doc) && peer.doc !== previousDoc) break;
+              if (isClosed() || sessions.get(session) !== existing) throw Error('BROWSER_CANCELLED');
+              if (validId(peer?.doc) && peer.doc !== previousDoc) {
+                ready = true;
+                break;
+              }
               await sleep(175);
             }
-            if ((await get(prefix(existing.id) + 'hello'))?.doc === previousDoc) throw Error('USERSCRIPT_TARGET_TIMEOUT');
+            if (!ready) throw Error('USERSCRIPT_TARGET_TIMEOUT');
           }
           delete result.waitForDocument;
           return result;
@@ -487,8 +495,7 @@ function createUserscriptBrowser(isApp, isTarget) {
           throw Error('USERSCRIPT_TARGET_PAIRING_TIMEOUT');
         }
         if (sessions.get(session) === target) sessions.delete(session);
-        await closeHandle(target);
-        await remove(target).catch(() => {});
+        await dispose(target);
         throw error;
       } finally {
         target.busy = false;
@@ -503,8 +510,7 @@ function createUserscriptBrowser(isApp, isTarget) {
       if (existing.owner !== turn) return null;
       if (!existing.paired) {
         sessions.delete(session);
-        await closeHandle(existing);
-        await remove(existing).catch(() => {});
+        await dispose(existing);
         return null;
       }
       const deadline = Date.now() + 1500;
@@ -518,13 +524,13 @@ function createUserscriptBrowser(isApp, isTarget) {
       return await contact(existing, op, request, turn, () => isClosed() || sessions.get(session) !== existing);
     } catch (error) {
       if (op === 'capabilities') return unavailable(error.message);
+      if (op === 'end' && error.message === 'USERSCRIPT_TARGET_TIMEOUT') return null;
       throw error;
     } finally {
       existing.busy = false;
       if (op === 'end' && existing.owner === turn && sessions.get(session) === existing) {
         sessions.delete(session);
-        await closeHandle(existing);
-        await remove(existing).catch(() => {});
+        await dispose(existing);
       }
     }
   };

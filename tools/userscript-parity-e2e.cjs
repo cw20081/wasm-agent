@@ -50,6 +50,13 @@ function webkitManager(appOrigin) {
 const clientJs = (cfg) => `
 const CFG = ${JSON.stringify(cfg)};
 const results = [];
+async function waitForClosed(count){
+  for(let attempt=0;attempt<50;attempt++){
+    if(Number(await (await fetch('/manager-closed')).text())>=count)return;
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  throw Error('Target tab did not close');
+}
 const check = (name, ok, detail='') => { results.push([name, !!ok, String(detail)]); console.log((ok?'PASS':'FAIL'), name, detail); };
 const call = (operation, payload, cancel=false) => new Promise((resolve, reject) => {
   const channel = new MessageChannel(); const port = channel.port1;
@@ -121,11 +128,11 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
         if(!snap.nodes.some(n=>n.name===title))throw Error('expected '+title+' got '+snap.title);
         return snap;
       };
-      const act=async(snap,action)=>{
+      const act=async(snap,action,risk=null)=>{
         const request={version:1,request_id:'step-'+(++sequence),binding:snap.binding,action};
         const inspected=await browserCall('inspect',{request});
-        if(inspected.risk!==null)throw Error('unexpected confirmation');
-        const result=await browserCall('action',{request,approved_risk:null});
+        if(inspected.risk!==risk)throw Error('unexpected confirmation '+inspected.risk);
+        const result=await browserCall('action',{request,approved_risk:risk});
         if(!result.success||result.request_id!==request.request_id)throw Error('wrong action result');
       };
       const node=(snap,name)=>{
@@ -148,6 +155,20 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
         await new Promise(resolve=>setTimeout(resolve,500));
         await snapshot('First page');
         check('cycle '+cycle+' isolation, approval, cancel and retry',true);
+        let controls=await snapshot('First page');
+        await act(controls,{type:'select',node:node(controls,'Theme'),value:'dark'});
+        controls=await snapshot('First page');
+        if (!controls.nodes.find(n=>n.name==='Theme')?.options?.some(o=>o.value==='dark'&&o.selected))throw Error('Selection was not applied');
+        await act(controls,{type:'scroll',x:0,y:400});
+        controls=await browserCall('snapshot',null);
+        if(controls.viewport.scroll_y<350)throw Error('Scroll was not applied');
+        await act(controls,{type:'scroll',x:0,y:-400});
+        controls=await snapshot('First page');
+        await act(controls,{type:'submit',node:node(controls,'Submit fixture')},'submission');
+        controls=await snapshot('Submitted page');
+        await act(controls,{type:'back'},'personal_data');
+        await snapshot('First page');
+        check('cycle '+cycle+' select, scroll, approved submit and back',true);
         for(let round=1;round<=CFG.rounds;round++){
           const label=cycle+'.'+round;
           const previousTurn=turn;
@@ -170,7 +191,16 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
           await snapshot('First page');
           check('cycle.round '+label+' fill, stale binding, JS navigation, marked navigation, reuse',true);
         }
-        await browserCall('end',null);
+        if (cycle===1 && CFG.nativeTabs) {
+          window.postMessage({type:'fixture-close-target'},location.origin);
+          await waitForClosed(cycle);
+          await browserCall('end',null);
+        } else if (cycle===2) {
+          window.dispatchEvent(new Event('wasm-agent-browser-lock-v1'));
+          if(CFG.nativeTabs)await waitForClosed(cycle);
+        } else {
+          await browserCall('end',null);
+        }
         await expectError(browserCall('snapshot',null),'USERSCRIPT_OPEN_TAB_FIRST');
         check('cycle '+cycle+' clean shutdown',true);
       }
@@ -220,7 +250,8 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
     const u=new URL(req.url,'https://x');
     if (u.pathname==='/results') return collect(req,res);
     res.writeHead(200,{'content-type':'text/html','cache-control':'no-store'});
-    if (u.pathname==='/first') res.end(page('First',`${startupRouter}<h1>First page</h1><input aria-label="City" oninput="document.querySelector('h2').textContent=this.value"><h2></h2><button onclick="location.assign('https://[::1]:${httpsPort}/second')">Go second</button><a href="https://[::1]:${httpsPort}/second">Link second</a>`));
+    if (u.pathname==='/first') res.end(page('First',`${startupRouter}<h1>First page</h1><select aria-label="Theme"><option value="light">Light</option><option value="dark">Dark</option></select><form action="/submitted" method="post"><button>Submit fixture</button></form><input aria-label="City" oninput="document.querySelector('h2').textContent=this.value"><h2></h2><button onclick="location.assign('https://[::1]:${httpsPort}/second')">Go second</button><a href="https://[::1]:${httpsPort}/second">Link second</a><div style="height:1800px"></div>`));
+    else if (u.pathname==='/submitted') res.end(page('Submitted','<h1>Submitted page</h1>'));
     else if (u.pathname==='/second') res.end(page('Second',`<h1>Second page</h1><button onclick="location.assign('https://127.0.0.1:${httpsPort}/first')">Go first</button>`));
     else if (u.pathname==='/app') res.end(page('App',`<h1>app</h1><script>${clientJs({mode:MODE})}<\/script>`));
     else res.end(page('Other','<h1>other</h1>'));
@@ -232,12 +263,16 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
     res.end(JSON.stringify({method:req.method,url:req.url,body:b,range:req.headers.range||null}));
   });});
   await new Promise(r=>echo.listen(0,'127.0.0.1',r)); echoPort=echo.address().port;
-  const cfg={mode:MODE,cycles:3,rounds:2, echo:`http://127.0.0.1:${echoPort}`,
+  const cfg={mode:MODE,cycles:3,rounds:2,nativeTabs:!webkit, echo:`http://127.0.0.1:${echoPort}`,
     first:`https://127.0.0.1:${httpsPort}/first`, second:`https://[::1]:${httpsPort}/second`};
-  let managerOpens=0;
+  let managerOpens=0,managerCloses=0;
   const app=http.createServer((req,res)=>{
     if(['/bundle.js','/manager'].includes(req.url))return manager(req,res);
     if(req.url==='/results') return collect(req,res);
+    if(req.url==='/manager-closed'){
+      if(req.method==='POST')managerCloses++;
+      return res.end(String(managerCloses));
+    }
     if(req.method==='POST'&&req.url==='/manager-opened'){
       managerOpens++;
       return res.writeHead(204).end();
@@ -258,7 +293,7 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
         browser.once('exit',code=>reject(Error('Browser exited '+code+' '+log())));
       })]);
       for(const [name,ok,detail] of results)console.log(ok?'PASS':'FAIL',name,ok?'':detail);
-      const expected=MODE==='config'?1:4+cfg.cycles*(cfg.rounds+2);
+      const expected=MODE==='config'?1:4+cfg.cycles*(cfg.rounds+3);
       if(results.length!==expected||results.some(([,ok])=>!ok))throw Error('Incomplete controller run');
       if (!webkit && MODE==='main' && managerOpens!==cfg.cycles) {
         throw Error('Expected one native background tab per cycle, got '+managerOpens);
@@ -287,6 +322,11 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
   fs.writeFileSync(ext+'/background.js', `
     const seeded = browser.storage.local.set({'wasm-agent:allowedOrigins':JSON.stringify(['${configuredOrigin}'])});
     const tabRecords = new Map();
+    const managedTabs = new Set();
+    browser.tabs.onRemoved.addListener(id=>{
+      tabRecords.delete(id);
+      if(managedTabs.delete(id))return fetch('${appUrl}/manager-closed',{method:'POST'});
+    });
     browser.runtime.onMessage.addListener(async (msg, sender) => {
       if (msg.name==='ready') { await seeded; return true; }
       if (msg.name==='getTab') {
@@ -297,8 +337,13 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
       if (msg.name==='openInTab') {
         if (msg.background !== true) throw Error('Expected Userscripts background mode');
         const tab=await browser.tabs.create({url:msg.url,active:false});
+        managedTabs.add(tab.id);
         await fetch('${appUrl}/manager-opened',{method:'POST'});
         return {id:tab.id};
+      }
+      if (msg.name==='fixture-close-target') {
+        for (const id of managedTabs)await browser.tabs.remove(id);
+        return true;
       }
       if (msg.name==='closeTab') { await browser.tabs.remove(msg.tabId || sender.tab.id); return true; }
       if (msg.name==='xhr') {
@@ -315,6 +360,11 @@ const call = (operation, payload, cancel=false) => new Promise((resolve, reject)
     });`);
   fs.writeFileSync(ext+'/shim.js', (`
     (() => {
+      if(location.origin==='${appUrl}')addEventListener('message',event=>{
+        if(event.origin===location.origin&&event.data?.type==='fixture-close-target'){
+          void browser.runtime.sendMessage({name:'fixture-close-target'});
+        }
+      });
       const xhr=(details)=>{
         const dataB64=details.data instanceof ArrayBuffer?btoa(String.fromCharCode(...new Uint8Array(details.data)))
           :(ArrayBuffer.isView(details.data)?btoa(String.fromCharCode(...new Uint8Array(details.data.buffer,details.data.byteOffset,details.data.byteLength))):undefined);
