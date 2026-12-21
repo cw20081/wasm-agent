@@ -44,6 +44,7 @@ pub enum WorkspaceHandle {
     Sandbox,
     Folder(broker::fsa::DirHandle),
 }
+type EventListener = Rc<dyn Fn(Value)>;
 struct Host {
     session_client: RefCell<std::rc::Weak<SessionClient>>,
     broker: RefCell<Option<Arc<Broker>>>,
@@ -55,7 +56,7 @@ struct Host {
     next: Cell<u64>,
     opens: RefCell<HashMap<String, String>>,
     permissions: RefCell<HashMap<String, oneshot::Sender<Value>>>,
-    emit: RefCell<Option<Rc<dyn Fn(Value)>>>,
+    emit: RefCell<Option<EventListener>>,
 }
 impl Host {
     fn broker(&self) -> Result<Arc<Broker>, RpcError> {
@@ -699,7 +700,7 @@ pub struct RuntimeClient {
     remote_catalog_loading: Cell<bool>,
     host: Rc<Host>,
     state: RefCell<Snapshot>,
-    listeners: RefCell<Vec<Rc<dyn Fn(Value)>>>,
+    listeners: RefCell<Vec<EventListener>>,
     closed: Cell<bool>,
     shutdown_started: Cell<bool>,
     shutdown_waiters: RefCell<Vec<oneshot::Sender<()>>>,
@@ -1081,7 +1082,7 @@ impl RuntimeClient {
             warning: s.warning.clone(),
         }
     }
-    pub fn subscribe(&self, callback: Rc<dyn Fn(Value)>) {
+    pub fn subscribe(&self, callback: EventListener) {
         self.listeners.borrow_mut().push(callback);
     }
     fn emit(&self, v: Value) {
@@ -1202,7 +1203,7 @@ impl Drop for RuntimeClient {
 include!("remote_client.rs");
 include!("session_client.rs");
 include!("acp_settings.rs");
-include!("session_switch.rs");
+
 #[wasm_bindgen]
 pub struct AcpClient {
     inner: Rc<SessionClient>,
@@ -1606,10 +1607,6 @@ impl AcpClient {
             .await
             .map(|v| v.to_string())
             .map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-    #[wasm_bindgen(js_name=handoffToGoose)]
-    pub async fn handoff_to_goose(&self) -> Result<String, JsValue> {
-        self.inner.handoff_to_goose().await.map_err(js_error)
     }
     #[wasm_bindgen(js_name=publicConfig)]
     pub fn public_config(&self, profile_id: Option<String>) -> Result<String, JsValue> {

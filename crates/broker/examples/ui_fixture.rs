@@ -48,6 +48,30 @@ fn main() {
             );
         }
     }
+    if let Some(names) =
+        std::env::args().find_map(|arg| arg.strip_prefix("--mock-acp=").map(String::from))
+    {
+        let origin = cfg.base_url.trim_end_matches("/v1");
+        let connection = if std::env::args().any(|arg| arg == "--userscript") { "userscript" } else { "direct" };
+        let servers = names
+            .split(',')
+            .enumerate()
+            .map(|(i, name)| {
+                serde_json::json!({
+                    "id":format!("mock-{i}"),"name":name,
+                    "profile":{"enabled":true,"connection":connection,"endpoint":format!("{origin}/acp/{i}"),
+                               "cwd":"/test","secret":format!("test-acp-{i}")}
+                })
+            })
+            .collect::<Vec<_>>();
+        let catalog = serde_json::json!({"selected":"mock-0","servers":servers});
+        file.blobs.insert(
+            "acp_servers".into(),
+            vault
+                .seal("acp_servers", &serde_json::to_vec(&catalog).unwrap())
+                .unwrap(),
+        );
+    }
     // Coupled imported copy: still carries the one-time backup slot, so
     // settings must offer one-click decoupling. --backup-slot
     let backup_code = if std::env::args().any(|arg| arg == "--backup-slot") {

@@ -1,6 +1,6 @@
 # wasm-agent userscript
 
-現行版本 **1.5.5**，為無法安裝 extension 的環境（尤其 iPad／iPhone
+現行版本 **1.5.7**，為無法安裝 extension 的環境（尤其 iPad／iPhone
 Safari）提供 provider／OAuth 代理、插件資源下載（`artifact` 路由）、
 guest HTTP 與瀏覽器控制。與 extension 的完整對照見
 [Wiki：Companion 對照](../docs/wiki/companions.md)。
@@ -113,3 +113,7 @@ extension 對齊，但轉址只能事後偵測、callback 需手動貼、瀏覽�
 來源檔為 `provider-source.js`、`browser-pairing.js`、`locales/*.json`，
 `wasm-agent.user.js` 為建置產物；
 `python3 tools/build-userscript.py --check` 驗證 bundle 與來源一致。
+
+## Safari 相容性
+
+ACP、MCP 串流會先透過 `responseURL` 或 `finalUrl` 核對目的地。配對時，系統為 `GM.getTab` 和 `GM.saveTab` 各保留八秒。若管理器缺少分頁儲存 API、未回應或缺少目標網站權限，跨站後可能需要重新配對。

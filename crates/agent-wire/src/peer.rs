@@ -8,15 +8,15 @@ use std::{
     rc::Rc,
 };
 type Handler = Rc<dyn Fn(Id, String, Value) -> LocalBoxFuture<'static, Result<Value, RpcError>>>;
+type NotificationHandler = Rc<dyn Fn(Value)>;
 pub struct Peer {
     prefix: String,
     next: Cell<u64>,
     post: Rc<dyn Fn(String) -> Result<(), String>>,
     pending: RefCell<HashMap<String, oneshot::Sender<Result<Value, RpcError>>>>,
-    inflight: RefCell<HashMap<String, futures::future::AbortHandle>>,
+    inflight: RefCell<super::inflight::Inflight>,
     handler: RefCell<Option<Handler>>,
-    methods: RefCell<HashMap<String, String>>,
-    notify: RefCell<Option<Rc<dyn Fn(Value)>>>,
+    notify: RefCell<Option<NotificationHandler>>,
     closed: Cell<bool>,
 }
 impl Peer {
@@ -26,9 +26,9 @@ impl Peer {
             next: Cell::new(0),
             post: Rc::new(post),
             pending: RefCell::new(HashMap::new()),
-            inflight: RefCell::new(HashMap::new()),
+            inflight: RefCell::default(),
             handler: RefCell::new(None),
-            methods: RefCell::new(HashMap::new()),
+
             notify: RefCell::new(None),
             closed: Cell::new(false),
         })
@@ -36,7 +36,7 @@ impl Peer {
     pub fn handler(&self, f: Handler) {
         *self.handler.borrow_mut() = Some(f);
     }
-    pub fn notifications(&self, f: Rc<dyn Fn(Value)>) {
+    pub fn notifications(&self, f: NotificationHandler) {
         *self.notify.borrow_mut() = Some(f);
     }
     pub fn send(&self, v: Value) -> Result<(), RpcError> {
@@ -87,13 +87,9 @@ impl Peer {
                     .get("id")
                     .and_then(|v| serde_json::from_value::<Id>(v.clone()).ok())
                 {
-                    if self.methods.borrow_mut().remove(&id.key()).as_deref()
-                        == Some("session/request_permission")
-                    {
+                    let cancelled = self.inflight.borrow_mut().cancel(&id.key());
+                    if cancelled.as_deref() == Some("session/request_permission") {
                         let _=self.send(json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}}));
-                    }
-                    if let Some(h) = self.inflight.borrow_mut().remove(&id.key()) {
-                        h.abort();
                     }
                 }
                 return;
@@ -102,16 +98,14 @@ impl Peer {
                 .get("id")
                 .and_then(|v| serde_json::from_value::<Id>(v.clone()).ok())
             {
-                if self.inflight.borrow().contains_key(&id.key()) {
+                let Some((handle, reg)) = self.inflight.borrow_mut().start(id.key(), method) else {
                     let _=self.send(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32600,"message":"request id is already in flight"}}));
                     return;
-                }
+                };
                 let handler = self.handler.borrow().clone();
                 let peer = self.clone();
                 let method = method.to_owned();
-                let (abort, reg) = futures::future::AbortHandle::new_pair();
-                self.inflight.borrow_mut().insert(id.key(), abort);
-                self.methods.borrow_mut().insert(id.key(), method.clone());
+
                 wasm_bindgen_futures::spawn_local(async move {
                     let work = async {
                         match handler {
@@ -120,8 +114,9 @@ impl Peer {
                         }
                     };
                     let outcome = futures::future::Abortable::new(work, reg).await;
-                    peer.inflight.borrow_mut().remove(&id.key());
-                    peer.methods.borrow_mut().remove(&id.key());
+                    if !peer.inflight.borrow_mut().finish(&id.key(), &handle) {
+                        return;
+                    }
                     if let Ok(result) = outcome {
                         let frame = match result {
                             Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
@@ -168,10 +163,7 @@ impl Peer {
             return;
         }
         self.pending.borrow_mut().clear();
-        for (_, h) in self.inflight.borrow_mut().drain() {
-            h.abort();
-        }
-        self.methods.borrow_mut().clear();
+        self.inflight.borrow_mut().close();
         self.handler.borrow_mut().take();
         self.notify.borrow_mut().take();
     }

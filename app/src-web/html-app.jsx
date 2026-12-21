@@ -1,3 +1,5 @@
+import {flushSync} from 'react-dom';
+import {matchingDelegates, delegateAddress} from './acp-mention.mjs';
 import {NetworkSettings} from './network-settings.jsx';
 import {Maintenance} from './maintenance.jsx';
 import {Backup} from './backup.jsx';
@@ -6,13 +8,11 @@ import {StorageUsage} from './storage-usage.jsx';
 import {ToolPanel} from './tool-panel.jsx';
 import {ToolPackages,usePackages} from './tool-packages.jsx';
 import {bindPluginVault,bindToolHost,editorPackage,isEnabledPlugin,watchPackages} from './tool-registry.js';
-import {disconnectTool} from './tool-rpc.js';
-import {forgetBinaryState} from './plugin-binary.js';
-import {invokeBinary} from './plugin-binary.js';
-import {awaitToolPort} from './tool-rpc.js';
+import {disconnectTool,awaitToolPort} from './tool-rpc.js';
+import {forgetBinaryState,invokeBinary} from './plugin-binary.js';
 import {SystemOneSettings} from './system-one.jsx';
 import {useCompanions,CompanionSettings} from './companions.jsx';
-import React, {useEffect, useLayoutEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {HtmlView} from './html-view.js';
 import {MantineProvider, Popover, Button, ActionIcon, Combobox, TextInput, Loader, Modal, Tabs, Select, Switch, useCombobox} from '@mantine/core';
 import {AcpSettings,acpSettings} from './acp-settings.jsx';
@@ -66,7 +66,7 @@ export function HtmlApp({AcpClient, i18n}) {
   const [selectedId,setSelectedTool]=useState(editorPackage.id);
   const selectedTool=enabledTools.find(row=>row.id===selectedId)||editorPackage;
   const activeTool=useRef(selectedTool),cancelTool=useRef(()=>{}), pendingTool=useRef(null);
-  const closeToolPanel=()=>{cancelTool.current();setEditorOpen(false);};
+  const closeToolPanel=useCallback(()=>{cancelTool.current();setEditorOpen(false);},[]);
   // A plugin is running while its panel is open or its headless frame is
   // mounted for agent calls. Closing the panel unmounts the visible frame
   // (iframe, listeners, blob URL, RPC port all released by ToolPanel
@@ -93,7 +93,8 @@ export function HtmlApp({AcpClient, i18n}) {
     const pkg=enabledTools.find(row=>row.id===id);
     if(pkg?.headless)setHeadlessRevisions(current=>current.includes(pkg.revision)?current:[...current,pkg.revision]);
   };
-  const discardEditor=()=>!editorDirty.current||confirm(tr('ui.editor.discard'));
+  const tr=useCallback((x,args)=>i18n.t(x,args),[i18n]);
+  const discardEditor=useCallback(()=>!editorDirty.current||confirm(tr('ui.editor.discard')),[tr]);
   useEffect(()=>{
     setHeadlessRevisions([]);
     if(!data.client)return;
@@ -136,7 +137,7 @@ export function HtmlApp({AcpClient, i18n}) {
       }
     });
     return()=>{active=false;currentCall.abort();unbind();};
-  },[data.client]);
+  },[data.client,discardEditor]);
   const catalogLoading=useRef(false);
   const [attachments,setAttachments]=useState({});
   const [online,setOnline]=useState(navigator.onLine);
@@ -152,23 +153,22 @@ export function HtmlApp({AcpClient, i18n}) {
   const [commandReply,setCommandReply]=useState('');
   const [search,setSearch]=useState({open:false,query:'',results:[],searched:false,busy:false,error:''});
   const modelCombo=useCombobox();
-  const update=change=>{const next={...ref.current,...(typeof change==='function'?change(ref.current):change)};ref.current=next;setData(next);};
-  const tr=(x,args)=>i18n.t(x,args);
-  const report=e=>{const raw=String(e?.message||e);const mapped={'API key is empty or contains characters not allowed in an HTTP header':'ui.provider.error_empty_key','model name is empty':'ui.provider.error_empty_model','profile name is empty':'ui.provider.error_empty_name'}[raw]||raw;update({status:mapped,error:mapped});};
-  const run=fn=>Promise.resolve().then(fn).catch(report);
-  const state=()=>JSON.parse(ref.current.client.state());
-  const refresh=()=>{if(!ref.current.client)return;const snapshot=state();update({snapshot,status:snapshot.warning||tr('ui.unlocked_state.368ce5a9',{state:tr(snapshot.running?'ui.running.60850418':'ui.ready.68ddad7f')})});};
-  const request=(method,params={})=>ref.current.client.request(method,JSON.stringify(params));
+  const update=useCallback(change=>{const next={...ref.current,...(typeof change==='function'?change(ref.current):change)};ref.current=next;setData(next);},[]);
+  const report=useCallback(e=>{const raw=String(e?.message||e);const mapped={'API key is empty or contains characters not allowed in an HTTP header':'ui.provider.error_empty_key','model name is empty':'ui.provider.error_empty_model','profile name is empty':'ui.provider.error_empty_name'}[raw]||raw;update({status:mapped,error:mapped});},[update]);
+  const run=useCallback(fn=>Promise.resolve().then(fn).catch(report),[report]);
+  const state=useCallback(()=>JSON.parse(ref.current.client.state()),[]);
+  const refresh=useCallback(()=>{if(!ref.current.client)return;const snapshot=state();update({snapshot,status:snapshot.warning||tr('ui.unlocked_state.368ce5a9',{state:tr(snapshot.running?'ui.running.60850418':'ui.ready.68ddad7f')})});},[state,update,tr]);
+  const request=useCallback((method,params={})=>ref.current.client.request(method,JSON.stringify(params)),[]);
   const scoped=async fn=>{if(ref.current.busy)return;update({busy:true});try{await fn();}finally{if(ref.current.client)update({busy:!!state().running});else update({busy:false});}};
   const [jobToOpen,setJobToOpen]=useState(()=>new URLSearchParams(location.hash.slice(1)).get('background'));
-  const openBackground=async (id,original=false)=>{
+  const openBackground=useCallback(async (id,original=false)=>{
     await request('_wasm_agent/background/open',{
       id, original, title:tr('ui.background.session_title'), fallback:tr('ui.background.run_failed'), toolFailure:tr('BG_TOOL_CALLS_UNEXECUTED'),
     });
     scroll.current.follow=true;
     update({dialog:''});
     refresh();
-  };
+  },[request,update,tr,refresh]);
   useEffect(()=>{
     if(!data.client)return;
     const client=data.client;
@@ -185,7 +185,7 @@ export function HtmlApp({AcpClient, i18n}) {
     void sync();
     const timer=setInterval(sync,15000);
     return()=>{cancelled=true;clearInterval(timer);};
-  },[data.client]);
+  },[data.client,refresh,tr]);
   useEffect(()=>{
     const hash=()=>setJobToOpen(new URLSearchParams(location.hash.slice(1)).get('background'));
     const message=event=>{
@@ -205,13 +205,13 @@ export function HtmlApp({AcpClient, i18n}) {
     if(new URLSearchParams(location.hash.slice(1)).get('background')===jobToOpen)
       window.history.replaceState(null,'',location.pathname+location.search);
     void run(()=>openBackground(jobToOpen));
-  },[jobToOpen,data.client,data.busy,data.snapshot?.running]);
+  },[jobToOpen,data.client,data.busy,data.snapshot?.running,openBackground,run]);
   const follow=()=>{if(!scroll.current.follow)return;requestAnimationFrame(()=>{const el=document.querySelector('.conversation-scroll');if(el)el.scrollTo(0,el.scrollHeight);});};
   const onEvent=raw=>{const frame=JSON.parse(raw);if(frame.method==='session/request_permission')update(x=>({pending:[...x.pending,frame]}));else if(frame.method==='session/update'&&frame.params.update.sessionUpdate==='agent_message_chunk'){update(x=>({stream:x.stream+frame.params.update.content.text}));follow();}else if(frame.method==='session/update'||frame.method==='_wasm_agent/state')refresh();};
   const security=()=>update({passkeys:JSON.parse(ref.current.client.passkeys()),backupPending:ref.current.client.backupPending()});
   const profiles=()=>update({profiles:JSON.parse(ref.current.client.profiles())});
   const stopForMaintenance=async()=>{const c=ref.current.client;closeToolPanel();if(c){update({...initial,prefs:ref.current.prefs});await c.close();c.free();}};
-  const lock=async destination=>{if(!discardEditor())return;closeToolPanel();const c=ref.current.client;if(!c)return;update({...initial,prefs:ref.current.prefs,busy:true});history.current=[];setAttachments({});await c.close();c.free();if(destination)location.assign(destination);else location.reload();};
+  const lock=useCallback(async destination=>{if(!discardEditor())return;closeToolPanel();const c=ref.current.client;if(!c)return;update({...initial,prefs:ref.current.prefs,busy:true});history.current=[];setAttachments({});await c.close();c.free();if(destination)location.assign(destination);else location.reload();},[discardEditor,closeToolPanel,update]);
   // Background jobs hold signed tickets, not credential snapshots: tier-A
   // credentials stay sealed in the extension custodian and such jobs keep
   // running while locked by design; secret jobs on this site wait for the
@@ -227,7 +227,7 @@ export function HtmlApp({AcpClient, i18n}) {
     await lock();
   };
   const unlock=passkey=>run(()=>scoped(async()=>{let key=recoveryInput.current?.value||'';if(recoveryInput.current)recoveryInput.current.value='';update({status:tr('ui.unlocking_and_starting_agent.85a19f7b')});const c=passkey?await(ref.current.forceLocal?AcpClient.unlockPasskeyLocal():AcpClient.unlockPasskey()):await(ref.current.forceLocal?AcpClient.unlockRecoveryLocal(key):AcpClient.unlockRecovery(key));key='';c.subscribe(onEvent);let prefs=JSON.parse(c.preferences());if(explicitLocale.current){prefs.locale=ref.current.prefs.locale;c.savePreferences(JSON.stringify(prefs));}explicitLocale.current=false;i18n.setLocale(prefs.locale);const acp=JSON.parse(await c.request(acpSettings,'{}')),config=JSON.parse(c.publicConfig());update({client:c,prefs,acp,model:config.model,appliedModel:config.model,effort:config.reasoning_effort||''});refresh();security();update({workspaceName:await c.restoreWorkspace(false)});activity.current=Date.now();requestAnimationFrame(()=>document.getElementById('prompt')?.focus());}));
-  const send=()=>run(async()=>{const x=ref.current,text=x.prompt.trim();if(!x.client||x.busy)return;const c=x.client,id=state().active;
+  const send=()=>run(async()=>{const x=ref.current,text=x.prompt.startsWith('@"')?x.prompt:x.prompt.trim();if(!x.client||x.busy)return;const c=x.client,id=state().active;
     if(text==='/help'||text==='/?'){setCommandReply('');update({prompt:'/',status:''});return;}
     const files=attachments[id]||[];
     if (!text && !files.length) return;setCommandReply('');scroll.current.follow=true;history.current=history.current.at(-1)===text?history.current:[...history.current.slice(-99),text];historyIndex.current=-1;draft.current='';update({busy:true,prompt:'',stream:'',optimistic:{...x.optimistic,[id]:{text,base:(x.snapshot?.transcript||[]).length}}});try{const blocks=[];for(const file of files){if(file.block){blocks.push(file.block);continue;}const bytes=new Uint8Array(await file.file.arrayBuffer());if(x.snapshot?.backend==='goose'){if(file.file.type.startsWith('image/')||bytes.length<=128*1024)blocks.push(JSON.parse(c.remoteAttachment(id,file.name,file.file.type,bytes)));else {const path=await c.uploadRemote(id,'uploads/'+file.name,bytes);blocks.push({type:'text',text:path});}}else {const path=await c.uploadFile(file.name,bytes);blocks.push({type:'text',text:'/workspace/'+path});}}const result=JSON.parse(await c.request('session/prompt',JSON.stringify({sessionId:id,prompt:[...(text?[{type:'text',text}]:[]),...blocks],_meta:{wasm_agent:{attachments:files.length>0}}})));if(ref.current.client!==c)return;
@@ -247,14 +247,14 @@ export function HtmlApp({AcpClient, i18n}) {
   // Goose backend modes are the server's, so they never set it.
   useEffect(()=>{globalThis.wasmAgentAutoAllow=data.snapshot?.backend!=='goose'&&data.snapshot?.mode==='auto';},[data.snapshot?.backend,data.snapshot?.mode]);
   useEffect(()=>{const refresh=()=>setOnline(navigator.onLine);window.addEventListener('online',refresh);window.addEventListener('offline',refresh);return()=>{window.removeEventListener('online',refresh);window.removeEventListener('offline',refresh);};},[]);
-  useEffect(()=>{document.documentElement.dataset.theme=data.prefs.light?'light':'dark';i18n.setLocale(data.prefs.locale);},[data.prefs.light,data.prefs.locale]);
+  useEffect(()=>{document.documentElement.dataset.theme=data.prefs.light?'light':'dark';i18n.setLocale(data.prefs.locale);},[data.prefs.light,data.prefs.locale,i18n]);
   useEffect(()=>{document.documentElement.classList.toggle('sidebar-open',data.sidebar);return()=>document.documentElement.classList.remove('sidebar-open');},[data.sidebar]);
-  useEffect(()=>{const escape=e=>{if(e.key==='Escape'&&ref.current.sidebar)update({sidebar:false});};document.addEventListener('keydown',escape);return()=>document.removeEventListener('keydown',escape);},[]);
+  useEffect(()=>{const escape=e=>{if(e.key==='Escape'&&ref.current.sidebar)update({sidebar:false});};document.addEventListener('keydown',escape);return()=>document.removeEventListener('keydown',escape);},[update]);
   // Default focus is Deny: a card appearing mid-typing must not turn a
   // reflexive Enter into an approval.
   useEffect(()=>{if(data.pending.length)(document.querySelector('#permissions button[data-kind="reject_once"]')||document.querySelector('#permissions button:last-of-type'))?.focus();},[data.pending.length]);
   useEffect(()=>{for(const [id,el] of Object.entries(dialogs.current)){if(!el)continue;if(id===data.dialog&&!el.open)el.showModal();else if(id!==data.dialog&&el.open)el.close();}},[data.dialog]);
-  useEffect(()=>{const touch=()=>{activity.current=Date.now();};for(const type of ['keydown','pointerdown','input'])document.addEventListener(type,touch,{capture:true,passive:true});const timer=setInterval(()=>{const x=ref.current;if(x.client&&x.prefs.idle_minutes>0&&Date.now()-activity.current>=x.prefs.idle_minutes*60000)run(async()=>{closeToolPanel();editorDirty.current=false;await lock();});},1000);return()=>{clearInterval(timer);for(const type of ['keydown','pointerdown','input'])document.removeEventListener(type,touch,true);};},[]);
+  useEffect(()=>{const touch=()=>{activity.current=Date.now();};for(const type of ['keydown','pointerdown','input'])document.addEventListener(type,touch,{capture:true,passive:true});const timer=setInterval(()=>{const x=ref.current;if(x.client&&x.prefs.idle_minutes>0&&Date.now()-activity.current>=x.prefs.idle_minutes*60000)run(async()=>{editorDirty.current=false;await lock();});},1000);return()=>{clearInterval(timer);for(const type of ['keydown','pointerdown','input'])document.removeEventListener(type,touch,true);};},[run,lock]);
   useLayoutEffect(()=>{follow();},[data.snapshot?.transcript,data.snapshot?.running,data.stream,data.optimistic]);
   useLayoutEffect(()=>{
     const dock=document.querySelector('.composer-dock'), main=dock?.closest('main');
@@ -263,14 +263,14 @@ export function HtmlApp({AcpClient, i18n}) {
     const observer=new ResizeObserver(updateHeight);
     observer.observe(dock);updateHeight();
     return()=>{observer.disconnect();main.style.removeProperty('--composer-dock-height');};
-  },[!!data.client]);
-  useEffect(()=>{update({catalog:[],modelQuery:'',catalogError:''});},[data.snapshot?.backend,data.snapshot?.active]);
-  useEffect(()=>{if(data.snapshot?.backend==='goose')update({model:data.snapshot.models?.currentModelId||'',appliedModel:data.snapshot.models?.currentModelId||''});},[data.snapshot?.backend,data.snapshot?.active,data.snapshot?.models?.currentModelId]);
+  },[data.client]);
+  useEffect(()=>{update({catalog:[],modelQuery:'',catalogError:''});},[data.snapshot?.backend,data.snapshot?.active,update]);
+  useEffect(()=>{if(data.snapshot?.backend==='goose')update({model:data.snapshot.models?.currentModelId||'',appliedModel:data.snapshot.models?.currentModelId||''});},[data.snapshot?.backend,data.snapshot?.active,data.snapshot?.models?.currentModelId,update]);
   const loadModels=async()=>{const x=ref.current;if(!x.client||catalogLoading.current)return;if(x.snapshot?.backend==='goose'){update({catalog:(x.snapshot.models?.availableModels||[]).map(m=>({id:m.modelId,name:m.name||m.modelId})),catalogLoading:false});return;}catalogLoading.current=true;const c=x.client,active=x.snapshot?.active;update({catalogLoading:true});try{const models=JSON.parse(await c.modelCatalog());if(ref.current.client===c&&ref.current.snapshot?.active===active)update({catalog:models.map(m=>({id:m.name,name:m.name})),catalogError:''});}catch(e){if(ref.current.client===c&&ref.current.snapshot?.active===active){update({catalogError:String(e?.message||e)});report(e);}}finally{catalogLoading.current=false;if(ref.current.client===c)update({catalogLoading:false});}};
   const applyModel=(model,effort)=>run(()=>scoped(async()=>{try{const s=state(),id=model.trim();if(!id||/\s/.test(id))throw Error(tr('ui.enter_a_single_model_id.f1f7b985'));const result=JSON.parse(await request(s.backend==='goose'?'session/set_model':'session/prompt',s.backend==='goose'?{sessionId:s.active,modelId:id}:{sessionId:s.active,prompt:[{type:'text',text:'/model '+id+(effort?' '+effort:'')}] }));update({model:id,appliedModel:id,status:result._meta?.wasm_agent?.reply||'ui.applied.c0edb04e'});}catch(error){update({model:ref.current.appliedModel});throw error;}}));
   const setField=(field,value)=>update({[field]:value});
   const setProvider=(field,value)=>update(x=>({provider:{...x.provider,[field]:value}}));
-  const settingsRequest=async(method,params)=>JSON.parse(await request(method,params));
+  const settingsRequest=useCallback(async(method,params)=>JSON.parse(await request(method,params)),[request]);
   const updateAcp=async params=>{
     const client=ref.current.client;
     const acp=await settingsRequest(acpSettings,params);
@@ -305,16 +305,68 @@ export function HtmlApp({AcpClient, i18n}) {
   const slashQuery=/^\/[^\s/]*$/.test(data.prompt)?data.prompt.toLowerCase():'';
   const commandSession=data.snapshot?.active;
   const remoteCommands=JSON.stringify(data.snapshot?.commands||[]);
+  const showCommands=Boolean(slashQuery);
   useEffect(()=>{
     let alive=true;
-    if(!slashQuery||!data.client||data.busy){setCommands([]);return;}
+    if(!showCommands||!data.client||data.busy){setCommands([]);return;}
     request('_wasm_agent/settings/commands').then(raw=>{if(alive)setCommands(JSON.parse(raw));})
       .catch(error=>{if(alive){setCommands([]);report(error);}});
     return ()=>{alive=false;};
-  },[!!slashQuery,data.client,data.busy,commandSession,remoteCommands]);
+  },[showCommands,data.client,data.busy,commandSession,remoteCommands,report,request]);
   const insertCommand=prompt=>{update({prompt,dialog:''});requestAnimationFrame(()=>document.getElementById('prompt')?.focus());};
   const commandOptions=slashQuery?commands.filter(command=>command.name.toLowerCase().startsWith(slashQuery)).slice(0,16):[];
   const active=data.client&&data.snapshot, s=data.snapshot||{}, locked=!data.client, busy=data.busy;
+  const mentions = s.backend === 'local' && !busy ? matchingDelegates(data.prompt, data.acp.servers) : [];
+  const chooseDelegate = server => {
+    const address = delegateAddress(server.name);
+    flushSync(() => update({prompt: address, dialog: ''}));
+    const input = document.getElementById('prompt');
+    input?.focus();
+    input?.setSelectionRange(address.length, address.length);
+  };
+
+  function handlePromptPaste(event) {
+    const images = [...event.clipboardData.items]
+      .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+      .map(item => item.getAsFile()).filter(Boolean);
+    if (images.length) {
+      event.preventDefault();
+      stageFiles(images);
+      return;
+    }
+    const text = event.clipboardData.getData('text/plain');
+    if (text.length > 10000) {
+      event.preventDefault();
+      stageFiles([new File([text], 'pasted-' + Date.now() + '.txt', {type:'text/plain'})]);
+    }
+  }
+
+  function handlePromptKey(event) {
+    if (event.isComposing || event.nativeEvent.isComposing) return;
+    const {key, shiftKey, currentTarget} = event;
+    if (!shiftKey && mentions.length && (key === 'Tab' || key === 'Enter')) {
+      event.preventDefault();
+      chooseDelegate(mentions[0]);
+      return;
+    }
+    if (key === 'Enter' && !shiftKey) {
+      event.preventDefault();
+      send();
+      return;
+    }
+    const previous = key === 'ArrowUp' && currentTarget.selectionStart === 0 && history.current.length > 0;
+    const next = key === 'ArrowDown' && currentTarget.selectionEnd === data.prompt.length && historyIndex.current >= 0;
+    if (!previous && !next) return;
+    event.preventDefault();
+    if (historyIndex.current < 0) {
+      draft.current = data.prompt;
+      historyIndex.current = history.current.length;
+    }
+    const index = Math.max(0, historyIndex.current + (previous ? -1 : 1));
+    historyIndex.current = index < history.current.length ? index : -1;
+    update({prompt: history.current[index] ?? draft.current});
+  }
+
   const acpServer=data.acp.servers.find(server=>server.id===data.acp.selected);
   const pendingMessage=data.optimistic[s.active], transcript=s.transcript||[];
   const showPending=pendingMessage?.text&&!transcript.slice(pendingMessage.base).some(([user,text])=>user&&text===pendingMessage.text);
@@ -346,10 +398,14 @@ export function HtmlApp({AcpClient, i18n}) {
     'permissions':{hidden:!data.pending.length,children:<Permission frame={data.pending[0]} labels={{allow_once:tr('ui.allow_once.14c936b6'),allow_always:tr('ui.always_allow_in_this_chat.34712163'),allow_always_plugin:tr('ui.always_allow_plugin_in_this_chat'),allow_once_only:tr('ui.allow_once_only'),allow_and_remember_domain:tr('ui.allow_and_remember_domain'),reject_once:tr('ui.deny.0f7e826a')}} onSelect={option=>run(()=>{const frame=ref.current.pending[0];ref.current.client.respond(JSON.stringify(frame.id),JSON.stringify({outcome:{outcome:'selected',optionId:option.optionId}}));update(x=>({pending:x.pending.slice(1)}));})}/>},
     'stream':{children:data.stream},'status':{children:tr(data.status)},'backend-status':{children:(s.backend==='goose'?(acpServer?.name||'ACP'):'Local')+' · '+tr(s.backend==='goose'?'ui.history_is_stored_on_the_goose.ae946985':'ui.encrypted_local_storage.8efb3f85')},'storage-status':{hidden:true},
     'key':{ref:recoveryInput},'force-local':{checked:data.forceLocal,onChange:e=>setField('forceLocal',e.target.checked)},'recovery':{disabled:busy,onClick:()=>unlock(false)},'passkey':{disabled:busy,onClick:()=>unlock(true)},'create-vault':{disabled:busy,onClick:()=>providerOpen('setup')},
-    'prompt':{value:data.prompt,onPaste:e=>{const images=[...e.clipboardData.items].filter(item=>item.kind==='file'&&item.type.startsWith('image/')).map(item=>item.getAsFile()).filter(Boolean);if(images.length){e.preventDefault();stageFiles(images);return;}const text=e.clipboardData.getData('text/plain');if(text.length>10000){e.preventDefault();stageFiles([new File([text],`pasted-${Date.now()}.txt`,{type:'text/plain'})]);}},onChange:e=>{setCommandReply('');setField('prompt',e.target.value);},onKeyDown:e=>{if(e.isComposing||e.nativeEvent.isComposing)return;if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send();}else if(e.key==='ArrowUp'&&e.currentTarget.selectionStart===0&&history.current.length){e.preventDefault();if(historyIndex.current<0){draft.current=data.prompt;historyIndex.current=history.current.length;}historyIndex.current=Math.max(0,historyIndex.current-1);update({prompt:history.current[historyIndex.current]});}else if(e.key==='ArrowDown'&&historyIndex.current>=0&&e.currentTarget.selectionEnd===data.prompt.length){e.preventDefault();historyIndex.current++;if(historyIndex.current>=history.current.length){historyIndex.current=-1;update({prompt:draft.current});}else update({prompt:history.current[historyIndex.current]});}}},
+    'prompt':{
+      value:data.prompt,
+      onPaste:handlePromptPaste,
+      onChange:event=>{setCommandReply('');setField('prompt',event.target.value);},
+      onKeyDown:handlePromptKey,
+    },
     'send':{disabled:locked||busy,onClick:send},'cancel':{disabled:locked||!busy,onClick:()=>data.client?.cancel()},'lock':{disabled:locked,onClick:()=>run(manualLock)},
     'new-session':{disabled:locked||busy,onClick:()=>{update({sidebar:false});doSession('session/new',{backend:'local',cwd:'/workspace',mcpServers:[]});}},'new-server-session':{disabled:locked||busy||!s.remote_connected,onClick:()=>{update({sidebar:false});doSession('session/new',{backend:'goose'});}},
-    'executor':{disabled:locked||busy,children:<><option value="local">Local</option>{(acpServer || s.backend==='goose')&&<option value="goose">{acpServer?.name || 'ACP'}</option>}</>,value:s.backend==='goose'?'goose':'local',onChange:e=>{const backend=e.target.value;if(backend===s.backend)return;if(confirm(tr('ui.continue_this_conversation_in_the_selected.29c7970b')))doSession('_wasm_agent/session/executor',{sessionId:s.active,backend,filesReady:true});}},
     'mode':{disabled:locked||busy,value:s.mode||'smart',children:snapshotMode.map(m=><option value={m.id} key={m.id}>{tr(m.name)}</option>),onChange:e=>doSession('session/set_mode',{sessionId:s.active,modeId:e.target.value})},
     'effort':{disabled:s.backend==='goose'||busy,value:data.effort,onChange:e=>{const value=e.target.value;update({effort:value});if(ref.current.model.trim())applyModel(ref.current.model,value);}},
     'language':{value:data.prefs.locale,onChange:e=>{if(!discardEditor())return;closeToolPanel();const prefs={...data.prefs,locale:e.target.value};i18n.setLocale(prefs.locale);explicitLocale.current=!data.client;if(data.client)data.client.savePreferences(JSON.stringify(prefs));update({prefs});}},
@@ -523,13 +579,17 @@ export function HtmlApp({AcpClient, i18n}) {
           <input type="file" hidden multiple webkitdirectory={kind==='directory'?'':undefined}
             onChange={e=>{remoteFiles([...e.currentTarget.files],kind);e.currentTarget.value='';}}/>
         </label>)}
-      </>:pick(['upload','upload-directory'])}</Popover.Dropdown></Popover><Popover position="top-start" withArrow shadow="md" onChange={opened=>{if(opened){update({modelQuery:''});loadModels();}else modelCombo.closeDropdown();}}><Popover.Target><Button variant="subtle" className="model-menu-trigger" size="xs" rightSection={<Icon name="chevron"/>}>{data.model||tr('ui.model.c98e118e')}</Button></Popover.Target><Popover.Dropdown className="composer-framework-popover">{pick(['executor'])}<Combobox store={modelCombo} withinPortal={false} onDropdownOpen={()=>{if(!ref.current.catalog.length)loadModels();}} onOptionSubmit={value=>{modelCombo.closeDropdown();update({model:value});applyModel(value,ref.current.effort);}}><Combobox.Target><TextInput id="model" label={tr('ui.model.c98e118e')} value={data.model} disabled={locked||busy} autoComplete="off" rightSection={data.catalogLoading?<Loader size="xs"/>:<Combobox.Chevron/>} onFocus={()=>modelCombo.openDropdown()} onClick={()=>modelCombo.openDropdown()} onChange={e=>{update({model:e.currentTarget.value,modelQuery:e.currentTarget.value});modelCombo.openDropdown();}} onKeyDown={e=>{if(e.key==='Enter'&&(!modelCombo.dropdownOpened||modelCombo.getSelectedOptionIndex()<0)){e.preventDefault();modelCombo.closeDropdown();applyModel(ref.current.model,ref.current.effort);}}}/></Combobox.Target><Combobox.Dropdown><Combobox.Options>{data.catalog.filter(m=>!data.modelQuery||m.name.toLowerCase().includes(data.modelQuery.toLowerCase())||m.id.toLowerCase().includes(data.modelQuery.toLowerCase())).map(m=><Combobox.Option value={m.id} key={m.id}>{m.name}</Combobox.Option>)}{!data.catalog.length&&<Combobox.Empty>{data.catalogLoading?tr('ui.loading.1145661d'):data.catalogError||tr('ui.no_models_available.354792fa')}</Combobox.Empty>}</Combobox.Options></Combobox.Dropdown></Combobox>{pick(['effort'])}</Popover.Dropdown></Popover><div className="composer-spacer"/><VoiceButtons tr={tr} locale={data.prefs.locale} disabled={locked} listening={listening} speaking={speaking} onToggleListen={()=>{if(listening){recognition.current?.stop();setListening(false);return;}const handle=startRecognition({lang:data.prefs.locale==='en'?'en-US':'zh-TW',onText:text=>update(x=>({prompt:x.prompt?x.prompt+' '+text:text})),onError:()=>setListening(false),onEnd:()=>setListening(false)});if(handle){recognition.current=handle;setListening(true);}}} onToggleSpeak={()=>{if(speaking){stopSpeaking();setSpeaking(false);return;}const last=[...(s.transcript||[])].reverse().find(([user])=>!user)?.[1]||data.stream;if(speak(last,{lang:data.prefs.locale==='en'?'en-US':'zh-TW',onEnd:()=>setSpeaking(false)}))setSpeaking(true);}}/>{pick(['mode','cancel','send'])}</>;
+      </>:pick(['upload','upload-directory'])}</Popover.Dropdown></Popover><Popover position="top-start" withArrow shadow="md" onChange={opened=>{if(opened){update({modelQuery:''});loadModels();}else modelCombo.closeDropdown();}}><Popover.Target><Button variant="subtle" className="model-menu-trigger" size="xs" rightSection={<Icon name="chevron"/>}>{data.model||tr('ui.model.c98e118e')}</Button></Popover.Target><Popover.Dropdown className="composer-framework-popover"><Combobox store={modelCombo} withinPortal={false} onDropdownOpen={()=>{if(!ref.current.catalog.length)loadModels();}} onOptionSubmit={value=>{modelCombo.closeDropdown();update({model:value});applyModel(value,ref.current.effort);}}><Combobox.Target><TextInput id="model" label={tr('ui.model.c98e118e')} value={data.model} disabled={locked||busy} autoComplete="off" rightSection={data.catalogLoading?<Loader size="xs"/>:<Combobox.Chevron/>} onFocus={()=>modelCombo.openDropdown()} onClick={()=>modelCombo.openDropdown()} onChange={e=>{update({model:e.currentTarget.value,modelQuery:e.currentTarget.value});modelCombo.openDropdown();}} onKeyDown={e=>{if(e.key==='Enter'&&(!modelCombo.dropdownOpened||modelCombo.getSelectedOptionIndex()<0)){e.preventDefault();modelCombo.closeDropdown();applyModel(ref.current.model,ref.current.effort);}}}/></Combobox.Target><Combobox.Dropdown><Combobox.Options>{data.catalog.filter(m=>!data.modelQuery||m.name.toLowerCase().includes(data.modelQuery.toLowerCase())||m.id.toLowerCase().includes(data.modelQuery.toLowerCase())).map(m=><Combobox.Option value={m.id} key={m.id}>{m.name}</Combobox.Option>)}{!data.catalog.length&&<Combobox.Empty>{data.catalogLoading?tr('ui.loading.1145661d'):data.catalogError||tr('ui.no_models_available.354792fa')}</Combobox.Empty>}</Combobox.Options></Combobox.Dropdown></Combobox>{pick(['effort'])}</Popover.Dropdown></Popover><div className="composer-spacer"/><VoiceButtons tr={tr} locale={data.prefs.locale} disabled={locked} listening={listening} speaking={speaking} onToggleListen={()=>{if(listening){recognition.current?.stop();setListening(false);return;}const handle=startRecognition({lang:data.prefs.locale==='en'?'en-US':'zh-TW',onText:text=>update(x=>({prompt:x.prompt?x.prompt+' '+text:text})),onError:()=>setListening(false),onEnd:()=>setListening(false)});if(handle){recognition.current=handle;setListening(true);}}} onToggleSpeak={()=>{if(speaking){stopSpeaking();setSpeaking(false);return;}const last=[...(s.transcript||[])].reverse().find(([user])=>!user)?.[1]||data.stream;if(speak(last,{lang:data.prefs.locale==='en'?'en-US':'zh-TW',onEnd:()=>setSpeaking(false)}))setSpeaking(true);}}/>{pick(['mode','cancel','send'])}</>;
     }
     if(node.props.className==='composer'){
       const queued=attachments[s.active]||[];
       Object.assign(props,{onDragEnter:dragEnter,onDragOver:dragEnter,onDragLeave:dragLeave,onDrop:dropFiles});
       children=<>{queued.length>0&&<div className="queued-attachments">
         {queued.map((file,index)=><div className="attachment-card" key={index}>{file.preview?<img src={file.preview} alt={file.name}/>:<details><summary><Icon name="file"/> {file.name}</summary>{file.file?.type==='text/plain'&&<TextPreview file={file.file}/>}</details>}<button type="button" disabled={busy} aria-label={file.name+' · '+tr('ui.remove.6135d415')} onClick={()=>setAttachments(all=>({...all,[s.active]:all[s.active].filter((_,i)=>i!==index)}))}><Icon name="close"/></button></div>)}
+      </div>}
+      {mentions.length>0&&<div className="slash-options" aria-label="ACP">
+        {mentions.map(server=><Button type="button" key={server.id} size="compact-sm" variant="subtle"
+          onClick={()=>chooseDelegate(server)}>@{server.name}</Button>)}
       </div>}
       {(commandOptions.length>0||commandReply)&&<div className="slash-options" aria-label={tr('ui.slash_commands.52dbd41a')}>
         {commandReply&&<pre>{commandReply}</pre>}

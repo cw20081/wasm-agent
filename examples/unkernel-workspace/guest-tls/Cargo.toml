@@ -29,3 +29,6 @@ x509-parser = "0.18"
 
 [profile.release]
 opt-level = "s"
+
+# Own lockfile and wasm-only dependencies, independent of the native workspace.
+[workspace]

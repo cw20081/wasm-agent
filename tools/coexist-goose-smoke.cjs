@@ -106,7 +106,7 @@ c.commit();c.close()
  if(seedCount>50)assert(frames.filter(f=>f.method==='session/list').length>=2,'large fixture must fetch more than one page');
  assert(traces.some(t=>t==='[ACP] response ui-2 matched'),'SSE response matches pending list request');
  assert(traces.some(t=>t==='[ACP] session/list resolved'),'SSE response resumes Rust RPC future');
- assert((await page.textContent('#sessions')).includes(localTitle),'local and remote coexist');assert.equal(await page.inputValue('#executor'),'local','connecting a server never changes executor');assert(!frames.some(f=>f.method==='session/new'),'connect does not create a remote session');
+ assert((await page.textContent('#sessions')).includes(localTitle),'local and remote coexist');assert.match(await page.textContent('#backend-status'),/^Local/);assert(!frames.some(f=>f.method==='session/new'),'connect does not create a remote session');
  assert(!(await page.evaluate(()=>localStorage.getItem('wasm-agent/vault/v1'))).includes(secret));
  if(holdNewHttp){
    await page.click('#new-server-session');
@@ -146,9 +146,11 @@ c.commit();c.close()
    await page.locator('#remote-session-items button').filter({hasText:'PREEXISTING_CLI_SESSION'}).click();await page.waitForFunction(()=>!document.querySelector('#send').disabled);
  }
  await send('SERVER_EXISTING_CONTINUE');assert.equal(requests.at(-1).model,'server-fixture');
- // Same logical server conversation moves to local and then back to server.
- page.once('dialog',d=>d.accept());await page.selectOption('#executor','local');await page.waitForFunction(()=>!document.querySelector('#send').disabled&&document.querySelector('#executor').value==='local');
- assert((await page.textContent('#history')).includes('SERVER_EXISTING_CONTINUE'));await send('LOCAL_CONTINUATION_OF_SERVER');assert.equal(requests.at(-1).model,'p5-main');
+ // Sessions stay in their own environment. Switch via the sidebar.
+ await page.click('#new-session');
+ await page.waitForFunction(()=>!document.querySelector('#send').disabled && document.querySelector('#backend-status').textContent.startsWith('Local'));
+ assert(!(await page.textContent('#history')).includes('SERVER_EXISTING_CONTINUE'));
+ await send('LOCAL_SEPARATE_SESSION');assert.equal(requests.at(-1).model,'p5-main');
  // Explicit Remote selection reconnects even when automatic connection is disabled.
  if(await page.isHidden('#settings'))await page.click('#settings-toggle');await page.selectOption('#backend','local');await page.click('#save-remote');await page.waitForFunction(()=>!document.querySelector('#save-remote').disabled);
  const beforeMetadata=traces.filter(t=>t.includes('page received:')).length;
@@ -156,12 +158,14 @@ c.commit();c.close()
  for(let n=0;n<100&&traces.filter(t=>t.includes('page received:')).length===beforeMetadata;n++)await page.waitForTimeout(100);
  assert(traces.filter(t=>t.includes('page received:')).length>beforeMetadata,'catalog metadata loads on unlock without pressing new');
  const beforeDemand=frames.filter(f=>f.method==='initialize').length;
- page.once('dialog',d=>d.accept());await page.selectOption('#executor','goose');await page.waitForFunction(()=>!document.querySelector('#send').disabled&&document.querySelector('#executor').value==='goose');
- assert.equal(frames.filter(f=>f.method==='initialize').length,beforeDemand,'Remote selection reuses the metadata connection');assert.equal(await page.textContent('#backend-status'),'Remote');
- assert((await page.textContent('#history')).includes('LOCAL_CONTINUATION_OF_SERVER'));await send('ROUNDTRIP_SERVER');assert.equal(requests.at(-1).model,'server-fixture');
+ await page.locator('#remote-session-items button').filter({hasText:'PREEXISTING_CLI_SESSION'}).click();
+ await page.waitForFunction(()=>!document.querySelector('#send').disabled && document.querySelector('#history').textContent.includes('SERVER_EXISTING_CONTINUE'));
+ assert.equal(frames.filter(f=>f.method==='initialize').length,beforeDemand,'Remote selection reuses the metadata connection');
+ assert(!(await page.textContent('#history')).includes('LOCAL_SEPARATE_SESSION'));
+ await send('ROUNDTRIP_SERVER');assert.equal(requests.at(-1).model,'server-fixture');
  if(await page.isHidden('#settings'))await page.click('#settings-toggle');await page.selectOption('#backend','goose');await page.click('#save-remote');await page.waitForFunction(()=>!document.querySelector('#save-remote').disabled);
  // Reopening restores the same logical session and its executor after a round trip.
- await Promise.all([page.waitForEvent('load'),page.click('#lock')]);await page.waitForSelector('html[data-client-ready=true]');await page.fill('#key',fixture.recovery);await page.click('#recovery');await page.waitForFunction(()=>document.querySelector('#history').textContent.includes('ROUNDTRIP_SERVER'));assert.equal(await page.inputValue('#executor'),'goose');
+ await Promise.all([page.waitForEvent('load'),page.click('#lock')]);await page.waitForSelector('html[data-client-ready=true]');await page.fill('#key',fixture.recovery);await page.click('#recovery');await page.waitForFunction(()=>document.querySelector('#history').textContent.includes('ROUNDTRIP_SERVER'));assert.equal(await page.locator('#remote-session-items [aria-current=true]').count(),1);
  // A Remote action joins an automatic handshake instead of opening another connection.
  await page.locator('#local-session-items button').filter({hasText:localTitle}).click();await page.waitForFunction(()=>!document.querySelector('#send').disabled);
  await Promise.all([page.waitForEvent('load'),page.click('#lock')]);firstInitialize=true;const beforeJoin=frames.filter(f=>f.method==='initialize').length;

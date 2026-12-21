@@ -827,11 +827,6 @@ impl Runtime {
                 }
                 Ok(json!({"applied":applied}))
             }
-            "_wasm_agent/session/checkpoint" => {
-                let agent = self.verify_session(&p)?;
-                let archive = agent.export_encrypted().await.map_err(err)?;
-                Ok(serde_json::from_str::<Value>(&archive).map_err(err)?)
-            }
             "_wasm_agent/session/save_background_run" => {
                 let id = text(&p, "sessionId")?;
                 if !id.starts_with("background-")
@@ -858,35 +853,6 @@ impl Runtime {
                     .map_err(err)?;
                 *self.index.borrow_mut() = index;
                 self.state();
-                Ok(json!({"sessionId":id}))
-            }
-            "_wasm_agent/session/import_checkpoint" => {
-                agent_wire::checkpoint::session(
-                    &p,
-                    "/workspace",
-                    "checkpoint",
-                    "2026-01-01T00:00:00Z",
-                )
-                .map_err(err)?;
-                let messages = serde_json::from_value(p["conversation"].clone()).map_err(err)?;
-                self.index_ok()?;
-                self.load_index().await;
-                let mut idx = self.index.borrow().clone();
-                let id = self.sessions().create(&mut idx).await.map_err(err)?;
-                self.sessions()
-                    .rename(
-                        &mut idx,
-                        &id,
-                        p["title"].as_str().unwrap_or("Imported session"),
-                    )
-                    .await
-                    .map_err(err)?;
-                *self.index.borrow_mut() = idx;
-                self.open(&id).await?;
-                self.current()?
-                    .import_messages(messages)
-                    .await
-                    .map_err(err)?;
                 Ok(json!({"sessionId":id}))
             }
             "session/new" => {
@@ -1138,7 +1104,7 @@ impl Runtime {
                 (prepared.as_str(), false)
             }
             Ok(command) => match command {
-                Command::Message(t) => (t, false),
+                Command::Message(t) => (if input.starts_with("@\"") { input } else { t }, false),
                 Command::Plan(t) => (t, true),
                 Command::Help => return Ok(HELP.into()),
                 Command::Clear => {

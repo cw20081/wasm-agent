@@ -5,6 +5,8 @@
 //! Errors are returned to the model as tool results (`is_error`), not as agent failures, so the
 //! model can read the message and correct itself.
 
+mod workspace;
+
 use std::collections::HashMap;
 use std::{
     collections::HashSet,
@@ -889,6 +891,7 @@ pub struct FileTools {
     proposals: Mutex<Option<Vec<(String, String, String)>>>,
     javascript: Mutex<Option<Arc<dyn JavaScript>>>,
     ui_tools: Mutex<Option<Arc<dyn UiTools>>>,
+    pub(crate) acp_route: crate::acp_mention::Route,
     remote_delegate: Mutex<Option<Arc<dyn RemoteDelegate>>>,
     observed_tab: Mutex<Option<(String, crate::browser::Snapshot)>>,
     /// Serializes stranger-origin decisions so parallel calls to the
@@ -976,6 +979,7 @@ impl FileTools {
             audit: Mutex::new(None),
             browser: Mutex::new(None),
             browser_origin_grants: Mutex::new(None),
+            acp_route: Default::default(),
             remote_delegate: Mutex::new(None),
             javascript: Mutex::new(None),
             ui_tools: Mutex::new(None),
@@ -1764,9 +1768,9 @@ impl FileTools {
             ),
             tool(
                 "delegate_acp",
-                "Delegate to a named ACP server in a new session after user approval. Use list_acp_servers to discover names. Send only the necessary task text. Optionally link a ready lead objective with plan_id; then verify its result.",
-                json!({"server":{"type":"string"},"task":{"type":"string"},"plan_id":{"type":"string"}}),
-                &["server", "task"],
+                "Use once for a leading @ mention. Supply the exact server and a relevant conversation summary. Quote unique excerpts in references for earlier essential messages. The host includes the latest exchange and current request verbatim.",
+                json!({"server":{"type":"string"},"summary":{"type":"string"},"references":{"type":"array","items":{"type":"string"}},"plan_id":{"type":"string"}}),
+                &["server", "summary"],
             ),
             tool(
                 "browser_capabilities",
@@ -1874,229 +1878,17 @@ impl FileTools {
     ) -> Result<String, String> {
         let s = |k: &str| args.get(k).and_then(Value::as_str);
         let need = |k: &str| s(k).ok_or_else(|| format!("missing string argument `{k}`"));
-        let file_path = || -> Result<String, String> {
-            let p = clean_path(need("path")?)?;
-            if p.is_empty() {
-                Err("`path` must name a file".into())
-            } else {
-                Ok(p)
-            }
-        };
+        let workspace = workspace::WorkspaceCall { fs: fs.as_ref(), args };
         match name {
-            "read_file" => {
-                let path = file_path()?;
-                let text = fs
-                    .read(&path)
-                    .await?
-                    .ok_or_else(|| format!("{path}: no such file"))?;
-                let offset = args
-                    .get("offset")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(1)
-                    .max(1) as usize;
-                let limit = args
-                    .get("limit")
-                    .and_then(Value::as_u64)
-                    .map_or(MAX_READ_LINES, |l| (l as usize).min(MAX_READ_LINES));
-                let total = text.lines().count();
-                let mut out: String = text
-                    .lines()
-                    .enumerate()
-                    .skip(offset - 1)
-                    .take(limit)
-                    .map(|(i, l)| format!("{:>6}\t{l}\n", i + 1))
-                    .collect();
-                let cut = truncate(&mut out, MAX_OUTPUT_BYTES);
-                if offset - 1 + limit < total || cut {
-                    out.push_str(&format!(
-                        "\n[{total} lines total; use offset/limit to read more]"
-                    ));
-                }
-                Ok(out)
-            }
-            "write_file" => {
-                let path = file_path()?;
-                let content = need("content")?;
-                fs.write(&path, content).await?;
-                Ok(format!("wrote {} bytes to {path}", content.len()))
-            }
-            "export_document" => {
-                let path = file_path()?;
-                let format = need("format")?;
-                if !path.to_lowercase().ends_with(&format!(".{format}")) {
-                    return Err(format!("path must end with .{format}"));
-                }
-                let generated = crate::document::generate(format, &Value::Object(args.clone()))?;
-                fs.write_bytes(&path, &generated.bytes).await?;
-                Ok(match generated.warning {
-                    Some(warning) => format!(
-                        "wrote {} bytes to {path} (warning: {warning})",
-                        generated.bytes.len()
-                    ),
-                    None => format!("wrote {} bytes to {path}", generated.bytes.len()),
-                })
-            }
-            "str_replace" => {
-                let path = file_path()?;
-                let (old, new) = (need("old")?, need("new")?);
-                if old.is_empty() {
-                    return Err("`old` must not be empty".into());
-                }
-                let text = fs
-                    .read(&path)
-                    .await?
-                    .ok_or_else(|| format!("{path}: no such file"))?;
-                match text.matches(old).count() {
-                    0 => Err(format!("`old` was not found in {path}")),
-                    1 => {
-                        fs.write(&path, &text.replacen(old, new, 1)).await?;
-                        Ok(format!("edited {path}"))
-                    }
-                    n => Err(format!(
-                        "`old` occurs {n} times in {path}; add surrounding context so it is unique"
-                    )),
-                }
-            }
-            "list_dir" => {
-                let dir = clean_path(s("path").unwrap_or(""))?;
-                let mut entries = fs.list(&dir).await?;
-                entries.sort_by(|a, b| (!a.is_dir, &a.name).cmp(&(!b.is_dir, &b.name)));
-                if entries.is_empty() {
-                    return Ok("(empty or missing directory)".into());
-                }
-                Ok(entries
-                    .iter()
-                    .map(|e| {
-                        if e.is_dir {
-                            format!("{}/\n", e.name)
-                        } else {
-                            format!("{}\n", e.name)
-                        }
-                    })
-                    .collect())
-            }
-            "delete_file" => {
-                let path = file_path()?;
-                fs.delete(&path).await?;
-                Ok(format!("deleted {path}"))
-            }
-            "grep" => {
-                let pattern = need("pattern")?;
-                if pattern.is_empty() {
-                    return Err("`pattern` must not be empty".into());
-                }
-                let root = clean_path(s("path").unwrap_or(""))?;
-                let mut out = String::new();
-                let mut matches = 0;
-                let mut stack = vec![(root, 0usize)];
-                'walk: while let Some((dir, depth)) = stack.pop() {
-                    for e in fs.list(&dir).await? {
-                        let full = if dir.is_empty() {
-                            e.name.clone()
-                        } else {
-                            format!("{dir}/{}", e.name)
-                        };
-                        if e.is_dir {
-                            if depth < MAX_DIR_DEPTH {
-                                stack.push((full, depth + 1));
-                            }
-                            continue;
-                        }
-                        let Some(text) = fs.read(&full).await? else {
-                            continue;
-                        };
-                        if text.len() > MAX_GREP_FILE_BYTES {
-                            continue;
-                        }
-                        for (i, line) in text
-                            .lines()
-                            .enumerate()
-                            .filter(|(_, l)| l.contains(pattern))
-                        {
-                            out.push_str(&format!("{full}:{}: {}\n", i + 1, line.trim_end()));
-                            matches += 1;
-                            if matches >= MAX_GREP_MATCHES {
-                                out.push_str("… (match limit reached)\n");
-                                break 'walk;
-                            }
-                        }
-                    }
-                }
-                truncate(&mut out, MAX_OUTPUT_BYTES);
-                Ok(if out.is_empty() {
-                    "no matches".into()
-                } else {
-                    out
-                })
-            }
-            "file_info" => {
-                let path = file_path()?;
-                let (parent, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
-                let entry = fs
-                    .list(parent)
-                    .await?
-                    .into_iter()
-                    .find(|e| e.name == name)
-                    .ok_or("no such file or directory")?;
-                if entry.is_dir {
-                    Ok(
-                        json!({"path":path,"type":"directory","read_only":fs.read_only()})
-                            .to_string(),
-                    )
-                } else {
-                    let text = fs.read(&path).await?.ok_or("no such file")?;
-                    Ok(json!({"path":path,"type":"file","utf8_bytes":text.len(),"lines":text.lines().count(),"read_only":fs.read_only()}).to_string())
-                }
-            }
-            "glob" => {
-                let pattern = need("pattern")?;
-                if pattern.len() > 1024
-                    || pattern.split('/').any(|p| p == "..")
-                    || pattern.starts_with('/')
-                    || pattern.contains('\\')
-                {
-                    return Err("invalid relative glob".into());
-                }
-                let matcher = globset::GlobBuilder::new(pattern)
-                    .literal_separator(true)
-                    .build()
-                    .map_err(|e| e.to_string())?
-                    .compile_matcher();
-                let root = clean_path(s("path").unwrap_or(""))?;
-                let mut stack = vec![(root, 0)];
-                let mut out = vec![];
-                let mut visited = 0;
-                'walk: while let Some((dir, depth)) = stack.pop() {
-                    for e in fs.list(&dir).await? {
-                        visited += 1;
-                        if visited > 10_000 {
-                            out.push("[entry limit reached]".into());
-                            break 'walk;
-                        }
-                        if e.name == ".git" {
-                            continue;
-                        }
-                        let full = if dir.is_empty() {
-                            e.name
-                        } else {
-                            format!("{dir}/{}", e.name)
-                        };
-                        if e.is_dir {
-                            if depth < MAX_DIR_DEPTH {
-                                stack.push((full, depth + 1));
-                            }
-                        } else if matcher.is_match(&full) {
-                            out.push(full);
-                            if out.len() >= 1000 {
-                                out.push("[match limit reached]".into());
-                                break 'walk;
-                            }
-                        }
-                    }
-                }
-                out.sort();
-                Ok(out.join("\n"))
-            }
+            "read_file" => workspace.read_file().await,
+            "write_file" => workspace.write_file().await,
+            "export_document" => workspace.export_document().await,
+            "str_replace" => workspace.str_replace().await,
+            "list_dir" => workspace.list_dir().await,
+            "delete_file" => workspace.delete_file().await,
+            "grep" => workspace.grep().await,
+            "file_info" => workspace.file_info().await,
+            "glob" => workspace.glob().await,
             "delegate" => {
                 let hub = self
                     .delegations
@@ -2496,6 +2288,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
             let mcp_configured = !self.decision_mcp_servers().is_empty();
             let mut tools: Vec<_> = Self::definitions()
                 .into_iter()
+                .filter(|t| t.name != "delegate_acp" || self.acp_route.available())
                 .filter(|t| t.name != "delegate" || available)
                 .filter(|t| t.name != "task_plan" || planner_available)
                 .filter(|t| t.name != crate::system_one::DECISION_TOOL || decision_available)
@@ -2553,6 +2346,11 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
             return Ok(err("Memory lookup disabled for this turn."));
         }
         let mut args = call.arguments.unwrap_or_default();
+        if call.name == "delegate_acp" {
+            if let Err(reason) = self.acp_route.prepare(&mut args) {
+                return Ok(err(reason));
+            }
+        }
         let requested_args = args.clone();
         // Pin the revision across the user's approval.
         let ui_call = if call.name.starts_with("wasm_ui_") {

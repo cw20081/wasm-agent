@@ -80,6 +80,18 @@ function createUserscriptBrowser(isApp, isTarget) {
     routed.hash = (routed.hash ? routed.hash.slice(1) + '&' : '') + marker + '=' + id + '.' + ticket;
     return routed.href;
   }
+  // Safari wakes the manager's event page lazily. A document must not announce
+  // itself before its tab identity is saved or the next origin loses the claim.
+  // Leave time for the ticket and the encrypted handshake inside contact's deadline.
+  async function tabOperation(operation) {
+    let timeout;
+    try {
+      return await Promise.race([operation,new Promise((_,reject)=>{
+        timeout=setTimeout(()=>reject(Error('TAB_STORAGE_TIMEOUT')),safariUserscripts ? 8000 : 2000);
+      })]);
+    } finally { clearTimeout(timeout); }
+  }
+
   async function claimTab() {
     const url = new URL(location.href);
     // Not anchored to the end of the fragment: injection is asynchronous on
@@ -143,21 +155,12 @@ function createUserscriptBrowser(isApp, isTarget) {
     // unmarked cross-origin navigation lost the pairing.
     if (getTab && saveTab) {
       try {
-        // The manager background may need waking (Safari event page), which
-        // can take longer than a few hundred ms after a navigation.
-        const record = await Promise.race([getTab(), sleep(safariUserscripts ? 2000 : 1000).then(() => undefined)]);
-        if (record !== undefined) {
-          const claimed = tab ?? (validId(record?.[marker]) ? record[marker] : undefined);
-          if (claimed) {
-            const base = record && typeof record === 'object' ? record : {};
-            if (base[marker] !== claimed) {
-              await Promise.race([Promise.resolve(saveTab({...base, [marker]:claimed})),
-                sleep(2000)]);
-            }
-            try { sessionStorage.setItem(marker, claimed); } catch { /* tab storage is primary */ }
-            return claimed;
-          }
-          if (tab) return tab;
+        const record = await tabOperation(getTab());
+        const claimed = tab ?? (validId(record?.[marker]) ? record[marker] : undefined);
+        if (claimed) {
+          const base = record && typeof record === 'object' ? record : {};
+          if (base[marker] !== claimed) await tabOperation(saveTab({...base, [marker]:claimed}));
+          tab = claimed;
         }
       } catch { /* Use the portable tab-scoped storage below. */ }
     }

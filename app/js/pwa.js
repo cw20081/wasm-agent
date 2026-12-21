@@ -23,11 +23,9 @@
     const upgrading = !!nextUrl && (!controllerUrl || controllerUrl === nextUrl);
     controllerUrl = nextUrl;
     if (!upgrading) return;
-    // Never interrupt an unlocked session, including its in-flight work or draft.
-    const auth = document.getElementById('auth');
-    const unlocking = document.getElementById('recovery')?.disabled;
-    const beforeUi = !auth && document.documentElement.dataset.clientReady !== 'true';
-    if (document.documentElement.dataset.ui === 'html' && (beforeUi || (auth && !auth.hidden && !unlocking))) location.reload();
+    // Once mounted, even a locked UI may have input or an unlock in progress.
+    const root = document.documentElement;
+    if (root.dataset.ui === "html" && root.dataset.clientReady !== "true" && !document.getElementById("auth")) location.reload();
     else showUpdate();
   });
   const register = async () => {
@@ -252,8 +250,8 @@ globalThis.wasmAgentBackgroundRequest = async source => {
       // Unlock-time provision: refresh custodian credentials (tier A
       // sealed, tier B memory-only) and release unlock-required jobs.
       const bundle=request.credentials?.[0];
-      if (originGrants) request={...request,originGrants};
-      result=await direct(request);
+      const provision=originGrants ? {...request,originGrants} : request;
+      result=await direct(provision);
       if (bundle && extensionUsed()) {
         const id=bundle.extensionId || 'auto';
         try {
@@ -261,7 +259,7 @@ globalThis.wasmAgentBackgroundRequest = async source => {
           if (capability.background===3 &&
               (globalThis.wasmAgentClassifyCompanion?.('extension',capability)==='native' ||
                globalThis.wasmAgentLocalDevelopment?.())) {
-            const provisioned=await extensionRequest(request,{id});
+            const provisioned=await extensionRequest(provision,{id});
             globalThis.wasmAgentApplyPluginStates?.(provisioned?.pluginStates);
           }
         } catch (error) {

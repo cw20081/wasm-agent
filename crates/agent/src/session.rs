@@ -136,6 +136,10 @@ impl Operation<Session, Effect> for Instructions {
         let mut parts = vec![("instructions".into(), INSTRUCTIONS.into())];
         if !self.plan {
             parts.push((
+                "acp-mention".into(),
+                r#"When the current user message starts with @"server name" followed by a task, first call load_skill with name delegation and follow its ACP mention rules."#.into(),
+            ));
+            parts.push((
                 "browser-tab-skill".into(),
                 "For a website task in a browser tab, first call load_skill with name browser-tab."
                     .into(),
@@ -883,6 +887,10 @@ impl Agent {
             .control
             .try_lock()
             .ok_or_else(|| anyhow!("此對話已有執行中的操作"))?;
+        let mention = preference_scope.and_then(|_| {
+            crate::acp_mention::Mention::parse(text, || self.transcript())
+        });
+        let _route = self.tools.acp_route.begin(mention);
         let original_mode = self.tools.mode();
         let _mode = ScopedMode {
             tools: &self.tools,

@@ -10,6 +10,3 @@ mod remote_state;
 mod sse;
 #[cfg(target_arch = "wasm32")]
 pub use client::*;
-
-#[cfg(target_arch = "wasm32")]
-mod checkpoint;

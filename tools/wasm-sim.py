@@ -44,13 +44,13 @@ for name, src in srcs.items():
     t = t.replace("[target.'cfg(target_arch = \"wasm32\")'.dependencies.", "[dependencies.")
     cargo.write_text(t)
 
-(sim / "Cargo.toml").write_text(f'''[workspace]
+(sim / "Cargo.toml").write_text('''[workspace]
 members = ["check"]
 resolver = "2"
 [patch.crates-io]
-goose-provider-types = {{ path = "goose-provider-types" }}
-goose-agent = {{ path = "goose-agent" }}
-goose-providers = {{ path = "goose-providers" }}
+goose-provider-types = { path = "goose-provider-types" }
+goose-agent = { path = "goose-agent" }
+goose-providers = { path = "goose-providers" }
 ''')
 (sim / "check/src").mkdir(parents=True)
 (sim / "check/Cargo.toml").write_text('''[package]

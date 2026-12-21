@@ -50,7 +50,7 @@ const server = http.createServer(async (req,res) => {
     for await (const chunk of req) body += chunk;
     const request = JSON.parse(body);
     const latest = request.messages.at(-1);
-    const scenario = request.messages.findLast(message=>typeof message.content === 'string' && message.content.startsWith('P9_'))?.content.split('\n')[0];
+    const scenario = request.messages.findLast(message=>typeof message.content === 'string' && message.content.replace(/^@"P9 target" /,'').startsWith('P9_'))?.content.replace(/^@"P9 target" /,'').split('\n')[0];
     if (scenario === 'P9_PENDING') {
       handoffStarted++;
       await new Promise(resolve=>setTimeout(resolve,12000));
@@ -60,7 +60,7 @@ const server = http.createServer(async (req,res) => {
     const tool = {
       P9_CALCULATE: ['run_javascript',{code:'return input.reduce((a,b)=>a+b,0)',input:[12,30]}],
       P9_PROPOSE: ['propose_memory',{key:'test-language',content:'English',kind:'preference'}],
-      P9_DELEGATE: ['delegate_acp',{server:'P9 target',task:'Run the P9 test task'}],
+      P9_DELEGATE: ['delegate_acp',{server:'P9 target',summary:'P9 browser scenario'}],
       P9_SCHEDULE: ['manage_schedule',{action:'create',id:'p9-report',recipe:'.goose/recipes/report.yaml',start_at:new Date(Date.now()+4500).toISOString(),repeat_minutes:60}],
       P9_MCP: ['goose_settings_mcp_write',{previous:[],servers:[{name:'fixture',url:'https://mcp.example.invalid/tools'}]}],
     }[scenario];
@@ -373,7 +373,7 @@ const server = http.createServer(async (req,res) => {
       await delegation.getByRole('button',{name:'儲存',exact:true}).click();
       await delegation.getByText('已儲存',{exact:true}).waitFor();
       await page.locator('#settings-close').click();
-      await approve('P9_DELEGATE','Tool output "done"');
+      await approve('@"P9 target" P9_DELEGATE','Tool output "done"');
       assert.equal(prompts,1);
       await approve('P9_MCP','mcp.example.invalid/tools');
       console.log('PASS deployed subpath: agent JS, encrypted credential storage, agent-created schedule, close-and-resume in the same session, and schedule result navigation');

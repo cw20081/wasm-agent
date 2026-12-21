@@ -1,10 +1,11 @@
 //! ACP v1 wire types plus negotiated browser-host extensions. No agent engine or UI.
-pub mod checkpoint;
 pub use agent_client_protocol_schema::v1 as acp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 pub const RESOURCE_NOT_FOUND: i32 = -32002;
 pub const EXT: &str = "_wasm_agent/";
+#[cfg(any(target_arch = "wasm32", test))]
+mod inflight;
 #[cfg(target_arch = "wasm32")]
 pub mod peer;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
