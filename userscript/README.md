@@ -114,32 +114,6 @@ extension 對齊，但轉址只能事後偵測、callback 需手動貼、瀏覽�
 `wasm-agent.user.js` 為建置產物；
 `python3 tools/build-userscript.py --check` 驗證 bundle 與來源一致。
 
-## WebKit 與平板回歸測試
+## Safari 相容性
 
-1.5.6 修正 Userscripts 使用 `responseURL` 時，ACP 與 MCP 誤報轉址的問題。若進度事件只帶傳輸量，代理會等到可核對網址後再傳送內容。請搭配同一次建置的 app，讓內建的驗證清單能辨識新腳本。
-
-在專案根目錄執行以下測試。完整應用程式測試需要先建置 app，並備妥 Rust 相依套件、Playwright、AJV 8 及 ACP SDK 2.15。
-
-```sh
-(cd app && trunk build --public-url ./)
-export WEBKIT_BROWSER=/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/MiniBrowser
-xvfb-run -a node tools/tests/userscript-webkit.cjs
-ACP_SCHEMA=1 xvfb-run -a -s '-screen 0 1024x768x24' node tools/acp-settings-browser-smoke.cjs
-unset WEBKIT_BROWSER
-IPAD=1 ACP_SCHEMA=1 node tools/acp-settings-browser-smoke.cjs
-IPAD=1 ACP_SCHEMA=1 ACP_MATRIX=1 node tools/acp-settings-browser-smoke.cjs
-```
-
-WebKitGTK 使用正式腳本搭配模擬的 GM API，涵蓋網址核對、串流、首次啟動時的金鑰輸入及遠端對話。IPAD 模式在 Chromium 啟用觸控，測試點選代理、送出與授權。兩者都無法驗證 Safari 擴充功能的實際注入、網站權限、分頁暫停或 iPadOS 軟體鍵盤。
-
-### Browser Controller 多輪測試
-
-1.5.7 調整 Safari Userscripts 的分頁讀寫等待時間。管理器剛喚醒時，若只等兩秒就退回 sessionStorage，第一頁仍能操作，但網頁自行跨站導覽後讀不到上一個來源的配對資料。現在 GM.getTab 和 GM.saveTab 各有八秒完成時間。若管理器缺少這些 API、持續無回應或不允許目標站點，跨站操作仍可能失敗。
-
-```sh
-WEBKIT_BROWSER=/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/MiniBrowser xvfb-run -a node tools/userscript-parity-e2e.cjs
-FIREFOX=/path/to/firefox-esr node tools/userscript-parity-e2e.cjs
-MODE=config FIREFOX=/path/to/firefox-esr node tools/userscript-parity-e2e.cjs
-```
-
-兩種測試都在同一個 app 分頁執行三次開啟與結束，每次切換兩個 turn，檢查輸入值、過期快照、前一個 turn 延遲結束、JavaScript 跨站導覽、帶配對資料的導覽、分頁重用、取消後重試和 session 隔離。WebKitGTK 以本機測試伺服器模擬 GM 儲存，Firefox ESR 用測試擴充功能在隔離環境注入腳本，依瀏覽器分頁 ID 管理資料。兩者均使用臨時測試憑證和迴圈位址，未載入 iPadOS 的 Userscripts 擴充功能。
+ACP、MCP 串流會先透過 `responseURL` 或 `finalUrl` 核對目的地。配對時，系統為 `GM.getTab` 和 `GM.saveTab` 各保留八秒。若管理器缺少分頁儲存 API、未回應或缺少目標網站權限，跨站後可能需要重新配對。

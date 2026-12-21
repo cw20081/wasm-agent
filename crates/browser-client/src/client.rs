@@ -1203,7 +1203,7 @@ impl Drop for RuntimeClient {
 include!("remote_client.rs");
 include!("session_client.rs");
 include!("acp_settings.rs");
-include!("session_switch.rs");
+
 #[wasm_bindgen]
 pub struct AcpClient {
     inner: Rc<SessionClient>,
@@ -1607,10 +1607,6 @@ impl AcpClient {
             .await
             .map(|v| v.to_string())
             .map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-    #[wasm_bindgen(js_name=handoffToGoose)]
-    pub async fn handoff_to_goose(&self) -> Result<String, JsValue> {
-        self.inner.handoff_to_goose().await.map_err(js_error)
     }
     #[wasm_bindgen(js_name=publicConfig)]
     pub fn public_config(&self, profile_id: Option<String>) -> Result<String, JsValue> {

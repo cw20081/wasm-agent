@@ -686,20 +686,6 @@ impl SessionClient {
                 self.reconnect_remote().await?;
                 return Ok(json!({}));
             }
-            "_wasm_agent/session/executor" => {
-                let (handle, registration) = futures::future::AbortHandle::new_pair();
-                self.local
-                    .host
-                    .reads
-                    .borrow_mut()
-                    .insert("executor-switch".into(), handle);
-                let result =
-                    futures::future::Abortable::new(self.switch_executor(params), registration)
-                        .await
-                        .unwrap_or(Err(BrokerError::Cancelled));
-                self.local.host.reads.borrow_mut().remove("executor-switch");
-                return result;
-            }
             "session/list" => {
                 if !self
                     .running

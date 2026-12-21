@@ -1,5 +1,4 @@
 //! ACP v1 wire types plus negotiated browser-host extensions. No agent engine or UI.
-pub mod checkpoint;
 pub use agent_client_protocol_schema::v1 as acp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

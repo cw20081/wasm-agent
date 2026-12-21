@@ -58,12 +58,15 @@ const server = http.createServer(async (req,res) => {
       delta=call('load_skill',{name:'delegation'});
     } else if (mention && last.role==='tool' && last.content.includes('ACP mentions')) {
       assert.match(last.content,/verbatim/);
-      const [,server,task]=mention.match(/^@"([^"]+)" (.+)$/);
-      delta=call('delegate_acp',{server,task});
+      const [,server]=mention.match(/^@"([^"]+)" (.+)$/);
+      delta=call('delegate_acp',{server,summary:'Relevant context from local chat',references:server==='Delegation ACP'?['LIST_ACP']:[]});
     } else if (last.role === 'tool') delta={content:'Tool result '+last.content};
     else if (input === 'SAVE_MEMORY') delta=call('remember',{key:'from-agent',content:'remembered before opening settings'});
     else if (input === 'LIST_ACP') delta=call('list_acp_servers',{});
-    else if (input?.startsWith('DELEGATE ')) delta=call('delegate_acp',{server:input.slice('DELEGATE '.length),task:'Synthetic subtask'});
+    else if (input?.startsWith('DELEGATE ')) {
+      assert.ok(!request.tools.some(tool=>tool.function.name==='delegate_acp'));
+      delta={content:'No ACP route available'};
+    }
     else return res.writeHead(400).end('Unexpected fixture prompt');
     res.setHeader('Content-Type','text/event-stream');
     for (const [data,finish] of [[{role:'assistant',...delta},null],[{},delta.tool_calls?'tool_calls':'stop']]) {
@@ -248,10 +251,17 @@ const server = http.createServer(async (req,res) => {
       for (const [i,name] of agents.entries()) {
         await page.fill('#prompt','@');
         await activate(page.getByRole('button',{name:'@'+name,exact:true}));
-        const task='檢查 '+name+' 的範例  x = 42';
+        const task='檢查 '+name+' 的範例\n    x = 42  ';
         await page.keyboard.insertText(task);
         await submit('DELEGATED_'+i,true);
-        assert.deepEqual(delegations[i],[String(i),'delegate-id',[{type:'text',text:task}]]);
+        assert.deepEqual(delegations[i].slice(0,2),[String(i),'delegate-id']);
+        const outbound=delegations[i][2][0].text;
+        if (i===0) assert.equal(outbound,task);
+        else {
+          assert.ok(outbound.includes('Relevant context from local chat'));
+          assert.ok(outbound.includes('DELEGATED_'+(i-1)));
+          assert.ok(outbound.endsWith('Current request\n'+task));
+        }
         assert.equal(await acp.inputValue(),'mock-0');
         assert.match(await page.textContent('#backend-status'),/^Local/);
       }
@@ -321,9 +331,19 @@ const server = http.createServer(async (req,res) => {
     await page.fill('#prompt','@thi');
     await page.press('#prompt','Tab');
     assert.equal(await page.inputValue('#prompt'),'@"Third" ');
-    await send('DELEGATE Third','DELEGATED_three',true);
-    const task=[{type:'text',text:'Synthetic subtask'}];
-    assert.deepEqual(delegations,[['two','delegate-id',task],['three','delegate-id',task]]);
+    await page.keyboard.insertText('Synthetic subtask');
+    await submit('DELEGATED_three',true);
+    assert.deepEqual(delegations.map(row=>row[0]),['two','three']);
+    for(const [,id,[block]] of delegations){
+      assert.equal(id,'delegate-id');
+      assert.ok(block.text.includes('Relevant context from local chat'));
+      assert.ok(block.text.endsWith('Current request\nSynthetic subtask'));
+    }
+    assert.ok(delegations[0][2][0].text.includes('Prior user message\nLIST_ACP'));
+    assert.ok(delegations[0][2][0].text.includes('SAVE_MEMORY'));
+    assert.ok(delegations[1][2][0].text.includes('DELEGATED_two'));
+    await send('DELEGATE Third','No ACP route available');
+    assert.equal(delegations.length,2);
     assert.equal(await acp.inputValue(),'legacy-chat');
     assert.ok(rpcRoutes.some(([name,route])=>name==='one' && route==='direct'));
     assert.ok(rpcRoutes.some(([name,route])=>name==='two' && route==='userscript'));

@@ -891,6 +891,7 @@ pub struct FileTools {
     proposals: Mutex<Option<Vec<(String, String, String)>>>,
     javascript: Mutex<Option<Arc<dyn JavaScript>>>,
     ui_tools: Mutex<Option<Arc<dyn UiTools>>>,
+    pub(crate) acp_route: crate::acp_mention::Route,
     remote_delegate: Mutex<Option<Arc<dyn RemoteDelegate>>>,
     observed_tab: Mutex<Option<(String, crate::browser::Snapshot)>>,
     /// Serializes stranger-origin decisions so parallel calls to the
@@ -978,6 +979,7 @@ impl FileTools {
             audit: Mutex::new(None),
             browser: Mutex::new(None),
             browser_origin_grants: Mutex::new(None),
+            acp_route: Default::default(),
             remote_delegate: Mutex::new(None),
             javascript: Mutex::new(None),
             ui_tools: Mutex::new(None),
@@ -1766,9 +1768,9 @@ impl FileTools {
             ),
             tool(
                 "delegate_acp",
-                "Delegate to a named ACP server in a new session after user approval. Use list_acp_servers to discover names. Send only the necessary task text. Optionally link a ready lead objective with plan_id; then verify its result.",
-                json!({"server":{"type":"string"},"task":{"type":"string"},"plan_id":{"type":"string"}}),
-                &["server", "task"],
+                "Use once for a leading @ mention. Supply the exact server and a relevant conversation summary. Quote unique excerpts in references for earlier essential messages. The host includes the latest exchange and current request verbatim.",
+                json!({"server":{"type":"string"},"summary":{"type":"string"},"references":{"type":"array","items":{"type":"string"}},"plan_id":{"type":"string"}}),
+                &["server", "summary"],
             ),
             tool(
                 "browser_capabilities",
@@ -2286,6 +2288,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
             let mcp_configured = !self.decision_mcp_servers().is_empty();
             let mut tools: Vec<_> = Self::definitions()
                 .into_iter()
+                .filter(|t| t.name != "delegate_acp" || self.acp_route.available())
                 .filter(|t| t.name != "delegate" || available)
                 .filter(|t| t.name != "task_plan" || planner_available)
                 .filter(|t| t.name != crate::system_one::DECISION_TOOL || decision_available)
@@ -2343,6 +2346,11 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
             return Ok(err("Memory lookup disabled for this turn."));
         }
         let mut args = call.arguments.unwrap_or_default();
+        if call.name == "delegate_acp" {
+            if let Err(reason) = self.acp_route.prepare(&mut args) {
+                return Ok(err(reason));
+            }
+        }
         let requested_args = args.clone();
         // Pin the revision across the user's approval.
         let ui_call = if call.name.starts_with("wasm_ui_") {

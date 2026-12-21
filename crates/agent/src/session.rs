@@ -887,6 +887,10 @@ impl Agent {
             .control
             .try_lock()
             .ok_or_else(|| anyhow!("此對話已有執行中的操作"))?;
+        let mention = preference_scope.and_then(|_| {
+            crate::acp_mention::Mention::parse(text, || self.transcript())
+        });
+        let _route = self.tools.acp_route.begin(mention);
         let original_mode = self.tools.mode();
         let _mode = ScopedMode {
             tools: &self.tools,

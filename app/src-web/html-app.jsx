@@ -1,3 +1,4 @@
+import {flushSync} from 'react-dom';
 import {matchingDelegates, delegateAddress} from './acp-mention.mjs';
 import {NetworkSettings} from './network-settings.jsx';
 import {Maintenance} from './maintenance.jsx';
@@ -226,7 +227,7 @@ export function HtmlApp({AcpClient, i18n}) {
     await lock();
   };
   const unlock=passkey=>run(()=>scoped(async()=>{let key=recoveryInput.current?.value||'';if(recoveryInput.current)recoveryInput.current.value='';update({status:tr('ui.unlocking_and_starting_agent.85a19f7b')});const c=passkey?await(ref.current.forceLocal?AcpClient.unlockPasskeyLocal():AcpClient.unlockPasskey()):await(ref.current.forceLocal?AcpClient.unlockRecoveryLocal(key):AcpClient.unlockRecovery(key));key='';c.subscribe(onEvent);let prefs=JSON.parse(c.preferences());if(explicitLocale.current){prefs.locale=ref.current.prefs.locale;c.savePreferences(JSON.stringify(prefs));}explicitLocale.current=false;i18n.setLocale(prefs.locale);const acp=JSON.parse(await c.request(acpSettings,'{}')),config=JSON.parse(c.publicConfig());update({client:c,prefs,acp,model:config.model,appliedModel:config.model,effort:config.reasoning_effort||''});refresh();security();update({workspaceName:await c.restoreWorkspace(false)});activity.current=Date.now();requestAnimationFrame(()=>document.getElementById('prompt')?.focus());}));
-  const send=()=>run(async()=>{const x=ref.current,text=x.prompt.trim();if(!x.client||x.busy)return;const c=x.client,id=state().active;
+  const send=()=>run(async()=>{const x=ref.current,text=x.prompt.startsWith('@"')?x.prompt:x.prompt.trim();if(!x.client||x.busy)return;const c=x.client,id=state().active;
     if(text==='/help'||text==='/?'){setCommandReply('');update({prompt:'/',status:''});return;}
     const files=attachments[id]||[];
     if (!text && !files.length) return;setCommandReply('');scroll.current.follow=true;history.current=history.current.at(-1)===text?history.current:[...history.current.slice(-99),text];historyIndex.current=-1;draft.current='';update({busy:true,prompt:'',stream:'',optimistic:{...x.optimistic,[id]:{text,base:(x.snapshot?.transcript||[]).length}}});try{const blocks=[];for(const file of files){if(file.block){blocks.push(file.block);continue;}const bytes=new Uint8Array(await file.file.arrayBuffer());if(x.snapshot?.backend==='goose'){if(file.file.type.startsWith('image/')||bytes.length<=128*1024)blocks.push(JSON.parse(c.remoteAttachment(id,file.name,file.file.type,bytes)));else {const path=await c.uploadRemote(id,'uploads/'+file.name,bytes);blocks.push({type:'text',text:path});}}else {const path=await c.uploadFile(file.name,bytes);blocks.push({type:'text',text:'/workspace/'+path});}}const result=JSON.parse(await c.request('session/prompt',JSON.stringify({sessionId:id,prompt:[...(text?[{type:'text',text}]:[]),...blocks],_meta:{wasm_agent:{attachments:files.length>0}}})));if(ref.current.client!==c)return;
@@ -316,7 +317,13 @@ export function HtmlApp({AcpClient, i18n}) {
   const commandOptions=slashQuery?commands.filter(command=>command.name.toLowerCase().startsWith(slashQuery)).slice(0,16):[];
   const active=data.client&&data.snapshot, s=data.snapshot||{}, locked=!data.client, busy=data.busy;
   const mentions = s.backend === 'local' && !busy ? matchingDelegates(data.prompt, data.acp.servers) : [];
-  const chooseDelegate = server => insertCommand(delegateAddress(server.name));
+  const chooseDelegate = server => {
+    const address = delegateAddress(server.name);
+    flushSync(() => update({prompt: address, dialog: ''}));
+    const input = document.getElementById('prompt');
+    input?.focus();
+    input?.setSelectionRange(address.length, address.length);
+  };
 
   function handlePromptPaste(event) {
     const images = [...event.clipboardData.items]

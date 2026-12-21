@@ -146,7 +146,7 @@ agent-initiated installs and updates require confirmation even in Auto-allow. Re
 Servers**. A clean machine also needs Node.js, Rust stable and the
 vendor preparation; see [deployment](docs/wiki/deployment.md).
 
-Start chats from the Local or ACP section of the sidebar. To delegate a task from a local chat, type `@` at the start of a message, pick a configured server (or filter by prefix and press Tab), then enter the task. For example, `@"Claude Code" Review the preceding code block`. This keeps the current chat local. The built-in delegation skill asks the model to summarize older context and preserve relevant passages and the request verbatim. Review the outgoing text before approval since model compliance can vary.
+Start chats from the Local or ACP section of the sidebar. To delegate a task from a local chat, type `@` at the start of a message, pick a configured server (or filter by prefix and press Tab), then enter the task. For example, `@"Claude Code" Review the preceding code block`. Only a leading mention enables one delegation to that server. The local model summarizes relevant history and selects earlier messages by unique quotations. The app sends the summary, the latest visible exchange, the full text of selected messages and the original task to a new remote session. With no history it sends only the task. Missing or ambiguous quotations and payloads over 8,192 UTF-8 bytes stop delivery.
 
 For stdio agents, use the [ACP gateway](tools/acp-stdio-gateway.mjs) and sign in on the agent host first. The gateway bearer token only authorizes gateway access. The web client does not handle the external agent's OAuth callbacks.
 

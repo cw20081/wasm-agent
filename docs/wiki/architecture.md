@@ -66,7 +66,7 @@ flowchart TB
   （v2 workspace package）。見 [Plugin 標準](plugins.md)。
 - **遠端 agent**：具名 ACP v1 端點（含原生 Goose），本機與遠端 session 共存；
   `delegate_acp` 委派是否需核准依核准模式而定（自動允許不跳卡，見
-  [安全模型](security.md)）。跨端接續不代表工作區／附件／程序狀態同步。
+  [安全模型](security.md)）。本機使用者以 `@"伺服器名稱"` 指定單次派工，主機在審核前組合摘要、關鍵原文與任務。
 - **MCP**：本機 Streamable HTTP tools 與文字 prompts；具名密碼 `!secret.name`
   使用時解析。MCP OAuth 探索與自動換票尚未支援。
 - **網頁控制**：`browser_open`／`browser_snapshot`／`browser_action`，經
