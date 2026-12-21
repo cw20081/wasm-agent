@@ -197,7 +197,7 @@
   "ui.reviewer.review_unrelated": "拒絕 · 與要求無關",
   "ui.reviewer.review_risk": "拒絕 · 操作有風險",
   "ui.review_for_me": "代我核准 · 使用目前模型審查低風險操作，存疑時詢問",
-  "ui.run_automatically.b1360bce": "自動允許 · 陌生網域、記憶修改、排程及插件安裝更新仍詢問",
+  "ui.run_automatically.b1360bce": "自動允許 · 陌生網域、過濾詞命中、記憶修改、排程及插件安裝更新仍詢問",
   "ui.automatic_connection.47372e1c": "自動連線",
   "ui.the_old_key_no_longer_works_this_key_is_shown_only_once.a3aedae2": "舊金鑰已失效。這組金鑰只顯示一次。",
   "ui.working.d166e71f": "處理中…",

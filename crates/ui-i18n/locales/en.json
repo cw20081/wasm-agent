@@ -197,7 +197,7 @@
   "ui.reviewer.review_unrelated": "Denied · unrelated",
   "ui.reviewer.review_risk": "Denied · risk",
   "ui.review_for_me": "Review for me · current model reviews low-risk actions and asks when unsure",
-  "ui.run_automatically.b1360bce": "Auto allow · asks for new origins, memory changes, schedules and plugin installs or updates",
+  "ui.run_automatically.b1360bce": "Auto allow · asks for new origins, risk-word matches, memory changes, schedules and plugin installs or updates",
   "ui.automatic_connection.47372e1c": "Automatic connection",
   "ui.the_old_key_no_longer_works_this_key_is_shown_only_once.a3aedae2": "The old key no longer works. This key is shown only once.",
   "ui.working.d166e71f": "Working…",

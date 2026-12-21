@@ -49,7 +49,7 @@
 
 - 本機透過 `browser-tab` skill 與 BrowserAutomation v1。工具包括 `browser_open`、`browser_capabilities`、`browser_snapshot`、`browser_action`。私有 `_wasm_agent/browser` 接收 `{transport, op, request}`。操作使用快照的 tab／frame／document binding，文件變更後要重取快照。可讀頁面與視窗預覽，可用節點或座標操作。
 - Browser Controller 的 Extension／Userscript 選項獨立於 Provider。目標屬於本機會話，後續操作重用同一目標，控制時有藍色外框。回合結束或取消會嘗試關閉 agent 建立的目標。前景、背景及無痕依瀏覽器權限與管理器能力，行動裝置可退回分頁。
-- 普通瀏覽操作依對話權限模式進行（預設智慧審核，模式依對話保存）。個資輸入、訂單與支付等高風險操作在非自動允許模式需審核；**自動允許不跳授權卡，唯一例外是陌生網域**（未曾為該用途授權的 origin；瀏覽與 agent 連線分開清單，卡可選僅本次或記住，保留的網路 stranger confirm 同屬此例外）。核准只適用目前的操作與頁面目標。
+- 普通瀏覽操作依對話權限模式進行（預設智慧審核，模式依對話保存）。個資輸入、訂單與支付等過濾詞命中的高風險操作一律需審核，**自動允許也不例外**（過濾詞是使用者自訂規則）；自動允許其餘不跳授權卡，例外是陌生網域（未曾為該用途授權的 origin；瀏覽與 agent 連線分開清單，卡可選僅本次或記住，保留的網路 stranger confirm 同屬此例外）。核准只適用目前的操作與頁面目標。
 
 ## 背景工作與資料保護
 

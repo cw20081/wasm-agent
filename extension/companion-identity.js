@@ -3,7 +3,7 @@
 // companionFiles lists shipped source files only; generated
 // runtime/ artifacts are excluded (their bytes vary per build and
 // are pinned per release package in the app manifest instead).
-export const companionIdentity = {kind: 'extension', version: '0.7.12', buildHash: 'bc30310406c45b637ebda537055190b310e78f9c2851eb9d03b546292bfafe2a', protocol: 1};
+export const companionIdentity = {kind: 'extension', version: '0.7.12', buildHash: 'e63244b8b8aa84c900ec3ef29e7c08a829ce28dd2b7b922e770812f7fc6c6c94', protocol: 1};
 export const companionFiles = [
   {
     "path": "_locales/en/messages.json",
@@ -47,8 +47,8 @@ export const companionFiles = [
   },
   {
     "path": "custodian.js",
-    "size": 9025,
-    "sha256": "23aefde63582c47518b319ea18e42b225d268294b87f437cad168f7ebc31ce3b"
+    "size": 9222,
+    "sha256": "54cdbef2c2d6d1f0a4a2125889bdb380f41be8ce51279feeb8012f0f9adf2ff5"
   },
   {
     "path": "errors.js",

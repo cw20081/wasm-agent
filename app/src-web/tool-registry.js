@@ -31,8 +31,8 @@ const event = 'wasm-agent-tool-registry';
 let vaultClient;
 const removedKey='wasm-agent-plugin-removed-v1';
 const translate=(key,args,fallback)=>globalThis.wasmAgentTranslate?.(key,args) || fallback;
-// Auto mode （自動允許）: no approval prompts at all except stranger
-// domains. The host learns the current local-backend mode from the app
+// Auto mode （自動允許）: no approval prompts except stranger origins
+// and risk-word matches. The host learns the current local-backend mode from the app
 // shell (html-app.jsx sets wasmAgentAutoAllow); secret/sandbox consent
 // dialogs are suppressed then, and only then.
 const autoAllow=()=>globalThis.wasmAgentAutoAllow===true;

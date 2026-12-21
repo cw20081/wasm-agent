@@ -86,7 +86,7 @@ export async function custodianBrowserCall(request) {
     }
     const {browserRiskPolicy} = await api.storage.local.get('browserRiskPolicy');
     const risk=globalThis.wasmAgentBrowserNavigationRisk(url, browserRiskPolicy);
-    if (risk) throw Error('BROWSER_CONFIRMATION_REQUIRED');
+    if (risk) throw Error('BG_NEEDS_ATTENTION browser risk filter matched (' + risk + '); user review required in the foreground, action not executed');
     if (op === 'inspect_open') return {risk};
     const incognito=windowOptions?.private===true;
     const focused=windowOptions?.foreground===true;
@@ -122,7 +122,7 @@ export async function custodianBrowserCall(request) {
     // Tools layer wraps as {request:{version,binding,action}}; the
     // content script expects that inner object as message.request.
     const inspection = await sendToTab(tabId, owner, 'inspect', request.request, allowedOrigins, revokedOrigins, grantsSynced);
-    if (inspection.risk) throw Error('BROWSER_CONFIRMATION_REQUIRED');
+    if (inspection.risk) throw Error('BG_NEEDS_ATTENTION browser risk filter matched (' + inspection.risk + '); user review required in the foreground, action not executed');
     // Click/submit destination on a revoked origin: refuse before the
     // action executes (the content script's scopedOrigins check is the
     // second layer; this names the revocation).

@@ -1466,7 +1466,11 @@ impl FileTools {
         let requires_approval = if matches!(tool,"remember"|"forget"|"wasm_ui_plugin__install"|"wasm_ui_plugin__update") || (tool=="manage_schedule" && args.get("action").and_then(Value::as_str)!=Some("list")) {
             true
         } else if mode == GooseMode::Auto {
-            browser_gate
+            // Auto suppresses ordinary cards, but a companion risk-word
+            // match (personal data / transaction / submission) is the
+            // user's own filter rule: it always becomes a review card
+            // the user decides, even in Auto.
+            browser_gate || browser_risk.is_some()
         } else {
             external_call
                 || browser_risk.is_some()
@@ -2818,7 +2822,14 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                 },
                 _ => return Ok(err("Browser companion must be updated to inspect actions")),
             };
-            (format!("{prefix}{summary}"), risk, targets)
+            let summary = if risk.is_some() {
+                format!(
+                    "{prefix}{summary}\n過濾詞命中：需你審核確認，放行才執行，拒絕不執行。"
+                )
+            } else {
+                summary
+            };
+            (summary, risk, targets)
         } else {
             (
                 if call.name == "mcp_call_tool" {
@@ -2912,7 +2923,16 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                 run.block_action(&call.name, &args);
                 run.block_action(&call.name, &requested_args);
             }
-            return Ok(err(if outcome.reviewed {"Independent review denied this operation. Do not retry or claim user rejection."}else{TOOL_DENIED}));
+            return Ok(err(if outcome.reviewed {
+                "Independent review denied this operation. Do not retry or claim user rejection."
+                    .to_owned()
+            } else if let Some(risk) = browser_risk {
+                format!(
+                    "Browser risk filter matched ({risk}); the user reviewed and denied this action. It was not executed. Do not retry it; ask what they would like instead."
+                )
+            } else {
+                TOOL_DENIED.to_owned()
+            }));
         }
         if outcome.reviewed && call.name=="write_file"{
             let path=args.get("path").and_then(Value::as_str).and_then(|p|crate::clean_path(p).ok());
@@ -3208,13 +3228,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn browser_auto_asks_only_for_stranger_origins_and_remembers_them() {
-        // Auto （自動允許）: companion risk (transaction / submission /
-        // personal data) never cards; only a stranger origin asks, once,
-        // and is then remembered for the epoch (persistently when a
-        // store is installed). Known origin + query does not ask.
+    async fn browser_auto_asks_for_stranger_origins_and_risk_word_matches() {
+        // Auto （自動允許）: ordinary cards are suppressed, but a
+        // companion risk-word match (transaction / submission /
+        // personal data) always becomes a review card the user decides,
+        // and a stranger origin asks once and is then remembered.
         let (tools, fs) = tools();
-        let approver = scripted(vec![Decision::AllowAlways, Decision::Deny]);
+        let approver = scripted(vec![
+            Decision::AllowOnce,
+            Decision::Deny,
+            Decision::AllowAlways,
+            Decision::AllowOnce,
+            Decision::Deny,
+        ]);
         tools.set_approver(approver.clone());
         let args = JsonObject::new();
         let epoch = tools.policy_epoch();
@@ -3239,11 +3265,21 @@ mod tests {
                     .unwrap()
             }
         };
-        // Risk alone, no destination (fill/submit/back): no card.
+        // Risk alone, no destination (fill/submit/back): review card
+        // even in Auto; allow executes, deny blocks.
         assert!(ask(Some("transaction"), None).await);
-        assert!(ask(Some("personal_data"), None).await);
+        assert!(!ask(Some("personal_data"), None).await);
+        assert_eq!(approver.asked.lock().unwrap().len(), 2);
         // Stranger origin: one card naming the domain, then remembered.
         assert!(ask(None, Some(target("https://shop.example/checkout"))).await);
+        assert!(
+            approver.asked.lock().unwrap()[2]
+                .summary
+                .contains("陌生網域：https://shop.example"),
+            "{}",
+            approver.asked.lock().unwrap()[2].summary
+        );
+        // Known origin but risk-word match: still a review card.
         assert!(
             ask(
                 Some("transaction"),
@@ -3251,17 +3287,10 @@ mod tests {
             )
             .await
         );
-        assert_eq!(approver.asked.lock().unwrap().len(), 1);
-        assert!(
-            approver.asked.lock().unwrap()[0]
-                .summary
-                .contains("陌生網域：https://shop.example"),
-            "{}",
-            approver.asked.lock().unwrap()[0].summary
-        );
+        assert_eq!(approver.asked.lock().unwrap().len(), 4);
         // A different stranger origin asks again; denial blocks.
         assert!(!ask(None, Some(target("https://other.example/"))).await);
-        assert_eq!(approver.asked.lock().unwrap().len(), 2);
+        assert_eq!(approver.asked.lock().unwrap().len(), 5);
     }
 
     #[tokio::test]
