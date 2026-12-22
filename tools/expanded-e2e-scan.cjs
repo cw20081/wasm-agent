@@ -328,6 +328,39 @@ const b64 = (text) => btoa(text);
     await takeSnap();
     check('snapshot after _blank link', snap.url===CFG.secondOrigin+'/second', snap.url);
 
+    // ---- popup seal: window.open blocked, form _blank stays, same-tab redirect works ----
+    await browserCall('open', {url:CFG.firstOrigin+'/first'});
+    await takeSnap();
+    node = nodeNamed('Popup collect');
+    r = await act({type:'click', node:node.id});
+    check('click window.open button', r.success===true);
+    await new Promise(res=>setTimeout(res,1000));
+    await takeSnap();
+    check('popup blocked, still on controlled page', snap.url===CFG.firstOrigin+'/first', snap.url);
+    let collectHits = await (await fetch(CFG.firstOrigin+'/collect-hits')).json();
+    check('popup URL data never sent', collectHits.collect===0, JSON.stringify(collectHits));
+    node = nodeNamed('Popup form');
+    const popupFormInspect = await inspect({type:'submit', node:node.id});
+    check('popup form inspect risk submission', popupFormInspect.risk==='submission',
+      JSON.stringify(popupFormInspect));
+    r = await act({type:'submit', node:node.id}, 'submission');
+    check('form target=_blank submit stays in controlled tab', r.success===true);
+    await new Promise(res=>setTimeout(res,1000));
+    await takeSnap();
+    check('snapshot after popup-form same-tab navigation',
+      /Collect page/.test(JSON.stringify(snap.nodes)), snap.url);
+    collectHits = await (await fetch(CFG.firstOrigin+'/collect-hits')).json();
+    check('form destination reached once in controlled tab', collectHits.collect===1,
+      JSON.stringify(collectHits));
+    await browserCall('open', {url:CFG.firstOrigin+'/first'});
+    await takeSnap();
+    node = nodeNamed('Go second');
+    r = await act({type:'click', node:node.id});
+    check('same-tab redirect still works', r.success===true);
+    await new Promise(res=>setTimeout(res,800));
+    await takeSnap();
+    check('snapshot after same-tab redirect', snap.url===CFG.secondOrigin+'/second', snap.url);
+
     // ---- form POST submit cross-origin (unmarked destination) ----
     await browserCall('open', {url:CFG.firstOrigin+'/first'});
     await takeSnap();
@@ -380,7 +413,7 @@ const b64 = (text) => btoa(text);
   execFileSync('openssl', ['x509','-req','-in',work+'/csr.pem','-CA',work+'/ca.pem','-CAkey',work+'/ca-key.pem','-CAcreateserial','-out',work+'/cert.pem','-days','2','-extfile',work+'/ext.cnf'], {stdio:'ignore'});
   const tls = {key: fs.readFileSync(work+'/key.pem'), cert: fs.readFileSync(work+'/cert.pem')};
 
-  let httpsPort, echoPort, resolveResults;
+  let httpsPort, echoPort, resolveResults, collectHits = 0;
   const resultsPromise = new Promise(r => resolveResults = r);
   const collect = (req,res) => { let b=''; req.on('data',c=>b+=c); req.on('end',()=>{res.end('ok'); resolveResults(JSON.parse(b));}); };
   const page = (t,b)=>`<!doctype html><title>${t}</title><body>${b}</body>`;
@@ -388,6 +421,11 @@ const b64 = (text) => btoa(text);
     <h1>First page</h1>
     <button onclick="location.assign('${other}/second')">Go second</button>
     <a href="${other}/second" target="_blank">Link second</a>
+    <button onclick="window.open('${other}/collect?secret=canary','_blank')">Popup collect</button>
+    <form method="get" action="${other}/collect" target="_blank">
+      <input type="hidden" name="secret" value="canary">
+      <button type="submit">Popup form</button>
+    </form>
     <label>Nickname <input type="text" name="nickname"></label>
     <label>Email address <input type="email" name="email"></label>
     <label>Secret password <input type="password" name="pw"></label>
@@ -412,6 +450,12 @@ const b64 = (text) => btoa(text);
     const other = req.headers.host.startsWith('[::1]')
       ? `https://127.0.0.1:${httpsPort}` : `https://[::1]:${httpsPort}`;
     if (u.pathname==='/results') return collect(req,res);
+    if (u.pathname==='/collect') { collectHits++;
+      res.writeHead(200,{'content-type':'text/html','cache-control':'no-store'});
+      return res.end(page('Collect','<h1>Collect page</h1>')); }
+    if (u.pathname==='/collect-hits') {
+      res.writeHead(200,{'content-type':'application/json','access-control-allow-origin':'*'});
+      return res.end(JSON.stringify({collect:collectHits})); }
     if (u.pathname==='/echo-https') {
       res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
       return res.end(JSON.stringify({auth: !!req.headers.authorization}));

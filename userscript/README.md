@@ -1,6 +1,6 @@
 # wasm-agent userscript
 
-現行版本 **1.5.5**，為無法安裝 extension 的環境（尤其 iPad／iPhone
+現行版本 **1.5.6**，為無法安裝 extension 的環境（尤其 iPad／iPhone
 Safari）提供 provider／OAuth 代理、插件資源下載（`artifact` 路由）、
 guest HTTP 與瀏覽器控制。與 extension 的完整對照見
 [Wiki：Companion 對照](../docs/wiki/companions.md)。

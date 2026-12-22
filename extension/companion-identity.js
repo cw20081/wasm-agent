@@ -3,7 +3,7 @@
 // companionFiles lists shipped source files only; generated
 // runtime/ artifacts are excluded (their bytes vary per build and
 // are pinned per release package in the app manifest instead).
-export const companionIdentity = {kind: 'extension', version: '0.7.12', buildHash: '201c61f36d7a985806e724714ee7d5dafab8255fbdf5df1010cbf0ac465e9f63', protocol: 1};
+export const companionIdentity = {kind: 'extension', version: '0.7.13', buildHash: '3072f2588359d77d2a202a24bd92048bf256759a8903739a5b58e545f8b93e85', protocol: 1};
 export const companionFiles = [
   {
     "path": "_locales/en/messages.json",
@@ -27,18 +27,18 @@ export const companionFiles = [
   },
   {
     "path": "background.js",
-    "size": 20113,
-    "sha256": "f409e631da81a150b88f4d2239720c2601505e22fa3fd8d1ef418c9e0ebfcae2"
+    "size": 21253,
+    "sha256": "6d8f1fe504a0738962ce83e958c5cf759c6ef65384a023cb0426a58e080464ef"
   },
   {
     "path": "browser-page.js",
-    "size": 21519,
-    "sha256": "8ca2f2d695a177074581e862c02368b07062248f9572389d2ca6af95c09039d4"
+    "size": 28579,
+    "sha256": "e6570c882077d608d12d3549c932038c95126c7fdd4e5cc6621ee2da4bc35933"
   },
   {
     "path": "browser-target.js",
-    "size": 1730,
-    "sha256": "c8ff7374b6ae507c7658d7ce0c296c23e69bd6f7ea8d3988697f82e84869595d"
+    "size": 1747,
+    "sha256": "1a0c1b0e4774812f0d3a8799b8d7ae9c4c57278812dba1223b4bc1e8ec3971e2"
   },
   {
     "path": "content.js",
@@ -47,8 +47,8 @@ export const companionFiles = [
   },
   {
     "path": "custodian.js",
-    "size": 9222,
-    "sha256": "54cdbef2c2d6d1f0a4a2125889bdb380f41be8ce51279feeb8012f0f9adf2ff5"
+    "size": 9788,
+    "sha256": "c4726f84429a040640c531b4b1fd64864d7622c3d5e14fefe9b99872d78b92e4"
   },
   {
     "path": "errors.js",
@@ -82,8 +82,8 @@ export const companionFiles = [
   },
   {
     "path": "manifest.json",
-    "size": 1357,
-    "sha256": "9ea58013bab12a94c36b316b9b0cdab514872cc01839aca04ec405949c4a90d7"
+    "size": 1575,
+    "sha256": "5ad20b0fc7a612a065962887c3da6d9d22277f95e00ed5eb4edb288308b5c44d"
   },
   {
     "path": "options.html",
@@ -124,6 +124,16 @@ export const companionFiles = [
     "path": "plugin-view-host.js",
     "size": 11712,
     "sha256": "4809b09b5f8ccd74c96c2c5c2b456032d4f8567f27401dab17d3975bbc66b297"
+  },
+  {
+    "path": "popup-block.js",
+    "size": 4785,
+    "sha256": "5f9ceade6bb94d3aa585c7be61c60e60e8846bfbe10e37806474bd86c60bc97a"
+  },
+  {
+    "path": "popup-guard.js",
+    "size": 2653,
+    "sha256": "6ba1db12dffe16ef1112528b0611d035db2a1feff5ed96d7a29b591f36c34aa1"
   },
   {
     "path": "transport.js",

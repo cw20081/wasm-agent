@@ -201,7 +201,7 @@ Release 流程：
   --channel=unlisted` 向 AMO 簽章，憑證取自 repository secrets
   `AMO_JWT_ISSUER`／`AMO_JWT_SECRET`，簽章版以
   `wasm-agent-companion-<version>-signed.xpi` 上傳同一 Release。AMO 拒絕
-  同一版本重複簽章，重新簽章必須先 bump extension 版本。Firefox
+  同一版本重複簽章，重新簽章必須先 bump extension 版本。流程規則：只要改了 extension 任何出貨檔案，就必須 bump `extension/manifest.json` 版本並重新產生 companion pins；改 userscript 出貨檔案同理 bump `@version` 並重建 bundle。Firefox
   `.xpi` 由產生器以 `web-ext build` 產出，與 AMO 簽章使用同一打包
   機制：manifest 以 AMO 形態出貨，釘選清單取自該產物，簽章後出貨
   檔案與釘選 byte-identical，檔案驗證器逐檔比對（忽略 `META-INF/`）

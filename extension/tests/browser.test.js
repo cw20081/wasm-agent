@@ -61,7 +61,7 @@ test('Chrome opens a background tab, follows its new origin, and resumes its ID 
     webRequest:{onBeforeRequest:event(()=>{})},
     tabs:{
       async query(options) { assert.equal(options.windowId,3); return [other,tab]; },
-      async create(options) { assert.deepEqual(options,{url:opened.url,active:false}); return opened; },
+      async create(options) { assert.deepEqual(options,{url:'about:blank',active:false}); return opened; },
       async update(id,options) { assert.equal(id,opened.id); updates.push(options); opened.url=options.url; return {...opened,windowId:3}; },
       async remove(id) { closed.push(id); },
       async get(id) { return id === opened.id ? opened : tab; }, onRemoved:event(()=>{}),onUpdated:event(()=>{}),
@@ -71,7 +71,7 @@ test('Chrome opens a background tab, follows its new origin, and resumes its ID 
         return {value:{available:true,version:1,actions:['click'],reason:null}};
       },
     },
-    windows:{async create(options) { if(failPopup) throw Error('popup unsupported'); assert.deepEqual(options,{url:opened.url,type:'popup',width:900,height:720,incognito:false,focused:false}); return {tabs:[opened]}; }, async update(id,options) { windowUpdates.push({id,options}); }},
+    windows:{async create(options) { if(failPopup) throw Error('popup unsupported'); assert.deepEqual(options,{url:'about:blank',type:'popup',width:900,height:720,incognito:false,focused:false}); return {tabs:[opened]}; }, async update(id,options) { windowUpdates.push({id,options}); }},
     storage:{local:storage(local),session:storage(session)},
   };
   local.appOrigins = [];
@@ -113,7 +113,8 @@ test('Chrome opens a background tab, follows its new origin, and resumes its ID 
       {op:'snapshot',id:20,origin:'https://site.example'},
       {op:'end',id:20,origin:'https://site.example'},
     ]);
-    assert.equal(Object.keys(session).length,0);
+    assert.deepEqual(Object.keys(session),['browserPopupGuardV1']);
+    assert.deepEqual(session.browserPopupGuardV1.tabs,{});
     failPopup=true;opened.url='https://search.example/';
     assert.equal((await request('open',{url:opened.url})).value.tab_id,22);
     assert.equal((await request('open',{url:opened.url})).value.tab_id,22);
