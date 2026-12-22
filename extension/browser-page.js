@@ -157,9 +157,9 @@
   // URL can carry data to a stranger origin unseen by the authorization
   // gate. While this document is agent-controlled, new-tab/window
   // navigations are blocked; same-tab navigation/redirects stay allowed.
-  // The extension adds main-world (popup-guard.js) and network/child-tab
-  // (popup-block.js) layers; this layer covers the userscript realm and
-  // capture-phase link/form targets in every companion.
+  // The extension adds a main-world guard injected into the controlled
+  // tab only plus child-tab closing (popup-block.js); this layer covers
+  // the userscript realm and capture-phase link/form targets in every companion.
   const sameTabTarget = target =>
     !target || ['_self', '_parent', '_top'].includes(String(target).toLowerCase());
   function installPopupGuard() {
@@ -199,23 +199,21 @@
     // Userscript managers may run this in an isolated realm where the
     // override above never reaches page code. Inject the same guard into
     // the page realm; a strict page CSP can block the injection, which
-    // is the documented userscript ceiling (the extension instead ships
-    // a manifest MAIN-world guard plus network-layer blocking).
+    // is the documented userscript ceiling (the extension instead injects
+    // its main-world guard into the controlled tab only).
     try {
       const script = document.createElement('script');
       script.textContent = `(() => {
         if (window.__wasmAgentPopupGuard) return;
         Object.defineProperty(window, '__wasmAgentPopupGuard', {value: true});
-        let latched = false; const controlled = () => latched || (latched = !!document.querySelector('[data-wasm-agent-browser-ui]'));
+        const controlled = () => !!document.querySelector('[data-wasm-agent-browser-ui]');
         const sameTab = t => !t || ['_self','_parent','_top'].includes(String(t).toLowerCase());
         const originalOpen = window.open;
         const guardedOpen = function (url, target, features) {
           if (controlled() && !sameTab(target ?? '_blank')) return null;
           return originalOpen.call(window, url, target, features);
         };
-        try { Object.defineProperty(window, 'open',
-          {value: guardedOpen, writable: false, configurable: false}); }
-        catch { window.open = guardedOpen; }
+        window.open = guardedOpen;
         const proto = window.HTMLFormElement && window.HTMLFormElement.prototype;
         if (proto) {
           const originalSubmit = proto.submit;

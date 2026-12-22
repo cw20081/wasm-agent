@@ -3,7 +3,7 @@
 // companionFiles lists shipped source files only; generated
 // runtime/ artifacts are excluded (their bytes vary per build and
 // are pinned per release package in the app manifest instead).
-export const companionIdentity = {kind: 'extension', version: '0.7.13', buildHash: '3072f2588359d77d2a202a24bd92048bf256759a8903739a5b58e545f8b93e85', protocol: 1};
+export const companionIdentity = {kind: 'extension', version: '0.7.14', buildHash: '79151a1b005be5861e206348a5e005de01c9a9b3ae8eefddf238609f55c4f556', protocol: 1};
 export const companionFiles = [
   {
     "path": "_locales/en/messages.json",
@@ -27,13 +27,13 @@ export const companionFiles = [
   },
   {
     "path": "background.js",
-    "size": 21253,
-    "sha256": "6d8f1fe504a0738962ce83e958c5cf759c6ef65384a023cb0426a58e080464ef"
+    "size": 21518,
+    "sha256": "ca934ef20558777b840a20d7746323e0748ba3ff8718d17cab044d2bf2509775"
   },
   {
     "path": "browser-page.js",
-    "size": 28579,
-    "sha256": "e6570c882077d608d12d3549c932038c95126c7fdd4e5cc6621ee2da4bc35933"
+    "size": 28419,
+    "sha256": "27a22c1426ec936bb3f39a9a5e176fa14da65ce845da420ffffca6a43715f4a2"
   },
   {
     "path": "browser-target.js",
@@ -47,8 +47,8 @@ export const companionFiles = [
   },
   {
     "path": "custodian.js",
-    "size": 9788,
-    "sha256": "c4726f84429a040640c531b4b1fd64864d7622c3d5e14fefe9b99872d78b92e4"
+    "size": 10001,
+    "sha256": "d84c7d08009a2bd514114481287c0a6e589280f80e0327daf5e0caa5a8933145"
   },
   {
     "path": "errors.js",
@@ -82,8 +82,8 @@ export const companionFiles = [
   },
   {
     "path": "manifest.json",
-    "size": 1575,
-    "sha256": "5ad20b0fc7a612a065962887c3da6d9d22277f95e00ed5eb4edb288308b5c44d"
+    "size": 1374,
+    "sha256": "5bbfd85d746ae130b7289cec665881d689acfb9b13cc34de8d6203eb2cf50748"
   },
   {
     "path": "options.html",
@@ -127,13 +127,8 @@ export const companionFiles = [
   },
   {
     "path": "popup-block.js",
-    "size": 4785,
-    "sha256": "5f9ceade6bb94d3aa585c7be61c60e60e8846bfbe10e37806474bd86c60bc97a"
-  },
-  {
-    "path": "popup-guard.js",
-    "size": 2653,
-    "sha256": "6ba1db12dffe16ef1112528b0611d035db2a1feff5ed96d7a29b591f36c34aa1"
+    "size": 6817,
+    "sha256": "6b06abc1e094a66b7e05fc69546ceeed57a64cf14d56bc380ff7beef075a9b65"
   },
   {
     "path": "transport.js",

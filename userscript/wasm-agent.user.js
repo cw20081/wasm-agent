@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         wasm-agent provider bridge
 // @namespace    wasm-agent
-// @version      1.5.6
+// @version      1.5.7
 // @downloadURL  https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @updateURL    https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @description  OAuth and HTTP bridge for the wasm-agent application
@@ -160,9 +160,9 @@ void (async () => {
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = '4dff523eb06254a0f89cfb17a980219704bd24881e859944e26a68c74a99289d';
+  const companionBuildHash = '5d536123e47936edba93f36a9149c0d9fd0dd642d0f808e9e0ab1334456c2feb';
   const companionIdentity = () => ({kind: 'userscript',
-    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.6',
+    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.7',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
 // Shared by the extension content script and the bundled userscript.
 (() => {
@@ -323,9 +323,9 @@ void (async () => {
   // URL can carry data to a stranger origin unseen by the authorization
   // gate. While this document is agent-controlled, new-tab/window
   // navigations are blocked; same-tab navigation/redirects stay allowed.
-  // The extension adds main-world (popup-guard.js) and network/child-tab
-  // (popup-block.js) layers; this layer covers the userscript realm and
-  // capture-phase link/form targets in every companion.
+  // The extension adds a main-world guard injected into the controlled
+  // tab only plus child-tab closing (popup-block.js); this layer covers
+  // the userscript realm and capture-phase link/form targets in every companion.
   const sameTabTarget = target =>
     !target || ['_self', '_parent', '_top'].includes(String(target).toLowerCase());
   function installPopupGuard() {
@@ -365,23 +365,21 @@ void (async () => {
     // Userscript managers may run this in an isolated realm where the
     // override above never reaches page code. Inject the same guard into
     // the page realm; a strict page CSP can block the injection, which
-    // is the documented userscript ceiling (the extension instead ships
-    // a manifest MAIN-world guard plus network-layer blocking).
+    // is the documented userscript ceiling (the extension instead injects
+    // its main-world guard into the controlled tab only).
     try {
       const script = document.createElement('script');
       script.textContent = `(() => {
         if (window.__wasmAgentPopupGuard) return;
         Object.defineProperty(window, '__wasmAgentPopupGuard', {value: true});
-        let latched = false; const controlled = () => latched || (latched = !!document.querySelector('[data-wasm-agent-browser-ui]'));
+        const controlled = () => !!document.querySelector('[data-wasm-agent-browser-ui]');
         const sameTab = t => !t || ['_self','_parent','_top'].includes(String(t).toLowerCase());
         const originalOpen = window.open;
         const guardedOpen = function (url, target, features) {
           if (controlled() && !sameTab(target ?? '_blank')) return null;
           return originalOpen.call(window, url, target, features);
         };
-        try { Object.defineProperty(window, 'open',
-          {value: guardedOpen, writable: false, configurable: false}); }
-        catch { window.open = guardedOpen; }
+        window.open = guardedOpen;
         const proto = window.HTMLFormElement && window.HTMLFormElement.prototype;
         if (proto) {
           const originalSubmit = proto.submit;

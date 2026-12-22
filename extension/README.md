@@ -15,13 +15,12 @@ WASM 資產。
 ## Popup 封鎖
 
 Agent 控制中的分頁不得開啟 popup／新分頁：agent 不控制該頁，popup
-網址可把資料送到陌生網域而不經授權卡。Extension 以
-declarativeNetRequest session rule 事前阻擋受控 hostname 發起、落在
-其他分頁的 main_frame 請求，並關閉受控分頁開出的子分頁，主世界
-守衛另攔 `window.open` 與連結／表單的新視窗 target（已知目的地的
-連結／表單改回原頁執行）。原頁導轉與重新導向不受影響，落地 origin
-照既有規則閘門。IP 字面 hostname 無法寫成 initiatorDomains，靠子
-分頁關閉與守衛。
+網址可把資料送到陌生網域而不經授權卡。封鎖只作用在受控分頁本身：
+主世界守衛只注入受控分頁，攔 `window.open` 與連結／表單的新視窗
+target（已知目的地的連結／表單改回原頁執行），受控分頁開出的子分頁
+會被關閉。使用者自己開的分頁（包含同網站的其他分頁）不受影響，
+agent 放手後受控分頁立即恢復可開新視窗，不需重新整理。原頁導轉與
+重新導向不受影響，落地 origin 照既有規則閘門。
 
 ## 版本流程
 

@@ -99,7 +99,14 @@ export async function custodianBrowserCall(request) {
     const existing = tabId ? await api.tabs.get(tabId).catch(() => null) : null;
     if (existing) {
       await protectBrowserTab(tabId, url.href);
-      await api.tabs.update(tabId, {url: url.href});
+      try {
+        await api.tabs.update(tabId, {url: url.href});
+      } catch (error) {
+        targets.delete(ticketId);
+        await unprotectBrowserTab(tabId).catch(() => {});
+        await api.tabs.remove(tabId).catch(() => {});
+        throw error;
+      }
       if (focused) await api.windows.update(existing.windowId,{focused:true});
     } else {
       // Popup window (like the foreground companion) so the page has a

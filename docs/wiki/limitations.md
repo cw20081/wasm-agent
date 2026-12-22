@@ -15,13 +15,14 @@
   （`integrity: null`）。主要前景功能與 extension 對齊，但不是全部
   （https-only、callback 手動貼、轉址事後偵測；安全保證不對齊，
   見下），網頁控制目標限 https。
-- **Popup 封鎖的 companion 差異**：extension 以 declarativeNetRequest
-  session rule（受控 hostname 發起、非受控分頁的 main_frame 請求事前
-  阻擋）＋子分頁關閉＋主世界 `window.open` 守衛封鎖；IP 字面 hostname
-  無法寫成 initiatorDomains，靠子分頁關閉與守衛。Userscript 無網路層
-  封鎖，靠目標文件內的守衛（連結／表單 target 攔截與 `window.open`
-  覆寫）；管理器把 script 放在隔離 realm 且頁面 CSP 擋下注入時，
-  頁面 JS 的 `window.open` 可能仍開啟 popup，該頁不受 agent 控制。
+- **Popup 封鎖的 companion 差異**：封鎖只作用在 agent 控制中的分頁，
+  使用者自己開的分頁（含同網站）不受影響，放手後立即解除。Extension
+  把主世界 `window.open` 守衛注入受控分頁，並關閉受控分頁開出的子
+  分頁；守衛注入前（頁面載入當下 inline script）或頁面程式移除守衛
+  後開出的 popup，子分頁會被關閉，但其初始請求可能已送出。Userscript
+  靠目標文件內的守衛（連結／表單 target 攔截與 `window.open` 覆寫）；
+  管理器把 script 放在隔離 realm 且頁面 CSP 擋下注入時，頁面 JS 的
+  `window.open` 可能仍開啟 popup，該頁不受 agent 控制。
 - **Safari 轉址只能事後偵測**：Userscripts 管理器忽略 `redirect: error`
   與 `anonymous`，轉址請求已送出才偵測得到並拒絕結果；extension 事前拒絕。
 - **Firefox 正式版需 AMO 簽章封包**：安裝 release 的

@@ -236,7 +236,14 @@ async function browser(origin, source, appOrigins, payload, signal) {
         // background tab; omitting active also preserves the selected
         // tab in an already open popup window.
         await protectBrowserTab(previous.id, url.href);
-        tab = await api.tabs.update(previous.id, {url:url.href, ...(focused ? {active:true} : {})});
+        try {
+          tab = await api.tabs.update(previous.id, {url:url.href, ...(focused ? {active:true} : {})});
+        } catch (error) {
+          // Navigation failed: do not leave a tab we do not control sealed.
+          if (pinned?.tabId !== previous.id)
+            await unprotectBrowserTab(previous.id).catch(() => {});
+          throw error;
+        }
         if (focused) await api.windows.update(previous.windowId, {focused:true});
       }
     }
