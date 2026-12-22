@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>個人儀表板</title>
+<style>
+  :root{color-scheme:dark;--bg:#10151d;--card:#1a222f;--line:#2b3648;--text:#e6edf6;--muted:#93a4bb;--accent:#ffce39;--good:#4ade80;--bad:#f87171;--bar:#3b82f6}
+  *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif;padding:16px}
+  h1{font-size:20px;margin:0 0 2px}.sub{color:var(--muted);font-size:13px;margin:0 0 14px}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px;margin-bottom:14px}
+  .stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+  .stat b{font-size:22px;display:block}.stat span{color:var(--muted);font-size:12px}
+  .controls{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+  .controls input,.controls select{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font:inherit}
+  .controls input{flex:1;min-width:140px}
+  button{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 12px;font:inherit;cursor:pointer}
+  button[aria-pressed="true"]{background:var(--accent);color:#1a1602;border-color:var(--accent);font-weight:600}
+  button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:14px}
+  .card h2{font-size:14px;margin:0 0 8px;color:var(--muted);font-weight:600}
+  ul{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+  li{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+  li .row{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+  li .title{font-weight:600}li.done .title{color:var(--muted);text-decoration:line-through}
+  .meta{color:var(--muted);font-size:13px}.overdue{color:var(--bad);font-weight:600}
+  .track{height:8px;background:#0b0f16;border-radius:99px;margin:8px 0;overflow:hidden}
+  .fill{height:100%;background:var(--bar);border-radius:99px;transition:width .25s}
+  li.done .fill{background:var(--good)}
+  .actions{display:flex;gap:6px;align-items:center}.actions button{padding:2px 10px}
+  .empty{color:var(--muted);text-align:center;padding:24px 0}
+  textarea{width:100%;min-height:90px;background:#0b0f16;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px;font:12px ui-monospace,monospace}
+  .note{color:var(--muted);font-size:12px;margin:6px 0 0}input[type=file]{max-width:100%}
+  @media (prefers-reduced-motion:reduce){.fill{transition:none}}
+</style>
+</head>
+<body>
+<h1>個人儀表板</h1>
+<p class="sub" id="subtitle"></p>
+
+<section class="stats" id="stats" aria-label="摘要"></section>
+
+<div class="controls" role="group" aria-label="篩選與排序">
+  <button type="button" data-filter="all" aria-pressed="true">全部</button>
+  <button type="button" data-filter="active" aria-pressed="false">進行中</button>
+  <button type="button" data-filter="done" aria-pressed="false">已完成</button>
+  <button type="button" data-filter="overdue" aria-pressed="false">已逾期</button>
+  <input id="search" type="search" placeholder="搜尋目標…" aria-label="搜尋目標">
+  <select id="sort" aria-label="排序方式">
+    <option value="due">依到期日</option>
+    <option value="progress-desc">進度高→低</option>
+    <option value="progress-asc">進度低→高</option>
+    <option value="title">依名稱</option>
+  </select>
+</div>
+
+<section class="card"><h2>各目標進度</h2><div id="chart"></div></section>
+<ul id="list"></ul>
+<p class="empty" id="empty" hidden>沒有符合條件的目標。</p>
+
+<section class="card">
+  <h2>匯出 / 匯入資料</h2>
+  <textarea id="io" aria-label="目標 JSON" spellcheck="false"></textarea>
+  <div class="controls" style="margin:8px 0 0">
+    <button type="button" id="export">匯出到上方欄位</button>
+    <button type="button" id="copy">複製</button>
+    <button type="button" id="import">從上方欄位匯入</button>
+    <label>或選檔 <input id="file" type="file" accept=".json,application/json"></label>
+  </div>
+  <p class="note" id="io-status">預覽內的修改只存在記憶體，關閉預覽前請匯出保存；匯入接受 goals.json 的格式（{"goals":[...]}）。</p>
+</section>
+
+<script type="application/json" id="app-data">
+{"sample":true,"asOf":"2026-12-22","goals":[
+ {"id":"g-sample-01","title":"完成個人網站改版","due":"2026-12-31","progress":70,"done":false},
+ {"id":"g-sample-02","title":"每週運動三次，持續一個月","due":"2027-01-20","progress":45,"done":false},
+ {"id":"g-sample-03","title":"讀完一本技術書","due":"2026-12-15","progress":30,"done":false},
+ {"id":"g-sample-04","title":"整理相簿備份","due":"2026-11-30","progress":100,"done":true},
+ {"id":"g-sample-05","title":"學會十道家常菜","due":"","progress":20,"done":false},
+ {"id":"g-sample-06","title":"存到旅遊基金目標","due":"2027-03-01","progress":85,"done":false}
+]}
+</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+let state=JSON.parse($('app-data').textContent);
+let filter='all';
+const today=()=>state.asOf||new Date().toISOString().slice(0,10);
+const isOverdue=g=>!g.done&&g.due&&g.due<today();
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function visible(){
+  const q=$('search').value.trim().toLowerCase();
+  let rows=state.goals.filter(g=>
+    (filter==='all'||(filter==='active'&&!g.done)||(filter==='done'&&g.done)||(filter==='overdue'&&isOverdue(g)))&&
+    (!q||g.title.toLowerCase().includes(q)));
+  const by={due:(a,b)=>(a.due||'9999')<(b.due||'9999')?-1:(a.due||'9999')>(b.due||'9999')?1:0,
+    'progress-desc':(a,b)=>b.progress-a.progress,'progress-asc':(a,b)=>a.progress-b.progress,
+    title:(a,b)=>a.title.localeCompare(b.title,'zh-Hant')};
+  return rows.sort(by[$('sort').value]);
+}
+
+function render(){
+  const gs=state.goals,done=gs.filter(g=>g.done).length,over=gs.filter(isOverdue).length;
+  const avg=gs.length?Math.round(gs.reduce((s,g)=>s+g.progress,0)/gs.length):0;
+  $('subtitle').textContent=(state.sample?'示範資料（生成時會換成你的 goals.json）':'你的目標資料')+' · 基準日 '+today();
+  $('stats').innerHTML=[[gs.length,'目標總數'],[done,'已完成'],[over,'已逾期'],[avg+'%','平均進度']]
+    .map(([v,l])=>'<div class="stat"><b>'+v+'</b><span>'+l+'</span></div>').join('');
+  const rows=visible();
+  // Inline SVG bar chart of the currently visible goals.
+  const w=640,rowH=26,h=Math.max(rowH,rows.length*rowH);
+  $('chart').innerHTML=rows.length?'<svg viewBox="0 0 '+w+' '+h+'" width="100%" role="img" aria-label="進度長條圖">'+rows.map((g,i)=>{
+    const y=i*rowH,bw=(w-260)*g.progress/100;
+    return '<text x="0" y="'+(y+16)+'" fill="#93a4bb" font-size="12">'+esc(g.title.slice(0,14))+'</text>'
+      +'<rect x="190" y="'+(y+4)+'" width="'+(w-260)+'" height="12" rx="6" fill="#0b0f16"/>'
+      +'<rect x="190" y="'+(y+4)+'" width="'+bw+'" height="12" rx="6" fill="'+(g.done?'#4ade80':isOverdue(g)?'#f87171':'#3b82f6')+'"/>'
+      +'<text x="'+(w-60)+'" y="'+(y+16)+'" fill="#e6edf6" font-size="12">'+g.progress+'%</text>';
+  }).join('')+'</svg>':'<p class="empty">無資料</p>';
+  $('list').innerHTML=rows.map(g=>{
+    const i=state.goals.indexOf(g);
+    return '<li class="'+(g.done?'done':'')+'"><div class="row"><span class="title">'+esc(g.title)+'</span>'
+      +'<span class="meta '+(isOverdue(g)?'overdue':'')+'">'+(g.due?('到期 '+esc(g.due)+(isOverdue(g)?'（已逾期）':'')):'無到期日')+'</span></div>'
+      +'<div class="track"><div class="fill" style="width:'+g.progress+'%"></div></div>'
+      +'<div class="row"><span class="meta">'+g.progress+'%'+(g.done?' · 已完成':'')+'</span>'
+      +'<span class="actions"><button type="button" data-act="minus" data-i="'+i+'" aria-label="進度減 10%">−10%</button>'
+      +'<button type="button" data-act="plus" data-i="'+i+'" aria-label="進度加 10%">+10%</button>'
+      +'<button type="button" data-act="toggle" data-i="'+i+'">'+(g.done?'重開':'完成')+'</button></span></div></li>';
+  }).join('');
+  $('empty').hidden=rows.length>0;
+}
+
+document.querySelectorAll('[data-filter]').forEach(b=>b.addEventListener('click',()=>{
+  filter=b.dataset.filter;
+  document.querySelectorAll('[data-filter]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+  render();
+}));
+$('search').addEventListener('input',render);
+$('sort').addEventListener('change',render);
+$('list').addEventListener('click',e=>{
+  const b=e.target.closest('button[data-act]');if(!b)return;
+  const g=state.goals[Number(b.dataset.i)];if(!g)return;
+  if(b.dataset.act==='plus')g.progress=Math.min(100,g.progress+10);
+  if(b.dataset.act==='minus')g.progress=Math.max(0,g.progress-10);
+  if(b.dataset.act==='toggle'){g.done=!g.done;if(g.done)g.progress=100;}
+  if(g.progress>=100)g.done=true;else if(b.dataset.act!=='toggle')g.done=false;
+  render();
+});
+
+const clean=()=>({goals:state.goals.map(g=>({id:g.id,title:g.title,due:g.due||'',progress:g.progress,done:!!g.done}))});
+$('export').addEventListener('click',()=>{$('io').value=JSON.stringify(clean(),null,2);$('io-status').textContent='已匯出，可複製保存或貼回 goals.json。';});
+$('copy').addEventListener('click',async()=>{
+  if(!$('io').value)$('export').click();
+  try{await navigator.clipboard.writeText($('io').value);$('io-status').textContent='已複製到剪貼簿。';}
+  catch{$('io').select();document.execCommand('copy');$('io-status').textContent='已選取，請按 Ctrl/Cmd+C 複製。';}
+});
+function importData(text){
+  const data=JSON.parse(text);
+  if(!data||!Array.isArray(data.goals))throw new Error('格式需為 {"goals":[...]}');
+  state={sample:false,goals:data.goals.map((g,i)=>({
+    id:String(g.id||('g-'+i)),title:String(g.title||'（未命名）'),
+    due:/^\d{4}-\d{2}-\d{2}$/.test(g.due||'')?g.due:'',
+    progress:Math.max(0,Math.min(100,Number(g.progress)||0)),done:!!g.done}))};
+  render();
+}
+$('import').addEventListener('click',()=>{
+  try{importData($('io').value);$('io-status').textContent='匯入成功，共 '+state.goals.length+' 個目標。';}
+  catch(e){$('io-status').textContent='匯入失敗：'+e.message;}
+});
+$('file').addEventListener('change',async e=>{
+  const f=e.target.files[0];if(!f)return;
+  try{importData(await f.text());$('io-status').textContent='已從檔案匯入 '+state.goals.length+' 個目標。';}
+  catch(err){$('io-status').textContent='匯入失敗：'+err.message;}
+});
+render();
+</script>
+</body>
+</html>

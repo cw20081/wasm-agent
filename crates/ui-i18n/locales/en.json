@@ -698,6 +698,8 @@
   "ui.editor.saved": "Saved",
   "ui.editor.discard": "Discard unsaved changes?",
   "ui.editor.download": "Download",
+  "ui.editor.preview": "Preview",
+  "ui.editor.code": "Code",
   "ui.editor.read_only": "This workspace is read-only.",
   "ui.editor.not_text": "This is binary data or an unsupported text encoding. The file was not modified.",
   "ui.editor.too_large": "The editor supports files up to 2 MiB.",

@@ -29,7 +29,7 @@ ALLOWED_PARAM_KEYS = {"key", "input_type", "requirement", "description",
 SCOPE = {"price-compare", "restaurant-booking", "goals-tracker",
          "travel-search", "shopping-search", "mail-calendar", "file-output",
          "reminders", "memory", "automation", "delegation", "translate",
-         "places-map", "data-analysis", "meeting-notes"}
+         "places-map", "data-analysis", "meeting-notes", "mini-app"}
 # Backticked words that are field names, JSON keys, parameter names or
 # skill names — not tool references.
 NON_TOOLS = {"goals", "json", "md", "csv", "yaml", "content", "description",
@@ -43,7 +43,7 @@ NON_TOOLS = {"goals", "json", "md", "csv", "yaml", "content", "description",
              "input_file", "output_file", "rows", "label", "value", "total",
              "sheets", "slides", "sections", "chart", "headers", "bullets",
              "paragraphs", "heading", "labels", "series", "values", "glossary",
-             "translate", "places-map", "data-analysis", "meeting-notes",
+             "translate", "places-map", "data-analysis", "meeting-notes", "mini-app",
              "needs_attention", "origins", "submit"}
 
 skill_dirs = sorted(p for p in (ROOT / "skills").iterdir() if p.is_dir())

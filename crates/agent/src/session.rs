@@ -145,6 +145,11 @@ impl Operation<Session, Effect> for Instructions {
                 "For a request to evaluate or install a WASM artifact, project, or URL as a plugin, first call load_skill with name wasm-plugin.".into(),
             ));
             parts.push((
+                "mini-app-skill".into(),
+                "For a request to make a personal mini app, dashboard, tracker, calculator, or small game the user can open and use immediately, first call load_skill with name mini-app."
+                    .into(),
+            ));
+            parts.push((
                 "canvas-plugin-skill".into(),
                 "For a canvas task in an installed WASM Plugin, first call load_skill with name canvas-plugin.".into(),
             ));
