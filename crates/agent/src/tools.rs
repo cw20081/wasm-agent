@@ -2067,8 +2067,9 @@ impl FileTools {
                             .to_string(),
                     )
                 } else {
-                    let text = fs.read(&path).await?.ok_or("no such file")?;
-                    Ok(json!({"path":path,"type":"file","utf8_bytes":text.len(),"lines":text.lines().count(),"read_only":fs.read_only()}).to_string())
+                    let bytes = fs.read_bytes(&path).await?.ok_or("no such file")?;
+                    let lines = std::str::from_utf8(&bytes).ok().map(|t| t.lines().count());
+                    Ok(json!({"path":path,"type":"file","bytes":bytes.len(),"lines":lines,"read_only":fs.read_only()}).to_string())
                 }
             }
             "glob" => {
@@ -3834,8 +3835,17 @@ mod tests {
         let (bad, text) = run(&t, "file_info", json!({"path":"src/main.rs"})).await;
         assert!(!bad);
         let value: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(value["utf8_bytes"], 12);
+        assert_eq!(value["bytes"], 12);
         assert_eq!(value["lines"], 2);
+        // Binary size is the true byte count, not lossy-UTF8 length.
+        fs.write_bytes("bin.dat", &[0xff, 0xfe, 0x00, 0x80, 0x41])
+            .await
+            .unwrap();
+        let (bad, text) = run(&t, "file_info", json!({"path":"bin.dat"})).await;
+        assert!(!bad, "{text}");
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["bytes"], 5);
+        assert!(value["lines"].is_null());
         fs.write("huge.txt", &"字".repeat(100_000)).await.unwrap();
         let (bad, text) = run(&t, "read_file", json!({"path":"huge.txt"})).await;
         assert!(!bad);

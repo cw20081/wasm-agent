@@ -99,6 +99,13 @@ impl DirHandle {
     pub async fn get(&self, path: &str) -> Result<Option<String>, BrokerError> {
         dirfs::get(&self.0, path).await
     }
+    pub async fn get_bytes(
+        &self,
+        path: &str,
+        limit: usize,
+    ) -> Result<Option<Vec<u8>>, BrokerError> {
+        dirfs::get_bytes(&self.0, path, limit).await
+    }
     pub async fn put(&self, path: &str, contents: &str) -> Result<(), BrokerError> {
         dirfs::put(&self.0, path, contents).await
     }

@@ -1514,8 +1514,8 @@ mod tests {
             "compact-auto",
         )
         .await;
-        a.send(&"history".repeat(1000)).await.unwrap();
-        a.send(&"next".repeat(2000)).await.unwrap();
+        a.send(&"history".repeat(3000)).await.unwrap();
+        a.send(&"next".repeat(6000)).await.unwrap();
         assert_eq!(
             *backend.calls.lock().unwrap(),
             3,
@@ -1525,7 +1525,7 @@ mod tests {
         assert!(
             messages
                 .iter()
-                .any(|m| m.is_agent_visible() && m.as_concat_text() == "next".repeat(2000))
+                .any(|m| m.is_agent_visible() && m.as_concat_text() == "next".repeat(6000))
         );
         assert_eq!(a.transcript().len(), 4);
     }
@@ -1671,7 +1671,7 @@ mod tests {
         let recipe = crate::recipes::prepare(workspace.as_ref(), "recipes/weather.yaml", "").await.unwrap();
         let first = agent.send(&recipe).await.unwrap().assistant;
         assert!(first.contains("weather result"), "reply={first:?}, recipe={recipe:?}, requests={:?}, conversation={:?}", backend.requests.lock().unwrap(), agent.conversation_messages());
-        assert!(agent.send("Show file info for /workspace/report.md").await.unwrap().assistant.contains("utf8_bytes"));
+        assert!(agent.send("Show file info for /workspace/report.md").await.unwrap().assistant.contains("bytes"));
         assert!(agent.send("List the workspace").await.unwrap().assistant.contains("report.md"));
         assert!(full.seen.lock().unwrap().is_empty(), "successful fast path must make zero System 2 requests");
         assert_eq!(backend.requests.lock().unwrap()[0]["state"], recipe);
