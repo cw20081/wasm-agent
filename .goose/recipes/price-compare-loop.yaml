@@ -1,0 +1,26 @@
+title: Price comparison across merchant sites
+description: Check one product's live price on several merchant websites with the browser controller, then present a comparison table with the lowest offer and its caveats. Read-only; never orders.
+instructions: |-
+  Follow the price-compare-loop skill and the browser-tab skill for every page interaction. Authorization rules, no exceptions: a stranger domain (an origin not yet authorized for browsing) pauses for the user's authorization card, even in auto-allow — wait for the decision, and if denied skip that merchant without retrying or routing around it. A risk-filter word hit pauses for the user's review card, even in auto-allow — a denial is final for that action; never retry it reworded or via another link. Read-only only: no cart, checkout, order, payment, login, OTP, or personal data entry. No popups: agent-controlled tabs cannot open new tabs, so navigate the same controlled tab to absolute URLs read from the snapshot. Do all sorting and totals with run_javascript (explicit JSON input) and verify its output before reporting.
+prompt: |-
+  Compare live prices for this product: {{ product }}
+  Merchants to check (blank means pick three to five well-known merchants for this product and say which): {{ merchants }}
+  Extra constraints from the user (variant, region, currency, condition; blank means none): {{ notes }}
+
+  First call load_skill with name price-compare-loop, then load_skill with name browser-tab, and follow both. Pin down the exact variant before browsing; if the product or variant is ambiguous, ask instead of guessing. Visit each merchant in the same controlled tab, snapshot before and after every action, open the matching product page, and record merchant, exact title/variant, price, currency, shipping, stock, condition, seller, price conditions (membership/coupon/app-only), product URL, and check time. A merchant that cannot be read (domain or review denied, login/CAPTCHA wall, site failure, POST-only search) goes on a not-covered list with the plain reason; never invent a price, shipping cost, or exchange rate.
+  Then pass the offers as JSON to run_javascript to compute comparable totals (price plus stated shipping) and sort cheapest-first, verify the output, and present a comparison table plus the lowest offer and the caveats that could change the answer. End with the cheapest offer's link. Do not buy anything.
+parameters:
+  - key: product
+    input_type: string
+    requirement: required
+    description: Exact product name and model/variant to compare
+  - key: merchants
+    input_type: string
+    requirement: optional
+    default: ''
+    description: Merchant sites to check, comma-separated; blank lets the agent pick three to five
+  - key: notes
+    input_type: string
+    requirement: optional
+    default: ''
+    description: Variant, region, currency, or condition constraints

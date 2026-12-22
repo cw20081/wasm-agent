@@ -1,0 +1,151 @@
+{
+  "as_of": "2026-12-22",
+  "currency": "TWD",
+  "note": "Fake example data only. Not real invoices, people, or merchants.",
+  "records": [
+    {
+      "amount": 18000,
+      "counterparty": "Example Client A",
+      "currency": "TWD",
+      "due_date": "2026-12-10",
+      "id": "INV-2026-001",
+      "kind": "receivable",
+      "merchant": "",
+      "note": "overdue receivable",
+      "order_id": "",
+      "status": "unpaid"
+    },
+    {
+      "amount": 12000,
+      "counterparty": "Example Client B",
+      "currency": "TWD",
+      "due_date": "2026-12-15",
+      "id": "INV-2026-002",
+      "kind": "receivable",
+      "merchant": "",
+      "note": "overdue receivable",
+      "order_id": "",
+      "status": "unpaid"
+    },
+    {
+      "amount": 12000,
+      "counterparty": "Example Client C",
+      "currency": "TWD",
+      "due_date": "2027-01-05",
+      "id": "INV-2026-003",
+      "kind": "receivable",
+      "merchant": "",
+      "note": "not yet due receivable",
+      "order_id": "",
+      "status": "unpaid"
+    },
+    {
+      "amount": 8000,
+      "counterparty": "Example Client D",
+      "currency": "TWD",
+      "due_date": "2026-12-01",
+      "id": "INV-2026-004",
+      "kind": "receivable",
+      "merchant": "",
+      "note": "already paid, excluded from open list",
+      "order_id": "",
+      "status": "paid"
+    },
+    {
+      "amount": 4500,
+      "counterparty": "Example Supplier A",
+      "currency": "TWD",
+      "due_date": "2026-12-18",
+      "id": "BILL-2026-001",
+      "kind": "payable",
+      "merchant": "",
+      "note": "overdue payable",
+      "order_id": "",
+      "status": "unpaid"
+    },
+    {
+      "amount": 2000,
+      "counterparty": "Example Supplier B",
+      "currency": "TWD",
+      "due_date": "2026-12-31",
+      "id": "BILL-2026-002",
+      "kind": "payable",
+      "merchant": "",
+      "note": "not yet due payable",
+      "order_id": "",
+      "status": "unpaid"
+    },
+    {
+      "amount": 1500,
+      "counterparty": "Example Store A",
+      "currency": "TWD",
+      "due_date": "2026-12-12",
+      "id": "REF-2026-001",
+      "kind": "refund_pending",
+      "merchant": "Example Store A",
+      "note": "overdue pending refund (promised date passed)",
+      "order_id": "ORD-8001",
+      "status": "pending"
+    },
+    {
+      "amount": 600,
+      "counterparty": "Example Store B",
+      "currency": "TWD",
+      "due_date": "2026-12-29",
+      "id": "REF-2026-002",
+      "kind": "refund_pending",
+      "merchant": "Example Store B",
+      "note": "not yet due pending refund",
+      "order_id": "ORD-8002",
+      "status": "pending"
+    },
+    {
+      "amount": 999,
+      "counterparty": "Example Store C",
+      "currency": "TWD",
+      "due_date": "2026-12-20",
+      "id": "CHG-2026-001",
+      "kind": "charge",
+      "merchant": "Example Store C",
+      "note": "legitimate charge",
+      "order_id": "ORD-9001",
+      "status": "settled"
+    },
+    {
+      "amount": 999,
+      "counterparty": "Example Store C",
+      "currency": "TWD",
+      "due_date": "2026-12-20",
+      "id": "CHG-2026-002",
+      "kind": "charge",
+      "merchant": "Example Store C",
+      "note": "duplicate of CHG-2026-001: same order, merchant, amount",
+      "order_id": "ORD-9001",
+      "status": "settled"
+    },
+    {
+      "amount": 1200,
+      "counterparty": "Example Store D",
+      "currency": "TWD",
+      "due_date": "2026-12-19",
+      "id": "CHG-2026-003",
+      "kind": "charge",
+      "merchant": "Example Store D",
+      "note": "control: same amount as CHG-2026-004, different order",
+      "order_id": "ORD-9002",
+      "status": "settled"
+    },
+    {
+      "amount": 1200,
+      "counterparty": "Example Store D",
+      "currency": "TWD",
+      "due_date": "2026-12-21",
+      "id": "CHG-2026-004",
+      "kind": "charge",
+      "merchant": "Example Store D",
+      "note": "control: same amount as CHG-2026-003, different order, not a duplicate",
+      "order_id": "ORD-9003",
+      "status": "settled"
+    }
+  ]
+}

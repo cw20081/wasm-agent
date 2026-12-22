@@ -150,6 +150,14 @@ impl Operation<Session, Effect> for Instructions {
                     .into(),
             ));
             parts.push((
+                "personal-billing-audit-skill".into(),
+                "For auditing workspace invoices, receipts, orders, or refunds (who still owes the user, what is unpaid, which refunds never arrived, duplicate charges), first call load_skill with name personal-billing-audit.".into(),
+            ));
+            parts.push((
+                "price-compare-loop-skill".into(),
+                "For comparing a product's live price across several merchant websites in browser tabs, first call load_skill with name price-compare-loop.".into(),
+            ));
+            parts.push((
                 "canvas-plugin-skill".into(),
                 "For a canvas task in an installed WASM Plugin, first call load_skill with name canvas-plugin.".into(),
             ));

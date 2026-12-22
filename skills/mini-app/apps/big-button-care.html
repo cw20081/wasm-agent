@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>吃藥喝水大按鈕</title>
+<style>
+  :root{color-scheme:dark;--bg:#000;--card:#141414;--text:#fff;--muted:#e8e8e8;--yellow:#ffeb00;--green:#00e676;--cyan:#00e5ff;--red:#ff5252}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:20px/1.5 system-ui,sans-serif;padding:16px;max-width:880px;margin-inline:auto}
+  h1{font-size:34px;line-height:1.25;margin:0 0 4px}
+  .sub{color:var(--muted);font-size:18px;margin:0 0 14px}
+  .summary{background:var(--card);border:3px solid #fff;border-radius:16px;padding:16px;margin-bottom:14px}
+  .summary b{font-size:28px;display:block;line-height:1.35}
+  .summary span{font-size:20px;color:var(--muted)}
+  #feedback{background:#fff;color:#000;border-radius:16px;padding:16px;font-size:24px;font-weight:700;margin-bottom:16px;min-height:72px}
+  .grid{display:grid;grid-template-columns:1fr;gap:16px;margin-bottom:16px}
+  @media (min-width:680px){.grid{grid-template-columns:1fr 1fr}.wide{grid-column:1/-1}}
+  button{font:inherit;cursor:pointer;border-radius:20px}
+  button:focus-visible,textarea:focus-visible,input:focus-visible{outline:6px solid var(--yellow);outline-offset:3px}
+  .big{width:100%;min-height:132px;padding:20px;text-align:left;background:#fff;color:#000;border:5px solid #fff}
+  .big .label{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:34px;font-weight:800;line-height:1.25}
+  .big .detail{display:block;font-size:21px;font-weight:600;margin-top:8px;line-height:1.4}
+  .big .badge{flex:none;font-size:20px;font-weight:800;border:3px solid #000;border-radius:99px;padding:2px 14px;background:#fff;color:#000}
+  .big.next{background:var(--yellow);border-color:var(--yellow)}
+  .big.done{background:var(--green);border-color:var(--green)}
+  .big.water{background:var(--cyan);border-color:var(--cyan)}
+  .big.water.goal{background:var(--green);border-color:var(--green)}
+  .big:active{transform:scale(.985)}
+  .dots{letter-spacing:4px;font-size:26px}
+  .row{display:grid;grid-template-columns:1fr;gap:16px;margin-bottom:16px}
+  @media (min-width:680px){.row{grid-template-columns:1fr 1fr}}
+  .btn{min-height:96px;padding:16px 20px;background:var(--card);color:#fff;border:4px solid #fff;font-size:24px;font-weight:700}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .btn.danger{background:var(--red);color:#000;border-color:var(--red)}
+  .card{background:var(--card);border:3px solid #fff;border-radius:16px;padding:16px;margin-bottom:16px}
+  .card h2{font-size:26px;margin:0 0 10px}
+  .card p{font-size:19px;color:var(--muted)}
+  ol{margin:0;padding-left:28px;font-size:21px}
+  li{margin:6px 0}
+  textarea{width:100%;min-height:150px;background:#000;color:#fff;border:3px solid #fff;border-radius:12px;padding:12px;font:16px/1.5 ui-monospace,monospace}
+  .controls{display:grid;grid-template-columns:1fr;gap:14px;margin-top:14px}
+  @media (min-width:680px){.controls{grid-template-columns:1fr 1fr}}
+  .file{display:flex;align-items:center;justify-content:center;gap:10px;min-height:96px;padding:16px 20px;background:var(--card);color:#fff;border:4px solid #fff;border-radius:20px;font-size:24px;font-weight:700;cursor:pointer;text-align:center}
+  .file input{font-size:17px;max-width:100%}
+  .keys{font-size:18px;color:var(--muted)}
+  @media (prefers-reduced-motion:reduce){.big:active{transform:none}}
+</style>
+</head>
+<body>
+<h1 id="title">吃藥喝水大按鈕</h1>
+<p class="sub" id="subtitle"></p>
+
+<section class="summary" aria-label="今天摘要">
+  <b id="summary-main"></b>
+  <span id="summary-next"></span>
+</section>
+
+<p id="feedback" role="status" aria-live="polite">吃完藥或喝完水，按下面大大的按鈕就會記下時間。</p>
+
+<main class="grid" id="buttons" aria-label="吃藥與喝水按鈕">
+  <button type="button" class="big water wide" id="water" aria-label="喝水一杯，按下記一杯">
+    <span class="label"><span>💧 喝水一杯</span><span class="badge" id="water-badge"></span></span>
+    <span class="detail" id="water-detail"></span>
+    <span class="detail dots" id="water-dots" aria-hidden="true"></span>
+  </button>
+</main>
+
+<div class="row">
+  <button type="button" class="btn" id="undo">↩ 按錯了，復原上一步</button>
+  <button type="button" class="btn" id="reset-today">清除今天全部紀錄</button>
+</div>
+<p class="keys">鍵盤也可以：按 Tab 移動、Enter 或空白鍵按下；或直接按數字鍵 1、2、3 記吃藥，4 記喝水，U 復原。</p>
+
+<section class="card">
+  <h2>今天的紀錄</h2>
+  <ol id="history"></ol>
+  <p id="history-empty">今天還沒有紀錄。</p>
+</section>
+
+<section class="card">
+  <h2>匯出 / 匯入（保存紀錄與個人設定）</h2>
+  <p>這個面板的紀錄只存在目前開啟的頁面裡，關閉前請先匯出保存；下次打開把 JSON 貼回來匯入，就能接著用。匯入也能改名字、喝水目標和吃藥時段名稱，改成只為一個人做的面板。</p>
+  <textarea id="io" aria-label="紀錄與設定 JSON" spellcheck="false"></textarea>
+  <div class="controls">
+    <button type="button" class="btn" id="export">匯出到上方欄位</button>
+    <button type="button" class="btn" id="copy">複製匯出的內容</button>
+    <button type="button" class="btn" id="import">從上方欄位匯入</button>
+    <label class="file">或選檔案匯入 <input id="file" type="file" accept=".json,application/json"></label>
+  </div>
+  <p id="io-status" role="status" aria-live="polite"></p>
+</section>
+
+<script type="application/json" id="app-data">
+{"sample":true,"personName":"我","waterGoal":8,"meds":[
+ {"id":"morning","label":"早上吃藥","hint":"早餐後","icon":"☀","untilHour":12},
+ {"id":"noon","label":"中午吃藥","hint":"午餐後","icon":"◐","untilHour":17},
+ {"id":"night","label":"晚上吃藥","hint":"睡前","icon":"☾","untilHour":24}
+],"log":[]}
+</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+let state=JSON.parse($('app-data').textContent);
+let resetArmed=false,resetTimer=0;
+const pad=n=>String(n).padStart(2,'0');
+const todayKey=(d=new Date())=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const nowStamp=(d=new Date())=>todayKey(d)+'T'+pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds());
+const timeOf=at=>String(at).slice(11,16);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const todays=()=>state.log.filter(e=>String(e.at).slice(0,10)===todayKey());
+const medEntry=id=>todays().find(e=>e.type==='med'&&e.id===id);
+const waterCount=()=>todays().filter(e=>e.type==='water').length;
+const medLabel=id=>{const m=state.meds.find(x=>x.id===id);return m?m.label:id;};
+function nextMed(){
+  const hour=new Date().getHours();
+  return state.meds.find(m=>!medEntry(m.id)&&hour<m.untilHour)
+      || state.meds.find(m=>!medEntry(m.id)) || null;
+}
+function say(text){$('feedback').textContent=text;}
+
+function buildMedButtons(){
+  document.querySelectorAll('[data-med]').forEach(b=>b.remove());
+  const water=$('water');
+  state.meds.forEach((m,i)=>{
+    const b=document.createElement('button');
+    b.type='button';b.className='big';b.dataset.med=m.id;
+    b.setAttribute('aria-pressed','false');
+    b.innerHTML='<span class="label"><span>'+esc(m.icon||'●')+' '+esc(m.label)+'</span>'
+      +'<span class="badge"></span></span><span class="detail"></span>';
+    b.addEventListener('click',()=>toggleMed(m.id));
+    water.before(b);
+    b.dataset.key=String(i+1);
+  });
+}
+
+function render(){
+  const done=state.meds.filter(m=>medEntry(m.id)).length;
+  const water=waterCount(),next=nextMed();
+  $('title').textContent=state.personName+'的吃藥喝水大按鈕';
+  $('subtitle').textContent=(state.sample?'示範設定：匯入 JSON 可改成你的名字、時段與喝水目標。':'個人設定已載入。')
+    +' 今天 '+todayKey()+'，現在 '+pad(new Date().getHours())+':'+pad(new Date().getMinutes())+'。';
+  $('summary-main').textContent='今天吃藥 '+done+' / '+state.meds.length+' 次 · 喝水 '+water+' / '+state.waterGoal+' 杯';
+  $('summary-next').textContent=done===state.meds.length
+    ? '今天的藥都吃完了，做得好。'
+    : '下一個要記的是：'+next.label+'（'+next.hint+'）。黃色按鈕就是它。';
+  document.querySelectorAll('[data-med]').forEach(b=>{
+    const m=state.meds.find(x=>x.id===b.dataset.med),entry=medEntry(m.id);
+    b.classList.toggle('done',!!entry);
+    b.classList.toggle('next',!entry&&next&&next.id===m.id);
+    b.setAttribute('aria-pressed',String(!!entry));
+    b.setAttribute('aria-label',m.label+'，'+m.hint+(entry?'，已於 '+timeOf(entry.at)+' 完成，再按一次取消':'，尚未完成，按下記下時間'));
+    b.querySelector('.badge').textContent=entry?'✓ 已完成':(next&&next.id===m.id?'下一個':'尚未');
+    b.querySelector('.detail').textContent=entry
+      ? '已於 '+timeOf(entry.at)+' 吃完。再按一次可取消。'
+      : m.hint+'吃完後按這裡，會記下時間。（鍵盤按 '+b.dataset.key+'）';
+  });
+  const lastWater=todays().filter(e=>e.type==='water').at(-1);
+  $('water').classList.toggle('goal',water>=state.waterGoal);
+  $('water-badge').textContent=water>=state.waterGoal?'✓ 目標達成':water+' / '+state.waterGoal+' 杯';
+  $('water-detail').textContent=(water>=state.waterGoal
+      ? '今天已喝 '+water+' 杯，達到目標。再喝一杯也可以按。'
+      : '已喝 '+water+' 杯，還差 '+(state.waterGoal-water)+' 杯。')
+    +(lastWater?' 上一杯是 '+timeOf(lastWater.at)+'。':' 今天還沒喝水。')
+    +'（鍵盤按 '+(state.meds.length+1)+'）';
+  $('water-dots').textContent='●'.repeat(Math.min(water,state.waterGoal))
+    +'○'.repeat(Math.max(0,state.waterGoal-water));
+  const rows=todays();
+  $('history').innerHTML=rows.map(e=>'<li>'+esc(timeOf(e.at))+' — '
+    +esc(e.type==='water'?'喝水一杯':medLabel(e.id))+'</li>').join('');
+  $('history-empty').hidden=rows.length>0;
+  $('undo').disabled=state.log.length===0;
+}
+
+function toggleMed(id){
+  const entry=medEntry(id);
+  if(entry){
+    state.log.splice(state.log.indexOf(entry),1);
+    say('已取消「'+medLabel(id)+'」的紀錄。按錯取消的話，再按一次大按鈕即可。');
+  }else{
+    const at=nowStamp();
+    state.log.push({type:'med',id,at});
+    say('✓ 記好了：'+medLabel(id)+'，時間 '+timeOf(at)+'。');
+  }
+  render();
+}
+function drink(){
+  const at=nowStamp();
+  state.log.push({type:'water',at});
+  const water=waterCount();
+  say(water>=state.waterGoal
+    ? '✓ 記好了：喝水一杯，時間 '+timeOf(at)+'。今天 '+water+' 杯，目標達成！'
+    : '✓ 記好了：喝水一杯，時間 '+timeOf(at)+'。今天第 '+water+' 杯，還差 '+(state.waterGoal-water)+' 杯。');
+  render();
+}
+$('water').addEventListener('click',drink);
+$('undo').addEventListener('click',()=>{
+  const e=state.log.pop();
+  if(!e){say('沒有可以復原的紀錄。');return;}
+  say('已復原：拿掉 '+timeOf(e.at)+' 的「'+(e.type==='water'?'喝水一杯':medLabel(e.id))+'」。');
+  render();
+});
+$('reset-today').addEventListener('click',()=>{
+  const btn=$('reset-today');
+  if(!resetArmed){
+    resetArmed=true;btn.classList.add('danger');
+    btn.textContent='確定嗎？再按一次清除今天全部紀錄';
+    say('清除前再確認一次：真的要清掉今天全部紀錄，請再按一次紅色按鈕。');
+    clearTimeout(resetTimer);
+    resetTimer=setTimeout(()=>{resetArmed=false;btn.classList.remove('danger');
+      btn.textContent='清除今天全部紀錄';},6000);
+    return;
+  }
+  clearTimeout(resetTimer);resetArmed=false;
+  btn.classList.remove('danger');btn.textContent='清除今天全部紀錄';
+  const before=state.log.length,key=todayKey();
+  state.log=state.log.filter(e=>String(e.at).slice(0,10)!==key);
+  say('已清除今天 '+(before-state.log.length)+' 筆紀錄，重新開始。');
+  render();
+});
+document.addEventListener('keydown',e=>{
+  if(e.metaKey||e.ctrlKey||e.altKey)return;
+  const tag=(document.activeElement||{}).tagName;
+  if(tag==='TEXTAREA'||tag==='INPUT'||tag==='SELECT')return;
+  if(e.key>='1'&&e.key<='9'){
+    const n=Number(e.key);
+    if(n===state.meds.length+1){e.preventDefault();drink();}
+    else if(state.meds[n-1]){e.preventDefault();toggleMed(state.meds[n-1].id);}
+  }
+  else if(e.key.toLowerCase()==='u'){e.preventDefault();$('undo').click();}
+});
+
+const clean=()=>({personName:state.personName,waterGoal:state.waterGoal,
+  meds:state.meds.map(m=>({id:m.id,label:m.label,hint:m.hint,icon:m.icon,untilHour:m.untilHour})),
+  log:state.log.map(e=>e.type==='water'?{type:'water',at:e.at}:{type:'med',id:e.id,at:e.at})});
+$('export').addEventListener('click',()=>{
+  $('io').value=JSON.stringify(clean(),null,2);
+  $('io-status').textContent='已匯出，共 '+state.log.length+' 筆紀錄。請複製保存，關閉頁面前記得匯出。';
+});
+$('copy').addEventListener('click',async()=>{
+  if(!$('io').value)$('export').click();
+  try{await navigator.clipboard.writeText($('io').value);$('io-status').textContent='已複製到剪貼簿。';}
+  catch{$('io').select();document.execCommand('copy');$('io-status').textContent='已選取，請按 Ctrl/Cmd+C 複製。';}
+});
+function importData(text){
+  const data=JSON.parse(text);
+  if(!data||!Array.isArray(data.meds)||!data.meds.length||!Array.isArray(data.log))
+    throw new Error('格式需為 {"personName":...,"waterGoal":8,"meds":[...],"log":[...]}');
+  const seen=new Set();
+  const meds=data.meds.slice(0,6).map((m,i)=>{
+    let id=String(m.id||('med-'+i)).slice(0,40);
+    if(seen.has(id))id=id+'-'+i;
+    seen.add(id);
+    return {id,label:String(m.label||'吃藥').slice(0,30),hint:String(m.hint||'').slice(0,30),
+      icon:String(m.icon||'●').slice(0,4),
+      untilHour:Math.max(1,Math.min(24,Number(m.untilHour)||24))};
+  });
+  const stamp=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/;
+  const log=data.log.slice(-1000).filter(e=>e&&(e.type==='water'||e.type==='med')&&stamp.test(e.at||''))
+    .map(e=>e.type==='water'?{type:'water',at:e.at}:{type:'med',id:String(e.id||''),at:e.at});
+  state={sample:false,personName:String(data.personName||'我').slice(0,20),
+    waterGoal:Math.max(1,Math.min(30,Math.round(Number(data.waterGoal)||8))),meds,log};
+  buildMedButtons();render();
+  say('匯入成功：'+state.personName+'的面板，今天吃藥 '
+    +state.meds.filter(m=>medEntry(m.id)).length+' / '+state.meds.length+' 次，喝水 '+waterCount()+' 杯。');
+}
+$('import').addEventListener('click',()=>{
+  try{importData($('io').value);$('io-status').textContent='匯入成功。';}
+  catch(e){$('io-status').textContent='匯入失敗：'+e.message;}
+});
+$('file').addEventListener('change',async e=>{
+  const f=e.target.files[0];if(!f)return;
+  try{importData(await f.text());$('io-status').textContent='已從檔案匯入。';}
+  catch(err){$('io-status').textContent='匯入失敗：'+err.message;}
+});
+buildMedButtons();
+render();
+setInterval(render,30000);
+</script>
+</body>
+</html>
