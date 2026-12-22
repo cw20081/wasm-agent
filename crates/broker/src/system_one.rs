@@ -78,6 +78,22 @@ fn decision_payload(cfg: &ProviderConfig, body: &Value) -> Result<(String, Value
     Ok((url, payload))
 }
 
+/// Classify provider failures into plain-language causes. A hosted function
+/// reported DEGRADED (e.g. NVIDIA NIM preview) cannot be invoked at all:
+/// the request shape is fine, the provider side is down for that model.
+fn provider_error_key(status: Option<u16>, detail: &str) -> Option<&'static str> {
+    let detail = detail.to_ascii_lowercase();
+    if detail.contains("degraded") && detail.contains("cannot be invoked") {
+        return Some("ui.system_one.provider_degraded");
+    }
+    match status {
+        Some(401 | 403) => Some("ui.system_one.provider_auth"),
+        Some(404) => Some("ui.system_one.provider_model_unavailable"),
+        Some(429) | Some(500..=599) => Some("ui.system_one.provider_unavailable"),
+        _ => None,
+    }
+}
+
 fn compatibility_test_body() -> Value {
     json!({"state":"The parcel is blue, and the fruit is a banana.","questions":{
         "color":{"type":"choice","instructions":"What color is the parcel?","criteria":{"blue":"The parcel is blue","red":"The parcel is red"}},
@@ -207,11 +223,22 @@ impl Broker {
         let response = async {
             if !cfg.extension_proxy {
                 let (status, bytes) = crate::fetch::send(&request).await?;
-                if !(200..300).contains(&status) || bytes.len() > 65536 { return Err(BrokerError::Web(format!("System 1 HTTP {status}"))); }
+                if !(200..300).contains(&status) {
+                    let detail = String::from_utf8_lossy(&bytes);
+                    if let Some(key) = provider_error_key(Some(status), &detail) {
+                        return Err(BrokerError::Agent(key.into()));
+                    }
+                    return Err(BrokerError::Web(format!("System 1 HTTP {status}")));
+                }
+                if bytes.len() > 65536 { return Err(BrokerError::Web("Invalid System 1 response".into())); }
                 Ok(serde_json::from_slice(&bytes)?)
             } else {
                 let companion = if cfg.userscript_proxy { "userscript" } else { cfg.extension_id.as_str() };
-                let reply = crate::plan::bridge(companion, "http", &crate::proxy_request(&request, "POST", false)).await?;
+                let reply = crate::plan::bridge(companion, "http", &crate::proxy_request(&request, "POST", false)).await
+                    .map_err(|error| match provider_error_key(None, &error.to_string()) {
+                        Some(key) => BrokerError::Agent(key.into()),
+                        None => error,
+                    })?;
                 let body = reply.as_string().filter(|s| s.len() <= 65536).ok_or_else(|| BrokerError::Web("Invalid System 1 response".into()))?;
                 Ok(serde_json::from_str(&body)?)
             }
@@ -275,6 +302,17 @@ mod tests {
             assert_eq!(endpoint, "https://integrate.api.nvidia.com/v1/systemone");
             assert_eq!(payload["model"], cfg.model);
         }
+    }
+
+    #[test]
+    fn degraded_provider_function_is_classified_as_provider_side() {
+        let detail = "Provider provider HTTP 400：Function id 'x': DEGRADED function cannot be invoked";
+        assert_eq!(provider_error_key(Some(400), detail), Some("ui.system_one.provider_degraded"));
+        assert_eq!(provider_error_key(None, detail), Some("ui.system_one.provider_degraded"));
+        assert_eq!(provider_error_key(Some(403), ""), Some("ui.system_one.provider_auth"));
+        assert_eq!(provider_error_key(Some(404), ""), Some("ui.system_one.provider_model_unavailable"));
+        assert_eq!(provider_error_key(Some(503), ""), Some("ui.system_one.provider_unavailable"));
+        assert_eq!(provider_error_key(Some(400), "invalid questions"), None);
     }
 
     #[test]
