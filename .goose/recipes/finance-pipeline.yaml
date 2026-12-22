@@ -1,0 +1,22 @@
+title: Finance data pipeline to workbook, deck and chart report
+description: Spreadsheet-style pipeline — ingest tabular data, deterministic aggregation, traceable xlsx workbook, slide deck and HTML chart report.
+instructions: |-
+  All arithmetic goes through run_javascript (enable it first in Settings > Extensions if it is off; if it stays off, say so and stop instead of computing by reasoning). Every output number must trace back to an input row; report rows excluded and why. Plain strings starting with "=" stay text in the workbook; totals use formula objects so the spreadsheet recalculates.
+prompt: |-
+  Run the finance pipeline on this data: {{ input_file }}
+  Output directory: {{ output_dir }}
+
+  1. Read the input file (CSV or JSON) and check its shape: columns, row count, missing values. Report problems instead of silently dropping rows.
+  2. Aggregate with run_javascript (explicit JSON input): per-group sums, profit or the metric the user asked for, and chart-ready label/value arrays. Spot-check one group by hand from the raw rows before trusting the output.
+  3. Export workbook.xlsx (typed rows, formula-object totals), deck.pptx (summary first, then one section per group), and report.html (sections plus a bar or line chart) with export_document into {{ output_dir }}/.
+  4. Verify: file_info on the workbook, list the output directory, and report exact paths, row count, headline totals, and assumptions (excluded rows, missing-value handling).
+parameters:
+  - key: input_file
+    input_type: string
+    requirement: required
+    description: Workspace CSV or JSON file with the source tables
+  - key: output_dir
+    input_type: string
+    requirement: optional
+    default: finance
+    description: Workspace directory for workbook, deck and report

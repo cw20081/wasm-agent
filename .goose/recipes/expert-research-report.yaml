@@ -1,0 +1,23 @@
+title: Expert research report with deck
+description: Orchestrator-style research — plan, parallel-angle memos, evidence scoring, cited report, HTML chart and slide deck, verified by reading outputs back.
+instructions: |-
+  Deterministic scoring and sorting go through run_javascript (enable it first in Settings > Extensions if it is off; if it stays off, say so and stop instead of computing by reasoning). Every factual claim in the report carries a source marker that exists in a memo file. Authorization rules apply unchanged: stranger domains pause for the user's card even in auto-allow, risk-filter hits pause for review, denials are final.
+prompt: |-
+  Research this topic end to end: {{ topic }}
+  Output directory: {{ output_dir }}
+
+  1. Write a todo list, then split the topic into three to five independent angles (for example architecture, cost, failure modes, alternatives).
+  2. For each angle, gather evidence (browser controller on authorized domains, or workspace files the user provided) and write one memo file per angle under {{ output_dir }}/, each claim tagged with a source marker like [S1] plus the source URL or file path. Never invent a source, number, or quote; an angle with no evidence gets a memo saying so.
+  3. Score the claims with run_javascript (explicit JSON input): sources per claim, risk flags, and a deterministic score. Verify the output before using it.
+  4. Write report.md synthesizing the memos with source markers on every claim, then export report.html (sections plus a bar chart of claim scores) and deck.pptx (one idea per slide) with export_document.
+  5. Read report.md back, list the output directory, and report: angles covered, claims scored, files produced with exact paths, and what could not be verified.
+parameters:
+  - key: topic
+    input_type: string
+    requirement: required
+    description: Research topic or question
+  - key: output_dir
+    input_type: string
+    requirement: optional
+    default: research
+    description: Workspace directory for memos, report and deck
