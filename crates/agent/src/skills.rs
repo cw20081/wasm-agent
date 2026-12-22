@@ -33,6 +33,7 @@ const BILLING_SAMPLE_JSON: &str =
 const BILLING_SAMPLE_CSV: &str =
     include_str!("../../../skills/personal-billing-audit/examples/sample-billing.csv");
 const PRICE_COMPARE_LOOP: &str = include_str!("../../../skills/price-compare-loop/SKILL.md");
+const N8N_MIGRATION: &str = include_str!("../../../skills/n8n-migration/SKILL.md");
 
 /// Supporting files shipped with a built-in skill, loadable as
 /// `load_skill` name "<skill>/<file>" exactly like workspace skills.
@@ -77,6 +78,7 @@ const BUILT_INS: &[(&str, &str)] = &[
     ("mini-app", MINI_APP),
     ("personal-billing-audit", PERSONAL_BILLING_AUDIT),
     ("price-compare-loop", PRICE_COMPARE_LOOP),
+    ("n8n-migration", N8N_MIGRATION),
 ];
 
 #[derive(Default, Deserialize)]
@@ -271,7 +273,7 @@ mod tests {
         assert!(load(&fs, "../secret", None).await.is_err());
         assert_eq!(
             catalog(&fs).await.unwrap(),
-            "browser-tab, price-compare, restaurant-booking, goals-tracker, travel-search, shopping-search, mail-calendar, file-output, reminders, memory, automation, delegation, canvas-plugin, goose-settings, wasm-plugin, translate, places-map, data-analysis, meeting-notes, mini-app, personal-billing-audit, price-compare-loop, check"
+            "browser-tab, price-compare, restaurant-booking, goals-tracker, travel-search, shopping-search, mail-calendar, file-output, reminders, memory, automation, delegation, canvas-plugin, goose-settings, wasm-plugin, translate, places-map, data-analysis, meeting-notes, mini-app, personal-billing-audit, price-compare-loop, n8n-migration, check"
         );
         assert!(
             load(&fs, "browser-tab", None)

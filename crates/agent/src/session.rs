@@ -158,6 +158,10 @@ impl Operation<Session, Effect> for Instructions {
                 "For comparing a product's live price across several merchant websites in browser tabs, first call load_skill with name price-compare-loop.".into(),
             ));
             parts.push((
+                "n8n-migration-skill".into(),
+                "For a user coming from n8n, an n8n workflow export, or how a workflow/node/trigger translates, first call load_skill with name n8n-migration.".into(),
+            ));
+            parts.push((
                 "canvas-plugin-skill".into(),
                 "For a canvas task in an installed WASM Plugin, first call load_skill with name canvas-plugin.".into(),
             ));
