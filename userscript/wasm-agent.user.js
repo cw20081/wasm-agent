@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         wasm-agent provider bridge
 // @namespace    wasm-agent
-// @version      1.5.7
+// @version      1.5.8
 // @downloadURL  https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @updateURL    https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @description  OAuth and HTTP bridge for the wasm-agent application
@@ -160,9 +160,9 @@ void (async () => {
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = '5d536123e47936edba93f36a9149c0d9fd0dd642d0f808e9e0ab1334456c2feb';
+  const companionBuildHash = 'e75fcaf733469e3e77d5827542b3cd7ace8b2103cd16edd82cc892e1a820ba3d';
   const companionIdentity = () => ({kind: 'userscript',
-    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.7',
+    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.8',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
 // Shared by the extension content script and the bundled userscript.
 (() => {
@@ -198,10 +198,13 @@ void (async () => {
     el.getAttribute('placeholder') || (el instanceof HTMLInputElement ?
       (['button','submit','reset'].includes(el.type) ? el.value : '') : el.textContent?.trim()) || referencedLabel(el));
   const disabled = el => el.matches(':disabled') || !!el.closest('[aria-disabled=true]');
-  // formaction="" is valid HTML and means the document URL; treating
-  // the empty string as the destination made new URL('') throw (or
-  // compare unequal forever). Empty/absent falls back to form.action.
-  const formDestination = el => el.getAttribute('formaction') || el.form?.action || '';
+  // Use the IDL properties, which the browser resolves exactly as it
+  // will submit: formaction="" means the document URL (not form.action),
+  // and relative values resolve against <base href>, not location.
+  // Reading raw attributes here let both shapes misreport the
+  // destination origin/query to the risk and stranger-origin gates.
+  const formDestination = el =>
+    (el.hasAttribute?.('formaction') ? el.formAction : el.form?.action) || '';
   const target = el => el instanceof HTMLAnchorElement
     ? el.href : (el.form ? formDestination(el) : '');
   const isObscured = el => {
@@ -279,7 +282,7 @@ void (async () => {
       // transaction path must card even when the button reads "Search"
       // and the GET search exemption below would otherwise apply.
       try {
-        const risk = navigationRisk(new URL(formDestination(el), location.href), policy);
+        const risk = navigationRisk(new URL(formDestination(el), document.baseURI), policy);
         if (risk) return risk;
       } catch { /* destination validation reports the bad URL later */ }
       if (!(search.test(own) && (el.form?.method ?? 'get') === 'get' && (el.getAttribute('formmethod') ?? 'get').toLowerCase() === 'get'))
@@ -541,7 +544,7 @@ void (async () => {
         // The form destination is known before submission: validate it like
         // a link destination (scoped origins, userscript https-only) instead
         // of discovering an unpairable page after the navigation.
-        try { destination = new URL(formDestination(el), location.href); }
+        try { destination = new URL(formDestination(el), document.baseURI); }
         catch { return clear('INVALID_NAVIGATION_URL'); }
         if (!['http:', 'https:'].includes(destination.protocol) || destination.username ||
             destination.password) return clear('INVALID_NAVIGATION_URL');

@@ -79,16 +79,19 @@ export function prepareImport(AcpClient,archive,recovery){
 export async function commitImport(AcpClient,payload,recovery,{bind=false}={}){
  const canBind=AcpClient.backupCanBind(payload.vault);
  if(canBind&&!bind)throw Error('ui.backup.bind_required');
- await assertImportFresh();
  let vaultJson=payload.vault,outcome={passkeyBound:false,legacy:!canBind,recovery:null};
- if(canBind){
-  try{outcome=JSON.parse(await AcpClient.rebindBackupVault(payload.vault,recovery));}
-  catch(e){const err=Error('ui.backup.bind_failed');err.detail=String(e?.message||e);throw err;}
-  if(!outcome.passkeyBound){const err=Error('ui.backup.bind_failed');err.detail='passkey was not bound';throw err;}
-  vaultJson=outcome.vault;
- }
+ // Freshness check, binding ceremony, and write all run under the
+ // maintenance lock: checking first and binding outside it let another
+ // tab create a vault during the ceremony (or the write fail after it),
+ // leaving an orphan credential with no vault saved.
  await withMaintenance(async worker=>{
   const root=await navigator.storage.getDirectory();await assertFresh(root);
+  if(canBind){
+   try{outcome=JSON.parse(await AcpClient.rebindBackupVault(payload.vault,recovery));}
+   catch(e){const err=Error('ui.backup.bind_failed');err.detail=String(e?.message||e);throw err;}
+   if(!outcome.passkeyBound){const err=Error('ui.backup.bind_failed');err.detail='passkey was not bound';throw err;}
+   vaultJson=outcome.vault;
+  }
   const previous={};for(const k of Object.keys(payload.settings))previous[k]=localStorage.getItem(k);
   let started=false,backgroundWritten=false;try{
    await assertFresh(root);started=true;

@@ -32,10 +32,13 @@
     el.getAttribute('placeholder') || (el instanceof HTMLInputElement ?
       (['button','submit','reset'].includes(el.type) ? el.value : '') : el.textContent?.trim()) || referencedLabel(el));
   const disabled = el => el.matches(':disabled') || !!el.closest('[aria-disabled=true]');
-  // formaction="" is valid HTML and means the document URL; treating
-  // the empty string as the destination made new URL('') throw (or
-  // compare unequal forever). Empty/absent falls back to form.action.
-  const formDestination = el => el.getAttribute('formaction') || el.form?.action || '';
+  // Use the IDL properties, which the browser resolves exactly as it
+  // will submit: formaction="" means the document URL (not form.action),
+  // and relative values resolve against <base href>, not location.
+  // Reading raw attributes here let both shapes misreport the
+  // destination origin/query to the risk and stranger-origin gates.
+  const formDestination = el =>
+    (el.hasAttribute?.('formaction') ? el.formAction : el.form?.action) || '';
   const target = el => el instanceof HTMLAnchorElement
     ? el.href : (el.form ? formDestination(el) : '');
   const isObscured = el => {
@@ -113,7 +116,7 @@
       // transaction path must card even when the button reads "Search"
       // and the GET search exemption below would otherwise apply.
       try {
-        const risk = navigationRisk(new URL(formDestination(el), location.href), policy);
+        const risk = navigationRisk(new URL(formDestination(el), document.baseURI), policy);
         if (risk) return risk;
       } catch { /* destination validation reports the bad URL later */ }
       if (!(search.test(own) && (el.form?.method ?? 'get') === 'get' && (el.getAttribute('formmethod') ?? 'get').toLowerCase() === 'get'))
@@ -375,7 +378,7 @@
         // The form destination is known before submission: validate it like
         // a link destination (scoped origins, userscript https-only) instead
         // of discovering an unpairable page after the navigation.
-        try { destination = new URL(formDestination(el), location.href); }
+        try { destination = new URL(formDestination(el), document.baseURI); }
         catch { return clear('INVALID_NAVIGATION_URL'); }
         if (!['http:', 'https:'].includes(destination.protocol) || destination.username ||
             destination.password) return clear('INVALID_NAVIGATION_URL');

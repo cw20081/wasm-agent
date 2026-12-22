@@ -413,6 +413,9 @@ pub struct PluginGrant {
 /// failure can roll them back).
 pub struct AllowedOutcome {
     reviewed:bool,
+    /// The user personally denied on a card (not chat mode, a missing
+    /// approver, or a policy change mid-card).
+    user_denied:bool,
     pub allowed: bool,
     pub ephemeral: Vec<BrowserTarget>,
     pub new_grants: Vec<BrowserTarget>,
@@ -912,6 +915,10 @@ struct Policy {
     /// takes effect immediately.
     browser_origins: HashSet<String>,
     network_origins: HashSet<String>,
+    /// Stranger browser origins approved "only this time" whose landing
+    /// snapshot has not been read yet. Consumed by that one snapshot so
+    /// the same decision is not carded twice; never a navigation grant.
+    ephemeral_landing: HashSet<String>,
     fs: Arc<dyn Fs>,
     epoch: u64,
 }
@@ -967,6 +974,7 @@ impl FileTools {
                 always: HashSet::new(),
                 browser_origins: HashSet::new(),
                 network_origins: HashSet::new(),
+                ephemeral_landing: HashSet::new(),
                 fs,
                 epoch: 0,
             }),
@@ -998,6 +1006,7 @@ impl FileTools {
         p.always.clear();
         p.browser_origins.clear();
         p.network_origins.clear();
+        p.ephemeral_landing.clear();
         p.epoch = p.epoch.wrapping_add(1);
     }
 
@@ -1146,6 +1155,7 @@ impl FileTools {
         p.always.clear();
         p.browser_origins.clear();
         p.network_origins.clear();
+        p.ephemeral_landing.clear();
         p.epoch = p.epoch.wrapping_add(1);
     }
 
@@ -1342,6 +1352,7 @@ impl FileTools {
         };
         let denied = AllowedOutcome {
             reviewed:false,
+            user_denied:false,
             allowed: false,
             ephemeral: Vec::new(),
             new_grants: Vec::new(),
@@ -1595,6 +1606,13 @@ impl FileTools {
                     policy.always.insert(key);
                 }
             }
+            if decision == Decision::AllowOnce && source == "user" {
+                for target in &strangers {
+                    if target.purpose == OriginPurpose::Browser {
+                        policy.ephemeral_landing.insert(target.origin.clone());
+                    }
+                }
+            }
             if remember_domains {
                 for target in &strangers {
                     match target.purpose {
@@ -1630,6 +1648,7 @@ impl FileTools {
         }
         Ok(AllowedOutcome {
             reviewed:source.starts_with("review_"),
+            user_denied:decision == Decision::Deny && source == "user",
             allowed: decision != Decision::Deny,
             ephemeral: if decision != Decision::Deny && source == "user" {
                 strangers
@@ -2926,7 +2945,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
             return Ok(err(if outcome.reviewed {
                 "Independent review denied this operation. Do not retry or claim user rejection."
                     .to_owned()
-            } else if let Some(risk) = browser_risk {
+            } else if let Some(risk) = browser_risk.filter(|_| outcome.user_denied) {
                 format!(
                     "Browser risk filter matched ({risk}); the user reviewed and denied this action. It was not executed. Do not retry it; ask what they would like instead."
                 )
@@ -3049,10 +3068,17 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                             return Ok(err("Invalid browser snapshot origin"));
                         };
                         let target = BrowserTarget::from_url(&landed);
-                        if !self
-                            .stranger_targets(std::slice::from_ref(&target))
-                            .await
-                            .is_empty()
+                        let ephemeral_landing = self
+                            .policy
+                            .lock()
+                            .unwrap()
+                            .ephemeral_landing
+                            .remove(&target.origin);
+                        if !ephemeral_landing
+                            && !self
+                                .stranger_targets(std::slice::from_ref(&target))
+                                .await
+                                .is_empty()
                             && !self
                                 .allowed(
                                     request_id,

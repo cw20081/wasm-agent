@@ -104,10 +104,16 @@ if (typeof globalThis.wasmAgentPlan === 'function' && !globalThis.wasmAgentPlan.
       // a companion that may well be native. Only this kind is awaited: an
       // absent other companion takes the full connect-timeout/retry cycle
       // (~16s) to report not_found, and must not stall this operation.
-      let inner;
+      let inner, cancelled = false;
       const pending = globalThis.wasmAgentProbeCompanion(kind)
-        .then(() => { inner = gated(extensionId, operation, json, onDownloadProgress); return inner; });
-      pending.cancel = () => inner?.cancel?.();
+        .then(() => {
+          // Cancel during the probe must stop the operation, not just
+          // the (not yet started) inner call.
+          if (cancelled) throw Object.assign(new Error('cancelled'), {code:'CANCELLED'});
+          inner = gated(extensionId, operation, json, onDownloadProgress);
+          return inner;
+        });
+      pending.cancel = () => { cancelled = true; inner?.cancel?.(); };
       return pending;
     }
     if (capability && !globalThis.wasmAgentCompanionAllows(kind, capability)) {
@@ -134,7 +140,9 @@ if (typeof globalThis.wasmAgentPlan === 'function' && !globalThis.wasmAgentPlan.
 // once, and an absent companion otherwise gets a connect storm (each
 // probe retries the 5s connect timeout three times).
 const probeInFlight = {};
-globalThis.wasmAgentProbeCompanion = kind => {
+globalThis.wasmAgentProbeCompanion = (kind, fresh = false) => {
+  if (fresh && probeInFlight[kind])
+    return probeInFlight[kind].then(() => globalThis.wasmAgentProbeCompanion(kind));
   probeInFlight[kind] ??= (async () => {
     let value;
     try {
@@ -171,13 +179,13 @@ globalThis.wasmAgentProbeCompanion = kind => {
   return probeInFlight[kind];
 };
 
-globalThis.wasmAgentProbeCompanions = async () => {
+globalThis.wasmAgentProbeCompanions = async (fresh = false) => {
   await Promise.all(['extension','userscript'].map(kind =>
-    globalThis.wasmAgentProbeCompanion(kind)));
+    globalThis.wasmAgentProbeCompanion(kind, fresh)));
   return globalThis.wasmAgentCompanions;
 };
 
-const refresh = () => globalThis.wasmAgentProbeCompanions().catch(() => {});
+const refresh = () => globalThis.wasmAgentProbeCompanions(true).catch(() => {});
 addEventListener('load',refresh,{once:true});
 addEventListener('focus',refresh);
 setInterval(refresh,30000);

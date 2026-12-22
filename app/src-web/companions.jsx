@@ -6,7 +6,7 @@ export function useCompanions() {
   useEffect(()=>{
     const change = event=>setAvailable(event.detail);
     addEventListener('wasm-agent-companions',change);
-    globalThis.wasmAgentProbeCompanions?.();
+    globalThis.wasmAgentProbeCompanions?.(true);
     return ()=>removeEventListener('wasm-agent-companions',change);
   },[]);
   return available;

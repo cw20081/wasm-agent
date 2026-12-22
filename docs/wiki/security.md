@@ -102,8 +102,9 @@ Passkey 需要 HTTPS 或 localhost。復原金鑰請存瀏覽器外；清除瀏�
   舊版本快照拒絕、不能復活撤銷；清單缺失／竄改 fail-closed），
   撤銷的網域以明確錯誤拒絕、重新授權後同一排程恢復；移除排程仍
   可徹底取消。撤銷的背景同步若失敗，設定頁明示「背景同步未
-  確認」，不假裝已回收，之後喚醒／變更時重試。記住後同網域含
-  query 不再詢問。
+  確認」，不假裝已回收，之後喚醒／變更時重試。記住後同網域一般導覽不再詢問；但過濾詞命中（個資／交易／提交，
+  含帶 query 的導覽與 back）是使用者自訂規則，每次都跳審核卡由使用者
+  放行或拒絕，自動允許也不例外，且不提供記住選項。
   插件網路依插件與方法授權。插件 artifact 下載
   redirect 後的 final origin 亦重新授權才使用：轉址請求已送出、
   授權是事後的（bytes 使用前確認、拒絕即丟棄並立即中止，不換
@@ -130,7 +131,7 @@ Passkey 需要 HTTPS 或 localhost。復原金鑰請存瀏覽器外；清除瀏�
   制）。前景 click／back 本身在自動允許不跳卡，頁面 JS 之後導轉
   到陌生 origin 也只在下一次 snapshot 閘門。背景
   （ticket-scoped）則相反：目的地不明的 click 與 back 一律拒絕，
-  不能驗證落地就不執行。fill／select／scroll 在已授權頁面不問。click／submit 目的
+  不能驗證落地就不執行。scroll 在已授權頁面不問；fill／select 命中個資欄位或值含 email 時跳審核卡。click／submit 目的
   地靠 companion inspect 回報（extension／userscript 皆開
   `describeNavigation`），agent 側重新 parse 驗證；companion 不
   回報 destination 欄位（過舊）時 click／submit 直接拒絕並要求
