@@ -1,0 +1,76 @@
+{
+ "bridge": "javascript",
+ "componentWorld": "wasm-agent:ui-plugin/plugin@1.0.0",
+ "headless": true,
+ "id": "local_llm",
+ "manifestVersion": 2,
+ "name": "Local LLM (wllama)",
+ "proxySchemes": [
+  {
+   "scheme": "llm",
+   "targetScheme": "http"
+  }
+ ],
+ "tools": [
+  {
+   "description": "Report the local LLM plugin state (idle/loading/ready/error).",
+   "inputSchema": {
+    "properties": {},
+    "required": [],
+    "type": "object"
+   },
+   "name": "js_status",
+   "outputSchema": {
+    "properties": {
+     "error": {
+      "type": "string"
+     },
+     "scheme": {
+      "type": "string"
+     },
+     "state": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "state",
+     "scheme"
+    ],
+    "type": "object"
+   }
+  }
+ ],
+ "version": "1.0.0",
+ "view": "index.html",
+ "workspaceAssets": [
+  {
+   "path": "index.html",
+   "sha256": "6bdcb855091e8360bacb61056e41a29c9fface416f1ec0f39d6352c7d689639c",
+   "url": "index.html"
+  },
+  {
+   "path": "app.js",
+   "sha256": "b9bf396b1e53fcc7cfec978089a317df5eb310496912b501612add370cb425e7",
+   "url": "app.js"
+  },
+  {
+   "path": "wllama/index.js",
+   "sha256": "39fe66c525981b00933f01f2d974cca051fd408cac27cf00720f8daf0421ac39",
+   "url": "https://cdn.jsdelivr.net/npm/@wllama/wllama@4.1.0/esm/index.js"
+  },
+  {
+   "path": "wllama/wllama.wasm",
+   "sha256": "4479bbad00e1d88b434c846313ceac3e47b4fb96107e691546e78ea3d99f62f5",
+   "url": "https://cdn.jsdelivr.net/npm/@wllama/wllama@4.1.0/esm/wasm/wllama.wasm"
+  }
+ ],
+ "workspaceMethods": {
+  "js_status": {
+   "arguments": [],
+   "path": [
+    "localLlm",
+    "status"
+   ]
+  }
+ }
+}
