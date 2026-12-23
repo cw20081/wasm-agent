@@ -4,6 +4,12 @@
 // every reader enforces it incrementally while streaming, and the unpacked
 // package is still confined to one workspace directory.
 export const maxPluginBytes = 512 * 1024 * 1024;
+// Workspace packages may carry large pinned data assets (e.g. a GGUF model
+// for a local-LLM proxy plugin). Those are streamed to OPFS at install and
+// hash-verified from disk, never buffered whole in memory, so the package
+// bound is higher than the in-memory artifact bound above. The browser
+// storage quota still fails closed below this.
+export const maxWorkspaceBytes = 2 * 1024 * 1024 * 1024;
 // Cross-origin artifacts should use an available companion first. Trying the
 // page first generates a CORS failure even when the companion would succeed.
 export async function fetchPlugin(url, {signal,onProgress} = {}) {

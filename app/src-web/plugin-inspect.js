@@ -1,6 +1,6 @@
 // Inspect artifacts without executing their code. Results describe observed evidence.
 import {runBinary} from './plugin-binary.js';
-import {fetchPlugin,maxPluginBytes as maxBytes} from './plugin-fetch.js';
+import {fetchPlugin,maxPluginBytes as maxBytes,maxWorkspaceBytes} from './plugin-fetch.js';
 import {inspectWebGraph} from './workspace-web-graph.js';
 
 function workspaceParts(path, allowRoot = false) {
@@ -65,7 +65,7 @@ export async function workspacePackageFiles(path, signal) {
         if (files.length >= 4096) throw Error('Package exceeds 4096 files');
         const file = await handle.getFile();
         total += file.size;
-        if (file.size > maxBytes || total > maxBytes) throw Error('Package exceeds 512 MiB');
+        if (file.size > maxWorkspaceBytes || total > maxWorkspaceBytes) throw Error('Package exceeds 2 GiB');
         files.push({path:relative,file});
       } else throw Error('Unsupported package entry');
     }

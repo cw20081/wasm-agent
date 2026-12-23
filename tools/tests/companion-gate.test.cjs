@@ -114,3 +114,14 @@ test('gate: loopback development origin permits non-native sensitive capabilitie
   assert.equal(ctx.wasmAgentLocalDevelopment(), false);
   assert.equal(ctx.wasmAgentCompanionAllows('extension', 'guest-http'), false);
 });
+
+test('probe: completed probe is reused briefly, fresh bypasses', async () => {
+  const {ctx, calls} = harness();
+  await ctx.wasmAgentProbeCompanions();
+  const afterFirst = calls.length;
+  assert.ok(afterFirst > 0);
+  await ctx.wasmAgentProbeCompanions();
+  assert.equal(calls.length, afterFirst, 'second non-fresh probe must reuse the cached result');
+  await ctx.wasmAgentProbeCompanions(true);
+  assert.ok(calls.length > afterFirst, 'fresh probe must re-probe');
+});

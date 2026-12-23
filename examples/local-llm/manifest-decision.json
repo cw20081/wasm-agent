@@ -1,0 +1,96 @@
+{
+ "bridge": "javascript",
+ "componentWorld": "wasm-agent:ui-plugin/plugin@1.0.0",
+ "headless": true,
+ "id": "local_llm",
+ "manifestVersion": 2,
+ "name": "Local LLM (wllama)",
+ "proxySchemes": [
+  {
+   "scheme": "llm",
+   "targetScheme": "http"
+  }
+ ],
+ "tools": [
+  {
+   "description": "Report the local LLM plugin state, bundled/selected model and context size.",
+   "inputSchema": {
+    "properties": {},
+    "required": [],
+    "type": "object"
+   },
+   "name": "js_status",
+   "outputSchema": {
+    "properties": {
+     "bundled": {
+      "type": "string"
+     },
+     "error": {
+      "type": "string"
+     },
+     "kind": {
+      "type": "string"
+     },
+     "model": {
+      "type": "string"
+     },
+     "nCtx": {
+      "type": "number"
+     },
+     "scheme": {
+      "type": "string"
+     },
+     "selected": {
+      "type": "string"
+     },
+     "state": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "state",
+     "scheme"
+    ],
+    "type": "object"
+   }
+  }
+ ],
+ "version": "1.1.0",
+ "view": "index.html",
+ "workspaceAssets": [
+  {
+   "path": "index.html",
+   "sha256": "5a15488f0392d6de052b47d54351d0364454b899a8bcc7c10e899aa5c5a94efd",
+   "url": "index.html"
+  },
+  {
+   "path": "app.js",
+   "sha256": "b03c79ea2f69b7c9c2f54152a4b95fa47cf50b163e4f013975b992454b7d75b1",
+   "url": "app.js"
+  },
+  {
+   "path": "wllama/index.js",
+   "sha256": "39fe66c525981b00933f01f2d974cca051fd408cac27cf00720f8daf0421ac39",
+   "url": "https://cdn.jsdelivr.net/npm/@wllama/wllama@4.1.0/esm/index.js"
+  },
+  {
+   "path": "wllama/wllama.wasm",
+   "sha256": "4479bbad00e1d88b434c846313ceac3e47b4fb96107e691546e78ea3d99f62f5",
+   "url": "https://cdn.jsdelivr.net/npm/@wllama/wllama@4.1.0/esm/wasm/wllama.wasm"
+  },
+  {
+   "path": "models/Laya-Q8_0.gguf",
+   "sha256": "ac6a51fd7a7907bc9dd61e85f7e6b989f57a635e2232a8f0345f5c51ca6cb3ea",
+   "url": "https://huggingface.co/ggml-org/Laya-GGUF/resolve/main/Laya-Q8_0.gguf"
+  }
+ ],
+ "workspaceMethods": {
+  "js_status": {
+   "arguments": [],
+   "path": [
+    "localLlm",
+    "status"
+   ]
+  }
+ }
+}

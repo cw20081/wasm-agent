@@ -233,3 +233,30 @@ test('guest consumer fetch routes through proxy with pull backpressure', async (
     handler.close();
   } finally { unregister(); }
 });
+
+test('risk-filter hit cards even for a granted destination and records no grant', async () => {
+  store.clear(); confirmTexts.length = 0; confirmAnswer = true;
+  const requests = [];
+  const unregister = registerFake(pkg, echoHandler(requests));
+  try {
+    // First request grants the destination normally.
+    await (await proxyFetch({url: 'tail://nas.internal/api', method: 'GET', headers: []})).text();
+    assert.equal(confirmTexts.length, 1);
+    // A risk-filter hit must card again despite the grant (Auto included:
+    // this path never consults the Auto flag), and must not widen the grant.
+    globalThis.wasmAgentProxyRiskCheck = () => true;
+    await (await proxyFetch({url: 'tail://nas.internal/api', method: 'GET', headers: []})).text();
+    assert.equal(confirmTexts.length, 2);
+    assert.match(confirmTexts[1], /risk filter/);
+    assert.deepEqual(proxyGrants('tail_plugin'), ['tail://nas.internal']);
+    // Denying the review card blocks the request.
+    confirmAnswer = false;
+    await assert.rejects(
+      proxyFetch({url: 'tail://nas.internal/api', method: 'GET', headers: []}),
+      /permission denied/);
+  } finally {
+    delete globalThis.wasmAgentProxyRiskCheck;
+    confirmAnswer = true;
+    unregister();
+  }
+});

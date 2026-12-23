@@ -97,9 +97,10 @@ Tailscale Bridge 宣告 `tail:// -> https://`，節點服務需提供 TLS。
 - 更新重驗新內容、介面與權限後才切換；卸載撤銷呼叫與 UI、清除下載副本、
   網路／剪貼簿授權、密碼庫中的插件狀態與密碼授權，同 id 後續插件不繼承。
 - 資源上限依 runtime 而異（逾時終止 Worker 等）；瀏覽器無通用硬性
-  CPU／RAM quota。工作區套件上限 512 MiB／4096 檔；跨來源 artifact 下載
-  host 上限 512 MiB，companion artifact 路由上限 128 MiB（userscript 整包
-  進記憶體，大套件請同源提供或用 extension）。
+  CPU／RAM quota。工作區套件上限 2 GiB／4096 檔（釘選資產串流寫入
+  OPFS 並驗證 SHA-256，不整包進記憶體；配額不足白話報錯）；跨來源
+  artifact 下載 host 上限 512 MiB，companion artifact 路由上限
+  128 MiB（userscript 整包進記憶體，大套件請直連下載或用 extension）。
 - 背景執行支援與拒絕清單見[背景執行](background.md)。
 
 ## 範例
@@ -111,7 +112,7 @@ Tailscale Bridge 宣告 `tail:// -> https://`，節點服務需提供 TLS。
 | [unkernel terminal](../../examples/unkernel-workspace/README.md) | 瀏覽器內 Linux VM（Alpine／Debian／base shell） | 五份 manifest 對應 MITM／guest-http／Tailscale 網路模式，見[安全模型](security.md#guest-httpsmitm) |
 | [Tailscale Bridge](../../examples/tailscale/README.md) | 瀏覽器內 Tailscale 節點（DERP 中繼） | HTTP／TCP／WebSocket 工具 + 內網網頁面板；插件 ID 保留 `tailscale_webrtc` 是相容性考量，不代表用 WebRTC |
 | [Proxy Echo](../../examples/proxy-echo/README.md) | 連線代理 scheme 最小範例（`echo://`） | handler 形狀參考，轉送受 plugin network broker 上限約束 |
-| [Local LLM](../../examples/local-llm/README.md) | wasm 本機 LLM（wllama）承載 `llm://`，provider/System 1/其他 plugin 全走代理 scheme | 前景限定；模型下載與 SHA 驗證由 plugin 自理 |
+| [Local LLM](../../examples/local-llm/README.md) | wasm 本機 LLM（wllama）承載 `llm://`，provider/System 1/其他 plugin 全走代理 scheme | 前景限定；模型為釘選資產，安裝時串流下載 + SHA 驗證，OPFS 快取；三份 manifest 變體選模型 |
 | [Canvas Math](../../examples/wasm-canvas-tool/README.md) | 最小 canvas 工具範例 | manifest + view 形狀參考（非標準可安裝形狀，見其 README） |
 
 PhotoCraft／DeckCraft 的共同模式是 **craft adapter**：上游 app 在 wasm 內

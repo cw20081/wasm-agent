@@ -179,9 +179,17 @@ globalThis.wasmAgentProbeCompanion = (kind, fresh = false) => {
   return probeInFlight[kind];
 };
 
+// A negative probe is expensive (absent companions burn the connect
+// timeout), and request paths ask before every cross-origin fetch, so a
+// completed probe is reused briefly. The load/focus/interval refresh
+// passes fresh=true and still picks up a newly installed companion.
+let lastProbeAt = 0;
 globalThis.wasmAgentProbeCompanions = async (fresh = false) => {
+  if (!fresh && globalThis.wasmAgentCompanions && Date.now() - lastProbeAt < 25_000)
+    return globalThis.wasmAgentCompanions;
   await Promise.all(['extension','userscript'].map(kind =>
     globalThis.wasmAgentProbeCompanion(kind, fresh)));
+  lastProbeAt = Date.now();
   return globalThis.wasmAgentCompanions;
 };
 

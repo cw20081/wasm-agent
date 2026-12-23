@@ -1,1 +1,63 @@
-{"bridge":"javascript","componentWorld":"wasm-agent:ui-plugin/plugin@1.0.0","headless":true,"id":"proxy_echo","manifestVersion":2,"name":"Proxy Echo (example)","proxySchemes":[{"scheme":"echo","targetScheme":"http"}],"tools":[{"description":"Report the example proxy plugin state.","inputSchema":{"properties":{},"required":[],"type":"object"},"name":"js_status","outputSchema":{"properties":{"scheme":{"type":"string"},"state":{"type":"string"}},"required":["state","scheme"],"type":"object"}}],"version":"1.0.0","view":"index.html","workspaceAssets":[{"path":"index.html","sha256":"12d103749bebacff8a2b09f587a9d7525ae5d476ba2f378b93a3c9e96347707d","url":"index.html"},{"path":"app.js","sha256":"db6fe4d3b975aaa8420341be0001d58663e7beef6b8f5a30fa27f918f314b49f","url":"app.js"}],"workspaceMethods":{"js_status":{"arguments":[],"path":["proxyEcho","status"]}}}
+{
+ "bridge": "javascript",
+ "componentWorld": "wasm-agent:ui-plugin/plugin@1.0.0",
+ "headless": true,
+ "id": "proxy_echo",
+ "manifestVersion": 2,
+ "name": "Proxy Echo (example)",
+ "proxySchemes": [
+  {
+   "scheme": "echo",
+   "targetScheme": "http"
+  }
+ ],
+ "tools": [
+  {
+   "description": "Report the example proxy plugin state.",
+   "inputSchema": {
+    "properties": {},
+    "required": [],
+    "type": "object"
+   },
+   "name": "js_status",
+   "outputSchema": {
+    "properties": {
+     "scheme": {
+      "type": "string"
+     },
+     "state": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "state",
+     "scheme"
+    ],
+    "type": "object"
+   }
+  }
+ ],
+ "version": "1.1.0",
+ "view": "index.html",
+ "workspaceAssets": [
+  {
+   "path": "index.html",
+   "sha256": "12d103749bebacff8a2b09f587a9d7525ae5d476ba2f378b93a3c9e96347707d",
+   "url": "index.html"
+  },
+  {
+   "path": "app.js",
+   "sha256": "75552cfa3868863cc04ee15be6b68c49ac6f7ad76233ce23d17d60b1e86de125",
+   "url": "app.js"
+  }
+ ],
+ "workspaceMethods": {
+  "js_status": {
+   "arguments": [],
+   "path": [
+    "proxyEcho",
+    "status"
+   ]
+  }
+ }
+}

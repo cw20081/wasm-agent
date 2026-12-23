@@ -53,7 +53,9 @@ self.addEventListener('fetch', event => {
   if (assetUrls.has(url.href)) {
     event.respondWith(caches.open(CACHE).then(async cache =>
       (await cache.match(url.href)) || fetch(request)));
-  } else {
-    event.respondWith(fetch(request));
   }
+  // Non-asset same-origin GETs (e.g. a large pinned plugin asset served
+  // from this origin, such as a GGUF model) are left to the browser:
+  // respondWith(fetch(request)) adds nothing and Firefox fails large
+  // streamed responses routed through the worker.
 });
