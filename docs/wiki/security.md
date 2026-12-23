@@ -174,6 +174,13 @@ HTTP、插件下載的初始網域、browser controller 的明確 open／navigat
 可撤銷，設定在「設定 → 應用程式 → 網路權限」。未授權的背景請求等待授權
 而非放行。
 
+連線代理 scheme（`proxySchemes`，如 `tail://`）同樣先過授權：目的地以
+scheme+host+承載 plugin+method 為單位，陌生目的地跳卡、帶憑證的請求
+卡上明講憑證會經過該 plugin、換承載者重問。未註冊 scheme 明確報錯、
+不降級直連；redirect 逐跳重新路由與授權。代理 plugin 本身看得到它
+承載的全部請求內容——只安裝你信任的代理。背景排程不能使用代理
+scheme（需要 app 分頁掛載 plugin frame），排程時明確拒絕。
+
 **不能聲稱已有全域防火牆**。未涵蓋／事後授權處：artifact 下載跟隨的
 重新導向（請求已送出，final origin 在 bytes 使用前才授權，拒絕丟棄
 下載但收不回請求）、受控頁面的連結／重新導向及子資源、XHR、

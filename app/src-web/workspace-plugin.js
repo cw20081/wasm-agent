@@ -3,6 +3,7 @@ import {maxPluginBytes} from './plugin-fetch.js';
 import {extractArchive} from './plugin-archive.js';
 import {authorizePluginOrigin,pluginNetworkFetch} from './plugin-network.js';
 import {guestNetHandler} from './plugin-guest-net.js';
+import {registerProxyFrame} from './proxy-scheme.js';
 
 const downloadFolder='wasm-plugin-downloads';
 const bridgeDir='__wasm_agent_bridge__';
@@ -202,6 +203,12 @@ export async function mountWorkspacePlugin(frame,payload,signal,storage,launchCo
     const stateChannel=storage ? new MessageChannel() : null;
     const networkChannel=network ? new MessageChannel() : null;
     const guestNetChannel=network?.pkg.workspaceGuestNetwork ? new MessageChannel() : null;
+    const proxyChannel=network?.pkg.proxySchemes?.length ? new MessageChannel() : null;
+    let unregisterProxy=null;
+    if(proxyChannel){
+      unregisterProxy=registerProxyFrame(network.pkg,proxyChannel.port1);
+      network.signal.addEventListener('abort',()=>unregisterProxy?.(),{once:true});
+    }
     const guestNet=guestNetChannel && guestNetHandler(network.pkg,(message,transfer)=>{
       guestNetChannel.port1.postMessage(message,transfer || []);
     });
@@ -230,15 +237,15 @@ export async function mountWorkspacePlugin(frame,payload,signal,storage,launchCo
       (storage.signal || signal).addEventListener('abort',()=>stateChannel.port1.close(),{once:true});
     }
     const abort=()=>finish(signal.reason);
-    const finish=error=>{
+    const finish=(error,result)=>{
       channel.port1.close();
       signal.removeEventListener('abort',abort);
       if(error){closeGuestNet();reject(error);}
-      else resolve();
+      else resolve(result);
     };
     signal.addEventListener('abort',abort,{once:true});
-    channel.port1.onmessage=({data})=>finish(data?.ok ? null : Error(data?.error || 'Workspace plugin could not start'));
-    try {frame.contentWindow.postMessage({type:'wasm-agent-workspace-mount',...payload,launchConfig,...(storage?{storageState:storage.state}:{}),hasStorage:!!stateChannel,hasNetwork:!!networkChannel,hasGuestNet:!!guestNetChannel,socketOrigins,allowRtc:!!network?.pkg.workspaceNativeNetwork},'*',[channel.port2,...(stateChannel?[stateChannel.port2]:[]),...(networkChannel?[networkChannel.port2]:[]),...(guestNetChannel?[guestNetChannel.port2]:[])]);}
-    catch(error){channel.port2.close();stateChannel?.port1.close();stateChannel?.port2.close();networkChannel?.port1.close();networkChannel?.port2.close();guestNetChannel?.port2.close();finish(error);}
+    channel.port1.onmessage=({data})=>finish(data?.ok ? null : Error(data?.error || 'Workspace plugin could not start'),data);
+    try {frame.contentWindow.postMessage({type:'wasm-agent-workspace-mount',...payload,launchConfig,...(storage?{storageState:storage.state}:{}),hasStorage:!!stateChannel,hasNetwork:!!networkChannel,hasGuestNet:!!guestNetChannel,hasProxy:!!proxyChannel,socketOrigins,allowRtc:!!network?.pkg.workspaceNativeNetwork},'*',[channel.port2,...(stateChannel?[stateChannel.port2]:[]),...(networkChannel?[networkChannel.port2]:[]),...(guestNetChannel?[guestNetChannel.port2]:[]),...(proxyChannel?[proxyChannel.port2]:[])]);}
+    catch(error){channel.port2.close();stateChannel?.port1.close();stateChannel?.port2.close();networkChannel?.port1.close();networkChannel?.port2.close();guestNetChannel?.port2.close();proxyChannel?.port2.close();unregisterProxy?.();finish(error);}
   });
 }

@@ -1839,6 +1839,15 @@ async fn background_ticket(
             serde_json::from_str::<Value>(bundle["provider"].as_str().unwrap_or_default())
         {
             if let Some(base) = tuple[0]["base_url"].as_str() {
+                // A connection-proxy scheme needs the plugin frame mounted
+                // in the app tab; the background custodian cannot carry it.
+                // Refuse at schedule time with the reason instead of
+                // signing a ticket that can only fail later.
+                if broker::is_proxy_scheme_url(base) {
+                    return Err(error(
+                        "BG_NEEDS_ATTENTION: provider endpoint uses a connection-proxy scheme, which is foreground-only (app tab open); background schedules cannot use it",
+                    ));
+                }
                 if let Some((scheme, rest)) = base.split_once("://") {
                     let authority = rest.split('/').next().unwrap_or_default();
                     if !authority.is_empty() && !authority.contains('@') {

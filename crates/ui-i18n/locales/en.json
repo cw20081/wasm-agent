@@ -1054,5 +1054,13 @@
   "ui.acp.invalid_url": "Invalid ACP endpoint URL.",
   "ui.acp.https_required": "ACP requires HTTPS without URL credentials, query or fragment; HTTP is allowed only on loopback.",
   "ui.acp.invalid_credential_or_path": "Invalid ACP credential, or the remote workspace path must be absolute.",
-  "ui.mcp.invalid_json": "The MCP configuration is not valid JSON."
+  "ui.mcp.invalid_json": "The MCP configuration is not valid JSON.",
+  "ui.proxy.title": "Connection proxy schemes",
+  "ui.proxy.description": "Requests to custom schemes (e.g. tail://) are carried by the registered plugin; the agent, providers, MCP and other plugins can all use them. Destinations are authorized individually and can be revoked here.",
+  "ui.proxy.destination_request": "Allow connection to {destination} ({method}) carried by plugin {plugin}? The request is handed to that plugin, which connects on your behalf. This permission remains until revoked.",
+  "ui.proxy.credential_warning": "Warning: this request carries credentials (API key / authorization header). They will pass through the plugin.",
+  "ui.proxy.risk_warning": "This destination matched your risk filter words, so it needs your review even in Auto mode.",
+  "ui.proxy.claim_request": "Plugin {plugin} wants to carry these connection schemes:",
+  "ui.proxy.claim_help": "Requests to these schemes from the agent, providers, MCP and other plugins will be handed to this plugin; credential-bearing requests need your per-destination approval first.",
+  "ui.proxy.claim_conflict": "Scheme {scheme}:// is currently carried by {other}. Make {plugin} the carrier instead? OK: switch to {plugin}. Cancel: keep {other}."
 }

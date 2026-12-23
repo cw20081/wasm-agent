@@ -11,6 +11,7 @@ import {forgetBinaryState} from './plugin-binary.js';
 import {invokeBinary} from './plugin-binary.js';
 import {awaitToolPort} from './tool-rpc.js';
 import {SystemOneSettings} from './system-one.jsx';
+import {bindProxyMounter} from './proxy-scheme.js';
 import {useCompanions,CompanionSettings} from './companions.jsx';
 import React, {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {HtmlView} from './html-view.js';
@@ -61,6 +62,10 @@ export function HtmlApp({AcpClient, i18n}) {
   };
   const tools=usePackages(),enabledTools=tools.filter(row=>isEnabledPlugin(row)&&row.view);
   const [headlessRevisions,setHeadlessRevisions]=useState([]);
+  // Connection-proxy plugins mount headless on first routed request.
+  useEffect(()=>bindProxyMounter(pkg=>{
+    setHeadlessRevisions(current=>current.includes(pkg.revision)?current:[...current,pkg.revision]);
+  }),[]);
   const [launchGenerations,setLaunchGenerations]=useState({});
   const restartPlugin=id=>setLaunchGenerations(current=>({...current,[id]:(current[id]??0)+1}));
   const [selectedId,setSelectedTool]=useState(editorPackage.id);

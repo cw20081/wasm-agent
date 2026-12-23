@@ -14,7 +14,7 @@ const mime = {
   woff:'font/woff', woff2:'font/woff2', ttf:'font/ttf',
 };
 
-async function mount({entry,files,resources={},bridge,storageState,launchConfig,validation=false,socketOrigins=[],allowRtc=false,offscreen=false},storagePort,networkPort,guestNetPort) {
+async function mount({entry,files,resources={},bridge,storageState,launchConfig,validation=false,socketOrigins=[],allowRtc=false,offscreen=false},storagePort,networkPort,guestNetPort,proxyPort) {
   // Canvas-declared plugins: keep the WebGL drawing buffer readable so the
   // host-injected canvas_snapshot can capture the interface. Installed
   // before any package code runs, scoped to the declared selector.
@@ -51,6 +51,71 @@ async function mount({entry,files,resources={},bridge,storageState,launchConfig,
   }
   try {Object.defineProperty(navigator,'sendBeacon',{value:undefined,configurable:true});}catch{}
   await init;
+  // Connection-proxy handler: the host routes custom-scheme requests
+  // (e.g. tail://, already rewritten to the target scheme) to this plugin
+  // as plain HTTP. The plugin registers one handler receiving
+  // {method,url,headers,body:Uint8Array|null,signal} and returning a
+  // Response (or {status,statusText,headers,body}). How it connects --
+  // login, tunnel, DNS -- is entirely the plugin's business.
+  let proxyHandler=null;
+  Object.defineProperty(globalThis,'wasmAgentProxy',{value:Object.freeze({
+    onFetch(handler){
+      if(typeof handler!=='function')throw Error('wasmAgentProxy.onFetch expects a function');
+      proxyHandler=handler;
+    },
+  })});
+  if(proxyPort){
+    const proxyPending=new Map();
+    proxyPort.onmessage=async ({data})=>{
+      const id=data?.id;
+      if(!Number.isSafeInteger(id))return;
+      if(data.op==='cancel'){proxyPending.get(id)?.abort();return;}
+      if(data.op==='pull'){proxyPending.get(id)?.pull();return;}
+      if(data.op!=='fetch'||proxyPending.has(id))return;
+      if(!proxyHandler){
+        proxyPort.postMessage({id,error:'Proxy plugin did not register a wasmAgentProxy.onFetch handler',code:'proxy-not-ready'});
+        return;
+      }
+      const controller=new AbortController();
+      let credit=false,resume;
+      const entry={abort:()=>{controller.abort();resume?.();},
+        pull(){credit=true;resume?.();},
+        async take(){if(!credit&&!controller.signal.aborted)await new Promise(r=>{resume=r;});resume=undefined;credit=false;}};
+      proxyPending.set(id,entry);
+      try {
+        const req=data.request||{};
+        const body=req.bodyB64?Uint8Array.from(atob(req.bodyB64),c=>c.charCodeAt(0)):null;
+        const result=await proxyHandler({method:req.method||'GET',url:req.url,
+          headers:req.headers||[],body,signal:controller.signal});
+        controller.signal.throwIfAborted();
+        const isResponse=result instanceof Response;
+        const status=isResponse?result.status:result?.status;
+        if(!Number.isInteger(status))throw Error('Proxy handler must return a Response or {status,headers,body}');
+        const headers=isResponse?[...result.headers]:(result.headers||[]);
+        proxyPort.postMessage({id,head:{status,statusText:isResponse?result.statusText:(result.statusText||''),headers}});
+        let stream=isResponse?result.body:null;
+        if(!stream&&result.body!=null)
+          stream=new Response(result.body).body;
+        if(stream){
+          const reader=stream.getReader();
+          try {
+            for(;;){
+              await entry.take();
+              controller.signal.throwIfAborted();
+              const {done,value}=await reader.read();
+              if(done)break;
+              const chunk=value.slice().buffer;
+              proxyPort.postMessage({id,chunk},[chunk]);
+            }
+          } finally {reader.releaseLock?.();}
+        }
+        proxyPort.postMessage({id,done:true});
+      } catch(error) {
+        if(!controller.signal.aborted)
+          proxyPort.postMessage({id,error:String(error?.message||error),code:error?.code||'proxy-error'});
+      } finally {proxyPending.delete(id);}
+    };
+  }
   // guest-net — host-provided RPC port for the guest's HTTP/DNS egress.
   // doh(name) -> {answers:[ip...], via}; fetchStream(url, cb) streams the body
   // in bounded chunks with cb.onHead({status, via, finalUrl, headers?}).
@@ -244,6 +309,7 @@ async function mount({entry,files,resources={},bridge,storageState,launchConfig,
     const value=typeof input==='string' || input instanceof URL ? String(input) : input.url;
     if (/^(blob:|data:)/.test(value)) return nativeFetch(input,options);
     if (/^https?:/i.test(value) && !value.startsWith(virtualOrigin+'/')) return networkFetch(input,options);
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value) && !/^(?:https?:|blob:|data:|file:|javascript:|about:|ws:|wss:)/i.test(value)) return networkFetch(input,options);
     try {
       const path=resolve(entry,value);
       options?.signal?.throwIfAborted();
@@ -370,18 +436,20 @@ async function mount({entry,files,resources={},bridge,storageState,launchConfig,
     });
   }
   await bridgeLoaded;
+  return {proxyHandler:!!proxyHandler};
 }
 
 if (parent!==window && (self.origin==='null' || self.origin===location.origin)) {
   const accept=event=>{
-    if(event.source!==parent || event.data?.type!=='wasm-agent-workspace-mount' || event.ports.length<1 || event.ports.length>4) return;
+    if(event.source!==parent || event.data?.type!=='wasm-agent-workspace-mount' || event.ports.length<1 || event.ports.length>5) return;
     removeEventListener('message',accept);
     const port=event.ports[0];
     let idx=1;
     const storagePort=event.data.hasStorage?event.ports[idx++]:undefined;
     const networkPort=event.data.hasNetwork?event.ports[idx++]:undefined;
     const guestNetPort=event.data.hasGuestNet?event.ports[idx++]:undefined; // PROBE: guest-net
-    mount(event.data,storagePort,networkPort,guestNetPort).then(()=>port.postMessage({ok:true}),error=>port.postMessage({error:String(error.message || error)}))
+    const proxyPort=event.data.hasProxy?event.ports[idx++]:undefined;
+    mount(event.data,storagePort,networkPort,guestNetPort,proxyPort).then(result=>{proxyPort?.postMessage({op:'ready',proxyHandler:!!result?.proxyHandler});port.postMessage({ok:true,proxyHandler:!!result?.proxyHandler});},error=>port.postMessage({error:String(error.message || error)}))
       .finally(()=>port.close());
   };
   addEventListener('message',accept);

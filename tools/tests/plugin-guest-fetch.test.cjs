@@ -7,8 +7,10 @@ const source = fs.readFileSync(path.join(__dirname,'../../app/src-web/plugin-gue
 const modulePromise = import('data:text/javascript;base64,' + source.toString('base64'));
 
 test('plugin HEAD probes use the authorized socket host and preserve upstream status', async t => {
-  const networkSource = fs.readFileSync(path.join(__dirname,'../../app/src-web/plugin-network.js'));
-  const {pluginNetworkFetch} = await import('data:text/javascript;base64,' + networkSource.toString('base64'));
+  const networkSource = fs.readFileSync(path.join(__dirname,'../../app/src-web/plugin-network.js'),'utf8')
+    .replace("import {isProxySchemeUrl,proxyFetch} from './proxy-scheme.js';",
+      'const isProxySchemeUrl = () => false; const proxyFetch = async () => { throw Error("no proxy in this test"); };');
+  const {pluginNetworkFetch} = await import('data:text/javascript;base64,' + Buffer.from(networkSource).toString('base64'));
   const pkg = {id:'test',name:'Test plugin'};
   const url = 'https://relay.example/derp/probe';
   const sockets = ['wss://relay.example'];
@@ -107,6 +109,8 @@ test('extension guest HTTP validates methods and retains their bodies', async ()
 
 test('guest network retries a negative probe and never uses page fetch when the broker is denied', async () => {
   const source = fs.readFileSync(path.join(__dirname,'../../app/src-web/plugin-guest-net.js'),'utf8')
+    .replace("import {isProxySchemeUrl,proxyFetchWithMeta} from './proxy-scheme.js';",
+      'const isProxySchemeUrl = () => false; const proxyFetchWithMeta = async () => { throw Error("no proxy in this test"); };')
     .replace("import {authorizePluginOrigin,isPrivateOrigin} from './plugin-network.js';",
       'const authorizePluginOrigin = async () => {}; const isPrivateOrigin = () => false;');
   const {guestNetHandler} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
@@ -150,6 +154,8 @@ test('guest network retries a negative probe and never uses page fetch when the 
 test('guest network authorizes the actual method and refuses private writes', async () => {
   const authorized = [];
   const source = fs.readFileSync(path.join(__dirname,'../../app/src-web/plugin-guest-net.js'),'utf8')
+    .replace("import {isProxySchemeUrl,proxyFetchWithMeta} from './proxy-scheme.js';",
+      'const isProxySchemeUrl = () => false; const proxyFetchWithMeta = async () => { throw Error("no proxy in this test"); };')
     .replace("import {authorizePluginOrigin,isPrivateOrigin} from './plugin-network.js';",
       `const authorizePluginOrigin = async (id,name,origin,signal,method) => { globalThis.__authorized.push([origin,method]); };
        const isPrivateOrigin = origin => /127\\.0\\.0\\.1|localhost/.test(origin);`);
@@ -189,6 +195,8 @@ test('guest network authorizes the actual method and refuses private writes', as
 
 test('guest network falls back to a native userscript companion', async () => {
   const source = fs.readFileSync(path.join(__dirname,'../../app/src-web/plugin-guest-net.js'),'utf8')
+    .replace("import {isProxySchemeUrl,proxyFetchWithMeta} from './proxy-scheme.js';",
+      'const isProxySchemeUrl = () => false; const proxyFetchWithMeta = async () => { throw Error("no proxy in this test"); };')
     .replace("import {authorizePluginOrigin,isPrivateOrigin} from './plugin-network.js';",
       'const authorizePluginOrigin = async () => {}; const isPrivateOrigin = () => false;');
   const {guestNetHandler} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));

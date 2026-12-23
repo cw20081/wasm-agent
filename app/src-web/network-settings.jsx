@@ -1,6 +1,7 @@
 import React,{useEffect,useState} from 'react';
 import {Button,Group,Stack,Text,TextInput} from '@mantine/core';
 import {networkGrants,revokeNetworkGrant} from './plugin-network.js';
+import {registeredProxySchemes,selectProxyScheme,proxyGrants,revokeProxyGrant} from './proxy-scheme.js';
 
 export function NetworkSettings({tr,packages}){
   const [version,update]=useState(0),[value,setValue]=useState(''),[error,setError]=useState('');
@@ -35,5 +36,13 @@ export function NetworkSettings({tr,packages}){
     <Group><TextInput aria-label={tr('ui.network.browser')} aria-invalid={invalidField==='browser'} error={invalidField==='browser'?error:undefined} placeholder="https://example.com" value={browserValue} onChange={e=>{setBrowserValue(e.currentTarget.value);if(invalidField==='browser'){setInvalidField('');setError('');}}}/><Button onClick={addBrowser}>{tr('ui.network.add')}</Button></Group>
     {browserOrigins.map(origin=><Group key={origin}><Text size="sm">{origin}</Text><Button variant="subtle" size="compact-xs" onClick={()=>browserPolicy.remove(origin).catch(()=>setError(tr('ui.network.sync_error')))}>{tr('ui.tools.network_revoke')}</Button></Group>)}
     {packages.filter(pkg=>pkg.workspaceManifest&&networkGrants(pkg.id).length).map(pkg=><Stack key={pkg.id} gap={2}><Text fw={600} size="sm">{pkg.name}</Text>{networkGrants(pkg.id).map(origin=><Group key={origin}><Text size="sm">{origin}</Text><Button variant="subtle" size="compact-xs" onClick={()=>revokeNetworkGrant(pkg.id,origin)}>{tr('ui.tools.network_revoke')}</Button></Group>)}</Stack>)}
+    {registeredProxySchemes().length>0&&<><Text fw={600} size="sm">{tr('ui.proxy.title')}</Text>
+    <Text size="sm">{tr('ui.proxy.description')}</Text>
+    {registeredProxySchemes().map(row=><Group key={row.scheme}><Text size="sm">{row.scheme}:// → {row.targetScheme}://</Text>
+      {row.plugins.map(plugin=><Button key={plugin.id} variant={row.selected===plugin.id?'filled':'subtle'} size="compact-xs"
+        onClick={()=>selectProxyScheme(row.scheme,plugin.id)}>{plugin.name}</Button>)}
+    </Group>)}
+    {packages.filter(pkg=>proxyGrants(pkg.id).length).map(pkg=><Stack key={'proxy-'+pkg.id} gap={2}><Text fw={600} size="sm">{pkg.name}</Text>{proxyGrants(pkg.id).map(scope=><Group key={scope}><Text size="sm">{scope}</Text><Button variant="subtle" size="compact-xs" onClick={()=>revokeProxyGrant(pkg.id,scope)}>{tr('ui.tools.network_revoke')}</Button></Group>)}</Stack>)}
+    </>}
   </section>;
 }

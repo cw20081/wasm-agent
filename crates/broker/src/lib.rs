@@ -38,6 +38,7 @@ use zeroize::Zeroizing;
 
 pub use error::BrokerError;
 pub use fetch::{ByteStream, authorize_browser_origin, authorize_network};
+pub use fetch::is_proxy_scheme_url;
 #[cfg(target_arch = "wasm32")]
 pub use fetch::rpc_fetch;
 pub use llm::{ChatMessage, ProviderConfig, ProviderKind, Role};

@@ -42,6 +42,49 @@ GitHub release 上傳步驟。開發工具（adapter 原始碼、build script、
 含 `terminal.html` 與 `guest-tls/` 原始碼，tailscale 目錄含 `bridge/`
 建置原始碼與面板檔案。這些範例可安裝，但新範例應採用上述標準形狀。
 
+## 連線代理 scheme（proxySchemes）
+
+Plugin 可以宣告自己承載一個自訂 URL scheme，讓所有 HTTP 消費者——agent、
+provider／MCP endpoint、其他 plugin 的 `fetch`、guest network——都能用
+這個 scheme 連線，連線方式（登入、隧道、名稱解析）全由 plugin 自己處理，
+host 不需要知道。Manifest（workspace + javascript bridge + `headless:true`）：
+
+```json
+"proxySchemes": [{"scheme": "tail", "targetScheme": "https"}]
+```
+
+Plugin 在 frame 內註冊一個 handler，收到改寫後的一般 HTTP 請求、回傳
+`Response`（可串流，host 以 pull 背壓逐塊讀取，取消會傳到 handler 的
+`signal`）：
+
+```js
+wasmAgentProxy.onFetch(async ({method, url, headers, body, signal}) => {
+  // url 已是 https://nas.internal/api；怎麼連過去是 plugin 的事
+  return myTunnelFetch(url, {method, headers, body, signal});
+});
+```
+
+之後 `tail://nas.internal/api` 就能用在 provider Base URL、MCP endpoint、
+plugin 的 `fetch('tail://...')` 與 guest 的 HTTP 請求。規則：
+
+- `http/https/ws/wss/file/data/blob/javascript` 等保留 scheme 不能宣告，
+  正常流量不會被劫持；`targetScheme` 只能是 `http` 或 `https`。
+- 安裝／更新新增 scheme 時跳確認卡列出宣告；同 scheme 被兩個 plugin
+  宣告時由使用者選承載者（設定 → 網路權限可切換），不默默搶。
+- 目的地授權以 scheme+host+承載 plugin+method 為單位：陌生目的地跳卡、
+  記住、可撤銷；換承載 plugin 要重問。帶憑證（API key／授權標頭）的
+  請求另有 scope，卡上明講憑證會經過 plugin。
+- 未註冊的 scheme 明確報錯，**絕不降級成 https 直連**（內部主機名不會
+  洩漏到公開 DNS）。Redirect 由 host 跟隨並逐跳重新路由與授權；
+  Location 寫成 target scheme 形狀時映射回 proxy scheme，不變成公開直連。
+  Provider／MCP 流量不跟隨 redirect，與直連路徑一致。
+- 代理 plugin 不能把自己的 scheme 路由給自己（防遞迴）。
+- 背景（分頁關閉）不能用：代理需要 plugin frame 掛在 app 分頁，排程時
+  明確回 `BG_NEEDS_ATTENTION`／foreground-only，不假裝能跑。
+
+範例：[Proxy Echo](../../examples/proxy-echo/README.md)（最小形狀）、
+Tailscale Bridge 宣告 `tail:// -> https://`，節點服務需提供 TLS。
+
 ## 安全與生命週期
 
 - 每個插件獨立 Instance／Memory／Worker 或 opaque iframe；imports
@@ -67,6 +110,7 @@ GitHub release 上傳步驟。開發工具（adapter 原始碼、build script、
 | [DeckCraft](../../examples/deckcraft/README.md) 0.20.0 | 簡報編輯器原介面 + agent 工具，同一文件 | 同上 |
 | [unkernel terminal](../../examples/unkernel-workspace/README.md) | 瀏覽器內 Linux VM（Alpine／Debian／base shell） | 五份 manifest 對應 MITM／guest-http／Tailscale 網路模式，見[安全模型](security.md#guest-httpsmitm) |
 | [Tailscale Bridge](../../examples/tailscale/README.md) | 瀏覽器內 Tailscale 節點（DERP 中繼） | HTTP／TCP／WebSocket 工具 + 內網網頁面板；插件 ID 保留 `tailscale_webrtc` 是相容性考量，不代表用 WebRTC |
+| [Proxy Echo](../../examples/proxy-echo/README.md) | 連線代理 scheme 最小範例（`echo://`） | handler 形狀參考，轉送受 plugin network broker 上限約束 |
 | [Canvas Math](../../examples/wasm-canvas-tool/README.md) | 最小 canvas 工具範例 | manifest + view 形狀參考（非標準可安裝形狀，見其 README） |
 
 PhotoCraft／DeckCraft 的共同模式是 **craft adapter**：上游 app 在 wasm 內

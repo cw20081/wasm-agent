@@ -163,7 +163,8 @@ impl RemoteGoose {
             url::Url::parse(&self.endpoint)
             .map_err(|_| BrokerError::Agent("ui.acp.invalid_url".into()))?;
         let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-        if !(url.scheme() == "https" || (url.scheme() == "http" && local))
+        if !(url.scheme() == "https" || (url.scheme() == "http" && local)
+            || crate::fetch::is_proxy_scheme_url(&self.endpoint))
             || !url.username().is_empty()
             || url.password().is_some()
             || url.query().is_some()
@@ -207,6 +208,7 @@ mod tests {
             "https://example.com/acp",
             "http://127.0.0.1:3284/acp",
             "http://[::1]:3284/acp",
+            "tail://nas.internal/acp",
         ] {
             let p = RemoteGoose {
                 connection: RpcConnection::Direct,
@@ -329,9 +331,11 @@ impl RemoteWorkspaceOptions {
             }
             let url = url::Url::parse(&server.url)
                 .map_err(|_| BrokerError::Corrupt("Invalid MCP URL"))?;
-            if !matches!(url.scheme(), "https" | "http")
+            if !(matches!(url.scheme(), "https" | "http")
+                || crate::fetch::is_proxy_scheme_url(&server.url))
                 || (!server.headers.is_empty()
                     && url.scheme() != "https"
+                    && !crate::fetch::is_proxy_scheme_url(&server.url)
                     && !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
                 || url.host_str().is_none()
                 || !url.username().is_empty()
@@ -418,10 +422,11 @@ impl Broker {
             let url = url::Url::parse(&server.url)
                 .map_err(|_| BrokerError::Corrupt("Invalid MCP URL"))?;
             if url.scheme() != "https"
+                && !crate::fetch::is_proxy_scheme_url(&server.url)
                 && !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
             {
                 return Err(BrokerError::Corrupt(
-                    "Local MCP requires HTTPS except on loopback",
+                    "Local MCP requires HTTPS except on loopback or a connection-proxy scheme",
                 ));
             }
         }

@@ -347,6 +347,35 @@
     return { state: st.state };
   }
 
+  // Connection-proxy interface: the host routes tail:// requests here
+  // already rewritten to https://. Login, tunnel and MagicDNS stay inside
+  // this plugin; the host only sees plain HTTP in and out.
+  if (globalThis.wasmAgentProxy) {
+    wasmAgentProxy.onFetch(async function (req) {
+      if (!ipn || st.state !== 'Running')
+        throw Error('Tailscale is not connected (state: ' + st.state + '); open the Tailscale plugin and log in first');
+      var headers = (req.headers || []).filter(function (pair) {
+        return !['host', 'content-length', 'connection'].includes(pair[0].toLowerCase());
+      });
+      if (typeof ipn.requestStream === 'function') {
+        var streamed = await ipn.requestStream(req.url, {method: req.method, headers: headers, body: req.body || undefined});
+        var stream = new ReadableStream({
+          async pull(controller) {
+            var chunk = await streamed.read();
+            if (chunk === null) { controller.close(); streamed.close(); }
+            else controller.enqueue(chunk);
+          },
+          cancel() { streamed.close(); }
+        });
+        return new Response([204, 205, 304].includes(streamed.status) ? null : stream,
+          {status: streamed.status, statusText: streamed.statusText || '', headers: streamed.headers || []});
+      }
+      var response = await ipn.request(req.url, {method: req.method, headers: headers, body: req.body || undefined});
+      return new Response([204, 205, 304].includes(response.status) ? null : response.body,
+        {status: response.status, statusText: response.statusText || '', headers: response.headers || []});
+    });
+  }
+
   globalThis.tailscale = {
     status: status,
     fetch: fetchViaTailnet,

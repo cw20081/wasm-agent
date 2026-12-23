@@ -1,4 +1,5 @@
 import {authorizePluginOrigin,isPrivateOrigin} from './plugin-network.js';
+import {isProxySchemeUrl,proxyFetchWithMeta} from './proxy-scheme.js';
 
 const maxBodyBytes = 1024 * 1024;
 const maxResponseBytes = 128 * 1024 * 1024;
@@ -123,13 +124,53 @@ export function guestNetHandler(pkg, post) {
   async function download(data,request) {
     const {id} = data;
     const {signal} = request.controller;
-    const url = requestUrl(data.url);
+    const url = isProxySchemeUrl(data.url) ? new URL(data.url) : requestUrl(data.url);
     // Normalize case before every check so 'get'/'delete' cannot slip past
     // the body, grant-scope or private-address rules keyed on the method.
     const method = typeof data.method === 'string' ? data.method.toUpperCase() : data.method ?? 'GET';
     if (typeof method !== 'string' || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(method) || /^(CONNECT|TRACE|TRACK)$/.test(method))
       throw Error('Unsupported guest network method');
     validateRequestBody(data,method);
+    // Custom scheme: the guest reaches it through the registered
+    // connection-proxy plugin instead of the companion. Destination
+    // authorization, redirect re-authorization and streaming backpressure
+    // are the proxy layer's; the guest header allowlist still applies.
+    if (isProxySchemeUrl(data.url)) {
+      const headers = new Headers();
+      for (const [name,value] of new Headers(data.headers)) {
+        if (!requestHeaders.has(name)) throw Error('Unsupported guest network header');
+        headers.set(name,value);
+      }
+      if (data.bodyB64 !== undefined && data.contentType) headers.set('Content-Type',data.contentType);
+      const body = data.bodyB64 !== undefined
+        ? Uint8Array.from(atob(data.bodyB64), c => c.charCodeAt(0)) : null;
+      const {response, finalUrl} = await proxyFetchWithMeta(
+        {url:data.url, method, headers:[...headers], body},
+        {signal, callerPluginId:pkg.id});
+      const head = {status:response.status, via:'proxy', finalUrl,
+        headers:[...response.headers].filter(([name]) => responseHeaders.has(name))};
+      signal.throwIfAborted();
+      post({id,head});
+      let size = 0;
+      if (response.body) {
+        const reader = response.body.getReader();
+        try {
+          for (;;) {
+            if (data.pull) await request.take();
+            signal.throwIfAborted();
+            const {done,value} = await reader.read();
+            signal.throwIfAborted();
+            if (done) break;
+            size += value.byteLength;
+            if (size > maxResponseBytes) throw Error('Guest response exceeds 128 MiB');
+            const chunk = value.slice().buffer;
+            post({id,chunk},[chunk]);
+          }
+        } finally { await reader.cancel().catch(() => {}); }
+      }
+      post({id,done:true,...head});
+      return;
+    }
     const headers = new Headers();
     for (const [name,value] of new Headers(data.headers)) {
       if ((!requestHeaders.has(name) || (name === 'authorization' && url.protocol !== 'https:'))) throw Error('Unsupported guest network header');

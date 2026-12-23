@@ -321,14 +321,36 @@ impl std::fmt::Debug for HttpRequest {
 }
 
 /// Only `https://` is accepted, except plain `http://` to loopback (local
-/// model servers). Refusing cleartext to remote hosts keeps the API key off the wire.
-/// Returns the URL without a trailing slash.
+/// model servers) and custom connection-proxy schemes (e.g. `tail://`),
+/// which a registered proxy plugin carries; the host authorizes the
+/// destination and warns that credentials pass through the plugin before
+/// any request is sent. Refusing cleartext to remote hosts keeps the API
+/// key off the wire. Returns the URL without a trailing slash.
 pub fn normalize_base_url(raw: &str) -> Result<String, LlmError> {
     let url = raw.trim().trim_end_matches('/');
     let (scheme_is_https, rest) = if let Some(r) = url.strip_prefix("https://") {
         (true, r)
     } else if let Some(r) = url.strip_prefix("http://") {
         (false, r)
+    } else if let Some((scheme, r)) = url.split_once("://") {
+        let scheme = scheme.to_ascii_lowercase();
+        let valid = !scheme.is_empty()
+            && scheme.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+            && !matches!(
+                scheme.as_str(),
+                "ws" | "wss" | "file" | "data" | "blob" | "javascript" | "about" | "chrome"
+                    | "chrome-extension" | "moz-extension" | "view-source" | "ftp" | "mailto"
+                    | "tel" | "ssh" | "git"
+            );
+        if !valid {
+            return Err(LlmError::BadUrl("must start with https://"));
+        }
+        // Proxy-carried: transport security is the plugin's tunnel, and the
+        // destination card names the carrying plugin before credentials move.
+        (true, r)
     } else {
         return Err(LlmError::BadUrl("must start with https://"));
     };
@@ -663,6 +685,8 @@ mod tests {
             "http://localhost:11434/v1",
             "http://127.0.0.1:8000",
             "http://[::1]:8080/v1",
+            "tail://nas.internal:8443/v1", // connection-proxy scheme
+            "onion://example.onion/v1",
         ] {
             assert!(normalize_base_url(ok).is_ok(), "{ok}");
         }
@@ -670,6 +694,9 @@ mod tests {
             "http://api.openai.com/v1",     // cleartext to remote host
             "http://localhost.evil.com/v1", // lookalike host
             "ftp://x",
+            "file:///etc/passwd",
+            "tail://user:pass@nas.internal/v1", // credentials in URL
+            "tail:///v1",                       // missing host
             "api.openai.com",
             "https://",
             "https://api.openai.com@evil.com/", // userinfo trick
