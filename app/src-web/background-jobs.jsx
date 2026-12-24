@@ -60,7 +60,7 @@ export function BackgroundJobs({request,tr,openSession}) {
           await refresh();
         });
       }}/>
-    <Group gap={4}><InfoTip text={tr('ui.background.description')} label={tr('ui.background.title')}/></Group>
+    <Group gap={4}><InfoTip text={tr('ui.background.description')+' '+tr('ui.background.transport_details')} label={tr('ui.background.title')}/></Group>
     {('Notification' in globalThis || available.extension) && <Switch label={tr('ui.background.notifications')} checked={notifications} disabled={busy}
       onChange={event=>{
         const checked=event.currentTarget.checked;
@@ -73,7 +73,6 @@ export function BackgroundJobs({request,tr,openSession}) {
           await refresh();
         });
       }}/>}
-    <Text size="sm">{tr('ui.background.transport_details')}</Text>
     <Switch label={tr('ui.follow.daytime')} checked={daytime} disabled={busy} onChange={e=>{
       const daytime=e.currentTarget.checked;
       perform(async()=>{await send({action:'policy',daytime});await refresh();});
