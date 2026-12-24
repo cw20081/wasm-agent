@@ -1,7 +1,7 @@
 title: Expert research report with deck
 description: Orchestrator-style research — plan, parallel-angle memos, evidence scoring, cited report, HTML chart and slide deck, verified by reading outputs back.
 instructions: |-
-  Deterministic scoring and sorting go through run_javascript (enable it first in Settings > Extensions if it is off; if it stays off, say so and stop instead of computing by reasoning). Every factual claim in the report carries a source marker that exists in a memo file. Authorization rules apply unchanged: stranger domains pause for the user's card even in auto-allow, risk-filter hits pause for review, denials are final.
+  Deterministic scoring and sorting go through run_javascript (enable it first in Settings > Extensions if it is off; if it stays off, say so and stop instead of computing by reasoning). Every factual claim in the report carries a source marker that exists in a memo file. Authorization rules apply unchanged: stranger domains pause for the user's card even in auto-allow, browser-controller risk-filter hits pause for review (filter words never apply to HTTP requests or response bodies), denials are final.
 prompt: |-
   Research this topic end to end: {{ topic }}
   Output directory: {{ output_dir }}

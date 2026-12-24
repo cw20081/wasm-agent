@@ -19,7 +19,7 @@ wllama（llama.cpp 編成的 WebAssembly，GGUF 模型）生成回應。全部 H
   白話說明未啟用（embeddings 需另外以 embeddings 模式載入）。
 
 目的地授權以 `llm://local` + 承載 plugin + method 為單位，陌生目的地
-跳卡、過濾詞審核照舊；provider 流量帶的 API key 會經過 plugin，授權卡
+跳卡照舊（過濾詞只適用瀏覽器控制，不審此路徑）；provider 流量帶的 API key 會經過 plugin，授權卡
 會明講——本機模型不需 key，建議該 profile 不填 key。
 
 ## 模型選擇

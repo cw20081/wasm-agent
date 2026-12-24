@@ -16,7 +16,7 @@
 | Schedule Trigger / Cron | `manage_schedule`（`start_at` + `repeat_minutes`） | 瀏覽器下次喚醒時跑，分頁可關、瀏覽器要開著；不是 server 時鐘 |
 | Webhook Trigger | 無 | 沒有外部監聽端點（天花板）；改定時輪詢，或留 n8n/relay |
 | Event Trigger（Gmail 新信等） | 無 | 同上；可定時用瀏覽器控制檢查 |
-| HTTP Request | agent 網路工具 / 瀏覽器控制 | 陌生網域先跳授權卡（Auto 也跳）；過濾詞命中跳審核卡 |
+| HTTP Request | agent 網路工具 / 瀏覽器控制 | 陌生網域先跳授權卡（Auto 也跳）；過濾詞只適用瀏覽器控制操作，不適用 HTTP 請求 |
 | Code / Function | `run_javascript` | JSON 進出，無網路/檔案系統，資料要明確傳入 |
 | IF / Switch / Filter / Merge | agent 評估 + `run_javascript` | 分支不是接線，是步驟說明 |
 | Split In Batches | 同一回合逐筆處理 | 大批量受回合/工具預算限制 |
@@ -52,6 +52,6 @@
 ## 上手難度
 
 n8n 用戶要學的新概念只有三個：recipe 是步驟說明不是接線圖、
-授權卡（陌生網域與過濾詞命中時由你放行）、排程是瀏覽器喚醒
+授權卡（陌生網域、以及瀏覽器控制命中過濾詞時由你放行）、排程是瀏覽器喚醒
 不是 server。其餘——定時、抓資料、轉換、寫檔、操作網頁——
 心智模型可以直接沿用。

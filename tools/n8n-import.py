@@ -41,7 +41,8 @@ RULES = [
 ]
 CONNECTOR_HINT = ("No built-in connector for this service in wasm-agent. Options: "
                   "operate the service's website with the browser controller (login stays "
-                  "yours, stranger-domain and risk-filter cards apply), call its HTTP API "
+                  "yours; stranger-domain cards apply, and risk-filter cards apply to "
+                  "browser-controller actions only), call its HTTP API "
                   "with a Vault secret, or keep this step on n8n.")
 
 
@@ -99,7 +100,8 @@ def convert(wf):
         "description": "Converted from an n8n workflow export by tools/n8n-import.py. Review unsupported steps before scheduling.",
         "instructions": ("Follow the steps in order. Stranger domains pause for the user's "
                          "authorization card even in auto-allow; risk-filter hits pause for "
-                         "review. Never invent data a step could not fetch."),
+                         "review only on browser-controller actions, never on HTTP "
+                         "requests or response bodies. Never invent data a step could not fetch."),
         "prompt": "Run the converted workflow:\n" + "\n".join(steps),
     }
     return recipe, rows

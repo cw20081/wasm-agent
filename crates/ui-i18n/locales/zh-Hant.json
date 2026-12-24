@@ -1061,7 +1061,6 @@
   "ui.proxy.description": "多個插件設定綁定相同協定名稱時，選取負責轉送的插件；未選取時，相關請求將直接失敗，不會自動選取。Broker 將協定改寫為設定目標，再將 HTTP 請求轉交該插件。",
   "ui.proxy.destination_request": "是否允許經插件 {plugin} 連線至 {destination}（{method}）？請求將轉交該插件，由其代為連線。授權以協定名稱與主機為單位，不區分路徑與查詢字串；GET 授權同時涵蓋 HEAD，帶憑證的請求另行詢問。授權將持續有效，直至撤銷為止。",
   "ui.proxy.credential_warning": "警告：此請求帶有憑證（API 金鑰或授權標頭），承載插件將可見該憑證。",
-  "ui.proxy.risk_warning": "此目的地符合瀏覽器操作的風險過濾詞。請確認是否允許此連線。",
   "ui.proxy.settings_description": "於此定義此插件的內部協定名稱；此為獨立設定，不包含於啟動 JSON，儲存於本機設定而非 Vault。Broker 收到非 HTTP 協定請求時，將比對已啟用插件的設定，改寫為 http／https 後轉交綁定的插件。變更名稱後，舊協定名稱的請求將失敗，目的地授權須重新確認。",
   "ui.proxy.scheme_name": "內部協定名稱",
   "ui.proxy.scheme_target": "改寫為",

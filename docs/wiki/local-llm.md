@@ -10,7 +10,7 @@ wllama（llama.cpp 的 WebAssembly 綁定）回答改寫後的 HTTP 請求。
 ```mermaid
 flowchart LR
     A["agent / provider / System 1<br/>llm://local/v1 或 llm://local/systemone"] --> R{"host 路由表<br/>scheme → plugin"}
-    R --> AU["授權：llm://local + 承載 plugin + method<br/>陌生跳卡、過濾詞審核"]
+    R --> AU["授權：llm://local + 承載 plugin + method<br/>陌生目的地跳卡"]
     AU -->|"改寫 http://local/...<br/>method/body/signal 原樣"| P["local-llm plugin<br/>wllama wasm + GGUF<br/>模型為釘選資產，OPFS 快取"]
     P -->|"SSE 串流 / JSON<br/>host pull 背壓"| A
 ```

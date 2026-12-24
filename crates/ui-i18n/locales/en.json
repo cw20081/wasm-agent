@@ -1061,7 +1061,6 @@
   "ui.proxy.description": "When several plugin settings bind the same scheme name, select the plugin that carries it; if none is selected, matching requests fail rather than choosing automatically. The Broker rewrites the scheme to the configured target and hands the HTTP request to that plugin.",
   "ui.proxy.destination_request": "Allow a connection to {destination} ({method}) carried by plugin {plugin}? The request will be handed to that plugin, which connects on your behalf. Approval is scoped to the scheme and host, without distinguishing path or query; a GET grant also covers HEAD, and credential-bearing requests are confirmed separately. This permission remains until revoked.",
   "ui.proxy.credential_warning": "Warning: this request carries credentials (an API key or authorization header), which the carrying plugin will be able to see.",
-  "ui.proxy.risk_warning": "This destination matches a browser-operation risk-filter term. Confirm whether to allow this connection.",
   "ui.proxy.settings_description": "Define this plugin's internal scheme name here. This is an independent setting, stored in local settings rather than the Vault, and is not part of the launch JSON. When the Broker receives a non-HTTP-scheme request, it matches enabled plugin settings, rewrites the scheme to http or https, and hands the request to the bound plugin. After a rename, requests using the previous scheme fail and destination grants must be confirmed again.",
   "ui.proxy.scheme_name": "Internal scheme name",
   "ui.proxy.scheme_target": "Rewritten to",

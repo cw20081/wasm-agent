@@ -182,16 +182,12 @@ const credentialHeaders = new Set(['authorization', 'x-api-key', 'x-goog-api-key
 export const hasCredentialHeader = headers =>
   (headers || []).some(([name]) => credentialHeaders.has(String(name).toLowerCase()));
 
-// Risk-word review: the extension owns the user's filter words and they
-// are not readable from the page, so the host exposes a hook a companion
-// integration can fill; a hit always cards, even under Auto and even for
-// an already-granted destination. Write methods already card per method
-// scope below, so no heuristic guessing is layered on top.
-const riskHit = (url, method) => {
-  try { return globalThis.wasmAgentProxyRiskCheck?.(url, method) === true; }
-  catch { return false; }
-};
-
+// Scope note: the user's risk-filter words apply only to browser
+// controller operations (navigation / click / form actions in a
+// controlled tab). They are deliberately NOT applied here: internal
+// scheme destinations, provider/plugin/guest fetches, and response
+// bodies are never scanned against the filter words. Destination
+// authorization below is the stranger-destination card only.
 const pendingAuth = new Map();
 export async function authorizeProxyDestination({scheme, host, pkg, method, credential, signal}) {
   signal?.throwIfAborted();
@@ -200,9 +196,8 @@ export async function authorizeProxyDestination({scheme, host, pkg, method, cred
   const scope = destination +
     (method === 'GET' || method === 'HEAD' ? '' : ` ${method}`) +
     (credential ? ' credential' : '');
-  const risk = riskHit(destination, method);
-  if (!risk && proxyGrants(pkg.id).includes(scope)) return;
-  const token = JSON.stringify([pkg.id, scope, risk]);
+  if (proxyGrants(pkg.id).includes(scope)) return;
+  const token = JSON.stringify([pkg.id, scope]);
   if (!pendingAuth.has(token)) pendingAuth.set(token, Promise.resolve().then(() => {
     const tr = globalThis.wasmAgentTranslate;
     let text = tr?.('ui.proxy.destination_request', {destination, method, plugin: pkg.name})
@@ -212,20 +207,15 @@ export async function authorizeProxyDestination({scheme, host, pkg, method, cred
     if (credential)
       text += '\n' + (tr?.('ui.proxy.credential_warning')
         || 'Warning: this request carries credentials (API key / authorization header). They will pass through the plugin.');
-    if (risk)
-      text += '\n' + (tr?.('ui.proxy.risk_warning')
-        || 'This destination matched your risk filter words, so it needs your review even in Auto mode.');
     if (!confirm(text)) {
       const denied = Error(`Proxy destination permission denied: ${destination}`);
       denied.code = 'NETWORK_PERMISSION_DENIED';
       throw denied;
     }
-    if (!risk) {
-      const grants = readGrants();
-      grants[pkg.id] = [...new Set([...proxyGrants(pkg.id), scope])];
-      localStorage.setItem(grantsKey, JSON.stringify(grants));
-      dispatchEvent(new Event('wasm-agent-network-grants'));
-    }
+    const grants = readGrants();
+    grants[pkg.id] = [...new Set([...proxyGrants(pkg.id), scope])];
+    localStorage.setItem(grantsKey, JSON.stringify(grants));
+    dispatchEvent(new Event('wasm-agent-network-grants'));
   }).finally(() => pendingAuth.delete(token)));
   await pendingAuth.get(token);
   signal?.throwIfAborted();

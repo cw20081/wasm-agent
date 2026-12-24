@@ -236,29 +236,39 @@ test('guest consumer fetch routes through proxy with pull backpressure', async (
   } finally { unregister(); }
 });
 
-test('risk-filter hit cards even for a granted destination and records no grant', async () => {
+test('risk-filter words do not apply to proxy destinations or response bodies', async () => {
   store.clear(); bindTail(); confirmTexts.length = 0; confirmAnswer = true;
   const requests = [];
-  const unregister = registerFake(pkg, echoHandler(requests));
+  // Response body full of filter words must pass through unscanned.
+  const handler = (message, reply) => {
+    if (message.op === 'fetch') {
+      requests.push(message.request);
+      reply({id: message.id, head: {status: 200, headers: [['content-type', 'text/plain']]}});
+      handler.pending = ['checkout payment personal data 付款 個資'];
+    } else if (message.op === 'pull') {
+      const chunk = handler.pending?.shift();
+      if (chunk) reply({id: message.id, chunk: new TextEncoder().encode(chunk).buffer});
+      else reply({id: message.id, done: true});
+    }
+  };
+  const unregister = registerFake(pkg, handler);
   try {
-    // First request grants the destination normally.
-    await (await proxyFetch({url: 'tail://nas.internal/api', method: 'GET', headers: []})).text();
+    // Destination host/path/query full of filter words: only the normal
+    // stranger-destination card, no risk-filter review card.
+    const body = await (await proxyFetch(
+      {url: 'tail://checkout.internal/payment?email=a@b.example', method: 'GET', headers: []})).text();
+    assert.equal(body, 'checkout payment personal data 付款 個資');
     assert.equal(confirmTexts.length, 1);
-    // A risk-filter hit must card again despite the grant (Auto included:
-    // this path never consults the Auto flag), and must not widen the grant.
+    assert.doesNotMatch(confirmTexts[0], /risk filter/i);
+    // Granted destination never re-cards, even if a stray risk hook exists:
+    // filter words are browser-controller only.
     globalThis.wasmAgentProxyRiskCheck = () => true;
-    await (await proxyFetch({url: 'tail://nas.internal/api', method: 'GET', headers: []})).text();
-    assert.equal(confirmTexts.length, 2);
-    assert.match(confirmTexts[1], /risk filter/);
-    assert.deepEqual(proxyGrants('tail_plugin'), ['tail://nas.internal']);
-    // Denying the review card blocks the request.
-    confirmAnswer = false;
-    await assert.rejects(
-      proxyFetch({url: 'tail://nas.internal/api', method: 'GET', headers: []}),
-      /permission denied/);
+    await (await proxyFetch(
+      {url: 'tail://checkout.internal/payment?email=a@b.example', method: 'GET', headers: []})).text();
+    assert.equal(confirmTexts.length, 1);
+    assert.deepEqual(proxyGrants('tail_plugin'), ['tail://checkout.internal']);
   } finally {
     delete globalThis.wasmAgentProxyRiskCheck;
-    confirmAnswer = true;
     unregister();
   }
 });
