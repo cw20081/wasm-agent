@@ -557,11 +557,22 @@ export async function installPackage({url,file,binary,resolveBinary,workspaceMan
   if (binary && !entry.runtime) throw invalid();
   const revision = crypto.randomUUID();
   const artifact = entry.runtime ? revision : undefined;
+  // Installing over an installed id replaces the package (e.g. switching
+  // a local-llm model variant: same id, different manifest). That is a
+  // code swap for a trusted id, so it always cards -- even under Auto,
+  // like a scheme-claim conflict -- instead of failing as a duplicate or
+  // silently overwriting. Declining keeps the installed package.
+  let replaceConfirmed = false;
   function checkRegistry() {
     const rows = packages();
     const current = rows.find(row=>row.id===entry.id);
     if (update && (!current || entry.id !== update || (source && source !== current.source))) throw invalid();
-    if (!update && current) throw Error('ui.tools.duplicate');
+    if (!update && current && !replaceConfirmed) {
+      if (!confirm(translate('ui.tools.replace_confirm', {plugin: entry.name, id: entry.id},
+        `Plugin ${entry.name} (${entry.id}) is already installed. OK: replace it with this package (settings and grants are kept; secret/scheme changes still card separately). Cancel: keep the installed package.`)))
+        throw Error('ui.tools.duplicate');
+      replaceConfirmed = true;
+    }
     if (!current && rows.length >= 9) throw Error('ui.tools.limit');
     return {rows,current};
   }

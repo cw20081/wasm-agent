@@ -778,6 +778,7 @@
   "ui.tools.force_close": "Force close",
   "ui.tools.running": "Running",
   "ui.tools.duplicate": "This tool package is already installed.",
+  "ui.tools.replace_confirm": "Plugin {plugin} ({id}) is already installed. OK: replace it with this package (settings and grants are kept; secret/scheme changes still card separately). Cancel: keep the installed package.",
   "ui.tools.limit": "Up to eight external packages can be installed.",
   "ui.tools.select": "Select a WASM plugin",
   "ui.tools.connecting": "Connecting to tool…",

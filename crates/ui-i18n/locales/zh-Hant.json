@@ -778,6 +778,7 @@
   "ui.tools.force_close": "強制關閉",
   "ui.tools.running": "運行中",
   "ui.tools.duplicate": "這個工具套件已安裝。",
+  "ui.tools.replace_confirm": "插件 {plugin}（{id}）已安裝。確定：以此套件取代（設定與授權保留；密鑰／scheme 變更仍會另行跳卡）。取消：保留已安裝套件。",
   "ui.tools.limit": "最多可以安裝八個外部套件。",
   "ui.tools.select": "選擇 WASM Plugin",
   "ui.tools.connecting": "正在連接工具…",
