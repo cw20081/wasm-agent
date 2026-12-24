@@ -199,6 +199,7 @@ pub struct ByteStream {
     abort: AbortController,
     plan_monitor: Option<llm::sse::PlanMonitor>,
     bridge_cancel: Option<Function>,
+    idle_budget: Duration,
 }
 
 impl ByteStream {
@@ -211,7 +212,7 @@ impl ByteStream {
             .call0(&self.reader)?
             .dyn_into()
             .map_err(|_| BrokerError::Web("read() did not return a Promise".into()))?;
-        let step = timed(JsFuture::from(promise), Duration::from_secs(60), "串流等待").await??;
+        let step = timed(JsFuture::from(promise), self.idle_budget, "串流等待").await??;
         if Reflect::get(&step, &JsValue::from_str("done"))?
             .as_bool()
             .unwrap_or(true)
@@ -296,6 +297,13 @@ pub async fn open_stream(
         abort,
         plan_monitor: None,
         bridge_cancel: None,
+        // Internal-scheme providers are local plugins that may cold-load
+        // a model before the first token; remote streams keep 60s idle.
+        idle_budget: if is_proxy_scheme_url(&req.url) {
+            Duration::from_secs(300)
+        } else {
+            Duration::from_secs(60)
+        },
     }))
 }
 
@@ -307,6 +315,7 @@ impl ByteStream {
             abort: AbortController::new()?,
             plan_monitor: None,
             bridge_cancel: Some(Reflect::get(&value, &"cancel".into())?.dyn_into()?),
+            idle_budget: Duration::from_secs(60),
         })
     }
     pub(crate) fn require_plan_completion(mut self) -> Self {
