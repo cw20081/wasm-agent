@@ -772,7 +772,7 @@
       ]
     }
   ],
-  "proxySchemes": [
+  "internalSchemes": [
     {
       "scheme": "tail",
       "targetScheme": "https"

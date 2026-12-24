@@ -1,7 +1,7 @@
 # 本機 LLM（wasm）介面
 
 agent 呼叫 wasm 跑的 LLM，走既有連線代理 scheme，不新增 host 介面：
-plugin 宣告 `proxySchemes: llm:// -> http://`，handler 在 frame 內用
+plugin 宣告 `internalSchemes: llm:// -> http://`，handler 在 frame 內用
 wllama（llama.cpp 的 WebAssembly 綁定）回答改寫後的 HTTP 請求。
 範例、模型表與實測數字見
 [examples/local-llm](../../examples/local-llm/README.md)。

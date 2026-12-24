@@ -1,4 +1,4 @@
-// Local LLM connection-proxy plugin.
+// Local LLM plugin: declares its own internal scheme llm://.
 //
 // Claims llm:// in the manifest. The host rewrites llm://local/v1/... to
 // http://local/v1/... and hands the plain HTTP request here; this handler
@@ -19,7 +19,7 @@
 export const MODELS = [
   {
     id: 'smollm2-135m',
-    name: 'SmolLM2-135M-Instruct Q4_K_M（預設，小而快，品質僅供介面驗證）',
+    name: 'SmolLM2-135M-Instruct Q4_K_M（預設；一般聊天模型，System 1 為模擬、非原生 decision）',
     kind: 'instruct',
     file: 'models/SmolLM2-135M-Instruct-Q4_K_M.gguf',
     url: 'https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q4_K_M.gguf',
@@ -30,7 +30,7 @@ export const MODELS = [
   },
   {
     id: 'qwen2.5-1.5b',
-    name: 'Qwen2.5-1.5B-Instruct Q4_K_M（1–3B 實用級 instruct）',
+    name: 'Qwen2.5-1.5B-Instruct Q4_K_M（一般聊天模型，System 1 為模擬、非原生 decision）',
     kind: 'instruct',
     file: 'models/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf',
     url: 'https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf',
@@ -281,21 +281,21 @@ async function systemOne(wllama, body, signal) {
       if (!options.includes(picked)) throw Error(`decision reply picked unknown option ${picked}`);
       const probabilities = {};
       for (const key of options) probabilities[key] = key === picked ? 1 : 0;
-      answers[name] = { type: 'choice', choice: picked, probabilities, confidence: 1 };
+      answers[name] = { type: 'choice', choice: picked, probabilities, confidence: 0, simulated: true, native: false };
     } else if (q.type === 'noul') {
       const p = Math.min(1, Math.max(0, Number(picked) || 0));
       answers[name] = {
         type: 'noul', noul: p, score: p,
-        probabilities: { true: p, false: 1 - p }, confidence: Math.abs(p - 0.5) * 2,
+        probabilities: { true: p, false: 1 - p }, confidence: 0, simulated: true, native: false,
       };
     } else {
       answers[name] = {
         type: q.type || 'score', score: Number(picked) || 0,
-        legend: {}, probabilities: {}, confidence: 1,
+        legend: {}, probabilities: {}, confidence: 0, simulated: true, native: false,
       };
     }
   }
-  return json(200, { model: bundled?.id || 'local-llm', answers, usage: { input_tokens: 0, output_tokens: 0 } });
+  return json(200, { model: bundled?.id || 'local-llm', simulated: true, native: false, answers, usage: { input_tokens: 0, output_tokens: 0 } });
 }
 
 async function handleRequest({ method, url, body, signal }) {

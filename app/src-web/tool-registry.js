@@ -137,7 +137,7 @@ const capabilityLabels={guestNetwork:'guest network (brokered HTTP/DNS for the g
   vaultStorage:'encrypted per-plugin storage',secretRefs:'named secret references',
   canvasUi:'agent canvas snapshot/click/drag/scroll on the plugin interface'};
 const capabilityLabel=cap=>cap.startsWith('proxySchemes:')
-  ? 'connection proxy for '+cap.slice('proxySchemes:'.length)+' (requests to these schemes are handed to this plugin)'
+  ? 'internal scheme '+cap.slice('proxySchemes:'.length)+' (agent routes requests with these schemes to this plugin)'
   : capabilityLabels[cap];
 function grantedSecrets(id){
   try {
@@ -340,7 +340,11 @@ function manifest(value, source, allowLegacy = false, workspaceManifest = null) 
   const workspaceNativeNetwork=value?.workspaceNativeNetwork;
   for(const flag of [workspaceGuestNetwork,workspaceNativeNetwork])
     if(flag!==undefined && (flag!==true || !workspaceManifest || bridge!=='javascript')) throw invalid();
-  const proxySchemes=validateProxySchemes(value?.proxySchemes,invalid);
+  // Each plugin names its own internal schemes in its manifest; the host
+  // matches the scheme in a URL to the bound plugin and routes there.
+  // internalSchemes is the current spelling; proxySchemes is the legacy alias.
+  if(value?.internalSchemes!==undefined && value?.proxySchemes!==undefined) throw invalid();
+  const proxySchemes=validateProxySchemes(value?.internalSchemes ?? value?.proxySchemes,invalid);
   if(proxySchemes && (!workspaceManifest || bridge!=='javascript' || value?.headless!==true)) throw invalid();
   const workspaceFileExchange=value?.workspaceFileExchange;
   if(workspaceFileExchange!==undefined && (workspaceFileExchange!==true || !workspaceManifest || bridge!=='javascript')) throw invalid();
@@ -515,7 +519,7 @@ async function validateView(entry,revision,signal,payload) {
           entry.proxySchemes?.length?{pkg:{...entry,revision,workspaceNativeNetwork:false,workspaceGuestNetwork:false},signal:mountSignal}:undefined)
             .then(result=>{
               if(entry.proxySchemes?.length && !result?.proxyHandler)
-                throw Error('Plugin declares proxySchemes but did not register wasmAgentProxy.onFetch');
+                throw Error('Plugin declares internalSchemes but did not register wasmAgentProxy.onFetch');
               mounted=true;finishReady();
             },finish);
         }

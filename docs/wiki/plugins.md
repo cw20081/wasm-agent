@@ -42,15 +42,17 @@ GitHub release 上傳步驟。開發工具（adapter 原始碼、build script、
 含 `terminal.html` 與 `guest-tls/` 原始碼，tailscale 目錄含 `bridge/`
 建置原始碼與面板檔案。這些範例可安裝，但新範例應採用上述標準形狀。
 
-## 連線代理 scheme（proxySchemes）
+## 內部協定 scheme（internalSchemes）
 
-Plugin 可以宣告自己承載一個自訂 URL scheme，讓所有 HTTP 消費者——agent、
+沒有專門的「proxy plugin」類別。任何 plugin 都可以在自己的 manifest
+設定內部協定名稱，agent 看到 URL 的 scheme 就比對綁定、把請求打給
+那個 plugin。Plugin 可以宣告自己承載一個自訂 URL scheme，讓所有 HTTP 消費者——agent、
 provider／MCP endpoint、其他 plugin 的 `fetch`、guest network——都能用
 這個 scheme 連線，連線方式（登入、隧道、名稱解析）全由 plugin 自己處理，
 host 不需要知道。Manifest（workspace + javascript bridge + `headless:true`）：
 
 ```json
-"proxySchemes": [{"scheme": "tail", "targetScheme": "https"}]
+"internalSchemes": [{"scheme": "tail", "targetScheme": "https"}]
 ```
 
 Plugin 在 frame 內註冊一個 handler，收到改寫後的一般 HTTP 請求、回傳
@@ -78,12 +80,12 @@ plugin 的 `fetch('tail://...')` 與 guest 的 HTTP 請求。規則：
   洩漏到公開 DNS）。Redirect 由 host 跟隨並逐跳重新路由與授權；
   Location 寫成 target scheme 形狀時映射回 proxy scheme，不變成公開直連。
   Provider／MCP 流量不跟隨 redirect，與直連路徑一致。
-- 代理 plugin 不能把自己的 scheme 路由給自己（防遞迴）。
+- Plugin 不能把自己宣告的 scheme 路由給自己（防遞迴）。
 - 背景（分頁關閉）不能用：代理需要 plugin frame 掛在 app 分頁，排程時
   明確回 `BG_NEEDS_ATTENTION`／foreground-only，不假裝能跑。
 
-範例：[Proxy Echo](../../examples/proxy-echo/README.md)（最小形狀）、
-Tailscale Bridge 宣告 `tail:// -> https://`，節點服務需提供 TLS。
+範例就是一般 plugin 自己宣告：Tailscale Bridge 宣告 `tail:// -> https://`
+（節點服務需提供 TLS）、Local LLM 宣告 `llm:// -> http://`。
 
 ## 安全與生命週期
 
@@ -111,7 +113,6 @@ Tailscale Bridge 宣告 `tail:// -> https://`，節點服務需提供 TLS。
 | [DeckCraft](../../examples/deckcraft/README.md) 0.20.0 | 簡報編輯器原介面 + agent 工具，同一文件 | 同上 |
 | [unkernel terminal](../../examples/unkernel-workspace/README.md) | 瀏覽器內 Linux VM（Alpine／Debian／base shell） | 五份 manifest 對應 MITM／guest-http／Tailscale 網路模式，見[安全模型](security.md#guest-httpsmitm) |
 | [Tailscale Bridge](../../examples/tailscale/README.md) | 瀏覽器內 Tailscale 節點（DERP 中繼） | HTTP／TCP／WebSocket 工具 + 內網網頁面板；插件 ID 保留 `tailscale_webrtc` 是相容性考量，不代表用 WebRTC |
-| [Proxy Echo](../../examples/proxy-echo/README.md) | 連線代理 scheme 最小範例（`echo://`） | handler 形狀參考，轉送受 plugin network broker 上限約束 |
 | [Local LLM](../../examples/local-llm/README.md) | wasm 本機 LLM（wllama）承載 `llm://`，provider/System 1/其他 plugin 全走代理 scheme | 前景限定；模型為釘選資產，安裝時串流下載 + SHA 驗證，OPFS 快取；三份 manifest 變體選模型 |
 | [Canvas Math](../../examples/wasm-canvas-tool/README.md) | 最小 canvas 工具範例 | manifest + view 形狀參考（非標準可安裝形狀，見其 README） |
 

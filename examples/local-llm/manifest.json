@@ -5,7 +5,7 @@
  "id": "local_llm",
  "manifestVersion": 2,
  "name": "Local LLM (wllama)",
- "proxySchemes": [
+ "internalSchemes": [
   {
    "scheme": "llm",
    "targetScheme": "http"
@@ -65,7 +65,7 @@
   },
   {
    "path": "app.js",
-   "sha256": "b03c79ea2f69b7c9c2f54152a4b95fa47cf50b163e4f013975b992454b7d75b1",
+   "sha256": "95a68328ac3ef659840ceae03c5b37fc97d4dbef2d3ac88b593188f10c3e49d9",
    "url": "app.js"
   },
   {

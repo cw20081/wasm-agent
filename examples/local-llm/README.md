@@ -1,7 +1,7 @@
 # Local LLM (wllama connection-proxy example)
 
 agent 呼叫 wasm 跑的 LLM，不需要新接口：沿用連線代理 scheme。
-本 plugin 在 manifest 宣告 `proxySchemes: llm:// -> http://`，host 把
+本 plugin 在 manifest 宣告 `internalSchemes: llm:// -> http://`，host 把
 `llm://local/v1/...` 改寫成 `http://local/v1/...` 交給 plugin 的
 `wasmAgentProxy.onFetch` handler；handler 不連網路，直接用 frame 內的
 wllama（llama.cpp 編成的 WebAssembly，GGUF 模型）生成回應。全部 HTTP
@@ -31,8 +31,8 @@ plugin 頁面列出全部選項、體積與下載時間估計，選了非內建�
 
 | manifest | 模型 | 體積 | 下載估計 | 用途 |
 | --- | --- | --- | --- | --- |
-| `manifest.json`（預設） | SmolLM2-135M-Instruct Q4_K_M | 101 MiB | 約 17 秒（50 Mbps）～85 秒（10 Mbps） | 介面驗證、小而快 |
-| `manifest-qwen2.5-1.5b.json` | Qwen2.5-1.5B-Instruct Q4_K_M | 940 MiB | 約 2.6～13.1 分鐘 | 1–3B 實用級 instruct |
+| `manifest.json`（預設） | SmolLM2-135M-Instruct Q4_K_M | 101 MiB | 約 17 秒（50 Mbps）～85 秒（10 Mbps） | 一般聊天模型；System 1 模擬、非原生 |
+| `manifest-qwen2.5-1.5b.json` | Qwen2.5-1.5B-Instruct Q4_K_M | 940 MiB | 約 2.6～13.1 分鐘 | 一般聊天模型；System 1 模擬、非原生 |
 | `manifest-decision.json` | Laya Q8_0（decision） | 429 MiB | 約 72 秒～6.0 分鐘 | 原生 `createSystemOne`，不能聊天 |
 
 `n_ctx` 明寫 4096（wllama 預設 1024，任何真 agent prompt 都會爆）；
@@ -49,8 +49,10 @@ plugin 頁面列出全部選項、體積與下載時間估計，選了非內建�
    probabilities/confidence。這是正路。
 2. **一般 instruct GGUF**：handler 每題一次
    `response_format: json_schema` 約束生成（逐題問比一次多題準，
-   135M 實測兩題全對）；probabilities 是由選中標籤合成的名目值、
-   未校準，只適合粗路由，信心門檻不可靠它。
+   135M 實測兩題全對）；probabilities 是由選中標籤合成的名目值（1/0）、未校準；
+   回應明標 `simulated:true, native:false` 且 confidence 為 0，
+   只適合粗路由，信心門檻不可靠它。SmolLM2 與 Qwen2.5 都是這條，
+   不是原生 decision 模型；三顆裡只有 Laya 是原生 System 1。
 
 ## 實測（2026-12-24，真 UI E2E，Firefox、CPU、無 WebGPU）
 
@@ -59,7 +61,7 @@ plugin 頁面列出全部選項、體積與下載時間估計，選了非內建�
   取消生成即時停止，決策測試 blue/banana 兩題全對。
 - 消費者全通：provider `llm://local/v1` 主 UI 聊天、System 1 設定
   測試 `llm://local/systemone`、其他 plugin fetch、guest-net fetch、
-  MCP endpoint 走 `echo://`、redirect 映射回 scheme 逐跳重授權、
+  MCP endpoint 走自訂 scheme、redirect 映射回 scheme 逐跳重授權、
   未註冊 scheme fail-closed 白話錯誤。
 - 135M 解碼約 45 tok/s（2026-12-23 standalone 實測）；品質僅供介面
   驗證，實用要 Qwen2.5-1.5B 或 decision 模型。

@@ -30,7 +30,7 @@ test('each manifest variant pins its model and the shipped files', () => {
   for (const model of MODELS) {
     const manifest = JSON.parse(read(model.manifest));
     assert.equal(manifest.id, 'local_llm');
-    assert.deepEqual(manifest.proxySchemes, [{ scheme: 'llm', targetScheme: 'http' }]);
+    assert.deepEqual(manifest.internalSchemes, [{ scheme: 'llm', targetScheme: 'http' }]);
     const assets = new Map(manifest.workspaceAssets.map(a => [a.path, a]));
     const pinned = assets.get(model.file);
     assert.ok(pinned, `${model.manifest} bundles ${model.file}`);
@@ -88,6 +88,9 @@ test('instruct systemOne fallback shapes answers and validates options', async (
   const body = await response.json();
   assert.equal(body.answers.fruit.choice, 'banana');
   assert.equal(body.answers.fruit.probabilities.banana, 1);
+  assert.equal(body.simulated, true);
+  assert.equal(body.answers.fruit.native, false);
+  assert.equal(body.answers.fruit.confidence, 0);
   assert.equal(body.answers.ripe.noul, 0.75);
   const invalid = await systemOne(fake, {
     state: 'x',
