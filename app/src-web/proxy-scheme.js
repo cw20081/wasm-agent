@@ -1,9 +1,9 @@
-// Internal schemes: the binding lives in the plugin's settings (host-side,
-// user-visible and user-editable), not in plugin code. The manifest may
-// suggest defaults (internalSchemes), which are seeded into the settings
-// once at install; after that the settings are the only source the broker
-// reads, so renaming a scheme in settings reroutes immediately and a
-// plugin update never overwrites the user's binding. When the broker sees
+// Internal schemes: the binding is defined by the user in an independent
+// host-side setting, per plugin. The manifest does not suggest or declare
+// schemes, and the binding is not part of the plugin's launch JSON. The
+// settings store below is the only source the broker reads, so renaming a
+// scheme in settings reroutes immediately and a plugin update never
+// overwrites the user's binding. When the broker sees
 // a non-http(s) request it matches the scheme against every plugin's
 // settings, rewrites the scheme to the configured target (http by
 // default, e.g. llm://local/v1 -> http://local/v1) and hands the plain
@@ -32,7 +32,7 @@ export const RESERVED_SCHEMES = new Set([
 ]);
 const schemePattern = /^[a-z][a-z0-9+.-]{0,31}$/;
 
-// Validate/normalize a scheme binding list (manifest defaults or settings). Returns undefined
+// Validate/normalize a scheme binding list from the settings. Returns undefined
 // when absent; throws via the caller's invalid() on any malformed claim.
 export function validateProxySchemes(value, invalid) {
   if (value === undefined) return undefined;
@@ -93,8 +93,9 @@ export function clearProxySelection(pluginId) {
 }
 
 // --- plugin scheme settings -------------------------------------------------
-// The authoritative binding: pluginId -> [{scheme, targetScheme}], edited
-// in Settings. Manifest internalSchemes are only the seed defaults.
+// The authoritative binding: pluginId -> [{scheme, targetScheme}], defined
+// by the user in Settings and stored independently of the plugin package
+// and its launch JSON. Nothing seeds this from the manifest.
 const schemeSettingsKey = 'wasm-agent-plugin-scheme-settings-v1';
 const readSchemeSettings = () => {
   try {
@@ -106,18 +107,11 @@ const writeSchemeSettings = all => {
   localStorage.setItem(schemeSettingsKey, JSON.stringify(all));
   dispatchEvent(new Event('wasm-agent-network-grants'));
 };
-// Effective bindings for a package: the user's settings when present,
-// otherwise the manifest defaults (pre-settings installs), seeded into
-// settings on first read so the settings surface shows the real binding.
-export function pluginSchemeSettings(pkg, {seed = true} = {}) {
-  const all = readSchemeSettings();
-  if (Array.isArray(all[pkg.id])) {
-    try { return validateProxySchemes(all[pkg.id].length ? all[pkg.id] : undefined, () => Error('invalid')) || []; }
-    catch { return []; }
-  }
-  const defaults = pkg.schemeDefaults || [];
-  if (seed && defaults.length) { all[pkg.id] = defaults; writeSchemeSettings(all); }
-  return defaults;
+export function pluginSchemeSettings(pkg) {
+  const rows = readSchemeSettings()[typeof pkg === 'string' ? pkg : pkg.id];
+  if (!Array.isArray(rows) || !rows.length) return [];
+  try { return validateProxySchemes(rows, () => Error('invalid')) || []; }
+  catch { return []; }
 }
 export function setPluginSchemeSettings(pluginId, claims) {
   const normalized = claims?.length
@@ -126,13 +120,6 @@ export function setPluginSchemeSettings(pluginId, claims) {
   all[pluginId] = normalized;
   writeSchemeSettings(all);
   return normalized;
-}
-export function seedPluginSchemeSettings(entry) {
-  const all = readSchemeSettings();
-  if (Array.isArray(all[entry.id])) return all[entry.id];
-  const defaults = entry.schemeDefaults || [];
-  if (defaults.length) { all[entry.id] = defaults; writeSchemeSettings(all); }
-  return defaults;
 }
 export function clearPluginSchemeSettings(pluginId) {
   const all = readSchemeSettings();
@@ -242,46 +229,6 @@ export async function authorizeProxyDestination({scheme, host, pkg, method, cred
   }).finally(() => pendingAuth.delete(token)));
   await pendingAuth.get(token);
   signal?.throwIfAborted();
-}
-
-// Install-time disclosure: claiming a scheme is a standing capability, so
-// it is confirmed at install/update even when the plugin has no secrets.
-// Returns false when the user declines (install must abort). Under Auto
-// the card is suppressed like other install consents, but a scheme
-// conflict still needs a choice and always cards.
-export function confirmProxyClaims(entry, current) {
-  // Manifest internalSchemes are seed defaults for the plugin settings.
-  // If the user already has settings for this plugin they win and an
-  // update must not re-card or overwrite them.
-  // Only an installed plugin's settings suppress the card; residue under
-  // a fresh id is cleared at save time and must not skip consent.
-  const existing = current ? readSchemeSettings()[entry.id] : undefined;
-  if (Array.isArray(existing)) return true;
-  const claims = entry.schemeDefaults || [];
-  if (!claims.length) return true;
-  const conflicts = claims.filter(claim =>
-    (proxyClaims().get(claim.scheme) || []).some(row => row.pkg.id !== entry.id));
-  const tr = globalThis.wasmAgentTranslate;
-  if (globalThis.wasmAgentAutoAllow !== true) {
-    const lines = [
-      tr?.('ui.proxy.claim_request', {plugin: entry.name})
-        || `Plugin ${entry.name} (${entry.id}) suggests these internal scheme bindings in its settings:`,
-      ...claims.map(claim => `  ${claim.scheme}://  ->  ${claim.targetScheme}:// (broker rewrites, then hands the HTTP request to this plugin)`),
-      tr?.('ui.proxy.claim_help')
-        || 'The binding is stored in the plugin settings and you can rename or remove it there. Requests with these schemes from the agent, providers, MCP and other plugins will be handed to this plugin, including any credentials they carry after your per-destination approval.',
-      'OK: install with these scheme settings. Cancel: do not install.',
-    ];
-    if (!confirm(lines.join('\n'))) return false;
-  }
-  for (const claim of conflicts) {
-    const others = (proxyClaims().get(claim.scheme) || []).filter(row => row.pkg.id !== entry.id);
-    const text = tr?.('ui.proxy.claim_conflict', {scheme: claim.scheme, plugin: entry.name, other: others[0].pkg.name})
-      || `Scheme ${claim.scheme}:// is already bound to ${others[0].pkg.name} in its settings. ` +
-         `OK: make ${entry.name} the carrier for ${claim.scheme}://. Cancel: keep ${others[0].pkg.name}.`;
-    if (confirm(text)) selectProxyScheme(claim.scheme, entry.id);
-    else if (!readSelection()[claim.scheme]) selectProxyScheme(claim.scheme, others[0].pkg.id);
-  }
-  return true;
 }
 
 // --- frame port -----------------------------------------------------------

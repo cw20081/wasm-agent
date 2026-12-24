@@ -45,19 +45,18 @@ GitHub release 上傳步驟。開發工具（adapter 原始碼、build script、
 ## 內部協定 scheme（plugin 設定綁定）
 
 沒有專門的「proxy plugin」類別，scheme 綁定也不由 plugin 程式碼處理：
-**綁定定義在每個 plugin 的設定裡**（設定 → 網路權限，每個 plugin 一區，
+**綁定由使用者定義在每個 plugin 的獨立設定裡**（設定 → 擴充功能，
+每個 plugin 一個區塊；獨立儲存，不在 plugin 的啟動 JSON 裡，
 使用者可見、可改名、可刪除）。Broker 看到非 http(s) 的請求時，比對
 所有 plugin 設定裡的綁定，找到符合的 plugin，把協定換成設定裡的目標
 （預設 `http`，也可 `https`），再把一般 HTTP 請求交給那個 plugin。
 Plugin 只收到 http(s) 請求、處理內容，完全不知道也不解析內部協定名稱；
 在設定裡把 `llm` 改名成 `model`，路由立刻跟著變，plugin 不用改。
 
-Manifest 的 `internalSchemes` 只是**建議預設值**：安裝時經確認卡種進
-plugin 設定，之後設定是唯一依據，plugin 更新不會覆寫使用者改過的綁定。
-
-```json
-"internalSchemes": [{"scheme": "tail", "targetScheme": "https"}]
-```
+Manifest 不宣告、也不建議 scheme。安裝後由使用者在該 plugin 的區塊
+新增綁定（例如把 Tailscale 綁成 `tail -> https`、Local LLM 綁成
+`llm -> http`）；沒定義就沒有綁定，設定是唯一依據，plugin 更新
+不會覆寫使用者改過的綁定。
 
 Plugin（workspace + javascript bridge + `headless:true`）在 frame 內註冊
 一個 HTTP handler，收到 broker 改寫後的請求、回傳 `Response`（可串流，
@@ -76,8 +75,8 @@ plugin 的 `fetch('tail://...')` 與 guest 的 HTTP 請求——全部消費者�
 
 - `http/https/ws/wss/file/data/blob/javascript` 等保留 scheme 不能綁定，
   正常流量不會被劫持；目標協定只能是 `http` 或 `https`。
-- 安裝時確認卡列出建議預設；同 scheme 被兩個 plugin 設定綁定時由使用者
-  選承載者（設定 → 網路權限可切換），不默默搶。
+- 同 scheme 被兩個 plugin 設定綁定時由使用者選承載者
+  （設定 → 應用程式 → 網路權限可切換），不默默搶。
 - 目的地授權以 scheme+host+承載 plugin+method 為單位：陌生目的地跳卡、
   記住、可撤銷；換承載 plugin 要重問。帶憑證（API key／授權標頭）的
   請求另有 scope，卡上明講憑證會經過 plugin。
@@ -89,8 +88,9 @@ plugin 的 `fetch('tail://...')` 與 guest 的 HTTP 請求——全部消費者�
 - 背景（分頁關閉）不能用：handler 需要 plugin frame 掛在 app 分頁，
   排程時明確回 foreground-only，不假裝能跑。
 
-範例預設：Tailscale Bridge 設定預設 `tail:// -> https://`（節點服務需
-提供 TLS）、Local LLM 設定預設 `llm:// -> http://`。兩者都可在設定改名。
+範例用法：安裝後在 Tailscale Bridge 區塊新增 `tail -> https`（節點
+服務需提供 TLS）、在 Local LLM 區塊新增 `llm -> http`。名稱自訂，
+改名路由就跟著變。
 
 ## 安全與生命週期
 

@@ -30,7 +30,7 @@ test('each manifest variant pins its model and the shipped files', () => {
   for (const model of MODELS) {
     const manifest = JSON.parse(read(model.manifest));
     assert.equal(manifest.id, 'local_llm');
-    assert.deepEqual(manifest.internalSchemes, [{ scheme: 'llm', targetScheme: 'http' }]);
+    assert.equal(manifest.internalSchemes, undefined, 'manifest does not suggest schemes; user defines llm binding in plugin settings');
     const assets = new Map(manifest.workspaceAssets.map(a => [a.path, a]));
     const pinned = assets.get(model.file);
     assert.ok(pinned, `${model.manifest} bundles ${model.file}`);

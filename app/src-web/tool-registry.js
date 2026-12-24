@@ -6,7 +6,7 @@ import {checkExchangeName,receivePluginFile,sendPluginFile} from './plugin-file-
 import {fetchPlugin,maxPluginBytes} from './plugin-fetch.js';
 import {downloadWorkspacePlugin,isWorkspaceDownload,isWorkspaceManifest,mountWorkspacePlugin,pluginFrameBlobUrl,readWorkspacePlugin,removeWorkspaceDownload,workspaceFrameUrl} from './workspace-plugin.js';
 import {clearPluginGrants} from './plugin-network.js';
-import {validateProxySchemes,confirmProxyClaims,clearProxyGrants,clearProxySelection,clearPluginSchemeSettings,pluginSchemeSettings,seedPluginSchemeSettings,setProxyPackagesProvider} from './proxy-scheme.js';
+import {clearProxyGrants,clearProxySelection,clearPluginSchemeSettings,pluginSchemeSettings,setProxyPackagesProvider} from './proxy-scheme.js';
 
 const key = 'wasm-agent-ui-tools-v1';
 const prefix = 'wasm_ui_';
@@ -126,7 +126,6 @@ export function pluginCapabilities(entry){
   if(entry?.headless)capabilities.push('headless');
   if(entry?.canvas && entry?.bridge==='javascript')capabilities.push('canvasUi');
   if(entry?.workspaceStorage==='vault')capabilities.push('vaultStorage');
-  if(entry?.schemeDefaults?.length)capabilities.push('schemeDefaults:'+entry.schemeDefaults.map(c=>c.scheme+'://').join(','));
   const secrets=[...manifestSecretRefs(entry)];
   if(secrets.length)capabilities.push('secretRefs');
   return {capabilities,secrets};
@@ -136,9 +135,7 @@ const capabilityLabels={guestNetwork:'guest network (brokered HTTP/DNS for the g
   fileExchange:'file exchange with the workspace',headless:'headless background mounting',
   vaultStorage:'encrypted per-plugin storage',secretRefs:'named secret references',
   canvasUi:'agent canvas snapshot/click/drag/scroll on the plugin interface'};
-const capabilityLabel=cap=>cap.startsWith('schemeDefaults:')
-  ? 'default internal scheme '+cap.slice('schemeDefaults:'.length)+' (seeded into plugin settings; broker routes matching requests to this plugin)'
-  : capabilityLabels[cap];
+const capabilityLabel=cap=>capabilityLabels[cap];
 function grantedSecrets(id){
   try {
     if(!vaultClient?.pluginSecretGrants)return null;
@@ -184,7 +181,7 @@ function applySecretConsent(id,{grant=[],revoke=false}={}){
 // were consented for the old code, so re-confirm. Declining restores the
 // sandbox / revokes secret grants instead of blocking the update.
 const manifestTrustFields=row=>JSON.stringify([row?.workspaceLaunchDefaults,row?.workspaceStorageDefaults,
-  row?.workspaceGuestNetwork,row?.workspaceNativeNetwork,row?.workspaceFileExchange,row?.headless,row?.schemeDefaults,row?.tools,
+  row?.workspaceGuestNetwork,row?.workspaceNativeNetwork,row?.workspaceFileExchange,row?.headless,row?.tools,
   row?.canvas,row?.canvasSelector]);
 function confirmUpdateTrust(entry,current,changed){
   const result={sandbox:current?.sandbox!==false,revokeSecrets:false};
@@ -340,13 +337,11 @@ function manifest(value, source, allowLegacy = false, workspaceManifest = null) 
   const workspaceNativeNetwork=value?.workspaceNativeNetwork;
   for(const flag of [workspaceGuestNetwork,workspaceNativeNetwork])
     if(flag!==undefined && (flag!==true || !workspaceManifest || bridge!=='javascript')) throw invalid();
-  // Manifest internalSchemes are only suggested defaults for the plugin
-  // settings; the binding itself lives in settings (user-editable) and
-  // the broker matches non-http(s) requests against those settings.
-  // proxySchemes is the legacy alias spelling.
-  if(value?.internalSchemes!==undefined && value?.proxySchemes!==undefined) throw invalid();
-  const schemeDefaults=validateProxySchemes(value?.internalSchemes ?? value?.proxySchemes,invalid);
-  if(schemeDefaults && (!workspaceManifest || bridge!=='javascript' || value?.headless!==true)) throw invalid();
+  // Internal scheme bindings are not declared or suggested by the
+  // manifest: the user defines them in an independent per-plugin setting
+  // (not the launch JSON), and the broker matches non-http(s) requests
+  // against those settings. Any legacy internalSchemes/proxySchemes field
+  // in an old manifest is ignored, never seeded.
   const workspaceFileExchange=value?.workspaceFileExchange;
   if(workspaceFileExchange!==undefined && (workspaceFileExchange!==true || !workspaceManifest || bridge!=='javascript')) throw invalid();
   if (value?.headless !== undefined &&
@@ -417,7 +412,7 @@ function manifest(value, source, allowLegacy = false, workspaceManifest = null) 
   return {manifestVersion:value.manifestVersion,id:value.id,name:value.name,version:value.version,
     view,tools,canvas,bridge,headless:value.headless,componentWorld:legacy?undefined:componentWorld,
     ...(canvas && bridge==='javascript' ? {canvasSelector:canvasSelector ?? 'canvas'} : {}),
-    ...(workspaceManifest ? {workspaceManifest,workspaceResources,workspaceMethods,workspaceStartupError,workspaceStorage,workspaceStorageDefaults,workspaceLaunchDefaults,workspaceFileExchange,workspaceGuestNetwork,workspaceNativeNetwork,schemeDefaults,viewFallback} : {})};
+    ...(workspaceManifest ? {workspaceManifest,workspaceResources,workspaceMethods,workspaceStartupError,workspaceStorage,workspaceStorageDefaults,workspaceLaunchDefaults,workspaceFileExchange,workspaceGuestNetwork,workspaceNativeNetwork,viewFallback} : {})};
 }
 
 export function packages() {
@@ -561,7 +556,7 @@ export async function installPackage({url,file,binary,resolveBinary,workspaceMan
   // Installing over an installed id replaces the package (e.g. switching
   // a local-llm model variant: same id, different manifest). That is a
   // code swap for a trusted id, so it always cards -- even under Auto,
-  // like a scheme-claim conflict -- instead of failing as a duplicate or
+  // instead of failing as a duplicate or
   // silently overwriting. Declining keeps the installed package.
   let replaceConfirmed = false;
   function checkRegistry() {
@@ -570,7 +565,7 @@ export async function installPackage({url,file,binary,resolveBinary,workspaceMan
     if (update && (!current || entry.id !== update || (source && source !== current.source))) throw invalid();
     if (!update && current && !replaceConfirmed) {
       if (!confirm(translate('ui.tools.replace_confirm', {plugin: entry.name, id: entry.id},
-        `Plugin ${entry.name} (${entry.id}) is already installed. OK: replace it with this package (settings and grants are kept; secret/scheme changes still card separately). Cancel: keep the installed package.`)))
+        `Plugin ${entry.name} (${entry.id}) is already installed. OK: replace it with this package (settings and grants are kept; secret changes still card separately). Cancel: keep the installed package.`)))
         throw Error('ui.tools.duplicate');
       replaceConfirmed = true;
     }
@@ -579,7 +574,6 @@ export async function installPackage({url,file,binary,resolveBinary,workspaceMan
   }
   const initial = checkRegistry();
   const grantSecrets=confirmSecretGrant(entry,initial.current);
-  if(!confirmProxyClaims(entry,initial.current)) throw Error('ui.tools.cancelled');
   let downloaded;
   try {
     if (artifact) {
@@ -625,7 +619,6 @@ export async function installPackage({url,file,binary,resolveBinary,workspaceMan
     const saved = {...entry,source,artifact,workspaceDownload:Boolean(downloaded ||
       current?.workspaceDownload && current.workspaceManifest===entry.workspaceManifest),enabled:current?.enabled ?? true,sandbox:trust.sandbox,revision};
     write([...rows.filter(row=>row.id!==entry.id),saved]);
-    seedPluginSchemeSettings(saved);
     applySecretConsent(entry.id,{grant:grantSecrets,revoke:trust.revokeSecrets});
     forgetBinaryState(current?.revision);
     if (current?.artifact) await removeBinary(current.artifact).catch(()=>{});
@@ -701,7 +694,6 @@ export async function updateWorkspaceManifest(id,value,signal) {
     }
   }
   const grantSecrets=confirmSecretGrant(entry,current);
-  if(!confirmProxyClaims(entry,current)) throw Error('ui.tools.cancelled');
   const revision=crypto.randomUUID();
   await validateView(entry,revision,signal,payload);
   signal.throwIfAborted();
@@ -717,7 +709,6 @@ export async function updateWorkspaceManifest(id,value,signal) {
     manifestTrustFields(entry)!==manifestTrustFields(current) || entry.view!==current.view);
   const saved={...entry,source:current.source,workspaceIntegrity:payload.integrity,packageBytes:payload.files.reduce((sum,item)=>sum+item.file.size,0),workspaceDownload:current.workspaceDownload,enabled:current.enabled,sandbox:trust.sandbox,revision};
   write(rows.map(row=>row.id===id?saved:row));
-  seedPluginSchemeSettings(saved);
   applySecretConsent(id,{grant:grantSecrets,revoke:trust.revokeSecrets});
   forgetBinaryState(current.revision);
   return saved;

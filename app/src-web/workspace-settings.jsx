@@ -1,4 +1,5 @@
 import React, {useEffect, useState} from 'react';
+import {InfoLabel,InfoTip} from './info-tip.jsx';
 import {Button, Code, FileButton, Group, Select, Stack, Switch, Tabs, Text, Textarea, TextInput} from '@mantine/core';
 import {rpcTransportNotice, rpcTransports} from './companions.jsx';
 
@@ -146,7 +147,7 @@ function MemoryReviewToggle({request,tr}) {
   try { enabled = !!JSON.parse(file?.content ?? '{}').review_durable_updates; }
   catch { valid = false; }
   return <Stack gap="xs" mb="sm">
-    <Switch label={tr('ui.memory.review')} description={tr('ui.memory.review_description')}
+    <Switch label={<InfoLabel text={tr('ui.memory.review')} hint={tr('ui.memory.review_description')}/>}
       checked={enabled} disabled={!valid || !file || file.readOnly || busy}
       onChange={event=>{
         const checked = event.currentTarget.checked;
@@ -185,12 +186,10 @@ function Memory({request, tr}) {
     setNotice(tr('ui.saved.2a4c3223'));
   });
   return <Stack gap="sm">
-    <Text size="sm">{tr('ui.settings.memory_description')}</Text>
-    <Text size="xs">{tr('ui.memory.retention')}</Text>
+    <Group gap={4}><InfoTip text={tr('ui.settings.memory_description')+' '+tr('ui.memory.retention')}/></Group>
     {referenced.length>0 && <Text size="sm">{tr('ui.memory.referenced')} · {referenced.join('、')}</Text>}
     {selected && <Text size="xs">{metadata[selected]?.source ?? 'unknown'} · {metadata[selected]?.session} {metadata[selected]?.turn}</Text>}
-    {selected && metadata[selected]?.kind!=='workflow' && <Switch label={tr('ui.memory.auto')}
-      description={scope ? tr('ui.memory.autoDetail')+' '+JSON.parse(scope).slice(2,4).join(' · ') : tr('ui.memory.sandboxOnly')}
+    {selected && metadata[selected]?.kind!=='workflow' && <Switch label={<InfoLabel text={tr('ui.memory.auto')} hint={scope ? tr('ui.memory.autoDetail')+' '+JSON.parse(scope).slice(2,4).join(' · ') : tr('ui.memory.sandboxOnly')}/>}
       disabled={busy || !scope || entries[selected]!==value}
       checked={!!scope && metadata[selected]?.scope===scope}
       onChange={e=>{
@@ -243,7 +242,7 @@ function RemoteWorkspace({request, remoteSession, tr, kind}) {
   return <Stack gap="sm">
     {mcpSettings ? <><Text size="sm">{tr('ui.http_mcp_applies_the_next_time.0ab28756')}</Text>
     {info?.httpMcp === false && <Text size="sm">{tr('ui.the_server_does_not_advertise_http.dc9374df')}</Text>}
-    <Textarea label="HTTP MCP (JSON)" description={tr('ui.secrets.mcp_example')}
+    <Textarea label={<InfoLabel text={"HTTP MCP (JSON)"} hint={tr('ui.secrets.mcp_example')}/>}
       value={mcp} rows={5} disabled={busy || !info?.configured} onChange={e => setMcp(e.currentTarget.value)}/></>
     : <TextInput label={tr('ui.remote_file_service_route.f76fb6bc')} value={route} placeholder="/workspace-files"
       disabled={busy || !info?.configured} onChange={e => setRoute(e.currentTarget.value)}/>}
@@ -346,8 +345,8 @@ function LocalMcp({request,tr,companions}) {
     setNotice(tr('ui.saved.2a4c3223'));
   };
   return <Stack gap="sm">
-    <Text size="sm">{tr('ui.mcp.connection_description')}</Text>
-    <Textarea label="Streamable HTTP (JSON)" description={tr('ui.secrets.mcp_example')}
+    <Group gap={4}><InfoTip text={tr('ui.mcp.connection_description')}/></Group>
+    <Textarea label={<InfoLabel text={"Streamable HTTP (JSON)"} hint={tr('ui.secrets.mcp_example')}/>}
       value={config} disabled={busy} rows={6} onChange={e=>setConfig(e.currentTarget.value)}/>
     <Button disabled={busy} onClick={()=>run(async()=>{
       await save(parseMcpJson(config));

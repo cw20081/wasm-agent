@@ -22,6 +22,7 @@ import {WorkspaceSettings} from './workspace-settings.jsx';
 import {ProviderDialog} from './provider-dialog.jsx';
 import {Sessions, Transcript, Activity, Permission, TaskPlan} from './conversation.jsx';
 import {recognitionCtor, startRecognition, speak, stopSpeaking, synthesisSupported} from './voice.js';
+import {InfoHeading,InfoTip} from './info-tip.jsx';
 
 const defaults={openai:'https://api.openai.com/v1',anthropic:'https://api.anthropic.com',chatgptplan:'https://api.openai.com/v1',google:'https://generativelanguage.googleapis.com/v1beta',openrouter:'https://openrouter.ai/api/v1',responses:'https://api.openai.com/v1',cloudflaredecision:'https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1'};
 const initial={client:null,busy:false,snapshot:null,prefs:{locale:'zh-Hant',light:false,idle_minutes:15},status:'ui.locked.4bd7d013',prompt:'',stream:'',sidebar:false,dialog:'',provider:{},providerAction:'setup',providerOriginal:{},acp:{servers:[],selected:''},model:'',appliedModel:'',effort:'',catalog:[],modelQuery:'',profiles:null,passkeys:[],backupPending:false,workspaceName:'ui.sandbox.05fdf304',recovery:'',recoveryDescription:'',pending:[],optimistic:{},forceLocal:false};
@@ -453,8 +454,7 @@ export function HtmlApp({AcpClient, i18n}) {
             <p>{tr('ui.javascript.warning')}</p>
           </section>
           <section className="settings-block">
-            <h3>{tr('ui.browser_controller.163d0907')}</h3>
-            <p>{tr('ui.browser_controller.rules')}</p>
+            <InfoHeading text={tr('ui.browser_controller.163d0907')} hint={tr('ui.browser_controller.rules')} size="md"/>
             <label htmlFor="browser-controller-transport">{tr('ui.browser_control_companion.07e55989')}</label>
             <select id="browser-controller-transport" value={availableCompanions[(browserOptions.transport||'extension')+'Browser']?(browserOptions.transport||'extension'):''} onChange={e=>saveBrowserOption('transport',e.currentTarget.value)}>
               <option value="" disabled>{tr('ui.proxy.unavailable')}</option>
@@ -462,11 +462,10 @@ export function HtmlApp({AcpClient, i18n}) {
               {availableCompanions.userscriptBrowser&&<option value="userscript">Userscript</option>}
             </select>
             {availableCompanions[(browserOptions.transport||'extension')+'Browser']&&<>
-              <p>{tr('ui.browser_control_window.54872644')}</p>
+              <InfoTip text={tr('ui.browser_control_window.54872644')}/>
               <Switch label={tr('ui.use_private_window.6dbb88e3')} checked={!!browserOptions.private} onChange={e=>saveBrowserOption('private',e.currentTarget.checked)}/>
               <Switch label={tr('ui.open_in_foreground.a8890e99')} checked={!!browserOptions.foreground} onChange={e=>saveBrowserOption('foreground',e.currentTarget.checked)}/>
-              <p>{browserOptions.transport==='userscript'?tr('browser.userscript.window_capabilities'):tr('ui.private_windows_require_permission_for_the.89ac65c3')}</p>
-              <p>{tr('ui.the_browser_control_companion_is_configured.982a3ffa')}</p>
+              <InfoTip text={(browserOptions.transport==='userscript'?tr('browser.userscript.window_capabilities'):tr('ui.private_windows_require_permission_for_the.89ac65c3'))+' '+tr('ui.the_browser_control_companion_is_configured.982a3ffa')}/>
             </>}
           </section>
           <CompanionSettings tr={tr}/>
@@ -480,7 +479,7 @@ export function HtmlApp({AcpClient, i18n}) {
         </dl></section></Tabs.Panel>
         <Tabs.Panel value="auth">
           {field('settings-auth')}
-          {data.client&&data.backupPending&&<section className="settings-block"><h3>{tr('ui.backup.decouple_title')}</h3><p>{tr('ui.backup.decouple_help')}</p><Button disabled={busy} onClick={()=>run(()=>scoped(async()=>{if(!confirm(tr('ui.backup.decouple_confirm')))return;const recovery=await data.client.decoupleBackup();security();update({recovery,recoveryDescription:'ui.backup.decouple_done',dialog:'recovery-dialog'});} ))}>{tr('ui.backup.decouple_button')}</Button></section>}
+          {data.client&&data.backupPending&&<section className="settings-block"><InfoHeading text={tr('ui.backup.decouple_title')} hint={tr('ui.backup.decouple_help')} size="md"/><Button disabled={busy} onClick={()=>run(()=>scoped(async()=>{if(!confirm(tr('ui.backup.decouple_confirm')))return;const recovery=await data.client.decoupleBackup();security();update({recovery,recoveryDescription:'ui.backup.decouple_done',dialog:'recovery-dialog'});} ))}>{tr('ui.backup.decouple_button')}</Button></section>}
           {field('settings-idle')}
           {data.client&&<section className="settings-block"><h3>{tr('ui.secrets.title')}</h3><CredentialStore client={data.client} tr={tr}/></section>}
         </Tabs.Panel>
@@ -488,7 +487,7 @@ export function HtmlApp({AcpClient, i18n}) {
           <NetworkSettings tr={tr} packages={tools}/>
           {language('language-settings')}{field('settings-appearance')}
           <section className="settings-block"><h3>{tr('ui.storage.title')}</h3>
-            <StorageUsage client={data.client} tr={tr} locale={data.prefs.locale}/><small>{tr('ui.storage.scope')}</small>
+            <StorageUsage client={data.client} tr={tr} locale={data.prefs.locale}/><InfoTip text={tr('ui.storage.scope')}/>
             <div><Backup tr={tr} client={data.client} AcpClient={AcpClient} running={busy||s.running}/></div>
           </section>
           <Maintenance tr={tr} stop={stopForMaintenance}/>

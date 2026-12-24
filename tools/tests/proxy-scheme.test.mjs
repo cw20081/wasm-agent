@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import {
   validateProxySchemes, isProxySchemeUrl, setProxyPackagesProvider,
   registerProxyFrame, proxyFetch, proxyGrants, selectProxyScheme,
-  pluginSchemeSettings, setPluginSchemeSettings, seedPluginSchemeSettings,
+  pluginSchemeSettings, setPluginSchemeSettings,
 } from '../../app/src-web/proxy-scheme.js';
 
 const store = new Map();
@@ -22,11 +22,10 @@ const confirmTexts = [];
 globalThis.confirm = text => { confirmTexts.push(text); return confirmAnswer; };
 
 const invalid = () => Error('invalid');
-const pkg = {
-  id: 'tail_plugin', name: 'Tail', revision: 'rev1', enabled: true,
-  schemeDefaults: [{scheme: 'tail', targetScheme: 'https'}],
-};
+const pkg = {id: 'tail_plugin', name: 'Tail', revision: 'rev1', enabled: true};
 setProxyPackagesProvider(() => [pkg]);
+// The binding is an independent user setting; nothing seeds it.
+const bindTail = () => setPluginSchemeSettings(pkg.id, [{scheme: 'tail', targetScheme: 'https'}]);
 
 // Fake frame port: handler receives the rewritten request and replies
 // head/chunk/done honoring pull credits.
@@ -97,7 +96,7 @@ test('manifest validation rejects reserved and malformed schemes', () => {
 });
 
 test('routing rewrites scheme, authorizes destination, streams body', async () => {
-  store.clear(); confirmTexts.length = 0; confirmAnswer = true;
+  store.clear(); bindTail(); confirmTexts.length = 0; confirmAnswer = true;
   const requests = [];
   const unregister = registerFake(pkg, echoHandler(requests));
   try {
@@ -125,7 +124,7 @@ test('routing rewrites scheme, authorizes destination, streams body', async () =
 });
 
 test('denied destination never reaches the plugin', async () => {
-  store.clear(); confirmAnswer = false;
+  store.clear(); bindTail(); confirmAnswer = false;
   const requests = [];
   const unregister = registerFake(pkg, echoHandler(requests));
   try {
@@ -143,7 +142,7 @@ test('unregistered scheme fails closed, never downgrades', async () => {
 });
 
 test('redirect in target-scheme form maps back to proxy scheme', async () => {
-  store.clear(); confirmAnswer = true;
+  store.clear(); bindTail(); confirmAnswer = true;
   const requests = [];
   const unregister = registerFake(pkg, echoHandler(requests));
   try {
@@ -155,7 +154,7 @@ test('redirect in target-scheme form maps back to proxy scheme', async () => {
 });
 
 test('redirect to another proxy host re-authorizes', async () => {
-  store.clear(); confirmTexts.length = 0; confirmAnswer = true;
+  store.clear(); bindTail(); confirmTexts.length = 0; confirmAnswer = true;
   const requests = [];
   const unregister = registerFake(pkg, echoHandler(requests));
   try {
@@ -168,6 +167,8 @@ test('redirect to another proxy host re-authorizes', async () => {
 
 test('ambiguous scheme requires a carrier choice', async () => {
   const other = {...pkg, id: 'tail_two', name: 'Tail Two', revision: 'rev2'};
+  store.clear(); bindTail();
+  setPluginSchemeSettings(other.id, [{scheme: 'tail', targetScheme: 'https'}]);
   setProxyPackagesProvider(() => [pkg, other]);
   try {
     await assert.rejects(
@@ -197,7 +198,7 @@ import {pluginNetworkFetch} from '../../app/src-web/plugin-network.js';
 import {guestNetHandler} from '../../app/src-web/plugin-guest-net.js';
 
 test('plugin consumer fetch routes through proxy', async () => {
-  store.clear(); confirmAnswer = true;
+  store.clear(); bindTail(); confirmAnswer = true;
   const requests = [];
   const unregister = registerFake(pkg, echoHandler(requests));
   try {
@@ -211,7 +212,7 @@ test('plugin consumer fetch routes through proxy', async () => {
 });
 
 test('guest consumer fetch routes through proxy with pull backpressure', async () => {
-  store.clear(); confirmAnswer = true;
+  store.clear(); bindTail(); confirmAnswer = true;
   const requests = [];
   const unregister = registerFake(pkg, echoHandler(requests));
   try {
@@ -236,7 +237,7 @@ test('guest consumer fetch routes through proxy with pull backpressure', async (
 });
 
 test('risk-filter hit cards even for a granted destination and records no grant', async () => {
-  store.clear(); confirmTexts.length = 0; confirmAnswer = true;
+  store.clear(); bindTail(); confirmTexts.length = 0; confirmAnswer = true;
   const requests = [];
   const unregister = registerFake(pkg, echoHandler(requests));
   try {
@@ -262,10 +263,14 @@ test('risk-filter hit cards even for a granted destination and records no grant'
   }
 });
 
-test('binding lives in plugin settings: rename reroutes, old name fail-closed', async () => {
+test('binding lives in independent plugin settings: rename reroutes, old name fail-closed', async () => {
   store.clear(); confirmAnswer = true;
-  // Manifest default seeds the settings once; broker reads settings.
-  assert.deepEqual(seedPluginSchemeSettings(pkg), [{scheme: 'tail', targetScheme: 'https'}]);
+  // No manifest suggestion and no seeding: unbound until the user defines it.
+  assert.deepEqual(pluginSchemeSettings(pkg), []);
+  await assert.rejects(
+    proxyFetch({url: 'tail://nas.internal/api', method: 'GET', headers: []}),
+    /No plugin settings bind tail:\/\//);
+  bindTail();
   assert.deepEqual(pluginSchemeSettings(pkg), [{scheme: 'tail', targetScheme: 'https'}]);
   const requests = [];
   const unregister = registerFake(pkg, echoHandler(requests));
@@ -280,8 +285,7 @@ test('binding lives in plugin settings: rename reroutes, old name fail-closed', 
     await assert.rejects(
       proxyFetch({url: 'tail://nas.internal/api', method: 'GET', headers: []}),
       /No plugin settings bind tail:\/\//);
-    // Clearing the settings unbinds entirely; manifest defaults do not
-    // resurrect behind the user's back.
+    // Clearing the settings unbinds entirely; nothing resurrects it.
     setPluginSchemeSettings(pkg.id, []);
     assert.deepEqual(pluginSchemeSettings(pkg), []);
     await assert.rejects(

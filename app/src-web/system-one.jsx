@@ -1,4 +1,5 @@
 import React, {useEffect, useState} from 'react';
+import {InfoHeading} from './info-tip.jsx';
 import {Autocomplete, Button, Checkbox, NativeSelect, Stack, Text} from '@mantine/core';
 
 const endpoint = '_wasm_agent/settings/system-one';
@@ -47,8 +48,7 @@ export function SystemOneSettings({request, tr}) {
   };
   const selected = settings?.profiles.find(profile => profile.id === settings.profile);
   return <section className="settings-block">
-    <h3>{tr('ui.system_one.title')}</h3>
-    <Text size="sm">{tr('ui.system_one.description')}</Text>
+    <InfoHeading text={tr('ui.system_one.title')} hint={tr('ui.system_one.description')} size="md"/>
     {error && <Text size="sm" role="alert">{tr(error)}</Text>}
     {settings && <Stack gap="xs">
       <Checkbox label={tr('ui.system_one.use')} checked={settings.enabled}

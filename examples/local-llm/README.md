@@ -1,8 +1,9 @@
 # Local LLM (wllama)
 
 agent 呼叫 wasm 跑的 LLM，不需要新接口。
-綁定定義在 plugin 設定（manifest `internalSchemes` 只是建議預設
-`llm:// -> http://`，安裝時種進設定，可在設定改名）；broker 看到
+安裝後先在設定 → 擴充功能 → Local LLM 區塊新增內部協定綁定
+`llm -> http`（獨立設定，不在啟動 JSON 裡，manifest 不建議）；
+broker 看到
 非 http 請求比對設定，把 `llm://local/v1/...` 換成 `http://local/v1/...`
 交給 plugin 的
 `wasmAgentProxy.onFetch` handler；handler 不連網路，直接用 frame 內的

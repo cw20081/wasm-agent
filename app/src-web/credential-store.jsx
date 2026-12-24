@@ -1,5 +1,6 @@
 import React, {useEffect, useState} from 'react';
 import {Button, Group, PasswordInput, Select, Stack, Text, TextInput} from '@mantine/core';
+import {InfoTip} from './info-tip.jsx';
 
 export function CredentialStore({client, tr}) {
   const [names, setNames] = useState([]);
@@ -21,7 +22,7 @@ export function CredentialStore({client, tr}) {
     finally { setValue(''); }
   };
   return <Stack gap="sm">
-    <Text size="sm">{tr('ui.secrets.help')}</Text>
+    <Group gap={4}><InfoTip text={tr('ui.secrets.help')}/></Group>
     <Select comboboxProps={{withinPortal:false}} label={tr('ui.secrets.saved')} data={names} value={names.includes(name) ? name : null} onChange={selected => {setName(selected || '');setValue('');}}/>
     <TextInput label={tr('ui.secrets.name')} value={name} onChange={event => setName(event.currentTarget.value)} autoComplete="off"/>
     <PasswordInput label={tr('ui.secrets.value')} value={value} onChange={event => setValue(event.currentTarget.value)} autoComplete="new-password"/>

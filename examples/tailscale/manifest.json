@@ -771,11 +771,5 @@
         "main.wasm"
       ]
     }
-  ],
-  "internalSchemes": [
-    {
-      "scheme": "tail",
-      "targetScheme": "https"
-    }
   ]
 }

@@ -5,12 +5,6 @@
  "id": "local_llm",
  "manifestVersion": 2,
  "name": "Local LLM (wllama)",
- "internalSchemes": [
-  {
-   "scheme": "llm",
-   "targetScheme": "http"
-  }
- ],
  "tools": [
   {
    "description": "Report the local LLM plugin state, bundled/selected model and context size.",
