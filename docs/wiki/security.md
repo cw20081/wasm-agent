@@ -174,7 +174,7 @@ HTTP、插件下載的初始網域、browser controller 的明確 open／navigat
 可撤銷，設定在「設定 → 應用程式 → 網路權限」。未授權的背景請求等待授權
 而非放行。
 
-連線代理 scheme（`internalSchemes`，如 `tail://`）同樣先過授權：目的地以
+內部協定 scheme（plugin 設定綁定，如 `tail://`）同樣先過授權：目的地以
 scheme+host+承載 plugin+method 為單位，陌生目的地跳卡、帶憑證的請求
 卡上明講憑證會經過該 plugin、換承載者重問。未註冊 scheme 明確報錯、
 不降級直連；redirect 逐跳重新路由與授權。代理 plugin 本身看得到它

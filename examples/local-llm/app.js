@@ -1,13 +1,12 @@
-// Local LLM plugin: declares its own internal scheme llm://.
+// Local LLM plugin: an ordinary HTTP request handler.
 //
-// Claims llm:// in the manifest. The host rewrites llm://local/v1/... to
-// http://local/v1/... and hands the plain HTTP request here; this handler
-// answers it with a wasm LLM (wllama = llama.cpp compiled to WebAssembly)
-// instead of a network connection. Every HTTP consumer can then use the
-// local model with no new host interface:
-//   - LLM provider Base URL:  llm://local/v1        (OpenAI chat shape)
-//   - System 1 endpoint:      llm://local/systemone (decision shape)
-//   - other plugins / guest:  fetch('llm://local/v1/chat/completions')
+// The internal scheme binding (default llm:// -> http://) lives in this
+// plugin's settings, not here: the broker matches non-http(s) requests
+// against plugin settings, rewrites the scheme to http, and hands the
+// plain HTTP request to this handler. This code never sees or parses the
+// internal scheme; it answers http://local/v1/... with a wasm LLM
+// (wllama = llama.cpp compiled to WebAssembly). Rename the scheme in
+// settings and consumers use the new name; nothing here changes.
 //
 // The model ships as a SHA-256-pinned workspaceAsset in the manifest: the
 // installer streams it to OPFS (the cache; no re-download on restart) and
@@ -116,7 +115,7 @@ async function probeBundled() {
 function status() {
   const selected = selectedModel();
   return {
-    state, scheme: 'llm', error: lastError,
+    state, error: lastError,
     model: bundled?.id || '', bundled: bundled?.id || '',
     selected: selected.id, kind: bundled?.kind || '',
     nCtx: bundled?.nCtx || 0,
@@ -312,7 +311,7 @@ async function handleRequest({ method, url, body, signal }) {
     return json(200, status());
   }
   if (method !== 'POST')
-    return errorJson(405, { code: 'method-not-allowed', message: `llm://local 只接受 POST（/v1/chat/completions、/systemone）與 GET /v1/models，收到 ${method}。` });
+    return errorJson(405, { code: 'method-not-allowed', message: `本機 LLM 只接受 POST（/v1/chat/completions、/systemone）與 GET /v1/models，收到 ${method}。` });
   let parsed;
   try { parsed = JSON.parse(new TextDecoder().decode(body || new Uint8Array())); }
   catch { return errorJson(400, { code: 'invalid-json', message: '請求 body 不是有效 JSON。' }); }
@@ -331,7 +330,7 @@ async function handleRequest({ method, url, body, signal }) {
       });
     return errorJson(404, {
       code: 'unknown-path',
-      message: `llm://local 沒有 ${path} 這個路徑。可用：POST /v1/chat/completions、POST /systemone、GET /v1/models。`,
+      message: `本機 LLM 沒有 ${path} 這個路徑。可用：POST /v1/chat/completions、POST /systemone、GET /v1/models。`,
     });
   } catch (error) {
     if (signal?.aborted) throw error;

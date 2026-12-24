@@ -37,9 +37,6 @@
      "nCtx": {
       "type": "number"
      },
-     "scheme": {
-      "type": "string"
-     },
      "selected": {
       "type": "string"
      },
@@ -48,14 +45,13 @@
      }
     },
     "required": [
-     "state",
-     "scheme"
+     "state"
     ],
     "type": "object"
    }
   }
  ],
- "version": "1.1.0",
+ "version": "1.1.1",
  "view": "index.html",
  "workspaceAssets": [
   {
@@ -65,7 +61,7 @@
   },
   {
    "path": "app.js",
-   "sha256": "95a68328ac3ef659840ceae03c5b37fc97d4dbef2d3ac88b593188f10c3e49d9",
+   "sha256": "edb7513b68eb10ab08fce7e384c3e9a1253f03abe2c0c6490948c97e82377370",
    "url": "app.js"
   },
   {

@@ -1,8 +1,10 @@
-# Local LLM (wllama connection-proxy example)
+# Local LLM (wllama)
 
-agent 呼叫 wasm 跑的 LLM，不需要新接口：沿用連線代理 scheme。
-本 plugin 在 manifest 宣告 `internalSchemes: llm:// -> http://`，host 把
-`llm://local/v1/...` 改寫成 `http://local/v1/...` 交給 plugin 的
+agent 呼叫 wasm 跑的 LLM，不需要新接口。
+綁定定義在 plugin 設定（manifest `internalSchemes` 只是建議預設
+`llm:// -> http://`，安裝時種進設定，可在設定改名）；broker 看到
+非 http 請求比對設定，把 `llm://local/v1/...` 換成 `http://local/v1/...`
+交給 plugin 的
 `wasmAgentProxy.onFetch` handler；handler 不連網路，直接用 frame 內的
 wllama（llama.cpp 編成的 WebAssembly，GGUF 模型）生成回應。全部 HTTP
 消費者都能走：

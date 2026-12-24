@@ -3,7 +3,7 @@ import {fetchPlugin,maxWorkspaceBytes} from './plugin-fetch.js';
 import {extractArchive} from './plugin-archive.js';
 import {authorizePluginOrigin,pluginNetworkFetch} from './plugin-network.js';
 import {guestNetHandler} from './plugin-guest-net.js';
-import {registerProxyFrame} from './proxy-scheme.js';
+import {registerProxyFrame,pluginSchemeSettings} from './proxy-scheme.js';
 
 const downloadFolder='wasm-plugin-downloads';
 const bridgeDir='__wasm_agent_bridge__';
@@ -262,7 +262,9 @@ export async function mountWorkspacePlugin(frame,payload,signal,storage,launchCo
     const stateChannel=storage ? new MessageChannel() : null;
     const networkChannel=network ? new MessageChannel() : null;
     const guestNetChannel=network?.pkg.workspaceGuestNetwork ? new MessageChannel() : null;
-    const proxyChannel=network?.pkg.proxySchemes?.length ? new MessageChannel() : null;
+    // The scheme binding lives in the plugin settings; the broker matched
+    // it and rewrites to http(s) before handing requests to this frame.
+    const proxyChannel=network?.pkg && pluginSchemeSettings(network.pkg).length ? new MessageChannel() : null;
     let unregisterProxy=null;
     if(proxyChannel){
       unregisterProxy=registerProxyFrame(network.pkg,proxyChannel.port1);

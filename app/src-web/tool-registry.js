@@ -6,7 +6,7 @@ import {checkExchangeName,receivePluginFile,sendPluginFile} from './plugin-file-
 import {fetchPlugin,maxPluginBytes} from './plugin-fetch.js';
 import {downloadWorkspacePlugin,isWorkspaceDownload,isWorkspaceManifest,mountWorkspacePlugin,pluginFrameBlobUrl,readWorkspacePlugin,removeWorkspaceDownload,workspaceFrameUrl} from './workspace-plugin.js';
 import {clearPluginGrants} from './plugin-network.js';
-import {validateProxySchemes,confirmProxyClaims,clearProxyGrants,clearProxySelection,setProxyPackagesProvider} from './proxy-scheme.js';
+import {validateProxySchemes,confirmProxyClaims,clearProxyGrants,clearProxySelection,clearPluginSchemeSettings,pluginSchemeSettings,seedPluginSchemeSettings,setProxyPackagesProvider} from './proxy-scheme.js';
 
 const key = 'wasm-agent-ui-tools-v1';
 const prefix = 'wasm_ui_';
@@ -87,7 +87,7 @@ export function bindPluginVault(client){
 // of swallowing them; callers surface them to the user/agent.
 function clearPluginData(id,{deferVaultErrors=false}={}){
   const errors=[];
-  try {clearPluginGrants(id);clearProxyGrants(id);clearProxySelection(id);}
+  try {clearPluginGrants(id);clearProxyGrants(id);clearProxySelection(id);clearPluginSchemeSettings(id);}
   catch(error){errors.push(error);}
   try {
     if(vaultClient?.removePluginData){vaultClient.removePluginData(id);dropRemoved(id);}
@@ -126,7 +126,7 @@ export function pluginCapabilities(entry){
   if(entry?.headless)capabilities.push('headless');
   if(entry?.canvas && entry?.bridge==='javascript')capabilities.push('canvasUi');
   if(entry?.workspaceStorage==='vault')capabilities.push('vaultStorage');
-  if(entry?.proxySchemes?.length)capabilities.push('proxySchemes:'+entry.proxySchemes.map(c=>c.scheme+'://').join(','));
+  if(entry?.schemeDefaults?.length)capabilities.push('schemeDefaults:'+entry.schemeDefaults.map(c=>c.scheme+'://').join(','));
   const secrets=[...manifestSecretRefs(entry)];
   if(secrets.length)capabilities.push('secretRefs');
   return {capabilities,secrets};
@@ -136,8 +136,8 @@ const capabilityLabels={guestNetwork:'guest network (brokered HTTP/DNS for the g
   fileExchange:'file exchange with the workspace',headless:'headless background mounting',
   vaultStorage:'encrypted per-plugin storage',secretRefs:'named secret references',
   canvasUi:'agent canvas snapshot/click/drag/scroll on the plugin interface'};
-const capabilityLabel=cap=>cap.startsWith('proxySchemes:')
-  ? 'internal scheme '+cap.slice('proxySchemes:'.length)+' (agent routes requests with these schemes to this plugin)'
+const capabilityLabel=cap=>cap.startsWith('schemeDefaults:')
+  ? 'default internal scheme '+cap.slice('schemeDefaults:'.length)+' (seeded into plugin settings; broker routes matching requests to this plugin)'
   : capabilityLabels[cap];
 function grantedSecrets(id){
   try {
@@ -184,7 +184,7 @@ function applySecretConsent(id,{grant=[],revoke=false}={}){
 // were consented for the old code, so re-confirm. Declining restores the
 // sandbox / revokes secret grants instead of blocking the update.
 const manifestTrustFields=row=>JSON.stringify([row?.workspaceLaunchDefaults,row?.workspaceStorageDefaults,
-  row?.workspaceGuestNetwork,row?.workspaceNativeNetwork,row?.workspaceFileExchange,row?.headless,row?.proxySchemes,row?.tools,
+  row?.workspaceGuestNetwork,row?.workspaceNativeNetwork,row?.workspaceFileExchange,row?.headless,row?.schemeDefaults,row?.tools,
   row?.canvas,row?.canvasSelector]);
 function confirmUpdateTrust(entry,current,changed){
   const result={sandbox:current?.sandbox!==false,revokeSecrets:false};
@@ -340,12 +340,13 @@ function manifest(value, source, allowLegacy = false, workspaceManifest = null) 
   const workspaceNativeNetwork=value?.workspaceNativeNetwork;
   for(const flag of [workspaceGuestNetwork,workspaceNativeNetwork])
     if(flag!==undefined && (flag!==true || !workspaceManifest || bridge!=='javascript')) throw invalid();
-  // Each plugin names its own internal schemes in its manifest; the host
-  // matches the scheme in a URL to the bound plugin and routes there.
-  // internalSchemes is the current spelling; proxySchemes is the legacy alias.
+  // Manifest internalSchemes are only suggested defaults for the plugin
+  // settings; the binding itself lives in settings (user-editable) and
+  // the broker matches non-http(s) requests against those settings.
+  // proxySchemes is the legacy alias spelling.
   if(value?.internalSchemes!==undefined && value?.proxySchemes!==undefined) throw invalid();
-  const proxySchemes=validateProxySchemes(value?.internalSchemes ?? value?.proxySchemes,invalid);
-  if(proxySchemes && (!workspaceManifest || bridge!=='javascript' || value?.headless!==true)) throw invalid();
+  const schemeDefaults=validateProxySchemes(value?.internalSchemes ?? value?.proxySchemes,invalid);
+  if(schemeDefaults && (!workspaceManifest || bridge!=='javascript' || value?.headless!==true)) throw invalid();
   const workspaceFileExchange=value?.workspaceFileExchange;
   if(workspaceFileExchange!==undefined && (workspaceFileExchange!==true || !workspaceManifest || bridge!=='javascript')) throw invalid();
   if (value?.headless !== undefined &&
@@ -416,7 +417,7 @@ function manifest(value, source, allowLegacy = false, workspaceManifest = null) 
   return {manifestVersion:value.manifestVersion,id:value.id,name:value.name,version:value.version,
     view,tools,canvas,bridge,headless:value.headless,componentWorld:legacy?undefined:componentWorld,
     ...(canvas && bridge==='javascript' ? {canvasSelector:canvasSelector ?? 'canvas'} : {}),
-    ...(workspaceManifest ? {workspaceManifest,workspaceResources,workspaceMethods,workspaceStartupError,workspaceStorage,workspaceStorageDefaults,workspaceLaunchDefaults,workspaceFileExchange,workspaceGuestNetwork,workspaceNativeNetwork,proxySchemes,viewFallback} : {})};
+    ...(workspaceManifest ? {workspaceManifest,workspaceResources,workspaceMethods,workspaceStartupError,workspaceStorage,workspaceStorageDefaults,workspaceLaunchDefaults,workspaceFileExchange,workspaceGuestNetwork,workspaceNativeNetwork,schemeDefaults,viewFallback} : {})};
 }
 
 export function packages() {
@@ -516,10 +517,10 @@ async function validateView(entry,revision,signal,payload) {
           mountWorkspacePlugin(frame,{...payload,validation:true},mountSignal,entry.workspaceStorage==='vault' ? {
             state:entry.workspaceStorageDefaults || {},save:()=>{},signal,
           } : undefined,entry.workspaceLaunchDefaults,
-          entry.proxySchemes?.length?{pkg:{...entry,revision,workspaceNativeNetwork:false,workspaceGuestNetwork:false},signal:mountSignal}:undefined)
+          pluginSchemeSettings(entry,{seed:false}).length?{pkg:{...entry,revision,workspaceNativeNetwork:false,workspaceGuestNetwork:false},signal:mountSignal}:undefined)
             .then(result=>{
-              if(entry.proxySchemes?.length && !result?.proxyHandler)
-                throw Error('Plugin declares internalSchemes but did not register wasmAgentProxy.onFetch');
+              if(pluginSchemeSettings(entry,{seed:false}).length && !result?.proxyHandler)
+                throw Error('Plugin settings bind an internal scheme but the plugin did not register an HTTP request handler (wasmAgentProxy.onFetch)');
               mounted=true;finishReady();
             },finish);
         }
@@ -624,6 +625,7 @@ export async function installPackage({url,file,binary,resolveBinary,workspaceMan
     const saved = {...entry,source,artifact,workspaceDownload:Boolean(downloaded ||
       current?.workspaceDownload && current.workspaceManifest===entry.workspaceManifest),enabled:current?.enabled ?? true,sandbox:trust.sandbox,revision};
     write([...rows.filter(row=>row.id!==entry.id),saved]);
+    seedPluginSchemeSettings(saved);
     applySecretConsent(entry.id,{grant:grantSecrets,revoke:trust.revokeSecrets});
     forgetBinaryState(current?.revision);
     if (current?.artifact) await removeBinary(current.artifact).catch(()=>{});
@@ -715,6 +717,7 @@ export async function updateWorkspaceManifest(id,value,signal) {
     manifestTrustFields(entry)!==manifestTrustFields(current) || entry.view!==current.view);
   const saved={...entry,source:current.source,workspaceIntegrity:payload.integrity,packageBytes:payload.files.reduce((sum,item)=>sum+item.file.size,0),workspaceDownload:current.workspaceDownload,enabled:current.enabled,sandbox:trust.sandbox,revision};
   write(rows.map(row=>row.id===id?saved:row));
+  seedPluginSchemeSettings(saved);
   applySecretConsent(id,{grant:grantSecrets,revoke:trust.revokeSecrets});
   forgetBinaryState(current.revision);
   return saved;
@@ -757,7 +760,7 @@ export function compatibility(pkg, operation, {background=false, revision, grant
   if(![...pkg.tools,...(pkg.canvas?canvasTools:[])].some(tool=>tool.name===operation))return result('unsupported','operation');
   if(background){
     const restriction=pkg.builtin?'builtin':pkg.workspaceGuestNetwork?'guest-network':
-      pkg.workspaceNativeNetwork?'native-network':pkg.proxySchemes?.length?'proxy-scheme':pkg.workspaceFileExchange?'file-exchange':
+      pkg.workspaceNativeNetwork?'native-network':pluginSchemeSettings(pkg).length?'proxy-scheme':pkg.workspaceFileExchange?'file-exchange':
       pkg.workspaceManifest && pkg.sandbox===false?'sandbox-off':null;
     if(restriction)return result('foreground_only',restriction);
     if(pkg.runtime || pkg.workspaceManifest){
@@ -766,7 +769,7 @@ export function compatibility(pkg, operation, {background=false, revision, grant
     }
   }
   if([...manifestSecretRefs(pkg)].some(name=>!grants.includes(name)))return result('requires_consent','secret');
-  if(pkg.workspaceGuestNetwork || pkg.workspaceNativeNetwork || pkg.proxySchemes?.length)return result('requires_consent','destination');
+  if(pkg.workspaceGuestNetwork || pkg.workspaceNativeNetwork || pluginSchemeSettings(pkg).length)return result('requires_consent','destination');
   return result('available',null);
 }
 function describeOperation(pkg,tool){
@@ -774,7 +777,7 @@ function describeOperation(pkg,tool){
   return {operation:tool.name,foreground:compatibility(pkg,tool.name,{grants}),
     background:compatibility(pkg,tool.name,{background:true,grants}),
     fileDirections:pkg.workspaceFileExchange?['to_plugin','to_workspace']:[],
-    destinations:pkg.workspaceGuestNetwork||pkg.workspaceNativeNetwork||pkg.proxySchemes?.length?'runtime_consent':[],
+    destinations:pkg.workspaceGuestNetwork||pkg.workspaceNativeNetwork||pluginSchemeSettings(pkg).length?'runtime_consent':[],
     outputBytes:resultLimit,cancellation:'host_abort',sideEffects:'unknown'};
 }
 function requireCompatible(pkg,tool,options){
@@ -836,7 +839,7 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
     if (!checkValue(management.input_schema, request.arguments)) throw invalid();
     if (signal.aborted) throw Error('ui.tools.cancelled');
     if(management.name.endsWith('__catalog')) return JSON.stringify({
-      installed:packages().map(pkg=>({id:pkg.id,name:pkg.name,version:pkg.version,enabled:isEnabledPlugin(pkg),proxySchemes:pkg.proxySchemes||[]})),
+      installed:packages().map(pkg=>({id:pkg.id,name:pkg.name,version:pkg.version,enabled:isEnabledPlugin(pkg),internalSchemes:pluginSchemeSettings(pkg)})),
     });
     if (['wasm_ui_plugin__send_file','wasm_ui_plugin__receive_file'].includes(management.name)) {
       const {id,path:inputPath,name}=request.arguments;
@@ -889,7 +892,7 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
         capabilities:pluginCapabilities(pkg).capabilities,
         secretReferences:pluginCapabilities(pkg).secrets,
         sandbox:pkg.workspaceManifest?pkg.sandbox!==false:undefined,
-        limits:pkg.limits,fileExchange:pkg.workspaceFileExchange,proxySchemes:pkg.proxySchemes||[],tools:[...pkg.tools,...(pkg.canvas?canvasTools:[])],
+        limits:pkg.limits,fileExchange:pkg.workspaceFileExchange,internalSchemes:pluginSchemeSettings(pkg),tools:[...pkg.tools,...(pkg.canvas?canvasTools:[])],
       });
       await changePackage(pkg.id,management.name.endsWith('__uninstall')?null:false);
       return JSON.stringify({id:pkg.id,enabled:false});

@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import {
   validateProxySchemes, isProxySchemeUrl, setProxyPackagesProvider,
   registerProxyFrame, proxyFetch, proxyGrants, selectProxyScheme,
+  pluginSchemeSettings, setPluginSchemeSettings, seedPluginSchemeSettings,
 } from '../../app/src-web/proxy-scheme.js';
 
 const store = new Map();
@@ -23,7 +24,7 @@ globalThis.confirm = text => { confirmTexts.push(text); return confirmAnswer; };
 const invalid = () => Error('invalid');
 const pkg = {
   id: 'tail_plugin', name: 'Tail', revision: 'rev1', enabled: true,
-  proxySchemes: [{scheme: 'tail', targetScheme: 'https'}],
+  schemeDefaults: [{scheme: 'tail', targetScheme: 'https'}],
 };
 setProxyPackagesProvider(() => [pkg]);
 
@@ -259,4 +260,33 @@ test('risk-filter hit cards even for a granted destination and records no grant'
     confirmAnswer = true;
     unregister();
   }
+});
+
+test('binding lives in plugin settings: rename reroutes, old name fail-closed', async () => {
+  store.clear(); confirmAnswer = true;
+  // Manifest default seeds the settings once; broker reads settings.
+  assert.deepEqual(seedPluginSchemeSettings(pkg), [{scheme: 'tail', targetScheme: 'https'}]);
+  assert.deepEqual(pluginSchemeSettings(pkg), [{scheme: 'tail', targetScheme: 'https'}]);
+  const requests = [];
+  const unregister = registerFake(pkg, echoHandler(requests));
+  try {
+    await (await proxyFetch({url: 'tail://nas.internal/api', method: 'GET', headers: []})).text();
+    assert.equal(requests.at(-1).url, 'https://nas.internal/api');
+    // User renames the binding in settings: routing follows immediately,
+    // the plugin only ever sees the rewritten http(s) request.
+    setPluginSchemeSettings(pkg.id, [{scheme: 'mesh', targetScheme: 'http'}]);
+    await (await proxyFetch({url: 'mesh://nas.internal/api', method: 'GET', headers: []})).text();
+    assert.equal(requests.at(-1).url, 'http://nas.internal/api');
+    await assert.rejects(
+      proxyFetch({url: 'tail://nas.internal/api', method: 'GET', headers: []}),
+      /No plugin settings bind tail:\/\//);
+    // Clearing the settings unbinds entirely; manifest defaults do not
+    // resurrect behind the user's back.
+    setPluginSchemeSettings(pkg.id, []);
+    assert.deepEqual(pluginSchemeSettings(pkg), []);
+    await assert.rejects(
+      proxyFetch({url: 'mesh://nas.internal/api', method: 'GET', headers: []}),
+      /scheme-unregistered|No plugin settings bind/);
+    assert.throws(() => setPluginSchemeSettings(pkg.id, [{scheme: 'https'}]), /Invalid/);
+  } finally { unregister(); }
 });

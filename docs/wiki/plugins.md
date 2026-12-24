@@ -42,22 +42,26 @@ GitHub release 上傳步驟。開發工具（adapter 原始碼、build script、
 含 `terminal.html` 與 `guest-tls/` 原始碼，tailscale 目錄含 `bridge/`
 建置原始碼與面板檔案。這些範例可安裝，但新範例應採用上述標準形狀。
 
-## 內部協定 scheme（internalSchemes）
+## 內部協定 scheme（plugin 設定綁定）
 
-沒有專門的「proxy plugin」類別。任何 plugin 都可以在自己的 manifest
-設定內部協定名稱，agent 看到 URL 的 scheme 就比對綁定、把請求打給
-那個 plugin。Plugin 可以宣告自己承載一個自訂 URL scheme，讓所有 HTTP 消費者——agent、
-provider／MCP endpoint、其他 plugin 的 `fetch`、guest network——都能用
-這個 scheme 連線，連線方式（登入、隧道、名稱解析）全由 plugin 自己處理，
-host 不需要知道。Manifest（workspace + javascript bridge + `headless:true`）：
+沒有專門的「proxy plugin」類別，scheme 綁定也不由 plugin 程式碼處理：
+**綁定定義在每個 plugin 的設定裡**（設定 → 網路權限，每個 plugin 一區，
+使用者可見、可改名、可刪除）。Broker 看到非 http(s) 的請求時，比對
+所有 plugin 設定裡的綁定，找到符合的 plugin，把協定換成設定裡的目標
+（預設 `http`，也可 `https`），再把一般 HTTP 請求交給那個 plugin。
+Plugin 只收到 http(s) 請求、處理內容，完全不知道也不解析內部協定名稱；
+在設定裡把 `llm` 改名成 `model`，路由立刻跟著變，plugin 不用改。
+
+Manifest 的 `internalSchemes` 只是**建議預設值**：安裝時經確認卡種進
+plugin 設定，之後設定是唯一依據，plugin 更新不會覆寫使用者改過的綁定。
 
 ```json
 "internalSchemes": [{"scheme": "tail", "targetScheme": "https"}]
 ```
 
-Plugin 在 frame 內註冊一個 handler，收到改寫後的一般 HTTP 請求、回傳
-`Response`（可串流，host 以 pull 背壓逐塊讀取，取消會傳到 handler 的
-`signal`）：
+Plugin（workspace + javascript bridge + `headless:true`）在 frame 內註冊
+一個 HTTP handler，收到 broker 改寫後的請求、回傳 `Response`（可串流，
+host 以 pull 背壓逐塊讀取，取消會傳到 handler 的 `signal`）：
 
 ```js
 wasmAgentProxy.onFetch(async ({method, url, headers, body, signal}) => {
@@ -66,26 +70,27 @@ wasmAgentProxy.onFetch(async ({method, url, headers, body, signal}) => {
 });
 ```
 
-之後 `tail://nas.internal/api` 就能用在 provider Base URL、MCP endpoint、
-plugin 的 `fetch('tail://...')` 與 guest 的 HTTP 請求。規則：
+之後綁定的 scheme 就能用在 provider Base URL、MCP endpoint、其他
+plugin 的 `fetch('tail://...')` 與 guest 的 HTTP 請求——全部消費者都能走。
+規則：
 
-- `http/https/ws/wss/file/data/blob/javascript` 等保留 scheme 不能宣告，
-  正常流量不會被劫持；`targetScheme` 只能是 `http` 或 `https`。
-- 安裝／更新新增 scheme 時跳確認卡列出宣告；同 scheme 被兩個 plugin
-  宣告時由使用者選承載者（設定 → 網路權限可切換），不默默搶。
+- `http/https/ws/wss/file/data/blob/javascript` 等保留 scheme 不能綁定，
+  正常流量不會被劫持；目標協定只能是 `http` 或 `https`。
+- 安裝時確認卡列出建議預設；同 scheme 被兩個 plugin 設定綁定時由使用者
+  選承載者（設定 → 網路權限可切換），不默默搶。
 - 目的地授權以 scheme+host+承載 plugin+method 為單位：陌生目的地跳卡、
   記住、可撤銷；換承載 plugin 要重問。帶憑證（API key／授權標頭）的
   請求另有 scope，卡上明講憑證會經過 plugin。
-- 未註冊的 scheme 明確報錯，**絕不降級成 https 直連**（內部主機名不會
-  洩漏到公開 DNS）。Redirect 由 host 跟隨並逐跳重新路由與授權；
-  Location 寫成 target scheme 形狀時映射回 proxy scheme，不變成公開直連。
-  Provider／MCP 流量不跟隨 redirect，與直連路徑一致。
-- Plugin 不能把自己宣告的 scheme 路由給自己（防遞迴）。
-- 背景（分頁關閉）不能用：代理需要 plugin frame 掛在 app 分頁，排程時
-  明確回 `BG_NEEDS_ATTENTION`／foreground-only，不假裝能跑。
+- 沒有任何設定綁定的 scheme 明確報錯，**絕不降級成 https 直連**
+  （內部主機名不會洩漏到公開 DNS）。Redirect 由 broker 跟隨並逐跳重新
+  比對設定與授權；Location 寫成目標協定形狀時映射回內部 scheme，
+  不變成公開直連。Provider／MCP 流量不跟隨 redirect，與直連路徑一致。
+- Plugin 不能把綁定給自己的 scheme 路由給自己（防遞迴）。
+- 背景（分頁關閉）不能用：handler 需要 plugin frame 掛在 app 分頁，
+  排程時明確回 foreground-only，不假裝能跑。
 
-範例就是一般 plugin 自己宣告：Tailscale Bridge 宣告 `tail:// -> https://`
-（節點服務需提供 TLS）、Local LLM 宣告 `llm:// -> http://`。
+範例預設：Tailscale Bridge 設定預設 `tail:// -> https://`（節點服務需
+提供 TLS）、Local LLM 設定預設 `llm:// -> http://`。兩者都可在設定改名。
 
 ## 安全與生命週期
 

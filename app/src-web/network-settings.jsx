@@ -1,7 +1,34 @@
 import React,{useEffect,useState} from 'react';
-import {Button,Group,Stack,Text,TextInput} from '@mantine/core';
+import {Button,Group,Select,Stack,Text,TextInput} from '@mantine/core';
 import {networkGrants,revokeNetworkGrant} from './plugin-network.js';
-import {registeredProxySchemes,selectProxyScheme,proxyGrants,revokeProxyGrant} from './proxy-scheme.js';
+import {registeredProxySchemes,selectProxyScheme,proxyGrants,revokeProxyGrant,pluginSchemeSettings,setPluginSchemeSettings} from './proxy-scheme.js';
+
+
+// Internal scheme bindings live in each plugin's settings: the broker
+// matches non-http(s) requests against these, rewrites the scheme to the
+// configured target, and hands the HTTP request to that plugin.
+function PluginSchemeSettings({tr,pkg}){
+  const [rows,setRows]=useState(()=>pluginSchemeSettings(pkg));
+  const [error,setError]=useState('');
+  const save=next=>{try{setRows(setPluginSchemeSettings(pkg.id,next));setError('');}
+    catch{setError(tr('ui.proxy.scheme_invalid'));}};
+  return <Stack gap={2}><Text fw={600} size="sm">{pkg.name}</Text>
+    {rows.map((row,index)=><Group key={index}>
+      <TextInput aria-label={tr('ui.proxy.scheme_name')} value={row.scheme} w={110}
+        onChange={e=>setRows(rows.map((r,i)=>i===index?{...r,scheme:e.currentTarget.value}:r))}/>
+      <Text size="sm">:// →</Text>
+      <Select aria-label={tr('ui.proxy.scheme_target')} value={row.targetScheme} w={100}
+        data={['http','https']}
+        onChange={value=>setRows(rows.map((r,i)=>i===index?{...r,targetScheme:value||'http'}:r))}/>
+      <Text size="sm">://</Text>
+      <Button variant="subtle" size="compact-xs" onClick={()=>save(rows)}>{tr('ui.proxy.scheme_save')}</Button>
+      <Button variant="subtle" size="compact-xs" onClick={()=>save(rows.filter((_,i)=>i!==index))}>{tr('ui.tools.network_revoke')}</Button>
+    </Group>)}
+    <Group><Button variant="subtle" size="compact-xs"
+      onClick={()=>setRows([...rows,{scheme:'',targetScheme:'http'}])}>{tr('ui.proxy.scheme_add')}</Button></Group>
+    {error&&<Text role="alert" c="red" size="sm">{error}</Text>}
+  </Stack>;
+}
 
 export function NetworkSettings({tr,packages}){
   const [version,update]=useState(0),[value,setValue]=useState(''),[error,setError]=useState('');
@@ -36,7 +63,11 @@ export function NetworkSettings({tr,packages}){
     <Group><TextInput aria-label={tr('ui.network.browser')} aria-invalid={invalidField==='browser'} error={invalidField==='browser'?error:undefined} placeholder="https://example.com" value={browserValue} onChange={e=>{setBrowserValue(e.currentTarget.value);if(invalidField==='browser'){setInvalidField('');setError('');}}}/><Button onClick={addBrowser}>{tr('ui.network.add')}</Button></Group>
     {browserOrigins.map(origin=><Group key={origin}><Text size="sm">{origin}</Text><Button variant="subtle" size="compact-xs" onClick={()=>browserPolicy.remove(origin).catch(()=>setError(tr('ui.network.sync_error')))}>{tr('ui.tools.network_revoke')}</Button></Group>)}
     {packages.filter(pkg=>pkg.workspaceManifest&&networkGrants(pkg.id).length).map(pkg=><Stack key={pkg.id} gap={2}><Text fw={600} size="sm">{pkg.name}</Text>{networkGrants(pkg.id).map(origin=><Group key={origin}><Text size="sm">{origin}</Text><Button variant="subtle" size="compact-xs" onClick={()=>revokeNetworkGrant(pkg.id,origin)}>{tr('ui.tools.network_revoke')}</Button></Group>)}</Stack>)}
-    {registeredProxySchemes().length>0&&<><Text fw={600} size="sm">{tr('ui.proxy.title')}</Text>
+    {packages.some(pkg=>pkg.workspaceManifest&&pkg.headless)&&<><Text fw={600} size="sm">{tr('ui.proxy.title')}</Text>
+    <Text size="sm">{tr('ui.proxy.settings_description')}</Text>
+    {packages.filter(pkg=>pkg.workspaceManifest&&pkg.headless).map(pkg=><PluginSchemeSettings key={'schemes-'+pkg.id} tr={tr} pkg={pkg}/>)}
+    </>}
+    {registeredProxySchemes().length>0&&<><Text fw={600} size="sm">{tr('ui.proxy.carrier_title')}</Text>
     <Text size="sm">{tr('ui.proxy.description')}</Text>
     {registeredProxySchemes().map(row=><Group key={row.scheme}><Text size="sm">{row.scheme}:// → {row.targetScheme}://</Text>
       {row.plugins.map(plugin=><Button key={plugin.id} variant={row.selected===plugin.id?'filled':'subtle'} size="compact-xs"
