@@ -219,6 +219,10 @@ impl Broker {
         let (url, payload) = decision_payload(&cfg, body)?;
         let mut headers = vec![llm::Header { name:"Content-Type", value:"application/json".into(), secret:false }];
         if cfg.requires_auth { headers.push(llm::Header { name:"Authorization", value:format!("Bearer {secret}"), secret:true }); }
+        // Internal-scheme endpoints are served by a local plugin that may
+        // cold-load a model (hundreds of MiB) on first call; the remote
+        // 15s budget would always time out. Remote endpoints keep 15s.
+        let budget = if url.starts_with("http://") || url.starts_with("https://") { 15 } else { 180 };
         let request = llm::HttpRequest { url, headers, body:serde_json::to_vec(&payload)? };
         let response = async {
             if !cfg.extension_proxy {
@@ -243,7 +247,7 @@ impl Broker {
                 Ok(serde_json::from_str(&body)?)
             }
         };
-        crate::network::timed(response, std::time::Duration::from_secs(15), "System 1").await?
+crate::network::timed(response, std::time::Duration::from_secs(budget), "System 1").await?
     }
 }
 
