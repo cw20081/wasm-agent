@@ -70,7 +70,9 @@ fn extract_script(text: &str) -> Result<(String, Option<String>), String> {
     let mut lines = text.lines().peekable();
     while let Some(line) = lines.next() {
         let fence = line.trim();
-        let is_js = matches!(fence, "```javascript" | "```js");
+        let info = fence.strip_prefix("```").unwrap_or("");
+        let lang = info.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+        let is_js = fence.starts_with("```") && matches!(lang.as_str(), "javascript" | "js");
         if !is_js {
             out.push_str(line);
             out.push('\n');
@@ -109,14 +111,25 @@ fn extract_script(text: &str) -> Result<(String, Option<String>), String> {
 /// runs. Plain bodies with their own `return` pass through unchanged.
 fn wrap_iife(code: &str) -> String {
     let head = code.trim_start();
-    let iife = head.starts_with("function")
+    let tail = code.trim_end().trim_end_matches(';').trim_end();
+    // A whole-block function expression/declaration: invoke it (an
+    // uninvoked arrow would otherwise silently succeed doing nothing).
+    // An already-invoked IIFE is returned as-is, never double-invoked.
+    let function_form = head.starts_with("function")
         || head.starts_with("async function")
         || head.starts_with("(async")
-        || head.starts_with("(()");
-    if iife {
+        || head.starts_with("(()")
+        || head.starts_with("async ()")
+        || head.starts_with("async(")
+        || head.starts_with("() =>")
+        || head.starts_with("()=>");
+    if !function_form {
+        return code.to_owned();
+    }
+    if tail.ends_with("()") && (head.starts_with('(') || tail.contains("}()")) {
         format!("return await ({code});")
     } else {
-        code.to_owned()
+        format!("return await ({code})();")
     }
 }
 
@@ -351,4 +364,51 @@ mod tests {
                 .contains("sub_recipes")
         );
     }
+    #[tokio::test]
+    async fn stress_script_fence_and_function_expression_shapes(){
+        let fs=crate::MemFs::default();
+        // Case-insensitive fence + info string.
+        fs.write("a.yaml","title: A\ndescription: A\nprompt: |-\n  ```JavaScript title=run\n  return 1;\n  ```\n").await.unwrap();
+        assert!(prepare_script(&fs,"a.yaml","").await.unwrap().is_some(),"capitalised fence ignored");
+        // Arrow function expression without invocation must run, not silently no-op.
+        fs.write("b.yaml","title: B\ndescription: B\nprompt: |-\n  ```javascript\n  async () => { return await tools.todo_read({}); }\n  ```\n").await.unwrap();
+        let script=prepare_script(&fs,"b.yaml","").await.unwrap().unwrap();
+        assert!(script.code.contains(")()")||script.code.contains(") ()"),"arrow not invoked: {}",script.code);
+        // Named function declaration likewise.
+        fs.write("c.yaml","title: C\ndescription: C\nprompt: |-\n  ```javascript\n  async function main() { return 2; }\n  ```\n").await.unwrap();
+        let script=prepare_script(&fs,"c.yaml","").await.unwrap().unwrap();
+        assert!(script.code.trim_end().ends_with(")();"),"named fn not invoked: {}",script.code);
+        // Already-invoked IIFE must not be double-invoked.
+        fs.write("d.yaml","title: D\ndescription: D\nprompt: |-\n  ```javascript\n  (async () => { return 3; })()\n  ```\n").await.unwrap();
+        let script=prepare_script(&fs,"d.yaml","").await.unwrap().unwrap();
+        assert!(!script.code.contains(")()();"),"double invoke: {}",script.code);
+        // Plain body unchanged.
+        fs.write("e.yaml","title: E\ndescription: E\nprompt: |-\n  ```javascript\n  const x = 1;\n  return x;\n  ```\n").await.unwrap();
+        let script=prepare_script(&fs,"e.yaml","").await.unwrap().unwrap();
+        assert!(script.code.starts_with("const x"),"{}",script.code);
+    }
+
+    #[tokio::test]
+    async fn stress_recipe_branches_and_parameter_failures() {
+        let fs = crate::MemFs::default();
+        // Condition branches both preserved verbatim for the sandbox.
+        fs.write("branch.yaml", "title: B\ndescription: B\nprompt: |-\n  ```javascript\n  const rows = JSON.parse(await tools.read_file({path: input.file}));\n  if (rows.length > input.limit) { await tools.write_file({path: 'alert.md', content: 'over'}); return {branch: 'over'}; }\n  await tools.write_file({path: 'ok.md', content: 'ok'});\n  return {branch: 'ok'};\n  ```\nparameters:\n- key: file\n  input_type: string\n  requirement: required\n  description: Input\n- key: limit\n  input_type: number\n  requirement: optional\n  default: '3'\n  description: Limit\n").await.unwrap();
+        let script = prepare_script(&fs, "branch.yaml", r#"{"file":"data.json","limit":5}"#).await.unwrap().unwrap();
+        assert!(script.code.contains("branch: 'over'") && script.code.contains("branch: 'ok'"));
+        assert_eq!(script.input["limit"], 5);
+        // Failure recovery shapes: missing required, bad JSON, non-object,
+        // unknown parameter, wrong type, missing file, bad YAML.
+        assert!(prepare_script(&fs, "branch.yaml", "{}").await.is_err());
+        assert!(prepare_script(&fs, "branch.yaml", "{not json").await.is_err());
+        assert!(prepare_script(&fs, "branch.yaml", "[1,2]").await.is_err());
+        assert!(prepare_script(&fs, "branch.yaml", r#"{"file":"x","nope":1}"#).await.is_err());
+        assert!(prepare_script(&fs, "branch.yaml", r#"{"file":"x","limit":"abc"}"#).await.is_err());
+        assert!(prepare_script(&fs, "missing.yaml", "{}").await.is_err());
+        fs.write("bad.yaml", "title: [unclosed\n").await.unwrap();
+        assert!(prepare_script(&fs, "bad.yaml", "{}").await.is_err());
+        // Empty / oversized script fail closed.
+        fs.write("empty.yaml", "title: E\ndescription: E\nprompt: |-\n  ```javascript\n  ```\n").await.unwrap();
+        assert!(prepare_script(&fs, "empty.yaml", "{}").await.is_err());
+    }
+
 }

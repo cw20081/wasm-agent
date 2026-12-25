@@ -1047,7 +1047,7 @@ impl JsToolCaller for JsToolBridge {
             }
             *calls
         };
-        let key = format!("{name}:{}", args);
+        let key = format!("{name}:{}", canonical_args(&args));
         if self.denied.lock().unwrap().contains(&key) {
             return Err(
                 "This exact call was already denied in this run. Do not retry it.".into(),
@@ -1076,6 +1076,38 @@ impl JsToolCaller for JsToolBridge {
         let text = strip_untrusted_fence(name, &text);
         Ok(serde_json::from_str(&text).unwrap_or(Value::String(text.to_owned())))
     }
+}
+
+/// Canonical form for denied-call identity: key order and path aliases
+/// (/workspace/x vs ./x) must not let a denied call re-card itself.
+fn canonical_args(args: &Value) -> String {
+    fn canon(v: &Value) -> Value {
+        match v {
+            Value::Object(map) => {
+                let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+                entries.sort_by(|a, b| a.0.cmp(b.0));
+                Value::Object(
+                    entries
+                        .into_iter()
+                        .map(|(k, val)| {
+                            let val = if k == "path" {
+                                val.as_str()
+                                    .and_then(|p| crate::clean_path(p).ok())
+                                    .map(Value::String)
+                                    .unwrap_or_else(|| canon(val))
+                            } else {
+                                canon(val)
+                            };
+                            (k.clone(), val)
+                        })
+                        .collect(),
+                )
+            }
+            Value::Array(items) => Value::Array(items.iter().map(canon).collect()),
+            other => other.clone(),
+        }
+    }
+    canon(args).to_string()
 }
 
 fn strip_untrusted_fence<'a>(tool: &str, text: &'a str) -> &'a str {

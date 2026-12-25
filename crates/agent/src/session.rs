@@ -1022,8 +1022,18 @@ impl Agent {
         if !plan && self.tools.mode() != crate::GooseMode::Chat && !text.trim_start().starts_with('/')
         {
             let fs = self.workspace_fs();
-            if let Ok(rules) = crate::optimize::load_enabled_rules(fs.as_ref()).await {
-                let relevant = crate::optimize::relevant_rules(&rules, text);
+            match crate::optimize::load_enabled_rules(fs.as_ref()).await {
+                Err(e) => {
+                    // Corrupt registry: rules are off this turn, visibly,
+                    // never silently (constraints would otherwise vanish).
+                    self.tools.set_rule_note(Some(format!(
+                        "已定義規則載入失敗（{e}），本回合未套用任何規則、未自動執行。請檢查 .goose/optimize/enabled.json 後再試，並告知使用者。"
+                    )));
+                }
+                Ok(rules) => {
+                // Dispatch constraints cover more rules than the context
+                // summary cap, so a 4th relevant rule still protects inputs.
+                let relevant = crate::optimize::relevant_rules_capped(&rules, text, 20);
                 self.tools.set_active_rules(
                     relevant.iter().map(|(rule, _)| (*rule).clone()).collect(),
                 );
@@ -1039,7 +1049,12 @@ impl Agent {
                         strong[0].0.slug, strong[1].0.slug
                     ));
                 } else if let Some((rule, score)) = strong.first() {
-                    if rule.has_script && self.tools.has_javascript() {
+                    if let Some(block) = rule.auto_run_block(text) {
+                        note = Some(format!(
+                            "已定義規則 {} 相關（相關性 {score}）但{block}。請依規則摘要回覆，不要自行執行其步驟。",
+                            rule.slug
+                        ));
+                    } else if rule.has_script && self.tools.has_javascript() {
                         match crate::recipes::prepare_script(fs.as_ref(), &rule.path, "").await {
                             Ok(Some(script)) => {
                                 let outcome = self.run_javascript(&script.code, &script.input).await;
@@ -1049,7 +1064,7 @@ impl Agent {
                                         rule.slug
                                     ),
                                     Err(e) => format!(
-                                        "已定義規則 {} 高度符合本次請求（相關性 {score}），系統自動執行其程式化步驟但未完成：{e}\n不要重試被拒絕的呼叫；向使用者說明並依規則約束處理。",
+                                        "已定義規則 {} 高度符合本次請求（相關性 {score}），系統自動執行其程式化步驟但未完成：{e}\n前段步驟可能已生效；先檢查輸出檔現況再決定，不要整段重跑、不要重試被拒絕的呼叫；向使用者說明並依規則約束處理。",
                                         rule.slug
                                     ),
                                 });
@@ -1066,6 +1081,7 @@ impl Agent {
                 }
                 if let Some(note) = note {
                     self.tools.set_rule_note(Some(note));
+                }
                 }
             }
         }

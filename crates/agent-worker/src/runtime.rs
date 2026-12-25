@@ -1236,7 +1236,7 @@ impl Runtime {
         };
         if let Ok(repeats) =
             agent::optimize::record_observation(self.fs().as_ref(), mark).await
-            && repeats == agent::optimize::MIN_EPISODES
+            && repeats >= agent::optimize::MIN_EPISODES
         {
             let _ = self.optimize_review().await;
         }
