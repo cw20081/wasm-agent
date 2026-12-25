@@ -661,7 +661,7 @@ impl SessionClient {
                 }
                 return Ok(result);
             }
-            "_wasm_agent/settings/workspace" | "_wasm_agent/settings/memory" | "_wasm_agent/settings/reviews" => {
+            "_wasm_agent/settings/workspace" | "_wasm_agent/settings/memory" | "_wasm_agent/settings/reviews" | "_wasm_agent/settings/optimize" => {
                 return self.local.request(method, params).await;
             }
             "_wasm_agent/sessions/more" => {

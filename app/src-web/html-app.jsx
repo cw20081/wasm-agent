@@ -43,6 +43,42 @@ function ReviewHistory({request,tr,busy}) {
   </div>;
 }
 
+function OptimizePanel({request,tr,busy}) {
+  const [data,setData]=useState(null);
+  const [error,setError]=useState('');
+  const [notice,setNotice]=useState('');
+  const call=async params=>{
+    try{const result=await request('_wasm_agent/settings/optimize',params);setError('');return result;}
+    catch(e){setError(e.message);return null;}
+  };
+  const load=async()=>{const result=await call({action:'list'});if(result)setData(result);};
+  const review=async()=>{const result=await call({action:'review'});if(result){setNotice(result.report||'');await load();}};
+  const enable=async slug=>{
+    const result=await call({action:'enable',slug});
+    if(result){setNotice(result.enabled||'');await load();}
+  };
+  return <div>
+    <InfoHeading text={tr('ui.optimize.title')} hint={tr('ui.optimize.hint')} size="md"/>
+    <Button variant="default" disabled={busy} onClick={review}>{tr('ui.optimize.review')}</Button>{' '}
+    <Button variant="default" disabled={busy} onClick={load}>{tr('ui.optimize.refresh')}</Button>
+    {error && <p role="alert">{error}</p>}
+    {notice && <pre>{notice}</pre>}
+    {data && data.drafts.length===0 && <p>{tr('ui.optimize.empty')}</p>}
+    {data?.drafts.map(draft=><div key={draft.slug} className="settings-block">
+      <p><strong>{draft.slug}</strong> · {tr('ui.optimize.successes',{ok:draft.successes,total:draft.episodes})}</p>
+      <details><summary>{tr('ui.optimize.evidence')}</summary>
+        <p>{tr('ui.optimize.bound_tools')}：{draft.bound_tools.join(', ')}</p>
+        <p>{tr('ui.optimize.signature')}：{draft.signature}</p>
+        <p>{tr('ui.optimize.intents')}：{draft.intents.join('；')}</p>
+        <p>{tr('ui.optimize.constraint')}：{draft.constraint}</p>
+        <p>SHA-256：{draft.sha256}</p>
+      </details>
+      <Button variant="default" disabled={busy} onClick={()=>enable(draft.slug)}>{tr('ui.optimize.enable')}</Button>
+    </div>)}
+    {data?.enabled.map(slug=><p key={slug}>{tr('ui.optimize.enabled')}：{slug}</p>)}
+  </div>;
+}
+
 export function HtmlApp({AcpClient, i18n}) {
   const [data,setData]=useState(initial), ref=useRef(data), activity=useRef(Date.now()), history=useRef([]), historyIndex=useRef(-1), draft=useRef(''), scroll=useRef({follow:true,loading:false}), explicitLocale=useRef(false), dialogs=useRef({});
   const recoveryInput=useRef(null);
@@ -238,7 +274,14 @@ export function HtmlApp({AcpClient, i18n}) {
     const files=attachments[id]||[];
     if (!text && !files.length) return;setCommandReply('');scroll.current.follow=true;history.current=history.current.at(-1)===text?history.current:[...history.current.slice(-99),text];historyIndex.current=-1;draft.current='';update({busy:true,prompt:'',stream:'',optimistic:{...x.optimistic,[id]:{text,base:(x.snapshot?.transcript||[]).length}}});try{const blocks=[];for(const file of files){if(file.block){blocks.push(file.block);continue;}const bytes=new Uint8Array(await file.file.arrayBuffer());if(x.snapshot?.backend==='goose'){if(file.file.type.startsWith('image/')||bytes.length<=128*1024)blocks.push(JSON.parse(c.remoteAttachment(id,file.name,file.file.type,bytes)));else {const path=await c.uploadRemote(id,'uploads/'+file.name,bytes);blocks.push({type:'text',text:path});}}else {const path=await c.uploadFile(file.name,bytes);blocks.push({type:'text',text:'/workspace/'+path});}}const result=JSON.parse(await c.request('session/prompt',JSON.stringify({sessionId:id,prompt:[...(text?[{type:'text',text}]:[]),...blocks],_meta:{wasm_agent:{attachments:files.length>0}}})));if(ref.current.client!==c)return;
     if(files.length)setAttachments(all=>{const next={...all};delete next[id];return next;});
-    if(state().active!==id)return;refresh();if(text.startsWith('/')&&result._meta?.wasm_agent?.reply)setCommandReply(result._meta.wasm_agent.reply);update({stream:''});}catch(e){if(ref.current.client===c){if(state().active===id)update({prompt:text});report(e);}}finally{if(ref.current.client===c)update(x=>{const optimistic={...x.optimistic};delete optimistic[id];return {optimistic,pending:x.pending.filter(p=>p.params.sessionId!==id),busy:!!state().running};});}});
+    if(state().active!==id)return;refresh();
+    // Replies recorded as conversation turns (recipe runs, /optimize)
+    // already live in the transcript; only ephemeral command replies
+    // (mode/model/...) use the composer popover.
+    const reply=result._meta?.wasm_agent?.reply;
+    const recorded=reply&&(state().transcript||[]).some(([user,body])=>!user&&body===reply);
+    if(text.startsWith('/')&&reply&&!recorded)setCommandReply(reply);
+    update({stream:''});}catch(e){if(ref.current.client===c){if(state().active===id)update({prompt:text});report(e);}}finally{if(ref.current.client===c)update(x=>{const optimistic={...x.optimistic};delete optimistic[id];return {optimistic,pending:x.pending.filter(p=>p.params.sessionId!==id),busy:!!state().running};});}});
   const providerOpen=(action,id)=>{const c=ref.current.client,original=c&&action==='edit'?JSON.parse(c.publicConfig(id)):{},kind=original.decision_api==='cloudflare'?'cloudflaredecision':original.kind||'openai',p=c?JSON.parse(c.profiles()):null;update({providerAction:action,providerId:id,providerOriginal:original,provider:{name:action==='edit'?p.entries.find(x=>x.id===(id||p.active))?.name||'Default':'Default',kind,url:original.base_url||defaults[kind],model:original.model||'auto',secret:'',transport:original.userscript_proxy?'userscript':original.extension_proxy?'extension':'direct',login:original.device_login?'device':'callback',max:original.max_tokens||1024,budget:original.thinking_budget??'',auth:original.requires_auth!==false,cache:!!original.disable_prompt_cache,thinking:!!original.preserve_thinking,catalog:''},dialog:'provider-dialog'});};
   const saveProvider=()=>run(async()=>{const x=ref.current,p=x.provider;
     if(!p.name?.trim())throw Error('ui.provider.error_empty_name');
@@ -471,7 +514,7 @@ export function HtmlApp({AcpClient, i18n}) {
           <CompanionSettings tr={tr}/>
           <section className="settings-block"><h3>{tr('ui.tools.title')}</h3><ToolPackages tr={tr} rows={tools} client={data.client} onLaunchChange={restartPlugin} runningIds={runningPluginIds} onForceClose={forceClosePlugin}/></section>
         </Tabs.Panel>
-        <Tabs.Panel value="recipes">{workspace('recipes')}</Tabs.Panel>
+        <Tabs.Panel value="recipes">{workspace('recipes')}<section className="settings-block">{s.backend==='local' && <OptimizePanel request={settingsRequest} tr={tr} busy={busy}/>}</section></Tabs.Panel>
         <Tabs.Panel value="keyboard"><section className="settings-block"><dl>
           <dt><kbd>Enter</kbd></dt><dd>{tr('ui.send.c5636489')}</dd>
           <dt><kbd>Shift</kbd> + <kbd>Enter</kbd></dt><dd>{tr('ui.settings.newline')}</dd>

@@ -22,6 +22,7 @@ pub mod hints;
 mod index;
 mod log;
 pub mod mcp;
+pub mod optimize;
 mod provider;
 mod system_one;
 mod task_plan;

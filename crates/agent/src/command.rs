@@ -25,6 +25,7 @@ pub enum Command<'a> {
     Skills(&'a str),
     Prompts(&'a str),
     Prompt(&'a str),
+    Optimize(&'a str),
 }
 
 pub const BUILTINS: &[(&str, &str)] = &[
@@ -43,6 +44,7 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ("/prompt", " "),
     ("/export", ""),
     ("/import", " "),
+    ("/optimize", " "),
 ];
 pub const SHORTCUTS_FILE: &str = ".goose/slash-commands.yaml";
 
@@ -101,7 +103,7 @@ pub async fn workspace_shortcuts(fs: &dyn crate::Fs) -> Result<Vec<Shortcut>, St
         .map(Option::unwrap_or_default)
 }
 
-pub const HELP: &str = "/export 匯出目前對話為加密檔（同一 vault 才能開啟）\n/import 工作區路徑：匯入加密檔或 Goose JSON 為新對話（純文字紀錄）\n/clear 清除目前對話\n/compact 摘要上下文（會呼叫模型）\n/mode [auto|approve|smart|review|chat] 查看或切換權限\n/worker [模型|inherit] [none|minimal|low|medium|high|xhigh] 查看或切換子代理模型\n/model [模型] [none|minimal|low|medium|high|xhigh] 查看或切換模型與推理強度\n/plan 需求：只產生計畫\n/recipe 路徑 [參數 JSON]\n/skill 名稱 [需求]\n/skills [名稱…] 列出或載入技能\n/prompts [--extension server] 列出 MCP prompts\n/prompt server/name [--info | key=value ... | JSON] 執行 MCP prompt\n// 送出以 / 開頭的普通訊息";
+pub const HELP: &str = "/export 匯出目前對話為加密檔（同一 vault 才能開啟）\n/import 工作區路徑：匯入加密檔或 Goose JSON 為新對話（純文字紀錄）\n/clear 清除目前對話\n/compact 摘要上下文（會呼叫模型）\n/mode [auto|approve|smart|review|chat] 查看或切換權限\n/worker [模型|inherit] [none|minimal|low|medium|high|xhigh] 查看或切換子代理模型\n/model [模型] [none|minimal|low|medium|high|xhigh] 查看或切換模型與推理強度\n/plan 需求：只產生計畫\n/recipe 路徑 [參數 JSON]\n/skill 名稱 [需求]\n/skills [名稱…] 列出或載入技能\n/prompts [--extension server] 列出 MCP prompts\n/prompt server/name [--info | key=value ... | JSON] 執行 MCP prompt\n/optimize [list | enable 草稿名] 復盤過去對話，歸類重複流程並產生待審 recipe 草稿；enable 核准啟用\n// 送出以 / 開頭的普通訊息";
 
 pub fn parse(text: &str) -> Result<Command<'_>, String> {
     let text = text.trim();
@@ -173,6 +175,7 @@ pub fn parse(text: &str) -> Result<Command<'_>, String> {
         "/skills" => Command::Skills(rest),
         "/prompts" => Command::Prompts(rest),
         "/prompt" => Command::Prompt(rest),
+        "/optimize" => Command::Optimize(rest),
         _ => {
             return Err(format!(
                 "未知指令 {name}；輸入 /help 查看指令，或以 // 傳送普通訊息"

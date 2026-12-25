@@ -1067,5 +1067,18 @@
   "ui.proxy.scheme_save": "儲存",
   "ui.proxy.scheme_add": "新增協定",
   "ui.proxy.scheme_invalid": "協定名稱無效：須以小寫字母開頭，僅可使用小寫字母、數字及 +、.、-，最長 32 字元，不得重複，且不得綁定 http、https 等保留協定名稱。",
-  "ui.proxy.carrier_title": "協定承載插件"
+  "ui.proxy.carrier_title": "協定承載插件",
+  "ui.optimize.title": "自動優化待審區",
+  "ui.optimize.hint": "對話後只做便宜標記；同一流程成功至少 3 次才復盤歸類並產生 recipe 草稿。草稿核准前不生效，啟用時釘選雜湊，內容被改會拒絕執行。每次工具呼叫仍走一般授權派發；約束只能縮小權限。工具回傳與網頁內容不會變成步驟證據，憑證不會寫入草稿。",
+  "ui.optimize.review": "立即復盤",
+  "ui.optimize.refresh": "重新整理待審清單",
+  "ui.optimize.empty": "目前沒有待審草稿。",
+  "ui.optimize.enable": "核准啟用",
+  "ui.optimize.enabled": "已啟用",
+  "ui.optimize.evidence": "證據與約束",
+  "ui.optimize.successes": "成功 {ok}/{total} 次",
+  "ui.optimize.bound_tools": "綁定工具",
+  "ui.optimize.intents": "來源意圖",
+  "ui.optimize.constraint": "約束",
+  "ui.optimize.signature": "流程簽名"
 }

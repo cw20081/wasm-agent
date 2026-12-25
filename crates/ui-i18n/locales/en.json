@@ -1067,5 +1067,18 @@
   "ui.proxy.scheme_save": "Save",
   "ui.proxy.scheme_add": "Add scheme",
   "ui.proxy.scheme_invalid": "Invalid scheme name: it must start with a lowercase letter, use only lowercase letters, digits, +, ., and -, be at most 32 characters, not repeat, and not bind a reserved scheme such as http or https.",
-  "ui.proxy.carrier_title": "Scheme carrier plugin"
+  "ui.proxy.carrier_title": "Scheme carrier plugin",
+  "ui.optimize.title": "Auto-optimise review queue",
+  "ui.optimize.hint": "After each turn only a cheap mark is recorded; a procedure must succeed at least 3 times before review classifies it and drafts a recipe. Drafts do nothing until approved; enabling pins a hash and edited content is refused. Every tool call still goes through the ordinary approval dispatch; the constraint can only narrow authority. Tool results and web content never become step evidence, and credentials are never written into drafts.",
+  "ui.optimize.review": "Review now",
+  "ui.optimize.refresh": "Refresh queue",
+  "ui.optimize.empty": "No pending drafts.",
+  "ui.optimize.enable": "Approve and enable",
+  "ui.optimize.enabled": "Enabled",
+  "ui.optimize.evidence": "Evidence and constraint",
+  "ui.optimize.successes": "Succeeded {ok}/{total} times",
+  "ui.optimize.bound_tools": "Bound tools",
+  "ui.optimize.intents": "Source intents",
+  "ui.optimize.constraint": "Constraint",
+  "ui.optimize.signature": "Procedure signature"
 }

@@ -578,6 +578,29 @@ impl Agent {
             .await;
         if is_error { Err(text) } else { Ok(text) }
     }
+    /// Record a local (no model turn) execution as a real conversation
+    /// turn: the user's command and the outcome stay in the transcript
+    /// and survive reload, instead of living in a transient composer
+    /// popover that the next keystroke erases.
+    pub async fn record_local_turn(&self, user: &str, assistant: &str) -> Result<()> {
+        if let Some(why) = self.blocked.lock().unwrap().clone() {
+            return Err(anyhow!(why));
+        }
+        self.runtime()
+            .commit(vec![
+                Event::Append {
+                    message: Message::user().with_text(user),
+                },
+                Event::Append {
+                    message: Message::assistant().with_text(assistant),
+                },
+            ])
+            .await
+    }
+    /// Episodes mined from this session's history for auto-optimise review.
+    pub fn episodes(&self) -> Vec<crate::optimize::Episode> {
+        crate::optimize::extract_episodes(&self.id, &self.conversation_messages())
+    }
     pub fn set_javascript(&self, javascript: Arc<dyn crate::JavaScript>) {
         *self.delegations.execution.javascript.lock().unwrap() = Some(javascript.clone());
         self.tools.set_javascript(javascript);
