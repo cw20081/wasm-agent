@@ -1069,7 +1069,7 @@
   "ui.proxy.scheme_invalid": "Invalid scheme name: it must start with a lowercase letter, use only lowercase letters, digits, +, ., and -, be at most 32 characters, not repeat, and not bind a reserved scheme such as http or https.",
   "ui.proxy.carrier_title": "Scheme carrier plugin",
   "ui.optimize.title": "Auto-optimise review queue",
-  "ui.optimize.hint": "After each turn only a cheap mark is recorded; a procedure must succeed at least 3 times before review classifies it and drafts a recipe. Drafts do nothing until approved; enabling pins a hash and edited content is refused. Every tool call still goes through the ordinary approval dispatch; the constraint can only narrow authority. Tool results and web content never become step evidence, and credentials are never written into drafts.",
+  "ui.optimize.hint": "Cheap marks after each turn; a procedure repeated successfully at least 3 times is classified into a recipe draft. Drafts are inert until approved; once enabled they become standing rules: relevant ordinary conversation loads the rule summary automatically, a clear strong match auto-runs its programmatic steps (no /recipe needed), and dispatch enforces deny/ask constraints that only narrow authority. Edited content (hash mismatch) disables the rule automatically. Every tool call still goes through ordinary approval dispatch. Tool results and web content never become step evidence; secrets never enter drafts.",
   "ui.optimize.review": "Review now",
   "ui.optimize.refresh": "Refresh queue",
   "ui.optimize.empty": "No pending drafts.",
@@ -1080,5 +1080,6 @@
   "ui.optimize.bound_tools": "Bound tools",
   "ui.optimize.intents": "Source intents",
   "ui.optimize.constraint": "Constraint",
-  "ui.optimize.signature": "Procedure signature"
+  "ui.optimize.signature": "Procedure signature",
+  "ui.optimize.disable": "Disable rule"
 }

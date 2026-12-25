@@ -990,6 +990,13 @@ impl Runtime {
                             .map_err(err)?;
                         Ok(json!({"enabled": path}))
                     }
+                    "disable" => {
+                        let slug = text(&p, "slug")?;
+                        let disabled = agent::optimize::disable(self.fs().as_ref(), &slug)
+                            .await
+                            .map_err(err)?;
+                        Ok(json!({"disabled": disabled}))
+                    }
                     _ => {
                         let fs = self.fs();
                         let drafts = agent::optimize::list_drafts(fs.as_ref())
@@ -1177,7 +1184,7 @@ impl Runtime {
                 }
                 for slug in pins.keys() {
                     lines.push(format!(
-                        "已啟用 {slug}：/recipe .goose/recipes/{slug}.yaml（雜湊釘選中，內容被改會拒絕執行）"
+                        "已啟用 {slug}：一般對話相關時自動遵照（高信心自動執行程式化步驟），也可 /recipe .goose/recipes/{slug}.yaml 手動跑；停用：/optimize disable {slug}"
                     ));
                 }
                 Ok(lines.join("\n"))
@@ -1188,11 +1195,23 @@ impl Runtime {
                     .ok_or("用法：/optimize enable 草稿名（先用 /optimize list 看待審草稿）")?;
                 let path = agent::optimize::enable(fs.as_ref(), slug).await?;
                 Ok(format!(
-                    "已啟用自動優化 recipe：{path}（雜湊已釘選）。執行：/recipe {path}；每次工具呼叫仍走一般授權派發。"
+                    "已啟用自動優化 recipe：{path}（雜湊已釘選）。之後一般對話相關時自動遵照此規則，高信心自動執行程式化步驟，不必打 /recipe；每次工具呼叫仍走一般授權派發。"
                 ))
             }
+            Some("disable") => {
+                let slug = words
+                    .next()
+                    .ok_or("用法：/optimize disable 規則名（先用 /optimize list 看已啟用）")?;
+                if agent::optimize::disable(fs.as_ref(), slug).await? {
+                    Ok(format!(
+                        "已停用規則 {slug}：一般對話不再自動遵照，recipe 檔案保留但不生效。"
+                    ))
+                } else {
+                    Err(format!("找不到已啟用規則：{slug}"))
+                }
+            }
             Some(other) => Err(format!(
-                "未知 /optimize 參數 {other}；用法：/optimize、/optimize list、/optimize enable 草稿名"
+                "未知 /optimize 參數 {other}；用法：/optimize、/optimize list、/optimize enable 草稿名、/optimize disable 規則名"
             )),
         }
     }

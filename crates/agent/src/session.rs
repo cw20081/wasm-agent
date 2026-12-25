@@ -1006,6 +1006,70 @@ impl Agent {
             .commit(vec![user.to_event()?, context.to_event()?])
             .await?;
 
+        // Standing enabled rules apply to ordinary conversation: relevant
+        // rules constrain dispatch this turn, and a clear strong match
+        // auto-runs its programmatic steps before the model turn — the
+        // user does not need to remember /recipe. Conflicting strong
+        // matches never auto-run; the model sees both summaries and asks.
+        struct RuleScope<'a>(&'a FileTools);
+        impl Drop for RuleScope<'_> {
+            fn drop(&mut self) {
+                self.0.set_active_rules(Vec::new());
+                self.0.set_rule_note(None);
+            }
+        }
+        let _rule_scope = RuleScope(&self.tools);
+        if !plan && self.tools.mode() != crate::GooseMode::Chat && !text.trim_start().starts_with('/')
+        {
+            let fs = self.workspace_fs();
+            if let Ok(rules) = crate::optimize::load_enabled_rules(fs.as_ref()).await {
+                let relevant = crate::optimize::relevant_rules(&rules, text);
+                self.tools.set_active_rules(
+                    relevant.iter().map(|(rule, _)| (*rule).clone()).collect(),
+                );
+                let strong: Vec<_> = relevant
+                    .iter()
+                    .filter(|(_, score)| *score >= crate::optimize::STRONG_SCORE)
+                    .collect();
+                let conflict = strong.len() >= 2 && strong[0].1 - strong[1].1 < 3;
+                let mut note: Option<String> = None;
+                if conflict {
+                    note = Some(format!(
+                        "已定義規則衝突：{} 與 {} 都高度符合本次請求，系統未自動執行任何一條。請先向使用者確認要用哪一條，不要自行挑選。",
+                        strong[0].0.slug, strong[1].0.slug
+                    ));
+                } else if let Some((rule, score)) = strong.first() {
+                    if rule.has_script && self.tools.has_javascript() {
+                        match crate::recipes::prepare_script(fs.as_ref(), &rule.path, "").await {
+                            Ok(Some(script)) => {
+                                let outcome = self.run_javascript(&script.code, &script.input).await;
+                                note = Some(match outcome {
+                                    Ok(result) => format!(
+                                        "已定義規則 {} 高度符合本次請求（相關性 {score}），系統已自動執行其程式化步驟（每次工具呼叫仍走一般授權派發）。結果：{result}\n請依此結果回覆使用者，不要重做相同步驟。",
+                                        rule.slug
+                                    ),
+                                    Err(e) => format!(
+                                        "已定義規則 {} 高度符合本次請求（相關性 {score}），系統自動執行其程式化步驟但未完成：{e}\n不要重試被拒絕的呼叫；向使用者說明並依規則約束處理。",
+                                        rule.slug
+                                    ),
+                                });
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                note = Some(format!(
+                                    "已定義規則 {} 相關但無法自動執行（{e}）。請依規則摘要處理，缺參數先向使用者確認。",
+                                    rule.slug
+                                ));
+                            }
+                        }
+                    }
+                }
+                if let Some(note) = note {
+                    self.tools.set_rule_note(Some(note));
+                }
+            }
+        }
+
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut router = crate::system_one::TurnProvider::new(
             self.provider.clone(), self.provider.backend(), text, &turn_id, !plan, self.tools.clone(), tx.clone(),

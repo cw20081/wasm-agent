@@ -57,6 +57,10 @@ function OptimizePanel({request,tr,busy}) {
     const result=await call({action:'enable',slug});
     if(result){setNotice(result.enabled||'');await load();}
   };
+  const disable=async slug=>{
+    const result=await call({action:'disable',slug});
+    if(result){setNotice(slug);await load();}
+  };
   return <div>
     <InfoHeading text={tr('ui.optimize.title')} hint={tr('ui.optimize.hint')} size="md"/>
     <Button variant="default" disabled={busy} onClick={review}>{tr('ui.optimize.review')}</Button>{' '}
@@ -75,7 +79,8 @@ function OptimizePanel({request,tr,busy}) {
       </details>
       <Button variant="default" disabled={busy} onClick={()=>enable(draft.slug)}>{tr('ui.optimize.enable')}</Button>
     </div>)}
-    {data?.enabled.map(slug=><p key={slug}>{tr('ui.optimize.enabled')}：{slug}</p>)}
+    {data?.enabled.map(slug=><p key={slug}>{tr('ui.optimize.enabled')}：{slug}{' '}
+      <Button variant="default" disabled={busy} onClick={()=>disable(slug)}>{tr('ui.optimize.disable')}</Button></p>)}
   </div>;
 }
 

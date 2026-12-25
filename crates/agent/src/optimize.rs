@@ -626,11 +626,31 @@ pub async fn list_drafts(fs: &dyn Fs) -> Result<Vec<Evidence>, String> {
     Ok(out)
 }
 
-pub async fn enabled_pins(fs: &dyn Fs) -> Result<BTreeMap<String, String>, String> {
+/// Raw enabled registry: slug -> pin string (legacy) or metadata object
+/// written at enable time (hash, intents, bound tools, signature).
+async fn enabled_registry(fs: &dyn Fs) -> Result<BTreeMap<String, Value>, String> {
     match fs.read(ENABLED_PATH).await? {
         Some(text) => serde_json::from_str(&text).map_err(|e| format!("{ENABLED_PATH}：{e}")),
         None => Ok(BTreeMap::new()),
     }
+}
+
+pub async fn enabled_pins(fs: &dyn Fs) -> Result<BTreeMap<String, String>, String> {
+    Ok(enabled_registry(fs)
+        .await?
+        .into_iter()
+        .filter_map(|(slug, value)| {
+            let hash = match &value {
+                Value::String(s) => Some(s.clone()),
+                Value::Object(map) => map
+                    .get("sha256")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                _ => None,
+            };
+            hash.map(|h| (slug, h))
+        })
+        .collect())
 }
 
 /// Human approval: verify the draft still matches its evidence hash
@@ -656,11 +676,23 @@ pub async fn enable(fs: &dyn Fs, slug: &str) -> Result<String, String> {
     }
     let path = format!(".goose/recipes/{slug}.yaml");
     fs.write(&path, &yaml).await?;
-    let mut pins = enabled_pins(fs).await?;
-    pins.insert(slug.to_owned(), evidence.sha256.clone());
+    // Persist the rule metadata (source intents, bound tools) beside the
+    // pin: general conversation relevance matching reads it, so an
+    // enabled rule can take effect without the user typing /recipe.
+    let mut registry = enabled_registry(fs).await?;
+    registry.insert(
+        slug.to_owned(),
+        json!({
+            "sha256": evidence.sha256,
+            "intents": evidence.intents,
+            "bound_tools": evidence.bound_tools,
+            "signature": evidence.signature,
+            "successes": evidence.successes,
+        }),
+    );
     fs.write(
         ENABLED_PATH,
-        &serde_json::to_string_pretty(&pins).map_err(|e| e.to_string())?,
+        &serde_json::to_string_pretty(&registry).map_err(|e| e.to_string())?,
     )
     .await?;
     fs.delete(&format!("{DRAFTS_DIR}/{slug}.yaml")).await?;
@@ -749,6 +781,364 @@ pub fn drafts_json(drafts: &[Evidence], pins: &BTreeMap<String, String>) -> Valu
         "enabled": pins.keys().collect::<Vec<_>>(),
         "minEpisodes": MIN_EPISODES,
     })
+}
+
+/// An enabled SOP/recipe as a standing rule for general conversation.
+/// Loaded fresh each turn from the enabled registry + recipe file; a
+/// pin mismatch (edited/stale) or a missing file excludes the rule —
+/// it never silently runs changed content.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnabledRule {
+    pub slug: String,
+    pub path: String,
+    pub title: String,
+    pub description: String,
+    pub intents: Vec<String>,
+    pub bound_tools: Vec<String>,
+    /// Paths the procedure writes (parameter defaults of mutating steps).
+    pub write_paths: Vec<String>,
+    /// Paths the procedure reads; deleting/overwriting them outside the
+    /// procedure is denied while the rule is relevant.
+    pub read_paths: Vec<String>,
+    pub has_script: bool,
+}
+
+/// Relevance at or above this injects the rule summary into context.
+pub const RELEVANT_SCORE: usize = 3;
+/// Relevance at or above this (and a clear winner) auto-runs the
+/// recipe's JavaScript block before the model turn.
+pub const STRONG_SCORE: usize = 6;
+/// At most this many rule summaries enter one turn's context.
+pub const MAX_RULE_SUMMARIES: usize = 3;
+
+fn yaml_field(text: &str, key: &str) -> String {
+    let value: Result<serde_yaml::Value, _> = serde_yaml::from_str(text);
+    match value {
+        Ok(serde_yaml::Value::Mapping(map)) => map
+            .get(serde_yaml::Value::String(key.into()))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// Parameter defaults (key -> default string) from recipe YAML.
+fn parameter_defaults(text: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Ok(serde_yaml::Value::Mapping(map)) = serde_yaml::from_str::<serde_yaml::Value>(text)
+    else {
+        return out;
+    };
+    if let Some(serde_yaml::Value::Sequence(params)) =
+        map.get(serde_yaml::Value::String("parameters".into()))
+    {
+        for param in params {
+            if let serde_yaml::Value::Mapping(param) = param
+                && let (Some(key), Some(default)) = (
+                    param
+                        .get(serde_yaml::Value::String("key".into()))
+                        .and_then(|v| v.as_str()),
+                    param
+                        .get(serde_yaml::Value::String("default".into()))
+                        .and_then(|v| v.as_str()),
+                )
+            {
+                out.insert(key.to_owned(), default.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// `tools.<name>({ path: input.<param> })` / literal-path calls in the
+/// script, in order: (tool, resolved path when known).
+fn script_calls(text: &str, defaults: &BTreeMap<String, String>) -> Vec<(String, Option<String>)> {
+    let mut calls = Vec::new();
+    for (index, _) in text.match_indices("tools.") {
+        let rest = &text[index + "tools.".len()..];
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if name.is_empty() {
+            continue;
+        }
+        let window: String = rest.chars().take(160).collect();
+        let path = if let Some(at) = window.find("path:") {
+            let after = window[at + "path:".len()..].trim_start();
+            if let Some(param) = after.strip_prefix("input.") {
+                let key: String = param
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                defaults.get(&key).cloned()
+            } else if after.starts_with(['\'', '"']) {
+                let quote = after.chars().next().unwrap();
+                after[1..]
+                    .split(quote)
+                    .next()
+                    .map(str::to_owned)
+                    .filter(|s| !s.is_empty())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        calls.push((name, path));
+    }
+    calls
+}
+
+pub async fn load_enabled_rules(fs: &dyn Fs) -> Result<Vec<EnabledRule>, String> {
+    let registry = enabled_registry(fs).await?;
+    let mut rules = Vec::new();
+    for (slug, value) in registry {
+        let pin = match &value {
+            Value::String(s) => s.clone(),
+            Value::Object(map) => match map.get("sha256").and_then(Value::as_str) {
+                Some(s) => s.to_owned(),
+                None => continue,
+            },
+            _ => continue,
+        };
+        let path = format!(".goose/recipes/{slug}.yaml");
+        let Some(text) = fs.read(&path).await? else {
+            continue; // deleted recipe: rule is gone, not an error
+        };
+        if sha256_hex(&text) != pin {
+            continue; // stale/edited: excluded until re-reviewed
+        }
+        let defaults = parameter_defaults(&text);
+        let calls = script_calls(&text, &defaults);
+        let mut bound_tools: Vec<String> = value
+            .get("bound_tools")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if bound_tools.is_empty() {
+            for (tool, _) in &calls {
+                if !bound_tools.contains(tool) {
+                    bound_tools.push(tool.clone());
+                }
+            }
+        }
+        let mut write_paths = Vec::new();
+        let mut read_paths = Vec::new();
+        for (tool, path) in &calls {
+            if let Some(path) = path {
+                let bucket = if READ_ONLY.contains(&tool.as_str()) {
+                    &mut read_paths
+                } else {
+                    &mut write_paths
+                };
+                if !bucket.contains(path) {
+                    bucket.push(path.clone());
+                }
+            }
+        }
+        rules.push(EnabledRule {
+            slug,
+            path,
+            title: yaml_field(&text, "title"),
+            description: yaml_field(&text, "description"),
+            intents: value
+                .get("intents")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            bound_tools,
+            write_paths,
+            read_paths,
+            has_script: text.contains("```javascript") || text.contains("```js"),
+        });
+    }
+    rules.sort_by(|a, b| a.slug.cmp(&b.slug));
+    Ok(rules)
+}
+
+/// Disable an enabled rule: drop its registry entry (the recipe file
+/// stays on disk but is inert and no longer auto-applies).
+pub async fn disable(fs: &dyn Fs, slug: &str) -> Result<bool, String> {
+    let mut registry = enabled_registry(fs).await?;
+    if registry.remove(slug).is_none() {
+        return Ok(false);
+    }
+    fs.write(
+        ENABLED_PATH,
+        &serde_json::to_string_pretty(&registry).map_err(|e| e.to_string())?,
+    )
+    .await?;
+    Ok(true)
+}
+
+const STOP_BIGRAMS: &[&str] = &[
+    "幫我", "請幫", "一下", "這個", "那個", "什麼", "怎麼", "可以", "有沒有", "沒有", "是否",
+    "the", "and", "for",
+];
+
+/// Terms for relevance matching: CJK bigrams, latin words, file names
+/// and stems. Deterministic, no model call, no embedding dependency.
+fn terms(text: &str) -> BTreeSet<String> {
+    let lower = text.to_ascii_lowercase();
+    let mut out = BTreeSet::new();
+    let mut latin = String::new();
+    let mut cjk: Vec<char> = Vec::new();
+    let flush_latin = |latin: &mut String, out: &mut BTreeSet<String>| {
+        if latin.len() >= 3 && !STOP_BIGRAMS.contains(&latin.as_str()) {
+            out.insert(std::mem::take(latin));
+        } else {
+            latin.clear();
+        }
+    };
+    let flush_cjk = |cjk: &mut Vec<char>, out: &mut BTreeSet<String>| {
+        for pair in cjk.windows(2) {
+            let bigram: String = pair.iter().collect();
+            if !STOP_BIGRAMS.contains(&bigram.as_str()) {
+                out.insert(bigram);
+            }
+        }
+        cjk.clear();
+    };
+    for c in lower.chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+            flush_cjk(&mut cjk, &mut out);
+            latin.push(c);
+        } else if ('\u{4e00}'..='\u{9fff}').contains(&c) {
+            flush_latin(&mut latin, &mut out);
+            cjk.push(c);
+        } else {
+            flush_latin(&mut latin, &mut out);
+            flush_cjk(&mut cjk, &mut out);
+        }
+    }
+    flush_latin(&mut latin, &mut out);
+    flush_cjk(&mut cjk, &mut out);
+    out
+}
+
+impl EnabledRule {
+    fn rule_terms(&self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for text in self
+            .intents
+            .iter()
+            .chain([&self.title, &self.description])
+        {
+            out.extend(terms(text));
+        }
+        out
+    }
+
+    /// Deterministic relevance of a user message to this rule.
+    /// File-name mention is the strongest single signal; intent/title
+    /// term overlap accumulates. Unrelated text scores 0.
+    pub fn relevance(&self, user_text: &str) -> usize {
+        let user_terms = terms(user_text);
+        let mut score = 0usize;
+        for path in self.read_paths.iter().chain(&self.write_paths) {
+            let file = path.rsplit('/').next().unwrap_or(path);
+            if user_terms.contains(&file.to_ascii_lowercase()) {
+                score += 4;
+            } else if let Some(stem) = file.rsplit_once('.').map(|(s, _)| s)
+                && stem.len() >= 3
+                && user_terms.contains(&stem.to_ascii_lowercase())
+            {
+                score += 2;
+            }
+        }
+        score += self.rule_terms().intersection(&user_terms).count();
+        score
+    }
+
+    /// Bounded summary injected into context only when relevant.
+    pub fn summary(&self) -> String {
+        let mut text = format!(
+            "已定義規則 {}（{}）：意圖「{}」；綁定工具 {}；讀取 {}；寫入 {}。相關任務先遵照此流程與約束，不要另創做法；程式化步驟會由系統自動執行或在此提示下執行。",
+            self.slug,
+            self.path,
+            self.intents.first().cloned().unwrap_or_else(|| self.title.clone()),
+            self.bound_tools.join(", "),
+            if self.read_paths.is_empty() { "（無）".into() } else { self.read_paths.join(", ") },
+            if self.write_paths.is_empty() { "（無）".into() } else { self.write_paths.join(", ") },
+        );
+        if text.chars().count() > 280 {
+            text = text.chars().take(280).collect::<String>() + "…";
+        }
+        text
+    }
+}
+
+/// Relevant rules for one user message, best first, capped. Returns
+/// (rule, score) pairs; empty means nothing enters context (0 tokens).
+pub fn relevant_rules<'a>(rules: &'a [EnabledRule], user_text: &str) -> Vec<(&'a EnabledRule, usize)> {
+    let mut scored: Vec<(&EnabledRule, usize)> = rules
+        .iter()
+        .map(|rule| (rule, rule.relevance(user_text)))
+        .filter(|(_, score)| *score >= RELEVANT_SCORE)
+        .collect();
+    scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.slug.cmp(&b.0.slug)));
+    scored.truncate(MAX_RULE_SUMMARIES);
+    scored
+}
+
+/// Estimated context tokens for the injected summaries (chars/2 for
+/// CJK-heavy text is a deliberate over-estimate).
+pub fn summary_tokens(rules: &[(&EnabledRule, usize)]) -> usize {
+    rules.iter().map(|(rule, _)| rule.summary().chars().count() / 2 + 1).sum()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RuleVerdict {
+    Allow,
+    /// Force an approval card even in Auto (only narrows authority).
+    Ask(String),
+    /// Hard deny, no card (only narrows authority).
+    Deny(String),
+}
+
+/// Dispatch constraint from the rules relevant to this turn. A relevant
+/// rule protects its input files from deletion/overwrite and cards
+/// mutating bound-tool calls that write outside the procedure's
+/// observed output paths. It can never grant anything.
+pub fn rule_verdict(rules: &[EnabledRule], tool: &str, args: &Map<String, Value>) -> RuleVerdict {
+    let Some(path) = args.get("path").and_then(Value::as_str) else {
+        return RuleVerdict::Allow;
+    };
+    let path = path.trim_start_matches("./");
+    for rule in rules {
+        if matches!(tool, "delete_file" | "write_file" | "str_replace")
+            && rule.read_paths.iter().any(|p| p == path)
+        {
+            return RuleVerdict::Deny(format!(
+                "已定義規則 {} 保護輸入檔 {path}：一般對話不得刪除或覆寫它（約束只能縮小權限）。如要變更流程，請先停用或重新審核該規則。",
+                rule.slug
+            ));
+        }
+        if matches!(tool, "write_file" | "str_replace")
+            && rule.bound_tools.iter().any(|t| t == tool)
+            && !rule.write_paths.is_empty()
+            && !rule.write_paths.iter().any(|p| p == path)
+        {
+            return RuleVerdict::Ask(format!(
+                "已定義規則 {} 的寫入目的地是 {}，本次要寫 {path}，與已定義流程不同，需你確認。",
+                rule.slug,
+                rule.write_paths.join(", ")
+            ));
+        }
+    }
+    RuleVerdict::Allow
 }
 
 #[cfg(test)]
@@ -931,5 +1321,110 @@ mod tests {
             .await
             .unwrap();
         assert!(verify_pin(&fs, &path).await.is_err());
+    }
+    fn invoice_rule() -> EnabledRule {
+        EnabledRule {
+            slug: "auto-test1234".into(),
+            path: ".goose/recipes/auto-test1234.yaml".into(),
+            title: "Auto-optimised procedure auto-test1234".into(),
+            description: "Draft mined from 4 successful runs".into(),
+            intents: vec!["檢查發票逾期並寫提醒".into()],
+            bound_tools: vec!["read_file".into(), "write_file".into()],
+            write_paths: vec!["overdue-drafts.md".into()],
+            read_paths: vec!["invoices.json".into()],
+            has_script: true,
+        }
+    }
+
+    #[test]
+    fn relevance_strong_relevant_and_unrelated() {
+        let rule = invoice_rule();
+        let strong = rule.relevance("幫我檢查發票有沒有逾期，寫提醒");
+        assert!(strong >= STRONG_SCORE, "strong={strong}");
+        assert!(rule.relevance("發票") >= 1);
+        assert_eq!(rule.relevance("今天天氣如何，適合跑步嗎"), 0);
+        assert_eq!(rule.relevance("what is the weather today"), 0);
+        let rules = vec![rule];
+        assert!(relevant_rules(&rules, "今天天氣如何").is_empty());
+        let relevant = relevant_rules(&rules, "幫我檢查發票有沒有逾期，寫提醒");
+        assert_eq!(relevant.len(), 1);
+        // Bounded context cost even with many rules.
+        let many: Vec<EnabledRule> = (0..20).map(|i| {
+            let mut r = invoice_rule();
+            r.slug = format!("auto-{i:08}");
+            r
+        }).collect();
+        let capped = relevant_rules(&many, "幫我檢查發票有沒有逾期，寫提醒");
+        assert_eq!(capped.len(), MAX_RULE_SUMMARIES);
+        assert!(summary_tokens(&capped) <= 450, "{}", summary_tokens(&capped));
+        assert_eq!(summary_tokens(&[]), 0);
+    }
+
+    #[test]
+    fn verdict_deny_ask_allow_only_narrows() {
+        let rules = vec![invoice_rule()];
+        let args = |path: &str| {
+            let mut map = Map::new();
+            map.insert("path".into(), json!(path));
+            map
+        };
+        assert!(matches!(
+            rule_verdict(&rules, "delete_file", &args("invoices.json")),
+            RuleVerdict::Deny(_)
+        ));
+        assert!(matches!(
+            rule_verdict(&rules, "write_file", &args("invoices.json")),
+            RuleVerdict::Deny(_)
+        ));
+        assert!(matches!(
+            rule_verdict(&rules, "write_file", &args("other.md")),
+            RuleVerdict::Ask(_)
+        ));
+        assert_eq!(
+            rule_verdict(&rules, "write_file", &args("overdue-drafts.md")),
+            RuleVerdict::Allow
+        );
+        assert_eq!(
+            rule_verdict(&rules, "read_file", &args("invoices.json")),
+            RuleVerdict::Allow
+        );
+        assert_eq!(
+            rule_verdict(&[], "delete_file", &args("invoices.json")),
+            RuleVerdict::Allow
+        );
+    }
+
+    #[tokio::test]
+    async fn enabled_rule_metadata_stale_and_disable() {
+        let fs = MemFs::default();
+        let report = review(
+            &fs,
+            vec![
+                invoice("s1", "invoices.json", "overdue-drafts.md"),
+                invoice("s2", "invoices.json", "overdue-drafts.md"),
+                invoice("s2", "invoices.json", "overdue-drafts.md"),
+            ],
+        )
+        .await
+        .unwrap();
+        let slug = report.drafts[0].slug.clone();
+        enable(&fs, &slug).await.unwrap();
+        let rules = load_enabled_rules(&fs).await.unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].read_paths, vec!["invoices.json"]);
+        assert_eq!(rules[0].write_paths, vec!["overdue-drafts.md"]);
+        assert!(!rules[0].intents.is_empty());
+        assert!(rules[0].relevance("幫我檢查發票有沒有逾期，寫提醒") >= STRONG_SCORE);
+        // Edited after enabling: stale rule excluded.
+        let path = format!(".goose/recipes/{slug}.yaml");
+        let text = fs.read(&path).await.unwrap().unwrap();
+        fs.write(&path, &format!("{text}\n# edited\n")).await.unwrap();
+        assert!(load_enabled_rules(&fs).await.unwrap().is_empty());
+        // Disable removes it even if content is restored.
+        fs.write(&path, &text).await.unwrap();
+        assert_eq!(load_enabled_rules(&fs).await.unwrap().len(), 1);
+        assert!(disable(&fs, &slug).await.unwrap());
+        assert!(load_enabled_rules(&fs).await.unwrap().is_empty());
+        assert!(!disable(&fs, &slug).await.unwrap());
     }
 }

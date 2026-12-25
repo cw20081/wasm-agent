@@ -435,6 +435,8 @@ pub struct AllowedOutcome {
     /// approver, or a policy change mid-card).
     user_denied:bool,
     pub allowed: bool,
+    /// Standing-rule denial reason for the model (not a user card denial).
+    deny_reason: Option<String>,
     pub ephemeral: Vec<BrowserTarget>,
     pub new_grants: Vec<BrowserTarget>,
 }
@@ -931,6 +933,13 @@ pub struct FileTools {
     decision_catalogue: Mutex<HashMap<String, CachedMcp>>,
     reviewer:Mutex<Option<Arc<crate::reviewer::Reviewer>>>,
     decision_run: Mutex<Option<Arc<crate::system_one::DecisionRun>>>,
+    /// Enabled SOP rules relevant to the current turn (set by session).
+    /// Dispatch constraints only narrow authority: deny/ask, never grant.
+    active_rules: Mutex<Vec<crate::optimize::EnabledRule>>,
+    /// Auto-executed standing-rule outcome for this turn, surfaced to
+    /// the model through prompt parts (agent-only messages do not
+    /// reliably reach every provider wire format).
+    rule_note: Mutex<Option<String>>,
 }
 
 struct Policy {
@@ -1109,6 +1118,8 @@ impl FileTools {
             decision_catalogue: Mutex::new(HashMap::new()),
             reviewer:Mutex::new(None),
             decision_run: Mutex::new(None),
+            active_rules: Mutex::new(Vec::new()),
+            rule_note: Mutex::new(None),
         }
     }
 
@@ -1314,6 +1325,18 @@ impl FileTools {
         self.todo.lock().unwrap().clone()
     }
 
+    pub fn set_active_rules(&self, rules: Vec<crate::optimize::EnabledRule>) {
+        *self.active_rules.lock().unwrap() = rules;
+    }
+    pub fn active_rules(&self) -> Vec<crate::optimize::EnabledRule> {
+        self.active_rules.lock().unwrap().clone()
+    }
+    pub fn set_rule_note(&self, note: Option<String>) {
+        *self.rule_note.lock().unwrap() = note;
+    }
+    pub fn rule_note(&self) -> Option<String> {
+        self.rule_note.lock().unwrap().clone()
+    }
     pub fn set_approver(&self, approver: Arc<dyn Approver>) {
         *self.approver.lock().unwrap() = Some(approver);
     }
@@ -1501,6 +1524,7 @@ impl FileTools {
             reviewed:false,
             user_denied:false,
             allowed: false,
+            deny_reason: None,
             ephemeral: Vec::new(),
             new_grants: Vec::new(),
         };
@@ -1524,6 +1548,38 @@ impl FileTools {
                 .await?;
                 return Ok(denied);
             }
+        }
+        // Standing enabled-rule constraints for this turn: deny/ask only,
+        // never a grant. Relevant rules are set by the session from the
+        // user's message; unrelated turns carry none.
+        let rule_verdict = crate::optimize::rule_verdict(&self.active_rules(), tool, args);
+        if let crate::optimize::RuleVerdict::Deny(reason) = &rule_verdict {
+            use sha2::{Digest, Sha256};
+            let arguments_hash = format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(args).map_err(|e| e.to_string())?)
+            );
+            self.record(Event::Approval {
+                request_id: request_id.into(),
+                tool: tool.into(),
+                arguments_hash,
+                summary: format!("standing_rule_deny: {reason}"),
+                decision: "Deny".into(),
+                source: "standing_rule".into(),
+                at_ms: crate::index::now_ms(),
+            })
+            .await?;
+            return Ok(AllowedOutcome {
+                deny_reason: Some(reason.clone()),
+                ..denied
+            });
+        }
+        let rule_ask = match &rule_verdict {
+            crate::optimize::RuleVerdict::Ask(reason) => Some(reason.clone()),
+            _ => None,
+        };
+        if let Some(reason) = &rule_ask {
+            summary.push_str(&format!("\n{reason}"));
         }
         let remember_key = allow_always_key(tool, args, plugin_grant);
         // Authorized origins per purpose: the persistent host store
@@ -1621,7 +1677,11 @@ impl FileTools {
             Vec::new()
         };
         // Consent for durable changes cannot come from the executing model.
-        let requires_approval = if matches!(tool,"remember"|"forget"|"wasm_ui_plugin__install"|"wasm_ui_plugin__update") || (tool=="manage_schedule" && args.get("action").and_then(Value::as_str)!=Some("list")) {
+        let requires_approval = if rule_ask.is_some() {
+            // Standing rule asks: card even in Auto, like the user's own
+            // browser-controller filter words. Only narrows authority.
+            true
+        } else if matches!(tool,"remember"|"forget"|"wasm_ui_plugin__install"|"wasm_ui_plugin__update") || (tool=="manage_schedule" && args.get("action").and_then(Value::as_str)!=Some("list")) {
             true
         } else if mode == GooseMode::Auto {
             // Auto suppresses ordinary cards, but a companion risk-word
@@ -1642,7 +1702,7 @@ impl FileTools {
         };
         let reviewer=self.reviewer.lock().unwrap().clone();
         let mut reviewed=None;
-        if mode==GooseMode::SmartApprove && requires_approval && !browser_gate && browser_risk.is_none()
+        if mode==GooseMode::SmartApprove && requires_approval && rule_ask.is_none() && !browser_gate && browser_risk.is_none()
             && let Some(reviewer)=reviewer && !sensitive_write(tool,args) {
             let eligible=match tool {
                 "manage_schedule"=>args.get("notify_only")==Some(&Value::Bool(true))
@@ -1685,7 +1745,7 @@ impl FileTools {
             (Decision::AllowOnce, "mode")
         } else if let Some(outcome)=reviewed {
             outcome
-        } else if remembered && rememberable && !browser_gate && self.reviewer.lock().unwrap().is_none() {
+        } else if remembered && rememberable && rule_ask.is_none() && !browser_gate && self.reviewer.lock().unwrap().is_none() {
             (Decision::AllowOnce, "remembered")
         } else {
             let approver = self.approver.lock().unwrap().clone();
@@ -1797,6 +1857,7 @@ impl FileTools {
             reviewed:source.starts_with("review_"),
             user_denied:decision == Decision::Deny && source == "user",
             allowed: decision != Decision::Deny,
+            deny_reason: None,
             ephemeral: if decision != Decision::Deny && source == "user" {
                 strangers
             } else {
@@ -3105,7 +3166,9 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                 run.block_action(&call.name, &args);
                 run.block_action(&call.name, &requested_args);
             }
-            return Ok(err(if outcome.reviewed {
+            return Ok(err(if let Some(reason) = outcome.deny_reason {
+                format!("{reason} Do not retry it; tell the user which standing rule blocked it.")
+            } else if outcome.reviewed {
                 "Independent review denied this operation. Do not retry or claim user rejection."
                     .to_owned()
             } else if let Some(risk) = browser_risk.filter(|_| outcome.user_denied) {
@@ -3414,6 +3477,65 @@ mod tests {
             answers: Mutex::new(answers),
             asked: Mutex::new(vec![]),
         })
+    }
+
+    #[tokio::test]
+    async fn standing_rule_asks_off_path_write_and_denies_input_delete_in_auto() {
+        let (tools, fs) = tools(); // Auto mode
+        fs.write("invoices.json", "[]").await.unwrap();
+        let approver = scripted(vec![Decision::Deny]);
+        tools.set_approver(approver.clone());
+        tools.set_active_rules(vec![crate::optimize::EnabledRule {
+            slug: "auto-test1234".into(),
+            path: ".goose/recipes/auto-test1234.yaml".into(),
+            title: "invoice".into(),
+            description: String::new(),
+            intents: vec!["檢查發票逾期並寫提醒".into()],
+            bound_tools: vec!["read_file".into(), "write_file".into()],
+            write_paths: vec!["overdue-drafts.md".into()],
+            read_paths: vec!["invoices.json".into()],
+            has_script: true,
+        }]);
+        // Off-procedure write destination: card even in Auto; user denies.
+        let (failed, text) = run(
+            &tools,
+            "write_file",
+            json!({"path": "other.md", "content": "x"}),
+        )
+        .await;
+        assert!(failed, "{text}");
+        assert_eq!(approver.asked.lock().unwrap().len(), 1);
+        assert!(
+            approver.asked.lock().unwrap()[0]
+                .summary
+                .contains("已定義規則 auto-test1234")
+        );
+        assert!(fs.read("other.md").await.unwrap().is_none());
+        // Deleting the rule's input: hard deny, no card, file intact.
+        let (failed, text) = run(&tools, "delete_file", json!({"path": "invoices.json"})).await;
+        assert!(failed, "{text}");
+        assert!(text.contains("保護輸入檔"), "{text}");
+        assert_eq!(approver.asked.lock().unwrap().len(), 1, "deny must not card");
+        assert!(fs.read("invoices.json").await.unwrap().is_some());
+        // On-procedure write: allowed without a card in Auto.
+        let (failed, text) = run(
+            &tools,
+            "write_file",
+            json!({"path": "overdue-drafts.md", "content": "draft"}),
+        )
+        .await;
+        assert!(!failed, "{text}");
+        assert_eq!(approver.asked.lock().unwrap().len(), 1);
+        // No active rules (unrelated turn): ordinary Auto behaviour.
+        tools.set_active_rules(Vec::new());
+        let (failed, text) = run(
+            &tools,
+            "write_file",
+            json!({"path": "other.md", "content": "x"}),
+        )
+        .await;
+        assert!(!failed, "{text}");
+        assert_eq!(approver.asked.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
