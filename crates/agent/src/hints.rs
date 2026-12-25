@@ -56,7 +56,7 @@ impl<
         let fs = self.tools.fs();
         let mut parts = read_hints(&*fs).await?;
         if self.tools.has_javascript() && self.tools.mode() != crate::GooseMode::Chat {
-            parts.push(("javascript".into(), "For deterministic programmable work such as calculation, validation, sorting and data transformation, use run_javascript and verify its result before answering. Pass data explicitly and use authorized tools for I/O.".into()));
+            parts.push(("javascript".into(), "For deterministic programmable work such as calculation, validation, sorting and data transformation, use run_javascript and verify its result before answering. Pass data explicitly as input; inside the code, await tools.<name>(args) calls real tools through the ordinary approval policy, so condition-then-tool steps belong in one run_javascript call instead of many model rounds.".into()));
         }
         if let Some(config) = fs
             .read(crate::workspace_config::HOOK_FILE)

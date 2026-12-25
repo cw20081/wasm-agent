@@ -23,6 +23,10 @@ struct Remote {
     peer: Rc<Peer>,
     browser_turn: Rc<RefCell<Option<BrowserTurnState>>>,
     mcp_names: Rc<RefCell<Vec<String>>>,
+    /// Live `run_javascript` runs whose sandbox may call back into
+    /// tool dispatch (`_wasm_agent/js_tool`), keyed by run id.
+    js_runs: Rc<RefCell<std::collections::HashMap<String, Arc<dyn agent::JsToolCaller>>>>,
+    js_seq: Rc<Cell<u64>>,
 }
 impl Remote {
     async fn call(&self, method: &str, p: Value) -> Result<Value, String> {
@@ -69,11 +73,26 @@ impl agent::RemoteDelegate for Remote {
 }
 #[async_trait(?Send)]
 impl agent::JavaScript for Remote {
-    async fn run(&self, code: &str, input: &Value) -> Result<String, String> {
+    async fn run(
+        &self,
+        code: &str,
+        input: &Value,
+        tools: Option<Arc<dyn agent::JsToolCaller>>,
+    ) -> Result<String, String> {
+        let seq = self.js_seq.get() + 1;
+        self.js_seq.set(seq);
+        let run_id = format!("js-run-{seq}");
+        if let Some(tools) = tools {
+            self.js_runs.borrow_mut().insert(run_id.clone(), tools);
+        }
         let result = self
-            .call("_wasm_agent/javascript", json!({"code":code,"input":input}))
-            .await?;
-        result
+            .call(
+                "_wasm_agent/javascript",
+                json!({"code":code,"input":input,"runId":run_id}),
+            )
+            .await;
+        self.js_runs.borrow_mut().remove(&run_id);
+        result?
             .as_str()
             .map(str::to_owned)
             .ok_or_else(|| "Invalid JavaScript response".into())
@@ -772,7 +791,11 @@ impl Runtime {
                 ),
                 _ => false,
             };
-        let _gate = if settings_read {
+        // A JS sandbox tool callback arrives while the prompt that
+        // started the run still holds the gate; it must not queue
+        // behind itself.
+        let js_tool = method == "_wasm_agent/js_tool";
+        let _gate = if settings_read || js_tool {
             None
         } else {
             Some(
@@ -810,6 +833,22 @@ impl Runtime {
         }
         if method == "session/prompt" {
             return self.prompt(p).await;
+        }
+        if js_tool {
+            let run_id = text(&p, "runId")?;
+            let name = text(&p, "name")?;
+            let caller = self
+                .remote
+                .js_runs
+                .borrow()
+                .get(&run_id)
+                .cloned()
+                .ok_or_else(|| err("JavaScript run is no longer active"))?;
+            let value = caller
+                .call_tool(&name, p["arguments"].clone())
+                .await
+                .map_err(err)?;
+            return Ok(json!({"result": value}));
         }
         if self.busy.get() && !settings_read {
             return Err(err("session is busy"));
@@ -1128,6 +1167,16 @@ impl Runtime {
                     .into_iter()
                     .find(|entry| entry.command.eq_ignore_ascii_case(name))
                     .ok_or_else(|| err(parse_error))?;
+                if let Some(script) = agent::recipes::prepare_script_shortcut(
+                    self.fs().as_ref(),
+                    &shortcut.recipe_path,
+                    value.trim(),
+                )
+                .await
+                .map_err(err)?
+                {
+                    return Ok(run_recipe_script(agent, &script).await);
+                }
                 prepared = agent::recipes::prepare_shortcut(
                     self.fs().as_ref(),
                     &shortcut.recipe_path,
@@ -1342,6 +1391,13 @@ impl Runtime {
                 }
                 Command::Recipe(rest) => {
                     let (path, args) = agent::recipes::command_args(rest).map_err(err)?;
+                    if let Some(script) =
+                        agent::recipes::prepare_script(self.fs().as_ref(), &path, args)
+                            .await
+                            .map_err(err)?
+                    {
+                        return Ok(run_recipe_script(agent, &script).await);
+                    }
                     prepared = agent::recipes::prepare(self.fs().as_ref(), &path, args)
                         .await
                         .map_err(err)?;
@@ -1438,6 +1494,21 @@ impl Runtime {
         })
     }
 }
+/// Execute a recipe's JavaScript block directly (no model turn) and
+/// render the outcome as the reply. Tool calls inside the code go
+/// through the ordinary approval policy.
+async fn run_recipe_script(agent: &Rc<Agent>, script: &agent::recipes::RecipeScript) -> String {
+    match agent.run_javascript(&script.code, &script.input).await {
+        Ok(result) => {
+            let pretty = serde_json::from_str::<Value>(&result)
+                .ok()
+                .and_then(|v| serde_json::to_string_pretty(&v).ok())
+                .unwrap_or(result);
+            format!("Recipe JavaScript 執行結果：\n{pretty}")
+        }
+        Err(e) => format!("Recipe JavaScript 執行失敗：{e}"),
+    }
+}
 struct Busy<'a>(&'a Cell<bool>);
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
@@ -1486,6 +1557,8 @@ pub fn start() -> Result<(), JsValue> {
             peer: peer.clone(),
             browser_turn: Default::default(),
             mcp_names: Default::default(),
+            js_runs: Default::default(),
+            js_seq: Default::default(),
         },
         peer: peer.clone(),
         config: cfg,

@@ -43,6 +43,7 @@ release 的資產。
 - [架構](architecture.md) — 元件、資料流、執行環境（前景／背景／插件）
 - [安全模型](security.md) — 信任邊界、Vault 加密、核准卡、companion 驗證、網路授權、MITM
 - [背景執行](background.md) — ticket、custodian、tier A/B/C、背景插件支援與拒絕清單
+- [Recipe 與程式化步驟](recipes.md) — prompt recipe、JavaScript 區塊直接執行、tools.* 授權
 - [Plugin 標準](plugins.md) — 格式、manifest、安裝形狀、範例、craft adapter
 - [Companion 對照](companions.md) — extension 與 userscript 的能力對照與平台限制
 - [部署與資產](deployment.md) — release 資產、靜態部署標頭、Pages、release 流程

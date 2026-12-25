@@ -13,7 +13,7 @@
 - Provider profiles 可儲存預設組合並切換模型及支援的推理強度。支援 OpenAI 相容 Chat Completions／Responses、Anthropic、Gemini、Goose provider 目錄，以及 ChatGPT 訂閱登入（OAuth callback／裝置碼，依 companion 能力）。直連受瀏覽器 CORS 約束。Extension／Userscript 由能力探測決定是否可用，憑證透過 Vault 管理。
 - Local 會話支援串流、工具審核、停止、歷史搜尋、上下文壓縮、獨立子任務及 lead／worker 模型路由。輸入 `/` 查看當前執行環境的指令。可匯入工作區技能、Recipe、宣告式 hook、plugin skills、指引和記憶。原生 Goose 的 shell extensions、完整 Open Plugins 與所有 Recipe 選項不在本機相容範圍內。
 - 本機 MCP 支援 Streamable HTTP tools 與文字 prompts。設定採 ACP HTTP server 物件形狀，例如 `[{"type":"http","name":"example","url":"https://example.com/mcp","headers":[{"name":"Authorization","value":"Bearer !secret.mcp_token"}]}]`。具名密碼於使用時解析。在「擴充功能 → MCP → Local」可選已儲存的伺服器並切換連線。各本機 MCP 及 ACP 設定可選 `connection` 為 `direct`、`extension` 或 `userscript`，舊設定預設直連。ACP／MCP 代理需要 Extension 0.7.8 或 Userscript 1.4.1 以上。代理使用 broker 的網域授權及 HTTP 串流，傳遞 ACP/MCP session headers。ACP 對話與 `delegate_acp` 使用該伺服器的連線設定。遠端 MCP 由受信任的 ACP 主機取用其標頭值。MCP OAuth 探索與自動換票尚未支援。
-- `run_javascript` 預設關閉，僅限明確啟用的本機前景對話。在暫時隔離 Worker 內接收並回傳 JSON，限制時間與輸入輸出，不授予網路或工作區。長期記憶建議可保存明示偏好與可重用流程並由使用者審核。
+- `run_javascript` 預設關閉，僅限明確啟用的本機前景對話。在暫時隔離 Worker 內接收並回傳 JSON，限制時間與輸入輸出；沙盒本身不授予網路或工作區，程式經 `tools.*` 呼叫真工具時每次回到一般授權派發。Recipe 的 JavaScript 區塊前景直接執行、不經模型，背景排程拒絕。長期記憶建議可保存明示偏好與可重用流程並由使用者審核。
 - 預設工作區在 OPFS。可匯入檔案，並於支援時授權外部目錄。右側編輯器限 2 MiB 純文字，支援 UTF-8／UTF-8 BOM／帶 BOM 的 UTF-16，保留換行及編碼，並檢查外部編輯衝突。可用 `wasm_ui_text_editor__open` 開啟檔案。
 - 外掛的 ABI、manifest、安裝及權限另見 [WASM Plugin 規格](wasm-agent-plugin-host.md)。A2UI 尚未接入正式對話流程。
 

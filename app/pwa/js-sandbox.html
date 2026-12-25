@@ -1,16 +1,21 @@
 <!doctype html>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-w0WmC1X07ytJaCWYi7qbG13HSzBmDxIg0jzPC4Sg9l8=' blob:; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-cGuCrDyDXg+DjB715y9EcRSm/jaSyNi1f9UWwmFVY+Q=' blob:; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <!-- Recompute the CSP hash after changing the script. -->
 <script>
 // This document is loaded in an iframe with only allow-scripts (opaque origin).
 // The disposable Worker inherits this document's CSP, including connect-src 'none'.
+// The code receives `input` and a `tools` proxy: tools.<name>(args)
+// relays through this document and the host page back into the agent's
+// ordinary tool dispatch (approval policy included). The sandbox
+// itself still has no network, filesystem, or imports beyond its blob.
 addEventListener('message', event => {
   if (event.source !== parent || event.data?.type !== 'wasm-agent-js' || event.ports.length !== 1) return;
   const port = event.ports[0];
   const {code, input} = event.data;
   const bootstrap = String.raw`
     const stringify = JSON.stringify.bind(JSON);
+    const parse = JSON.parse.bind(JSON);
     const encoder = new TextEncoder();
     const encode = encoder.encode.bind(encoder);
     for (const capability of ['Worker','SharedWorker','BroadcastChannel','WebSocket',
@@ -19,23 +24,49 @@ addEventListener('message', event => {
     }
     self.onmessage = async event => {
       self.onmessage = null;
-      const send = event.ports[0].postMessage.bind(event.ports[0]);
+      const channel = event.ports[0];
+      const send = channel.postMessage.bind(channel);
       const {code, input} = event.data;
+      const pending = new Map();
+      let seq = 0;
+      channel.onmessage = ({data}) => {
+        const reply = data?.toolResult;
+        if (!reply || !pending.has(reply.id)) return;
+        const {resolve, reject} = pending.get(reply.id);
+        pending.delete(reply.id);
+        if (reply.ok) {
+          try { resolve(parse(reply.value)); } catch { resolve(reply.value); }
+        } else reject(Error(String(reply.error).slice(0, 1024)));
+      };
+      const tools = new Proxy({}, {
+        get: (_, name) => {
+          if (typeof name !== 'string' || name === 'then') return undefined;
+          return async (args = {}) => {
+            if (!args || typeof args !== 'object' || Array.isArray(args))
+              throw Error('tools.' + name + ' arguments must be a JSON object');
+            const id = ++seq;
+            return new Promise((resolve, reject) => {
+              pending.set(id, {resolve, reject});
+              send({tool: {id, name, args}});
+            });
+          };
+        },
+      });
       try {
         // No eval: the blob document inherits the app CSP, which forbids
         // it. Run the code as a blob module instead.
         const moduleUrl = URL.createObjectURL(new Blob(
-          ['export default async (input) => {\n"use strict";\n' + code + '\n};'],
+          ['export default async (input, tools) => {\n"use strict";\n' + code + '\n};'],
           {type:'text/javascript'}));
         try {
           const run = (await import(moduleUrl)).default;
-          var result = await run(input);
+          var result = await run(input, tools);
         } finally { URL.revokeObjectURL(moduleUrl); }
         const output = stringify(result === undefined ? null : result);
         if (encode(output).length > 65536) throw Error('JS_OUTPUT_LIMIT');
         send({output});
       } catch (error) {
-        send({error: String(error?.message ?? error).slice(0, 512)});
+        send({error: String(error?.message ?? error).slice(0, 1024)});
       }
     };
   `;
@@ -43,7 +74,18 @@ addEventListener('message', event => {
   const url = URL.createObjectURL(new Blob([bootstrap], {type:'text/javascript'}));
   let worker;
   let timer;
+  let pendingTools = 0;
+  let done = false;
+  // Idle limit for computation; paused while a tool call (and any
+  // approval card it raises) is outstanding.
+  const arm = () => {
+    clearTimeout(timer);
+    if (pendingTools === 0 && !done)
+      timer = setTimeout(() => finish({error:'JS_TIMEOUT'}), 10000);
+  };
   const finish = result => {
+    if (done) return;
+    done = true;
     clearTimeout(timer);
     worker?.terminate();
     URL.revokeObjectURL(url);
@@ -51,11 +93,26 @@ addEventListener('message', event => {
     port.close();
     channel.port1.close();
   };
+  port.onmessage = ({data}) => {
+    if (data?.toolResult) {
+      pendingTools = Math.max(0, pendingTools - 1);
+      channel.port1.postMessage(data);
+      arm();
+    }
+  };
   try {
     worker = new Worker(url);
-    channel.port1.onmessage = ({data}) => finish(data);
+    channel.port1.onmessage = ({data}) => {
+      if (data?.tool) {
+        pendingTools += 1;
+        arm();
+        port.postMessage(data);
+        return;
+      }
+      finish(data);
+    };
     worker.onerror = () => finish({error:'JS_SYNTAX_OR_RUNTIME_ERROR'});
-    timer = setTimeout(() => finish({error:'JS_TIMEOUT'}), 1800);
+    arm();
     worker.postMessage({code,input}, [channel.port2]);
   } catch {
     finish({error:'JS_SANDBOX_UNAVAILABLE'});

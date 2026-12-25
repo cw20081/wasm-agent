@@ -1,0 +1,33 @@
+title: Invoice check
+description: "Read invoices; only when some are overdue, write a reminder draft (programmatic recipe, no model turn)"
+instructions: |-
+  Foreground only (run_javascript must be enabled in Settings → Extensions).
+  Parameters arrive as the `input` object; `tools.<name>(args)` calls real
+  tools through the ordinary approval policy.
+prompt: |-
+  ```javascript
+  const raw = await tools.read_file({ path: input.input_file });
+  const text = String(raw).replace(/^\s*\d+\t/gm, '');
+  const invoices = JSON.parse(text);
+  const overdue = invoices.filter(i => i.status === 'overdue');
+  if (overdue.length === 0) {
+    return { status: 'all-clear', total: invoices.length, overdue: 0 };
+  }
+  const lines = overdue.map(i => `- ${i.id}: ${i.amount} (due ${i.due})`);
+  await tools.write_file({
+    path: input.output_file,
+    content: `# Overdue invoices\n\n${lines.join('\n')}\n`,
+  });
+  return { status: 'drafted', total: invoices.length, overdue: overdue.length, output: input.output_file };
+  ```
+parameters:
+  - key: input_file
+    input_type: string
+    requirement: optional
+    default: invoices.json
+    description: Workspace JSON file with [{id, amount, due, status}]
+  - key: output_file
+    input_type: string
+    requirement: optional
+    default: overdue-drafts.md
+    description: Workspace Markdown file for the reminder draft

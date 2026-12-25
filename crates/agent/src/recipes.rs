@@ -24,12 +24,100 @@ pub fn command_args(rest: &str) -> Result<(String, &str), String> {
     Ok((path.into(), args.trim_start()))
 }
 
+/// A recipe's ```javascript block, ready for `run_javascript`:
+/// parameters arrive as the JSON `input` object, and the code may
+/// call `tools.<name>(args)` through the ordinary approval policy.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecipeScript {
+    pub code: String,
+    pub input: serde_json::Value,
+}
+
 pub async fn prepare(fs: &dyn Fs, path: &str, values: &str) -> Result<String, String> {
-    prepare_with(fs, path, values, None).await
+    Ok(prepare_with(fs, path, values, None).await?.0)
 }
 
 pub async fn prepare_shortcut(fs: &dyn Fs, path: &str, value: &str) -> Result<String, String> {
-    prepare_with(fs, path, "", Some(value)).await
+    Ok(prepare_with(fs, path, "", Some(value)).await?.0)
+}
+
+/// The recipe's JavaScript block if it has one. Foreground callers run
+/// it directly; `None` means the ordinary prompt recipe.
+pub async fn prepare_script(
+    fs: &dyn Fs,
+    path: &str,
+    values: &str,
+) -> Result<Option<RecipeScript>, String> {
+    Ok(prepare_with(fs, path, values, None).await?.1)
+}
+
+pub async fn prepare_script_shortcut(
+    fs: &dyn Fs,
+    path: &str,
+    value: &str,
+) -> Result<Option<RecipeScript>, String> {
+    Ok(prepare_with(fs, path, "", Some(value)).await?.1)
+}
+
+/// Extract the single ```javascript / ```js fenced block from recipe
+/// text, returning the text with the block replaced by a placeholder
+/// (so template rendering never sees JS `{{ }}`) and the code.
+/// More than one block, an unclosed fence, or empty code is an error:
+/// never guess which block was meant to run.
+fn extract_script(text: &str) -> Result<(String, Option<String>), String> {
+    let mut out = String::new();
+    let mut code: Option<String> = None;
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let fence = line.trim();
+        let is_js = matches!(fence, "```javascript" | "```js");
+        if !is_js {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        if code.is_some() {
+            return Err("recipe 只能有一個 javascript 區塊".into());
+        }
+        let mut body = String::new();
+        let mut closed = false;
+        for inner in lines.by_ref() {
+            if inner.trim() == "```" {
+                closed = true;
+                break;
+            }
+            body.push_str(inner);
+            body.push('\n');
+        }
+        if !closed {
+            return Err("recipe javascript 區塊未關閉（缺少 ```）".into());
+        }
+        if body.trim().is_empty() {
+            return Err("recipe javascript 區塊是空的".into());
+        }
+        if body.len() > 64 * 1024 {
+            return Err("recipe javascript 區塊超過 64 KiB".into());
+        }
+        code = Some(wrap_iife(body.trim()));
+        out.push_str("[JavaScript block: executed via run_javascript; parameters are the `input` object, tools are `tools.<name>(args)`]\n");
+    }
+    Ok((out, code))
+}
+
+/// `function () { ... }()` / `(async () => { ... })()` as the whole
+/// block: return its value from the async function body the sandbox
+/// runs. Plain bodies with their own `return` pass through unchanged.
+fn wrap_iife(code: &str) -> String {
+    let head = code.trim_start();
+    let iife = head.starts_with("function")
+        || head.starts_with("async function")
+        || head.starts_with("(async")
+        || head.starts_with("(()");
+    if iife {
+        format!("return await ({code});")
+    } else {
+        code.to_owned()
+    }
 }
 
 async fn prepare_with(
@@ -37,7 +125,7 @@ async fn prepare_with(
     path: &str,
     values: &str,
     shortcut: Option<&str>,
-) -> Result<String, String> {
+) -> Result<(String, Option<RecipeScript>), String> {
     let path = crate::clean_path(path)?;
     let text = fs
         .read(&path)
@@ -148,8 +236,12 @@ async fn prepare_with(
             supplied.keys().cloned().collect::<Vec<_>>().join(", ")
         ));
     }
-    let instructions = recipe.instructions.unwrap_or_default();
-    let prompt = recipe.prompt.unwrap_or_default();
+    let (instructions, script_a) = extract_script(&recipe.instructions.unwrap_or_default())?;
+    let (prompt, script_b) = extract_script(&recipe.prompt.unwrap_or_default())?;
+    let code = match (script_a, script_b) {
+        (Some(_), Some(_)) => return Err("recipe 只能有一個 javascript 區塊".into()),
+        (a, b) => a.or(b),
+    };
     let template = format!(
         "Recipe: {}\nSource: {path}\n\n{instructions}\n\n{prompt}",
         recipe.title
@@ -159,7 +251,11 @@ async fn prepare_with(
     if result.len() > 256 * 1024 {
         return Err("recipe 展開內容超過 256 KiB".into());
     }
-    Ok(result)
+    let script = code.map(|code| RecipeScript {
+        code,
+        input: serde_json::Value::Object(context.into_iter().collect()),
+    });
+    Ok((result, script))
 }
 
 #[cfg(test)]
@@ -172,6 +268,53 @@ mod tests {
             ("recipes/我的 調查.yaml".into(), r#"{"limit":2}"#)
         );
         assert!(command_args(r#""unterminated"#).is_err());
+    }
+
+    #[tokio::test]
+    async fn recipe_javascript_block_becomes_script_with_parameter_input() {
+        let fs = crate::MemFs::default();
+        fs.write("check.yaml", "title: Check\ndescription: Check invoices\nprompt: |-\n  Run this:\n  ```javascript\n  const rows = JSON.parse(await tools.read_file({path: input.file}));\n  if (rows.length) await tools.write_file({path: 'out.md', content: String(rows.length)});\n  return {count: rows.length, tpl: `x{{y}}`};\n  ```\nparameters:\n- key: file\n  input_type: string\n  requirement: required\n  description: Input\n- key: limit\n  input_type: number\n  requirement: optional\n  default: '3'\n  description: Limit\n").await.unwrap();
+        let script = prepare_script(&fs, "check.yaml", r#"{"file":"invoices.json"}"#)
+            .await
+            .unwrap()
+            .expect("script");
+        assert!(script.code.contains("tools.read_file"), "{}", script.code);
+        assert_eq!(script.input["file"], "invoices.json");
+        assert_eq!(script.input["limit"], 3);
+        // Prompt text renders without the JS block (no template clash).
+        let text = prepare(&fs, "check.yaml", r#"{"file":"invoices.json"}"#)
+            .await
+            .unwrap();
+        assert!(text.contains("executed via run_javascript"), "{text}");
+        assert!(!text.contains("tools.read_file"), "{text}");
+        // IIFE form returns its value.
+        fs.write("iife.yaml", "title: I\ndescription: I\nprompt: |-\n  ```js\n  async function () { return await tools.todo_read({}); }()\n  ```\n").await.unwrap();
+        let script = prepare_script(&fs, "iife.yaml", "").await.unwrap().unwrap();
+        assert!(
+            script.code.starts_with("return await (async function"),
+            "{}",
+            script.code
+        );
+        // No block: ordinary prompt recipe.
+        fs.write("plain.yaml", "title: P\ndescription: P\nprompt: hello\n")
+            .await
+            .unwrap();
+        assert!(
+            prepare_script(&fs, "plain.yaml", "")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // Two blocks / unclosed: fail closed.
+        fs.write("two.yaml", "title: T\ndescription: T\nprompt: |-\n  ```javascript\n  return 1;\n  ```\n  ```javascript\n  return 2;\n  ```\n").await.unwrap();
+        assert!(prepare_script(&fs, "two.yaml", "").await.is_err());
+        fs.write(
+            "open.yaml",
+            "title: O\ndescription: O\nprompt: |-\n  ```javascript\n  return 1;\n",
+        )
+        .await
+        .unwrap();
+        assert!(prepare_script(&fs, "open.yaml", "").await.is_err());
     }
 
     #[tokio::test]

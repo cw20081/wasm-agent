@@ -17,8 +17,8 @@
 | Webhook Trigger | 無 | 沒有外部監聽端點（天花板）；改定時輪詢，或留 n8n/relay |
 | Event Trigger（Gmail 新信等） | 無 | 同上；可定時用瀏覽器控制檢查 |
 | HTTP Request | agent 網路工具 / 瀏覽器控制 | 陌生網域先跳授權卡（Auto 也跳）；過濾詞只適用瀏覽器控制操作，不適用 HTTP 請求 |
-| Code / Function | `run_javascript` | JSON 進出，無網路/檔案系統，資料要明確傳入 |
-| IF / Switch / Filter / Merge | agent 評估 + `run_javascript` | 分支不是接線，是步驟說明 |
+| Code / Function | `run_javascript` / recipe JavaScript 區塊 | JSON 進出；沙盒無網路/檔案系統，I/O 經 `tools.*` 走一般授權 |
+| IF / Switch / Filter / Merge | recipe JavaScript 區塊的 `if`/`for` + `tools.*` | 條件片段後執行已綁定工具，見 [Recipe](recipes.md)；prompt recipe 仍由 agent 評估 |
 | Split In Batches | 同一回合逐筆處理 | 大批量受回合/工具預算限制 |
 | Wait | 回合內短等 / 排程 recipe | 長等不是睡著的 workflow，是下一個排程 |
 | Credentials | Vault（Passkey 加密） | 匯入不帶值，要自己重新輸入；不進 recipe/檔案/URL |

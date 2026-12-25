@@ -19,7 +19,7 @@ globalThis.wasmAgentSetJavaScriptEnabled = enabled => {
 window.addEventListener('storage', event => {
   if (event.key === key || event.key === null) refresh();
 });
-globalThis.wasmAgentRunJavaScript = (source, signal) => new Promise((resolve, reject) => {
+globalThis.wasmAgentRunJavaScript = (source, signal, onTool) => new Promise((resolve, reject) => {
   if (!globalThis.wasmAgentJavaScriptEnabled()) { reject(Error('JS_DISABLED')); return; }
   if (signal.aborted) { reject(Error('JS_CANCELLED')); return; }
   const {code, input} = JSON.parse(source);
@@ -43,12 +43,35 @@ globalThis.wasmAgentRunJavaScript = (source, signal) => new Promise((resolve, re
   const disable = () => finish('JS_DISABLED');
   pending.add(disable);
   const abort = () => finish('JS_CANCELLED');
-  const timer = setTimeout(() => finish('JS_SANDBOX_TIMEOUT'), 4500);
+  // Overall cap, approval cards included; computation idle time is
+  // bounded separately inside the sandbox document.
+  const timer = setTimeout(() => finish('JS_SANDBOX_TIMEOUT'), 180000);
   signal.addEventListener('abort', abort, {once:true});
   channel.port1.onmessage = ({data}) => {
+    if (data?.tool) {
+      const {id, name, args} = data.tool;
+      const reply = result => {
+        if (pending.has(disable)) channel.port1.postMessage({toolResult: {id, ...result}});
+      };
+      if (typeof onTool !== 'function' || typeof name !== 'string' || name.length > 128) {
+        reply({ok: false, error: 'JS_TOOLS_UNAVAILABLE'});
+        return;
+      }
+      let argsJson;
+      try { argsJson = JSON.stringify(args ?? {}); } catch { argsJson = null; }
+      if (argsJson === null || argsJson.length > 65536) {
+        reply({ok: false, error: 'JS_TOOL_ARGS_LIMIT'});
+        return;
+      }
+      Promise.resolve()
+        .then(() => onTool(name, argsJson))
+        .then(value => reply({ok: true, value: String(value)}))
+        .catch(error => reply({ok: false, error: String(error?.message ?? error).slice(0, 1024)}));
+      return;
+    }
     const output = data?.output;
     if (typeof output !== 'string' || new TextEncoder().encode(output).length > 65536) {
-      finish(typeof data?.error === 'string' ? data.error.slice(0,512) : 'JS_INVALID_RESULT');
+      finish(typeof data?.error === 'string' ? data.error.slice(0,1024) : 'JS_INVALID_RESULT');
       return;
     }
     try { JSON.parse(output); }

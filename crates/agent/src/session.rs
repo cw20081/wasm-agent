@@ -388,6 +388,7 @@ impl Agent {
         };
         let conversation = event::replay(&events);
         let tools = Arc::new(FileTools::new(workspace.clone()));
+        tools.bind_self();
         tools.set_audit(log.clone());
         tools.set_services(services.clone());
         if let Some(javascript) = execution.javascript.lock().unwrap().clone() {
@@ -559,6 +560,23 @@ impl Agent {
     pub fn clear_javascript(&self) {
         *self.delegations.execution.javascript.lock().unwrap() = None;
         self.tools.clear_javascript();
+    }
+    /// Run a recipe's JavaScript block directly through the
+    /// `run_javascript` tool (approval, sandbox, `tools.*` callback),
+    /// without a model turn.
+    pub async fn run_javascript(
+        &self,
+        code: &str,
+        input: &serde_json::Value,
+    ) -> Result<String, String> {
+        let mut args = serde_json::Map::new();
+        args.insert("code".into(), serde_json::Value::String(code.into()));
+        args.insert("input".into(), input.clone());
+        let (is_error, text) = self
+            .tools
+            .call_tool_value("recipe-script", "run_javascript", args)
+            .await;
+        if is_error { Err(text) } else { Ok(text) }
     }
     pub fn set_javascript(&self, javascript: Arc<dyn crate::JavaScript>) {
         *self.delegations.execution.javascript.lock().unwrap() = Some(javascript.clone());
