@@ -151,16 +151,7 @@ impl RemoteHttp {
             }
         }
     }
-    async fn fetch(
-        &self,
-        method: &str,
-        session: &str,
-        body: Option<&str>,
-        controller: &AbortController,
-    ) -> Result<(Response, u64), String> {
-        if self.closed.get() {
-            return Err("Remote connection closed".into());
-        }
+    fn request_headers(&self, method: &str, session: &str) -> Result<Headers, String> {
         let headers = Headers::new().map_err(browser_error)?;
         let secret = self.secret.borrow();
         if secret.starts_with("Bearer ") {
@@ -172,22 +163,22 @@ impl RemoteHttp {
                 .set("X-Secret-Key", &secret)
                 .map_err(browser_error)?;
         }
-        drop(secret);
+        let connection = self.connection.borrow();
         headers
             .set(
                 "Accept",
                 if method == "GET" {
                     "text/event-stream"
-                } else if self.connection.borrow().is_empty() {
+                } else if connection.is_empty() {
                     "application/json, text/event-stream"
                 } else {
                     "application/json"
                 },
             )
             .map_err(browser_error)?;
-        if !self.connection.borrow().is_empty() {
+        if !connection.is_empty() {
             headers
-                .set("Acp-Connection-Id", &self.connection.borrow())
+                .set("Acp-Connection-Id", &connection)
                 .map_err(browser_error)?;
         }
         if !session.is_empty() {
@@ -195,6 +186,20 @@ impl RemoteHttp {
                 .set("Acp-Session-Id", session)
                 .map_err(browser_error)?;
         }
+        Ok(headers)
+    }
+
+    async fn fetch(
+        &self,
+        method: &str,
+        session: &str,
+        body: Option<&str>,
+        controller: &AbortController,
+    ) -> Result<(Response, u64), String> {
+        if self.closed.get() {
+            return Err("Remote connection closed".into());
+        }
+        let headers = self.request_headers(method, session)?;
         let options = RequestInit::new();
         options.set_method(method);
         options.set_headers(&headers);

@@ -1,6 +1,5 @@
 // Backup file contents are encrypted by the Rust vault before they reach disk.
-import {appScope, withMaintenance} from './maintenance.js';
-const prefix='wasm-agent/';
+import {withMaintenance} from './maintenance.js';
 const vaultKey='wasm-agent/vault/v1';
 const enc=new TextEncoder(), dec=new TextDecoder('utf-8',{fatal:true});
 const to64=bytes=>{let s='';for(let i=0;i<bytes.length;i+=32768)s+=String.fromCharCode(...bytes.subarray(i,i+32768));return btoa(s);};

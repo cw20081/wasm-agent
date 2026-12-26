@@ -609,6 +609,7 @@
   "ui.background.completed": "Completed",
   "ui.background.failed": "Failed",
   "ui.background.expired": "Expired",
+  "ui.background.cancelled": "Cancelled",
   "ui.background.interrupted": "Interrupted",
   "ui.background.result": "View result",
   "ui.background.empty": "No text returned",

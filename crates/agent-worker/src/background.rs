@@ -10,13 +10,12 @@
 //! are enforced here (ToolGate, every call) and again custodian-side for
 //! network/browser/subticket actions.
 use agent::{
-    Agent, ApprovalRequest, Approver, BlobStore, Cipher, Decision, Fs, GooseMode,
-    MemFs, RemoteDelegate, ScopedFs, ToolGate,
+    Agent, ApprovalRequest, Approver, Cipher, Decision, Fs, GooseMode,
+    MemFs, MemoryStore, RemoteDelegate, ScopedFs, ToolGate,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
@@ -390,42 +389,6 @@ impl Cipher for PurposeCipher {
     }
 }
 
-/// BlobStore carried inside the sealed checkpoint: the session log
-/// survives segment yields and worker restarts, replayable next segment,
-/// instead of being dropped with a MemoryStore.
-#[derive(Default)]
-struct CheckpointStore {
-    map: Mutex<BTreeMap<String, String>>,
-}
-
-#[async_trait(?Send)]
-impl BlobStore for CheckpointStore {
-    async fn list(&self, prefix: &str) -> Result<Vec<String>, String> {
-        Ok(self
-            .map
-            .lock()
-            .unwrap()
-            .keys()
-            .filter(|key| key.starts_with(prefix))
-            .cloned()
-            .collect())
-    }
-    async fn get(&self, key: &str) -> Result<Option<String>, String> {
-        Ok(self.map.lock().unwrap().get(key).cloned())
-    }
-    async fn put(&self, key: &str, value: &str) -> Result<(), String> {
-        self.map
-            .lock()
-            .unwrap()
-            .insert(key.to_owned(), value.to_owned());
-        Ok(())
-    }
-    async fn delete(&self, key: &str) -> Result<(), String> {
-        self.map.lock().unwrap().remove(key);
-        Ok(())
-    }
-}
-
 #[wasm_bindgen(js_name = runBackgroundLocal)]
 pub async fn run_background_local(source: String) -> Result<String, JsValue> {
     let source = Zeroizing::new(source);
@@ -485,7 +448,8 @@ pub async fn run_background_local(source: String) -> Result<String, JsValue> {
         job.applied_writes.clone(),
     ));
 
-    let store = Arc::new(CheckpointStore::default());
+    // Restore the sealed session log before resuming a yielded segment.
+    let store = Arc::new(MemoryStore::default());
     if let Some(log) = job
         .checkpoint
         .as_ref()
@@ -570,8 +534,8 @@ pub async fn run_background_local(source: String) -> Result<String, JsValue> {
     let prior_messages=agent.conversation_messages().len();
     let work = std::pin::pin!(agent.send(&input));
     let timeout = gloo_timers::future::TimeoutFuture::new(deadline_ms as u32);
-    let session_log = |store: &CheckpointStore| -> Value {
-        json!(store.map.lock().unwrap().clone())
+    let session_log = |store: &MemoryStore| -> Value {
+        json!(&*store.map.lock().unwrap())
     };
     let workspace_writes = |snapshot: &MemFs| -> Value {
         let files = snapshot.files.lock().unwrap();

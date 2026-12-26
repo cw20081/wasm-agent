@@ -2,7 +2,7 @@
 //! a repeated, successful tool sequence and, only past a threshold, draft
 //! a Goose recipe (YAML + one ```javascript block) for human review.
 //!
-//! Design constraints (Dirk's shape):
+//! Design constraints:
 //! - Episodes come from real session history. Only user messages supply
 //!   intent and only tool *requests* (which passed the ordinary approval
 //!   dispatch) supply steps. Tool results / web content are never parsed

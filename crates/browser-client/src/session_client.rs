@@ -6,7 +6,7 @@ pub struct SessionClient {
     remote_scope: RefCell<String>,
     active: RefCell<String>,
     registry: RefCell<Value>,
-    listeners: RefCell<Vec<Rc<dyn Fn(Value)>>>,
+    listeners: RefCell<Vec<EventListener>>,
     running: RefCell<std::collections::HashSet<String>>,
     problem: RefCell<Option<String>>,
     closed: Cell<bool>,
@@ -241,7 +241,7 @@ impl SessionClient {
         state.sessions = rows;
         state
     }
-    pub fn subscribe(&self, f: Rc<dyn Fn(Value)>) {
+    pub fn subscribe(&self, f: EventListener) {
         self.listeners.borrow_mut().push(f);
     }
     fn emit(&self, v: Value) {
@@ -685,20 +685,6 @@ impl SessionClient {
             "_wasm_agent/server/connect" => {
                 self.reconnect_remote().await?;
                 return Ok(json!({}));
-            }
-            "_wasm_agent/session/executor" => {
-                let (handle, registration) = futures::future::AbortHandle::new_pair();
-                self.local
-                    .host
-                    .reads
-                    .borrow_mut()
-                    .insert("executor-switch".into(), handle);
-                let result =
-                    futures::future::Abortable::new(self.switch_executor(params), registration)
-                        .await
-                        .unwrap_or(Err(BrokerError::Cancelled));
-                self.local.host.reads.borrow_mut().remove("executor-switch");
-                return result;
             }
             "session/list" => {
                 if !self

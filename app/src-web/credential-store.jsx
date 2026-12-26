@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useState} from 'react';
 import {Button, Group, PasswordInput, Select, Stack, Text, TextInput} from '@mantine/core';
 import {InfoTip} from './info-tip.jsx';
 
@@ -7,11 +7,11 @@ export function CredentialStore({client, tr}) {
   const [name, setName] = useState('');
   const [value, setValue] = useState('');
   const [notice, setNotice] = useState('');
-  const refresh = () => setNames(JSON.parse(client.secretNames()));
+  const refresh = useCallback(() => setNames(JSON.parse(client.secretNames())),[client]);
   useEffect(() => {
     try { refresh(); }
     catch (error) { setNotice(String(error)); }
-  }, [client]);
+  }, [refresh]);
   const change = remove => {
     if (remove && !confirm(tr('ui.secrets.confirm_delete', {name}))) return;
     try {

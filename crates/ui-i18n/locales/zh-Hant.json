@@ -609,6 +609,7 @@
   "ui.background.completed": "已完成",
   "ui.background.failed": "失敗",
   "ui.background.expired": "已逾期",
+  "ui.background.cancelled": "已取消",
   "ui.background.interrupted": "已中斷",
   "ui.background.result": "查看結果",
   "ui.background.empty": "代理未回傳文字",

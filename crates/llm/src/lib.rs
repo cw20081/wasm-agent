@@ -239,7 +239,7 @@ pub fn models_request(
     page: Option<&str>,
 ) -> Result<HttpRequest, LlmError> {
     let mut req = build_raw_request(cfg, &Value::Null, api_key)?;
-    let base = normalize_base_url(&cfg.base_url)?;
+    let base = request_base_url(cfg)?;
     req.url = format!(
         "{base}/{}",
         if cfg.kind == ProviderKind::Anthropic {
@@ -428,6 +428,9 @@ pub fn build_request(
         .map_err(|_| LlmError::Parse("Goose request formatting failed"))?;
     if cfg.kind != ProviderKind::Google {
         body["stream"] = false.into();
+        if let Some(body) = body.as_object_mut() {
+            body.remove("stream_options");
+        }
     }
     let mut req = build_raw_request(cfg, &body, api_key)?;
     if cfg.kind == ProviderKind::Google {
@@ -438,6 +441,23 @@ pub fn build_request(
     Ok(req)
 }
 
+fn request_base_url(cfg: &ProviderConfig) -> Result<String, LlmError> {
+    let base = normalize_base_url(&cfg.base_url)?;
+    // A saved profile can also be selected for the independent decision API.
+    if cfg.kind == ProviderKind::OpenAi {
+        if let Ok(mut url) = url::Url::parse(&base)
+            && url.host_str() == Some("integrate.api.nvidia.com")
+            && matches!(url.path(), "/" | "/v1" | "/v1/systemone" | "/v1/chat/completions")
+            && url.query().is_none()
+            && url.fragment().is_none()
+        {
+            url.set_path("/v1");
+            return Ok(url.into());
+        }
+    }
+    Ok(base)
+}
+
 /// Attach credentials and the fixed route to a body created by Goose.
 pub fn build_raw_request(
     cfg: &ProviderConfig,
@@ -446,7 +466,7 @@ pub fn build_raw_request(
 ) -> Result<HttpRequest, LlmError> {
     cfg.validate()?;
     cfg.validate_secret(api_key)?;
-    let base = normalize_base_url(&cfg.base_url)?;
+    let base = request_base_url(cfg)?;
     let json_header = Header {
         name: "content-type",
         value: "application/json".into(),

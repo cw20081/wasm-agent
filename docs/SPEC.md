@@ -35,13 +35,13 @@
 
 - 本機主代理用 `task_plan` 建立結構化計畫，每項包含 ID、目標、驗收條件、相依項目和執行方式。對話輸入框上方顯示進度，可展開看結果、證據及子 session。
 - 本機 `research` 項目是可並行的唯讀工作區調查。每次可派出最多兩個相依條件已滿足的項目，再由 Goose 管理子代理、結果回傳和取消。子代理使用獨立加密 session，並受父層權限與唯讀限制約束。
-- `lead` 項目由主代理依序執行。可授權 `delegate_acp` 將準備就緒的 lead 項目委派給指定 ACP 伺服器，呼叫傳入 `plan_id` 關聯結果。遠端 session ID 在計畫項目顯示。背景授權仍由原有票券範圍決定。
+- `lead` 項目由主代理依序執行。僅本輪使用者以 `@"伺服器名稱"` 開頭時，才可用 `delegate_acp` 將準備就緒的 lead 項目委派給指定 ACP 伺服器，呼叫傳入 `plan_id` 關聯結果。遠端 session ID 在計畫項目顯示。背景授權仍由原有票券範圍決定。
 - 子代理回報成功後，項目先進入「待驗收」。主代理記錄驗收證據後才能標記完成，解鎖相依項目。失敗和取消各自保存狀態。重新開啟 session 時，當時未結束的工作標記為取消，由使用者後續請 Agent 明確重試。取消不會重放已執行的外部操作。
 
 ## 遠端 ACP
 
-- 本機和遠端對話可共存。設定內可儲存多個具名端點，側欄選擇要瀏覽的 ACP 伺服器，並依握手能力顯示功能。`delegate_acp` 使用同一份端點清單，逐次審核，每次委派建立獨立 session。
-- 支援 ACP v1 JSON／POST SSE 及 Goose 相容 GET SSE。原生 Goose 使用原帳號及資料目錄即可讀取既有 session。載入採用遠端 session 的 cwd，歷史與列表按需載入。跨端接續不代表工作區、附件、工具或程序狀態同步。
+- 本機和遠端對話可共存。設定內可儲存多個具名端點，側欄選擇要瀏覽的 ACP 伺服器，並依握手能力顯示功能。`delegate_acp` 使用同一份端點清單，依核准模式審核，每次委派建立獨立 session。
+- 支援 ACP v1 JSON／POST SSE 及 Goose 相容 GET SSE。原生 Goose 使用原帳號及資料目錄即可讀取既有 session。載入採用遠端 session 的 cwd，歷史與列表按需載入。本機與遠端各自保存對話。委派只傳文字摘要、最近一輪可見問答、由唯一引文定位的完整訊息與本次任務原文。
 - 裝置端與遠端的檔案授權各自獨立。附件、ACP client 檔案操作與實際寫入遠端工作區是不同能力。部署方式與端點條件見 [部署指南](deploy/README.md#通用遠端-acp)。
 - 能力邊界：遠端 ACP（含 `delegate_acp` 委派）只取得對話文字（委派另有長度上限與逐次審核，自動允許模式不跳卡）。本機不向遠端宣告檔案或終端能力（`fs.readTextFile`／`writeTextFile`／`terminal` 皆為 false，委派不宣告任何 client capability），遠端回呼 `fs/*`、私有 host RPC（工作區列表／刪除、storage、plugin 呼叫）一律回 Method not found；`session/new` 不傳入本機 MCP 伺服器。因此遠端 agent 不能讀寫本機工作區、不能操作本機 plugin／瀏覽器／記憶／技能，也拿不到 Vault 密碼；它只能用自己主機上的工具與其 cwd 工作區。遠端 session 的 `session/request_permission` 會跳本機授權卡；委派路徑一律回 cancelled，不代為核准。
 

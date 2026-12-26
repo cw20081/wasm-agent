@@ -137,7 +137,7 @@ const server=http.createServer((req,res)=>{
    console.log('PASS canvas editor',viewport.width,'text read/edit/save, Unicode, binary refusal, conflict protection, dirty close, path and session guards');
    if(viewport.width===1440){
     await page.locator('#settings-toggle').click();
-    await page.getByRole('tab',{name:'Goose 功能設定'}).click();
+    await page.getByRole('tab',{name:'流程配方'}).click();
     await page.locator('.settings-block > summary').getByText('Recipe',{exact:true}).click();
     const section=page.locator('.settings-block').filter({has:page.locator('summary').getByText('Recipe',{exact:true})});
     await page.waitForTimeout(300);

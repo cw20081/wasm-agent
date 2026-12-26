@@ -15,7 +15,7 @@ test('extracts gzip and rejects unsupported formats',async()=>{
  const data=new TextEncoder().encode('hello');const out=await extractArchive(gzipSync(data),'gzip');assert.equal(new TextDecoder().decode(out[0][1]),'hello');
  await assert.rejects(()=>extractArchive(data,'unknown'),/Unsupported archive/);
 });
-test('extracts the official tar.gz when supplied',async(t)=>{
- const path=process.env.OFFICIAL_TARBALL;if(!path){t.skip('set OFFICIAL_TARBALL');return;}
+test('extracts the bundled unkernel tar.gz',async()=>{
+ const path=process.env.OFFICIAL_TARBALL || require.resolve('../../examples/unkernel-workspace/unkernel.tgz');
  const entries=await extractArchive(fs.readFileSync(path),'tar.gz');assert(entries.some(([name])=>name==='package/dist/web.mjs'));
 });

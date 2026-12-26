@@ -21,7 +21,7 @@ export function SystemOneSettings({request, tr}) {
       if (active) setError(errorMessage(failure));
     });
     return () => { active = false; };
-  }, []);
+  },[request]);
   const save = async () => {
     setBusy(true);
     setError('');

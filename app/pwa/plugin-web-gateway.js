@@ -12,29 +12,54 @@ self.addEventListener('message', event => {
   try { target = new URL(origin); } catch { return; }
   if (!['http:', 'https:'].includes(target.protocol) || target.origin !== origin) return;
   const port = event.ports[0];
-  routes.set(token, {owner:event.source.id, origin, port, pending:new Map(), cookies:new Map(), seq:0});
+  const previous = routes.get(token);
+  if (previous) {
+    previous.port.onmessage = null;
+    previous.port.close();
+    for (const finish of previous.pending.values()) finish(Error('Plugin web route replaced'));
+  }
+  const route = {owner:event.source.id, origin, port, pending:new Map(), cookies:new Map(), seq:0};
+  routes.set(token, route);
   port.onmessage = ({data}) => {
-    const route=routes.get(token), p=route?.pending.get(data?.id);
-    if (!p) return;
-    route.pending.delete(data.id); clearTimeout(p.timer);
-    data.error ? p.reject(Error(data.error)) : p.resolve(data.result);
+    route.pending.get(data?.id)?.(data.error ? Error(data.error) : null, data.result);
   };
   port.start();
   port.postMessage({type:'ready'});
 });
 
+function relayHeaders(route, request, target) {
+  const headers = [...request.headers].filter(([key]) =>
+    !['cookie','host','origin','referer'].includes(key.toLowerCase()));
+  const {protocol, pathname} = new URL(target);
+  const cookies = [...route.cookies.values()]
+    .filter(c => !c.secure || protocol === 'https:')
+    .filter(c => pathname === c.path || pathname.startsWith(c.path.endsWith('/') ? c.path : c.path + '/'))
+    .map(c => c.name + '=' + c.value);
+  if (cookies.length) headers.push(['Cookie', cookies.join('; ')]);
+  return headers;
+}
+
+async function postRequest(route, id, request, target) {
+  const {method} = request;
+  const body = ['GET','HEAD'].includes(method) ? null : await request.arrayBuffer();
+  // The timeout covers body reads too. Never submit a late write.
+  if (!route.pending.has(id)) return;
+  const headers = relayHeaders(route, request, target);
+  route.port.postMessage({type:'request', id, url:target, method, headers, body}, body ? [body] : []);
+}
+
 function relay(route, request, target) {
-  return new Promise(async (resolve,reject) => {
-    const id=++route.seq;
-    const timer=setTimeout(()=>{route.pending.delete(id);reject(Error('Plugin web request timed out'));},60000);
-    route.pending.set(id,{resolve,reject,timer});
-    try {
-      const body=['GET','HEAD'].includes(request.method)?null:await request.arrayBuffer();
-      const headers=[...request.headers].filter(([k])=>!['cookie','host','origin','referer'].includes(k.toLowerCase()));
-      const url=new URL(target), cookie=[...route.cookies.values()].filter(c=>(!c.secure||url.protocol==='https:')&&(url.pathname===c.path||url.pathname.startsWith(c.path.endsWith('/')?c.path:c.path+'/'))).map(c=>c.name+'='+c.value).join('; ');
-      if(cookie) headers.push(['Cookie',cookie]);
-      route.port.postMessage({type:'request',id,url:target,method:request.method,headers,body},body?[body]:[]);
-    } catch(e) {clearTimeout(timer);route.pending.delete(id);reject(e);}
+  return new Promise((resolve, reject) => {
+    const id = ++route.seq;
+    const finish = (error, result) => {
+      if (!route.pending.delete(id)) return;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve(result);
+    };
+    const timer = setTimeout(() => finish(Error('Plugin web request timed out')), 60000);
+    route.pending.set(id, finish);
+    postRequest(route, id, request, target).catch(finish);
   });
 }
 

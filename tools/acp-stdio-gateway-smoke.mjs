@@ -44,7 +44,7 @@ try {
       headers:connection ? {...headers, 'acp-connection-id':connection} : headers,
       body:JSON.stringify({jsonrpc:'2.0',id,method,params}),
     });
-  const initialized = await send('ui-1', 'initialize');
+  const initialized = await send('ui-1', 'initialize', {protocolVersion:1,clientCapabilities:{}});
   const connection = initialized.headers.get('acp-connection-id');
   assert.ok(connection);
   assert.equal((await initialized.json()).result.agentInfo.name, 'fixture');
@@ -54,7 +54,7 @@ try {
   });
   const reader = stream.body.pipeThrough(new TextDecoderStream()).getReader();
   assert.equal((await send('ui-2', 'session/new', {cwd:'/tmp',mcpServers:[]}, connection)).status, 202);
-  assert.equal((await send('ui-3', 'session/prompt', {sessionId:'new-session'}, connection)).status, 202);
+  assert.equal((await send('ui-3', 'session/prompt', {sessionId:'new-session',prompt:[{type:'text',text:'Hello'}]}, connection)).status, 202);
   let received = '';
   while (!received.includes('"stopReason":"end_turn"')) {
     const frame = await reader.read();

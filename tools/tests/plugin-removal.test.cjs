@@ -63,6 +63,9 @@ function setup(seed = {}) {
     removeWorkspaceDownload: async path => { calls.download.push(path); },
     workspaceFrameUrl: () => 'http://localhost/plugin-frame.html',
     clearPluginGrants: id => { calls.grants.push(id); },
+    clearProxyGrants: () => {}, clearProxySelection: () => {},
+    clearPluginSchemeSettings: () => {}, pluginSchemeSettings: () => ({}),
+    setProxyPackagesProvider: () => {},
   };
   vm.createContext(sandbox);
   vm.runInContext(source +

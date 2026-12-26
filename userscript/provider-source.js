@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         wasm-agent provider bridge
 // @namespace    wasm-agent
-// @version      1.5.8
+// @version      1.5.9
 // @downloadURL  https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @updateURL    https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @description  OAuth and HTTP bridge for the wasm-agent application
@@ -73,6 +73,8 @@ void (async () => {
     } catch { return fallback; }
   };
   if (window.top !== window.self) return;
+  // The site may replace its fragment while the manager reads GM settings.
+  const initialBrowserHash = location.hash;
   // Boot awaits GM storage, but the app may post its connect message as soon
   // as it parses. Capture connects synchronously at document-start and replay
   // them once origins are known and the real handler is installed; dropping
@@ -160,9 +162,9 @@ void (async () => {
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = 'e75fcaf733469e3e77d5827542b3cd7ace8b2103cd16edd82cc892e1a820ba3d';
+  const companionBuildHash = 'e508896e98cf0819a8a8979dfe085405715552d2f1167db4a5d81356b356a5cb';
   const companionIdentity = () => ({kind: 'userscript',
-    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.8',
+    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.9',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
   /* BROWSER_BLOCK */
 
@@ -353,10 +355,11 @@ void (async () => {
       if(rpc){
         if(response.status<200||response.status>=300)return;
         if(!ready){
-          if(!response.finalUrl || new URL(response.finalUrl).href !== url){
+          const final=finalUrlOf(response);
+          if(!final || final !== url){
             failed=true;
             send({error:'auth.proxy.guest_redirect'});
-            state.abort?.abort();
+            state.abort?.abort?.();
             return;
           }
           const exposed = new Set(['content-type','acp-connection-id','mcp-session-id']);
@@ -366,7 +369,7 @@ void (async () => {
             return colon>0 && exposed.has(name) ? [[name,line.slice(colon+1).trim()]] : [];
           });
           ready=true;
-          send({type:'ready',url:response.finalUrl,status:response.status,headers:responseHeaders});
+          send({type:'ready',url:final,status:response.status,headers:responseHeaders});
         }
       }else{
         if(redirected(response)){state.abort?.abort?.();send({error:'auth.proxy.network_error'});return;}
@@ -385,7 +388,11 @@ void (async () => {
     };
     state.pull=()=>{waiting=true;flush();};
     state.abort=bridgeXHR({url,method,headers,data:method==='POST'?body:undefined,anonymous:true,nocache:true,redirect:'error',
-      onprogress:r=>{if(stream)chunk(r);},
+      onprogress:r=>{
+        // Some managers send progress counters before the response metadata.
+        // Wait for a verifiable URL. Completion still requires a matching URL.
+        if(stream && (!rpc || finalUrlOf(r)))chunk(r);
+      },
       onload:r=>{if(!rpc&&redirected(r)){send({error:'auth.proxy.network_error'});return;} if(!preserveStatus && (r.status<200||r.status>=300)){send({error:`auth.proxy.http_error:${r.status}`,status:r.status});return;} if(stream){chunk(r);finished=true;flush();}else {try{send({type:'result',value:JSON.parse(r.responseText)});}catch{send({error:'auth.proxy.invalid_json'});}}},
       onerror:()=>send({error:'auth.proxy.network_error'}),ontimeout:()=>send({error:'auth.proxy.timeout'}), timeout:180000});
   }
@@ -395,7 +402,7 @@ void (async () => {
     let started=false;
     port.onmessage=({data})=>{
       if(data.type==='ping')return;
-      if(data.type==='cancel'){state.closed=true;state.abort?.abort();port.close();return;}
+      if(data.type==='cancel'){state.closed=true;state.abort?.abort?.();port.close();return;}
       if(data.type==='pull'){state.pull?.();return;}
       if(started){send({error:'auth.bridge.duplicate_request'});return;} started=true;
       Promise.resolve().then(async()=>{if(data.type==='probe')send({type:'result',value:{http:typeof xhrApi==='function',rpcHttp:typeof xhrApi==='function',artifact:typeof xhrApi==='function',guestHttp:typeof xhrApi==='function' && guestRedirectSafe,browser:(await browser({op:'capabilities',turn:'00000000000000000000000000000000',session:'companion-probe'},()=>false)).available===true,background:'host-page',identity:companionIdentity()}});else if(data.type==='login')send({type:'result',value:await login(data.payload,send,()=>state.closed,locale)});else if(data.type==='http')openHttp(data.payload,send,state);else if(data.type==='browser')send({type:'result',value:await browser(data.payload,()=>state.closed)});else throw Error('auth.bridge.unknown_operation');}).catch(e=>send({error:e.message}));

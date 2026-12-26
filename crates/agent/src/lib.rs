@@ -8,6 +8,7 @@
 //! through the same state machine. Goose SubagentOperation runs independent child sessions
 //! with broker-backed model routing. Remote MCP and dedicated Worker transport remain pending.
 
+mod acp_mention;
 pub mod archive;
 mod backend;
 pub mod browser;

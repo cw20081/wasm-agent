@@ -13,6 +13,8 @@ function createUserscriptBrowser(isApp, isTarget) {
   const saveTab = typeof GM_getTab === 'function' && typeof GM_saveTab === 'function'
     ? tab => GM_saveTab(tab) : gm?.saveTab?.bind(gm);
   const safariUserscripts = safariManager;
+  const openSafariTab = safariUserscripts && typeof gm?.openInTab === 'function'
+    ? gm.openInTab.bind(gm) : null;
   const unavailable = reason => ({version:1, available:false, actions:[], reason});
   // Diagnostics are console-only; never insert a status banner into target pages.
   const status = text => {
@@ -30,6 +32,7 @@ function createUserscriptBrowser(isApp, isTarget) {
   }
 
   const marker = '__wasm_agent_tab_v2';
+  let startupHash = initialBrowserHash;
   const encoder = new TextEncoder(), decoder = new TextDecoder();
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const random = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, '0')).join('');
@@ -80,18 +83,30 @@ function createUserscriptBrowser(isApp, isTarget) {
     routed.hash = (routed.hash ? routed.hash.slice(1) + '&' : '') + marker + '=' + id + '.' + ticket;
     return routed.href;
   }
+  // Safari wakes the manager's event page lazily. A document must not announce
+  // itself before its tab identity is saved or the next origin loses the claim.
+  // Leave time for the ticket and the encrypted handshake inside contact's deadline.
+  async function tabOperation(operation) {
+    let timeout;
+    try {
+      return await Promise.race([operation,new Promise((_,reject)=>{
+        timeout=setTimeout(()=>reject(Error('TAB_STORAGE_TIMEOUT')),safariUserscripts ? 8000 : 2000);
+      })]);
+    } finally { clearTimeout(timeout); }
+  }
+
   async function claimTab() {
     const url = new URL(location.href);
     // Not anchored to the end of the fragment: injection is asynchronous on
     // some managers (Userscripts fetches the script from its native layer
     // after document-start), so page code may already have appended its own
     // hash parameters after the marker by the time this runs.
-    const match = url.hash.match(new RegExp('(?:^#|&)' + marker + '=([a-f0-9]{32})[.]([a-f0-9]{32})(?=&|$)'));
+    const markerPattern = new RegExp('(?:^#|&)' + marker + '=([a-f0-9]{32})[.]([a-f0-9]{32})(?=&|$)');
+    const currentMatch = url.hash.match(markerPattern);
+    const match = currentMatch ?? startupHash.match(markerPattern);
+    startupHash = '';
     let tab;
     if (match) {
-      const rest = url.hash.slice(match.index + match[0].length).replace(/^&/, '');
-      const before = url.hash.slice(0, match.index).replace(/&$/, '');
-      url.hash = before && rest ? before + '&' + rest : (before || (rest ? '#' + rest : ''));
       const [,id,locator] = match;
       const key = prefix(id) + 'ticket';
       let ticket = await get(key);
@@ -121,8 +136,13 @@ function createUserscriptBrowser(isApp, isTarget) {
       else if (ticket && !(ticket.expiry > Date.now())) { redirectedWithinHost = false; why = 'ticket_expired'; }
       if (ticket?.id === locator && redirectedWithinHost && ticket.expiry > Date.now()) {
         await del(key);
-        // Stripping the marker must never lose the claim itself.
-        try { history.replaceState(history.state, '', url.href); } catch { /* keep tab */ }
+        // If the site already replaced the fragment, leave its new URL alone.
+        if (currentMatch && location.href === url.href) {
+          const rest = url.hash.slice(match.index + match[0].length).replace(/^&/, '');
+          const before = url.hash.slice(0, match.index).replace(/&$/, '');
+          url.hash = before && rest ? before + '&' + rest : (before || (rest ? '#' + rest : ''));
+          try { history.replaceState(history.state, '', url.href); } catch { /* keep tab */ }
+        }
         tab = id;
         status('ticket accepted');
       } else {
@@ -143,21 +163,12 @@ function createUserscriptBrowser(isApp, isTarget) {
     // unmarked cross-origin navigation lost the pairing.
     if (getTab && saveTab) {
       try {
-        // The manager background may need waking (Safari event page), which
-        // can take longer than a few hundred ms after a navigation.
-        const record = await Promise.race([getTab(), sleep(safariUserscripts ? 2000 : 1000).then(() => undefined)]);
-        if (record !== undefined) {
-          const claimed = tab ?? (validId(record?.[marker]) ? record[marker] : undefined);
-          if (claimed) {
-            const base = record && typeof record === 'object' ? record : {};
-            if (base[marker] !== claimed) {
-              await Promise.race([Promise.resolve(saveTab({...base, [marker]:claimed})),
-                sleep(2000)]);
-            }
-            try { sessionStorage.setItem(marker, claimed); } catch { /* tab storage is primary */ }
-            return claimed;
-          }
-          if (tab) return tab;
+        const record = await tabOperation(getTab());
+        const claimed = tab ?? (validId(record?.[marker]) ? record[marker] : undefined);
+        if (claimed) {
+          const base = record && typeof record === 'object' ? record : {};
+          if (base[marker] !== claimed) await tabOperation(saveTab({...base, [marker]:claimed}));
+          tab = claimed;
         }
       } catch { /* Use the portable tab-scoped storage below. */ }
     }
@@ -302,9 +313,12 @@ function createUserscriptBrowser(isApp, isTarget) {
     const base = prefix(target.id);
     await Promise.all(['registration','hello','ticket'].map(key => del(base + key)));
   };
+  const dispose = async target => {
+    await Promise.all([closeHandle(target), remove(target).catch(() => {})]);
+  };
   function disconnect() {
     epoch++;
-    for (const target of sessions.values()) void remove(target).catch(() => {});
+    for (const target of sessions.values()) void dispose(target);
     sessions.clear();
   }
   window.addEventListener('pagehide', disconnect);
@@ -322,7 +336,7 @@ function createUserscriptBrowser(isApp, isTarget) {
     clearTimeout(target.timer);
     target.timer = setTimeout(() => {
       if (sessions.get(session) === target) sessions.delete(session);
-      void remove(target).catch(() => {});
+      void dispose(target);
     }, ttl);
   }
 
@@ -340,7 +354,7 @@ function createUserscriptBrowser(isApp, isTarget) {
           // misreporting the snapshot as stale.
           navigatedAt ||= Date.now();
           const result = await channel?.read('out');
-          if (result?.id === id) {
+          if (!isClosed() && result?.id === id) {
             if (result.error) throw Error(result.error);
             return result.value;
           }
@@ -359,7 +373,7 @@ function createUserscriptBrowser(isApp, isTarget) {
           await channel.send('in', {id, deadline, op, request, turn});
         }
         const result = await channel?.read('out');
-        if (result?.id === id) {
+        if (!isClosed() && result?.id === id) {
           if (result.error) throw Error(result.error);
           if (op === 'snapshot') {
             if ((await get(base + 'hello'))?.doc !== sentDoc) continue;
@@ -418,12 +432,17 @@ function createUserscriptBrowser(isApp, isTarget) {
           const result = await contact(existing, 'navigate', {url:url.href}, turn, () => isClosed() || sessions.get(session) !== existing);
           if (result.waitForDocument) {
             const deadline = Date.now() + (safariUserscripts ? 20000 : 8000);
-            while (!isClosed() && sessions.get(session) === existing && Date.now() < deadline) {
+            let ready = false;
+            while (Date.now() < deadline) {
               const peer = await get(prefix(existing.id) + 'hello');
-              if (validId(peer?.doc) && peer.doc !== previousDoc) break;
+              if (isClosed() || sessions.get(session) !== existing) throw Error('BROWSER_CANCELLED');
+              if (validId(peer?.doc) && peer.doc !== previousDoc) {
+                ready = true;
+                break;
+              }
               await sleep(175);
             }
-            if ((await get(prefix(existing.id) + 'hello'))?.doc === previousDoc) throw Error('USERSCRIPT_TARGET_TIMEOUT');
+            if (!ready) throw Error('USERSCRIPT_TARGET_TIMEOUT');
           }
           delete result.waitForDocument;
           return result;
@@ -441,7 +460,11 @@ function createUserscriptBrowser(isApp, isTarget) {
         if (window_options?.private === true) {
           // Manager-specific capability: some implementations ignore incognito.
           target.handle = await openTab(href, {active:!!window_options?.foreground, incognito:true, setParent:true});
-        } else if (!safariUserscripts && useManagerTabInBackground && openTab && !window_options?.foreground) {
+        } else if (openSafariTab) {
+          // Userscripts takes a boolean. Its native tab API avoids moving
+          // the app into the background when background mode is requested.
+          target.handle = await openSafariTab(href, window_options?.foreground !== true);
+        } else if (useManagerTabInBackground && !safariUserscripts && openTab && !window_options?.foreground) {
           target.handle = await openTab(href, {active:false, insert:true, setParent:true});
         } else {
           // Open straight at the final URL: the browser itself performs the navigation. The previous
@@ -459,6 +482,7 @@ function createUserscriptBrowser(isApp, isTarget) {
           // Safari: match the tested V5 window.open path without an extra focus request.
           if (!safariUserscripts && !window_options?.foreground) { try { window.focus(); } catch {} }
         }
+        if (isClosed() || openedAt !== epoch) throw Error('BROWSER_CANCELLED');
         await contact(target, 'capabilities', null, turn, () => isClosed() || sessions.get(session) !== target);
         target.paired = true;
         if (existing) void remove(existing).catch(() => {});
@@ -471,8 +495,7 @@ function createUserscriptBrowser(isApp, isTarget) {
           throw Error('USERSCRIPT_TARGET_PAIRING_TIMEOUT');
         }
         if (sessions.get(session) === target) sessions.delete(session);
-        await closeHandle(target);
-        await remove(target).catch(() => {});
+        await dispose(target);
         throw error;
       } finally {
         target.busy = false;
@@ -487,8 +510,7 @@ function createUserscriptBrowser(isApp, isTarget) {
       if (existing.owner !== turn) return null;
       if (!existing.paired) {
         sessions.delete(session);
-        await closeHandle(existing);
-        await remove(existing).catch(() => {});
+        await dispose(existing);
         return null;
       }
       const deadline = Date.now() + 1500;
@@ -502,13 +524,13 @@ function createUserscriptBrowser(isApp, isTarget) {
       return await contact(existing, op, request, turn, () => isClosed() || sessions.get(session) !== existing);
     } catch (error) {
       if (op === 'capabilities') return unavailable(error.message);
+      if (op === 'end' && error.message === 'USERSCRIPT_TARGET_TIMEOUT') return null;
       throw error;
     } finally {
       existing.busy = false;
       if (op === 'end' && existing.owner === turn && sessions.get(session) === existing) {
         sessions.delete(session);
-        await closeHandle(existing);
-        await remove(existing).catch(() => {});
+        await dispose(existing);
       }
     }
   };
