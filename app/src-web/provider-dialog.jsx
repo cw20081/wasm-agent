@@ -13,7 +13,7 @@ const keyPages = {
   openrouter: ['OpenRouter', 'https://openrouter.ai/settings/keys'],
 };
 
-export function ProviderDialog({opened, close, save, provider:p, set, setKind, chooseCatalog, catalog, tr, status}) {
+export function ProviderDialog({setup, opened, close, save, provider:p, set, setKind, chooseCatalog, catalog, tr, status}) {
   const available = useCompanions();
   const transports = [{value:'direct',label:tr('ui.direct.4701e328')},...['extension','userscript'].filter(kind=>available[kind]).map(value=>({value,label:value==='extension'?'Extension':'Userscript'}))];
   const usable = transports.some(option=>option.value===(p.transport || 'direct'));
@@ -45,12 +45,14 @@ export function ProviderDialog({opened, close, save, provider:p, set, setKind, c
           <NativeSelect id="provider-login" label={tr('ui.chatgpt_login.38f3aa39')} description={tr('ui.provider.login_help')} data={[{value:'callback',label:'OAuth callback'},{value:'device',label:tr('ui.device_code.43578bdf')}]} value={p.login||'callback'} onChange={e=>set('login',e.currentTarget.value)} />
           <TextInput id="provider-max" label={tr('ui.maximum_output_tokens.08fe86cc')} description={tr('ui.provider.max_tokens_help')} type="number" min="1" value={p.max??''} onChange={e=>set('max',e.currentTarget.value)} />
           <TextInput id="provider-budget" label={tr('ui.thinking_budget.21dd8dc9')} description={tr('ui.provider.budget_help')} type="number" min="0" value={p.budget??''} onChange={e=>set('budget',e.currentTarget.value)} />
+          <TextInput id="provider-context-limit" label={tr('ui.context.limit')} description={tr('ui.context.override_help')} type="number" min="1" value={p.context??''} onChange={e=>set('context',e.currentTarget.value)} />
         </SimpleGrid>
         <Stack gap="xs">
           <Checkbox id="provider-auth" label={tr('ui.api_key_required.39baee3a')} checked={!!p.auth} onChange={e=>set('auth',e.currentTarget.checked)} />
           <Checkbox id="provider-cache" label={tr('ui.disable_prompt_cache.e2628405')} checked={!!p.cache} onChange={e=>set('cache',e.currentTarget.checked)} />
           <Checkbox id="provider-thinking" label={tr('ui.preserve_reasoning_context.951f362d')} checked={!!p.thinking} onChange={e=>set('thinking',e.currentTarget.checked)} />
         </Stack>
+        {setup&&<Checkbox id="vault-key-only" label={tr('ui.vault.only')} description={tr('ui.vault.warning')} checked={!!p.keyOnly} onChange={e=>set('keyOnly',e.currentTarget.checked)}/>}
         <Group justify="flex-end"><Button id="provider-cancel" variant="default" onClick={close}>{tr('ui.cancel.2cd0f3be')}</Button><Button type="submit" disabled={!usable}>{tr('ui.save.dba44ed3')}</Button></Group>
       </Stack>
     </form>

@@ -150,6 +150,9 @@ html[data-ui="html"] #history article[data-user=true] > button {top:-1.7rem;}
 html[data-ui="html"] .composer textarea {min-height:2.7rem;height:3rem;}
 html[data-ui="html"] .controls {display:flex;align-items:center;flex-wrap:nowrap;}
 html[data-ui="html"] .composer-spacer {flex:1;}
+html[data-ui="html"] .context-usage { font-size:.78rem; line-height:1.4; }
+html[data-ui="html"] .context-usage summary { cursor:pointer; }
+html[data-ui="html"] .context-usage meter { width:4rem; margin-inline-start:.5rem; vertical-align:middle; }
 html[data-ui="html"] .composer-menu {position:relative;}
 html[data-ui="html"] .composer-menu summary {list-style:none;cursor:pointer;color:var(--dim);padding:.4rem .65rem;border-radius:1rem;white-space:nowrap;max-width:13rem;overflow:hidden;text-overflow:ellipsis;}
 html[data-ui="html"] .composer-menu summary::-webkit-details-marker {display:none;}

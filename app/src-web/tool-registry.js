@@ -1,8 +1,9 @@
+import {connectorBroker} from './connections.mjs';
 import {componentWorld} from '../js/wasm-tool-view.js';
 import {inspectPlugin,workspaceFile,workspaceDirectory,fetchBytes} from './plugin-inspect.js';
 import {binaryBytes,binaryManifest,downloadBinary,removeBinary,runBinary,saveBinary,forgetBinaryState} from './plugin-binary.js';
 import {connectToolFrame} from './tool-rpc.js';
-import {checkExchangeName,receivePluginFile,sendPluginFile} from './plugin-file-exchange.js';
+import {checkExchangeName,listWorkspaceExchangePaths,projectCacheFile,projectCacheRoot,pullPluginWorkspace,pushPluginWorkspace,readProjectCacheFile,receivePluginFile,sendPluginFile,stagePluginWorkspace,workspaceDigest} from './plugin-file-exchange.js';
 import {fetchPlugin,maxPluginBytes} from './plugin-fetch.js';
 import {downloadWorkspacePlugin,isWorkspaceDownload,isWorkspaceManifest,mountWorkspacePlugin,pluginFrameBlobUrl,readWorkspacePlugin,removeWorkspaceDownload,workspaceFrameUrl} from './workspace-plugin.js';
 import {clearPluginGrants} from './plugin-network.js';
@@ -259,8 +260,13 @@ function schema(value, depth = 0) {
     }
     case 'array':
       return {type,items:schema(value.items,depth+1),maxItems:integerLimit(value.maxItems,512)};
-    case 'string':
-      return {type,maxLength:value.maxLength === undefined ? 32768 : integerLimit(value.maxLength,24 * 1024 * 1024)};
+    case 'string': {
+      const maxLength=value.maxLength === undefined ? 32768 : integerLimit(value.maxLength,24 * 1024 * 1024);
+      if(value.enum===undefined)return {type,maxLength};
+      if(!Array.isArray(value.enum) || !value.enum.length ||
+          value.enum.some(item=>typeof item!=='string' || item.length>maxLength))throw invalid();
+      return {type,maxLength,enum:[...new Set(value.enum)]};
+    }
     case 'integer':
     case 'number':
     case 'boolean':
@@ -750,6 +756,10 @@ globalThis.wasmAgentPluginPreflight=specs=>specs.map(spec=>{
   return pkg.revision;
 });
 
+function connectedTools(){
+  if(!vaultClient)return [];
+  try{return connectorBroker(vaultClient).list();}catch{return [];}
+}
 const managementTools = [
   {name:'wasm_ui_plugin__catalog',revision:'builtin:plugin-management:1',
     description:'List installed plugins before installing or updating.',
@@ -771,6 +781,29 @@ const managementTools = [
     input_schema:record({id:{type:'string',maxLength:24},path:filePath,name:{type:'string',maxLength:255}}),
   })),
   ...[
+    ['save','Save explicitly listed dependencies or build products from a staged guest directory to a project cache in browser storage.'],
+    ['restore','Restore files from a project cache into a fresh, isolated guest directory.'],
+  ].map(([verb,description])=>({
+    name:'wasm_ui_plugin__'+verb+'_project_cache',description,revision:'builtin:plugin-management:1',
+    input_schema:record({
+      id:{type:'string',maxLength:24}, project:{type:'string',maxLength:64},
+      paths:{type:'array',maxItems:32,items:{type:'string',maxLength:512}},
+      ...(verb==='save'?{directory:{type:'string',maxLength:255}}:{}),
+    }),
+  })),
+  {name:'wasm_ui_plugin__stage_workspace',revision:'builtin:plugin-management:1',
+    description:'Stage files from a workspace folder into a fresh Linux directory. Paths are relative to root. An empty list enumerates visible files in a named subdirectory. Verified content is reused in this mount.',
+    input_schema:record({id:{type:'string',maxLength:24},root:filePath,paths:{type:'array',maxItems:32,items:{type:'string',maxLength:512}}})},
+  ...[
+    ['pull','Pull changed guest files and report guest deletions without deleting local files.'],
+    ['push','Push changed workspace files into the existing guest directory.'],
+  ].map(([verb,summary])=>({
+    name:'wasm_ui_plugin__'+verb+'_workspace',revision:'builtin:plugin-management:1',
+    description:summary+' Use the directory and baseline returned by stage_workspace. Pass empty hash for a new file. Conflicts are reported and preserved.',
+    input_schema:record({id:{type:'string',maxLength:24},root:filePath,directory:{type:'string',maxLength:255},
+      files:{type:'array',maxItems:32,items:record({path:{type:'string',maxLength:512},hash:{type:'string',maxLength:64}})}}),
+  })),
+  ...[
     ['describe','Check each operation before scheduling. Reports compatibility, required consent, limits and tool schemas. Recheck after updates. Missing plugins require a trusted user-approved source.'],
     ['stop','Disable an installed plugin and cancel its current call. It can be enabled again in Settings.'],
     ['uninstall','Remove an installed plugin from the registry and delete its local binary.'],
@@ -788,9 +821,15 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
   const request = JSON.parse(source);
   if(request.action==='preflight')return JSON.stringify(globalThis.wasmAgentPluginPreflight(request.specs));
   if (request.action === 'list') {
-    return JSON.stringify(handler?[...managementTools,...entries().map(({tool,pkg,name})=>({
+    return JSON.stringify(handler?[...connectedTools(),...managementTools,...entries().map(({tool,pkg,name})=>({
       name,description:tool.description,compatibility:describeOperation(pkg,tool),revision:pkg.revision,input_schema:tool.inputSchema,
     }))]:[]);
+  }
+  const connector=connectedTools().find(tool=>tool.name===request.name&&tool.revision===request.revision);
+  if(request.action==='call'&&connector&&handler){
+    if(!checkValue(connector.input_schema,request.arguments))throw invalid();
+    signal.throwIfAborted();
+    return connectorBroker(vaultClient).call(connector.name,connector.revision,request.arguments,signal);
   }
   const management = managementTools.find(tool=>tool.name===request.name && tool.revision===request.revision);
   if (request.action === 'call' && management && handler) {
@@ -799,12 +838,120 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
     if(management.name.endsWith('__catalog')) return JSON.stringify({
       installed:packages().map(pkg=>({id:pkg.id,name:pkg.name,version:pkg.version,enabled:isEnabledPlugin(pkg)})),
     });
+    if (['wasm_ui_plugin__save_project_cache','wasm_ui_plugin__restore_project_cache'].includes(management.name)) {
+      const {id,project,paths,directory}=request.arguments;
+      if(!paths.length||new Set(paths).size!==paths.length)throw invalid();
+      paths.forEach(path=>path.split('/').forEach(checkExchangeName));
+      const pkg=packages().find(row=>row.id===id&&isEnabledPlugin(row)&&row.workspaceFileExchange);
+      const save=management.name.endsWith('__save_project_cache');
+      const needed=save?['js_workspace_snapshot']:['js_workspace_has','js_workspace_restore'];
+      if(!pkg||needed.some(name=>!pkg.tools.some(tool=>tool.name===name)))throw Error('ui.tools.unavailable');
+      return navigator.locks.request('wasm-agent-file-exchange:'+id,{signal},async()=>{
+        const root=await projectCacheRoot(id,project,save);
+        const call=(method,args)=>{
+          signal.throwIfAborted();
+          const tool=pkg.tools.find(row=>row.name===method);
+          if(!checkValue(tool.inputSchema,args))throw invalid();
+          return handler({pkg,tool},args,signal);
+        };
+        const now=Date.now();
+        const read=path=>readProjectCacheFile(root,path,now);
+        if(!save){
+          // Fail early if any entry is expired or absent. Starting a partial
+          // restore wastes guest work and can hide which dependency is missing.
+          const cached=new Map(await Promise.all(paths.map(async path=>[path,await read(path)])));
+          return JSON.stringify(await stagePluginWorkspace(call,path=>cached.get(path),paths,signal));
+        }
+        const files=await Promise.all(paths.map(async path=>{
+          try{return {path,hash:await workspaceDigest(await read(path))};}
+          catch(error){if(error.name==='NotFoundError')return {path,hash:''};throw error;}
+        }));
+        const local=path=>({
+          async digest(){
+            try{return await workspaceDigest(await read(path));}
+            catch(error){if(error.name==='NotFoundError')return '';throw error;}
+          },
+          async write(blob,expected,signal){
+            const file=await projectCacheFile(root,path)(true);
+            const writer=await file.createWritable({mode:'exclusive'});
+            try{
+              signal.throwIfAborted();
+              await writer.write(blob);
+              signal.throwIfAborted();
+              await writer.close();
+              return true;
+            } finally{await writer.abort().catch(()=>{});}
+          },
+        });
+        return JSON.stringify(await pullPluginWorkspace(call,local,directory,files,signal));
+      });
+    }
+    if (['wasm_ui_plugin__stage_workspace','wasm_ui_plugin__pull_workspace','wasm_ui_plugin__push_workspace'].includes(management.name)) {
+      const {id,root,paths,directory,files}=request.arguments;
+      const pkg=packages().find(row=>row.id===id && isEnabledPlugin(row) && row.workspaceFileExchange);
+      const pull=management.name.endsWith('__pull_workspace');
+      const push=management.name.endsWith('__push_workspace');
+      const methods=pull?['js_workspace_snapshot']:['js_workspace_has',push?'js_workspace_apply':'js_workspace_restore'];
+      if(!pkg || !methods.every(name=>pkg.tools.some(tool=>tool.name===name)))
+        throw Error('ui.tools.unavailable');
+      const call=(method,args)=>{
+        signal.throwIfAborted();
+        const tool=pkg.tools.find(row=>row.name===method);
+        if(!checkValue(tool.inputSchema,args))throw invalid();
+        return handler({pkg,tool},args,signal);
+      };
+      const prefix=(root.startsWith('/')?root:'/workspace/'+root).replace(/\/?$/, '/');
+      const rootHandle=await workspaceDirectory(prefix==='/workspace/'?prefix:prefix.slice(0,-1),activeFolder);
+      return navigator.locks.request('wasm-agent-file-exchange:'+id,{signal},async()=>{
+        const read=path=>workspaceFile(prefix+path,activeFolder);
+        if(!pull&&!push){
+          if(!paths.length&&prefix==='/workspace/')throw invalid();
+          const selected=paths.length?paths:await listWorkspaceExchangePaths(rootHandle,signal);
+          return JSON.stringify(await stagePluginWorkspace(call,read,selected,signal));
+        }
+        const seen=new Set();
+        for(const {path,hash} of files) {
+          path.split('/').forEach(checkExchangeName);
+          if(seen.has(path)||(hash!==''&&!/^[a-f0-9]{64}$/.test(hash)))throw invalid();
+          seen.add(path);
+        }
+        if(push)return JSON.stringify(await pushPluginWorkspace(call,read,directory,files,signal));
+        const local=path=>{
+          const parts=path.split('/');
+          const name=parts.pop();
+          const handle=async create=>{
+            let parent=rootHandle;
+            for(const part of parts) parent=await parent.getDirectoryHandle(part,{create});
+            return parent.getFileHandle(name,{create});
+          };
+          const digest=async()=>{
+            try{return await workspaceDigest(await (await handle(false)).getFile());}
+            catch(error){if(error.name==='NotFoundError')return '';throw error;}
+          };
+          return {digest,async write(blob,expected,signal){
+            if(await digest()!==expected)return false;
+            const file=await handle(expected==='');
+            const writer=await file.createWritable({mode:'exclusive'});
+            try {
+              const current=await file.getFile();
+              if(expected===''?current.size!==0:await workspaceDigest(current)!==expected)return false;
+              await writer.write(blob);
+              signal.throwIfAborted();
+              await writer.close();
+              return true;
+            } finally { await writer.abort().catch(()=>{}); }
+          }};
+        };
+        return JSON.stringify(await pullPluginWorkspace(call,local,directory,files,signal));
+      });
+    }
     if (['wasm_ui_plugin__send_file','wasm_ui_plugin__receive_file'].includes(management.name)) {
       const {id,path:inputPath,name}=request.arguments;
       const path=inputPath.startsWith('/') ? inputPath : '/workspace/'+inputPath;
       const pkg=packages().find(row=>row.id===id && isEnabledPlugin(row) && row.workspaceFileExchange);
       if(!pkg)throw Error('ui.tools.unavailable');
       checkExchangeName(name);
+      return navigator.locks.request('wasm-agent-file-exchange:'+id,{signal},async()=>{
       const call=(method,args)=>{
         signal.throwIfAborted();
         const tool=pkg.tools.find(row=>row.name===method);
@@ -838,6 +985,7 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
       try {await writer.write(bytes);signal.throwIfAborted();await writer.close();}
       catch(error){await writer.abort().catch(()=>{});throw error;}
       return JSON.stringify({path,bytes:bytes.size});
+      });
     }
     if (['wasm_ui_plugin__describe','wasm_ui_plugin__stop','wasm_ui_plugin__uninstall'].includes(management.name)) {
       const pkg = packages().find(row=>row.id===request.arguments.id);

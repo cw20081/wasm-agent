@@ -40,7 +40,7 @@ fn replace_recovery(file: &mut VaultFile, slot: Slot) {
 /// Outcome of rebinding an imported backup vault to this device.
 pub struct BackupRebind {
     pub vault_json: String,
-    /// Fresh recovery key to show once; only set when a passkey was bound.
+    /// Fresh recovery key to show once; set when replacing the unlock slots.
     pub recovery: Option<zeroize::Zeroizing<String>>,
     pub passkey_bound: bool,
     /// No backup slot (old backup, or settings were not included): the
@@ -54,8 +54,8 @@ pub struct BackupRebind {
 /// comparison. With a new passkey PRF, the imported copy is decoupled
 /// from the old device: old passkey slots and every recovery slot
 /// (including the one-time backup slot) are replaced by the new passkey
-/// slot plus a fresh recovery slot. Without one, the vault is returned
-/// unchanged so the backup code itself remains an unlock method.
+/// slot plus a fresh recovery slot. Explicit key-only import replaces every
+/// slot with a fresh recovery slot. A failed ceremony never calls this path.
 pub fn rebind_backup_vault_with(
     mut file: VaultFile,
     backup_code: &str,
@@ -76,21 +76,19 @@ pub fn rebind_backup_vault_with(
         Vault::unlock_recovery(&slot, &key)?,
         &file,
     )?;
-    let Some((cred_id, prf)) = passkey else {
-        return Ok(BackupRebind {
-            vault_json: file.to_json()?,
-            recovery: None,
-            passkey_bound: false,
-            legacy: false,
-        });
-    };
-    let passkey_slot = vault.add_passkey_slot(&cred_id, &prf)?;
     let (recovery_slot, recovery_key) = vault.add_recovery_slot()?;
-    file.slots = vec![passkey_slot, recovery_slot];
+    let passkey_bound = passkey.is_some();
+    file.slots = match passkey {
+        Some((id, prf)) => vec![vault.add_passkey_slot(&id, &prf)?, recovery_slot],
+        None => {
+            file.prf_salt = vault::B64(vault::random_bytes::<32>()?.to_vec());
+            vec![recovery_slot]
+        }
+    };
     Ok(BackupRebind {
         vault_json: file.to_json()?,
         recovery: Some(recovery_key.to_display()),
-        passkey_bound: true,
+        passkey_bound,
         legacy: false,
     })
 }
@@ -104,9 +102,10 @@ pub fn rebind_backup_vault_with(
 pub async fn rebind_backup_vault(
     vault_json: &str,
     backup_code: &str,
+    key_only: bool,
 ) -> Result<BackupRebind, BrokerError> {
     let file = VaultFile::from_json(vault_json)?;
-    if file.backup_slot().is_none() {
+    if key_only || file.backup_slot().is_none() {
         return rebind_backup_vault_with(file, backup_code, None);
     }
     // Verify first so a wrong code never triggers a passkey ceremony.
@@ -320,13 +319,16 @@ mod tests {
         let fresh = RecoveryKey::parse(out.recovery.as_deref().unwrap()).unwrap();
         assert!(Vault::unlock_recovery(bound.recovery_slot().unwrap(), &fresh).is_ok());
 
-        // Pure core without a passkey retains the backup slot; the import
-        // path no longer uses this (binding failure aborts the import),
-        // but settings decoupling relies on such copies still unlocking.
-        let skipped = rebind_backup_vault_with(f.clone(), &code, None).unwrap();
-        assert!(!skipped.passkey_bound && !skipped.legacy && skipped.recovery.is_none());
-        let kept = VaultFile::from_json(&skipped.vault_json).unwrap();
-        assert!(Vault::unlock_recovery(kept.backup_slot().unwrap(), &backup_key).is_ok());
+        // Explicit key-only import never keeps the original unlock slots.
+        let only = rebind_backup_vault_with(f.clone(), &code, None).unwrap();
+        assert!(!only.passkey_bound && !only.legacy);
+        let copy = VaultFile::from_json(&only.vault_json).unwrap();
+        assert!(copy.backup_slot().is_none());
+        assert_eq!(copy.slots.len(), 1);
+        let slot = copy.recovery_slot().unwrap();
+        assert!(Vault::unlock_recovery(slot, &backup_key).is_err());
+        let key = RecoveryKey::parse(only.recovery.as_deref().unwrap()).unwrap();
+        assert!(Vault::unlock_recovery(slot, &key).is_ok());
 
         // Legacy vault without a backup slot imports unchanged.
         let mut legacy = f.clone();

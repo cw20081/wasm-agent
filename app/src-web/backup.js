@@ -2,12 +2,12 @@
 import {withMaintenance} from './maintenance.js';
 const vaultKey='wasm-agent/vault/v1';
 const enc=new TextEncoder(), dec=new TextDecoder('utf-8',{fatal:true});
-const to64=bytes=>{let s='';for(let i=0;i<bytes.length;i+=32768)s+=String.fromCharCode(...bytes.subarray(i,i+32768));return btoa(s);};
-const from64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
-const validPath=p=>typeof p==='string'&&p.length<=1024&&!p.startsWith('/')&&!p.includes('\\')&&p.split('/').every(x=>x&&x!=='.'&&x!=='..'&&!/[\x00-\x1f]/.test(x));
-async function dir(root,path,create=false){let d=root;for(const part of path.split('/').filter(Boolean))d=await d.getDirectoryHandle(part,{create});return d;}
+const to64=bytes=>{if(bytes.toBase64)return bytes.toBase64();let s='';for(let i=0;i<bytes.length;i+=32768)s+=String.fromCharCode(...bytes.subarray(i,i+32768));return btoa(s);};
+const from64=s=>Uint8Array.fromBase64?Uint8Array.fromBase64(s):Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+export const validPath=p=>typeof p==='string'&&p.length<=1024&&!p.startsWith('/')&&!p.includes('\\')&&p.split('/').every(x=>x&&x!=='.'&&x!=='..'&&!/[\x00-\x1f]/.test(x));
+export async function dir(root,path,create=false){let d=root;for(const part of path.split('/').filter(Boolean))d=await d.getDirectoryHandle(part,{create});return d;}
 async function optionalDir(root,path){try{return await dir(root,path);}catch(e){if(e.name==='NotFoundError')return null;throw e;}}
-async function readTree(root,base=''){
+export async function readTree(root,base=''){
  const out=[];if(!root)return out;
  for await(const [name,entry] of root.entries()){
   const path=base?base+'/'+name:name;if(!validPath(path))throw Error('ui.backup.invalid');
@@ -16,7 +16,7 @@ async function readTree(root,base=''){
  }
  return out;
 }
-async function putTree(root,files){for(const {path,data} of files){const parts=path.split('/'),name=parts.pop(),parent=await dir(root,parts.join('/'),true);const file=await parent.getFileHandle(name,{create:true}),writer=await file.createWritable();try{await writer.write(from64(data));await writer.close();}catch(e){await writer.abort().catch(()=>{});throw e;}}}
+export async function putTree(root,files){for(const {path,data} of files){const parts=path.split('/'),name=parts.pop(),parent=await dir(root,parts.join('/'),true);const file=await parent.getFileHandle(name,{create:true}),writer=await file.createWritable();try{await writer.write(from64(data));await writer.close();}catch(e){await writer.abort().catch(()=>{});throw e;}}}
 function isGoose(path){return path==='AGENTS.md'||path==='.goosehints'||path==='.goose/browser-hooks.json'||path==='.goose/slash-commands.yaml'||path.startsWith('.goose/recipes/')||path.startsWith('.goose/skills/')||path.startsWith('.agents/skills/')||path.startsWith('.agents/plugins/');}
 async function workspaceHandle(){
  return new Promise((resolve,reject)=>{const req=indexedDB.open('wasm-agent',1);req.onupgradeneeded=()=>req.result.createObjectStore('handles');req.onerror=()=>reject(req.error);req.onsuccess=()=>{const db=req.result,tx=db.transaction('handles','readonly'),q=tx.objectStore('handles').get('workspace');q.onsuccess=()=>resolve(q.result||null);q.onerror=()=>reject(q.error);tx.oncomplete=()=>db.close();};});
@@ -67,18 +67,18 @@ export function prepareImport(AcpClient,archive,recovery){
  return {payload,canBind:AcpClient.backupCanBind(payload.vault)};
 }
 // Step 2: a backup carrying settings (backup slot present) must rebind to
-// this device's passkey (user activation from the bind click) before
+// this device's passkey or a new independent Vault key before
 // anything is written; binding failure aborts the import with storage
 // untouched. Only legacy/no-settings backups import unchanged. Then write
 // everything, vault last, with rollback.
-export async function commitImport(AcpClient,payload,recovery,{bind=false}={}){
+export async function commitImport(AcpClient,payload,recovery,{bind=false,keyOnly=false}={}){
  const canBind=AcpClient.backupCanBind(payload.vault);
- if(canBind&&!bind)throw Error('ui.backup.bind_required');
+ if(canBind&&bind===keyOnly)throw Error('ui.backup.bind_required');
  let vaultJson=payload.vault,outcome={passkeyBound:false,legacy:!canBind,recovery:null};
  if(canBind){
-  try{outcome=JSON.parse(await AcpClient.rebindBackupVault(payload.vault,recovery));}
+  try{outcome=JSON.parse(await AcpClient.rebindBackupVault(payload.vault,recovery,keyOnly));}
   catch(e){const err=Error('ui.backup.bind_failed');err.detail=String(e?.message||e);throw err;}
-  if(!outcome.passkeyBound){const err=Error('ui.backup.bind_failed');err.detail='passkey was not bound';throw err;}
+  if(!outcome.recovery||outcome.passkeyBound!==bind){const err=Error('ui.backup.bind_failed');err.detail='passkey was not bound';throw err;}
   vaultJson=outcome.vault;
  }
  await withMaintenance(async worker=>{

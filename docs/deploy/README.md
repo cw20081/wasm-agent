@@ -85,7 +85,7 @@ ACP v1 的標準傳輸是 stdio。僅提供 stdio 的代理需要由主機上的
 
 只提供 stdio 的代理可使用 `node tools/acp-stdio-gateway.mjs /absolute/path/to/acp-adapter [args…]`。在部署環境設定 `ACP_GATEWAY_ORIGIN`（Web App 的完整 origin）、`ACP_GATEWAY_TOKEN`（隨機長憑證）與選用的 `ACP_GATEWAY_PORT`（預設 3285）。閘道只監聽主機 loopback，遠端使用時從 HTTPS 反向代理轉發 `/acp`，保留 Origin、Authorization，並關閉 SSE 緩衝。應用的 ACP 伺服器設定填寫這個 HTTPS 端點與 `Bearer <token>`。請為各代理使用它公開支援的 ACP adapter，並在代理所在主機完成登入。每個連線有自己的子程序，子程序的主機工作目錄與權限由部署者設定。
 
-在 **設定 → 代理 → ACP 伺服器** 儲存多個具名端點。側欄 ACP 下拉選單選擇對話清單的來源。在本機對話開頭輸入 `@` 選取伺服器，再輸入任務。委派依核准模式審核，傳送摘要與關鍵原文至獨立對話。若未設定絕對工作目錄，會從端點宣告可列出的既有對話取得，沒有可用路徑時會提示設定。遠端提出額外權限要求時，瀏覽器會拒絕，遠端程序仍依主機的使用者、沙盒及工具政策運作。
+在 **設定 → 代理 → ACP 伺服器** 儲存多個具名端點。側欄 ACP 下拉選單選擇對話清單的來源。在本機對話輸入 `@伺服器名稱 任務`。名稱含空格時使用 `@"伺服器 名稱" 任務`。送出會建立獨立遠端對話，內容包含任務、對話摘要、首則與最近一則使用者請求、固定的原文、目前計畫及最近的工具紀錄。產物以工作區路徑引用，請先在遠端備妥所需檔案。若未設定絕對工作目錄，會從端點宣告可列出的既有對話取得，沒有可用路徑時會提示設定。遠端提出額外權限要求時，瀏覽器會拒絕，遠端程序仍依主機的使用者、沙盒及工具政策運作。
 
 常用 adapter 可在 ACP Registry 查找。Claude Code 使用 Claude Agent ACP，Codex 使用 Codex ACP，Google Antigravity 使用該 Registry 提供的發行檔。安裝在閘道所在的主機，將 adapter 的絕對路徑或其執行指令和參數傳給閘道。HTTP 端點若支援匿名連線，可留空憑證。切換到新端點不會沿用舊端點的憑證。參見 [ACP Registry 協定矩陣](https://github.com/agentclientprotocol/registry/blob/main/.protocol-matrix/latest.md)、[Claude Agent ACP](https://github.com/agentclientprotocol/claude-agent-acp) 與 [Codex ACP](https://github.com/agentclientprotocol/codex-acp)。
 

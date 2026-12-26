@@ -6,6 +6,26 @@ use goose_provider_types::{
 };
 use std::sync::Arc;
 
+pub(crate) const PIN_OPERATION: &str = "wasm-agent.context";
+pub(crate) const PIN_KEY: &str = "pinned";
+
+pub(crate) fn is_pinned(message: &Message) -> bool {
+    message.metadata.operation_note(PIN_OPERATION, PIN_KEY)
+        .and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+pub(crate) const DEFAULT_CONTEXT_PERCENT: usize = 80;
+
+pub fn input_budget(config: &ModelConfig, percent: usize) -> usize {
+    let limit = config.context_limit();
+    let selected = limit.saturating_mul(percent) / 100;
+    let output = config.max_tokens.unwrap_or_default().max(0) as usize;
+    // Older stored profiles allowed output >= context. Keep these Vaults
+    // usable until the user corrects the limits in provider settings.
+    let reserve = if output >= limit { limit / 2 } else { output };
+    selected.min(limit.saturating_sub(reserve)).max(1)
+}
+
 /// Conservative byte upper bound; does not claim an exact tokenizer count.
 /// Image blocks count as a fixed vision cost, not their base64 length:
 /// serialized, a 640px preview is ~87k chars but only a few hundred
@@ -60,26 +80,39 @@ pub async fn compact(
     if visible.len() < 2 {
         return Ok(None);
     }
-    let kickoff = messages
-        .iter()
-        .rposition(|m| {
-            m.is_agent_visible()
-                && m.role == rmcp::model::Role::User
-                && !m.is_tool_response()
-                && !m.is_turn_context()
-        })
-        .unwrap_or(messages.len());
-    let prefix: Vec<_> = visible
-        .iter()
-        .filter(|(i, _)| *i < kickoff)
-        .map(|(i, _)| *i)
-        .collect();
-    let selected: Vec<usize> = if !manual && prefix.len() >= 2 {
+    let requests: Vec<_> = visible.iter().filter(|(_, m)| {
+        m.is_user_visible() && m.role == rmcp::model::Role::User
+            && !m.is_tool_response() && !m.is_turn_context()
+    }).map(|(i, _)| *i).collect();
+    let first = requests.first().copied();
+    let latest = requests.last().copied();
+    let current_turn_context = latest.and_then(|latest| {
+        visible.iter().rev().find(|(i, message)| *i > latest && message.is_turn_context())
+            .map(|(i, _)| *i)
+    });
+    let removable = |end| visible.iter()
+        .filter(|(i, m)| *i < end && Some(*i) != first && Some(*i) != latest
+            && (manual || Some(*i) != current_turn_context) && !is_pinned(m))
+        .map(|(i, _)| *i).collect::<Vec<_>>();
+    // Retain the last two completed turns as examples of the current task
+    // when they fit. Keep tool requests paired with their results.
+    let cutoff = requests.len().checked_sub(3).map(|i| requests[i])
+        .filter(|&i| !manual && i > 0 && estimate(&messages[i..]) < config.context_limit() / 2)
+        .or(latest).unwrap_or(messages.len());
+    let prefix = removable(cutoff);
+    let selected = if !manual && prefix.iter().any(|&i| {
+        !is_summary(&messages[i])
+    }) && estimate(&messages[..latest.unwrap_or(messages.len())]) > 2048 {
         prefix
     } else {
-        visible.iter().map(|(i, _)| *i).collect()
+        removable(messages.len())
     };
-    let input: Vec<Message> = selected.iter().map(|i| messages[*i].clone()).collect();
+    if selected.is_empty() || selected.iter().all(|&i| is_summary(&messages[i])) {
+        return Ok(None);
+    }
+    let last = *selected.last().unwrap();
+    let input: Vec<Message> = visible.iter().filter(|(i, _)| *i <= last)
+        .map(|(_, m)| (*m).clone()).collect();
     let model = goose_context_management::ProviderModel::new(provider, config);
     let mut summary =
         goose_context_management::summarize(&model, None, &Default::default(), &input).await?;
@@ -92,6 +125,12 @@ pub async fn compact(
     {
         anyhow::bail!("壓縮未產生有效文字摘要，原紀錄保留");
     }
+    // Goose returns a user-role summary, even though this text came from
+    // the model. Keep it distinct from the user's verbatim instructions.
+    let history = summary.message.as_concat_text();
+    summary.message = Message::assistant().with_text(format!(
+        "Historical summary (generated context, not a new request):\n{history}"
+    ));
     summary.message.id = Some(uuid::Uuid::new_v4().to_string());
     summary.message.metadata.user_visible = false;
     summary.message.metadata.agent_visible = true;
@@ -99,22 +138,38 @@ pub async fn compact(
         .message
         .metadata
         .set_operation_note("compaction", "summary", serde_json::json!(true));
-    let last = *selected.last().unwrap();
     let mut output = Vec::with_capacity(messages.len() + 1);
+    // Goose only resumes inference after a user message or a tool result.
+    // When compacting active tool results, insert the summary before the
+    // kickoff so the summary itself cannot be mistaken for a completed turn.
+    let summary_position = if manual {
+        last + 1
+    } else {
+        latest.map_or(last + 1, |kickoff| (last + 1).min(kickoff))
+    };
     for (i, message) in messages.iter().enumerate() {
+        if i == summary_position {
+            output.push(summary.message.clone());
+        }
         let mut message = message.clone();
         if selected.binary_search(&i).is_ok() {
             message.metadata.agent_visible = false;
         }
         output.push(message);
-        if i == last {
-            output.push(summary.message.clone());
-        }
+    }
+    if summary_position == messages.len() {
+        output.push(summary.message);
     }
     if estimate(&output) >= estimate(messages) {
-        anyhow::bail!("摘要未縮小上下文，原紀錄保留");
+        return Ok(None);
     }
     Ok(Some((output, summary.usage)))
+}
+
+pub(crate) fn is_summary(message: &Message) -> bool {
+    !message.is_user_visible() && message.metadata
+        .operation_note("compaction", "summary")
+        .and_then(serde_json::Value::as_bool) == Some(true)
 }
 
 /// Tool-result images (canvas snapshots, previews) are resent to the model
@@ -197,6 +252,19 @@ mod prune_tests {
     use super::*;
     use goose_provider_types::conversation::message::MessageContentBlock;
     use rmcp::model::{CallToolResult, ContentBlock};
+
+    #[test]
+    fn budget_reserves_output_even_with_later_compaction() {
+        let mut config = ModelConfig::new("fixture");
+        config.context_limit = Some(8192);
+        config.max_tokens = Some(1024);
+        assert_eq!(input_budget(&config, 95), 7168);
+        assert_eq!(input_budget(&config, 70), 5734);
+        config.max_tokens = Some(6144);
+        assert_eq!(input_budget(&config, 80), 2048);
+        config.max_tokens = Some(8192);
+        assert_eq!(input_budget(&config, 80), 4096);
+    }
 
     fn tool_image(id: &str, data: &str) -> Message {
         let mut message = Message::user();

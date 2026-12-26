@@ -78,8 +78,11 @@ function show(bytes) {
 try {
   const {createKernel,fetchRoutes,MemoryFs,NetStack} = await import('./dist/web.mjs');
   const {
-    kernel:kernelSource, packageHttpRoutes, provisionGuestCA, baseCurl, nativeNetworkOrigins:_nativeNetworkOrigins, ...options
+    kernel:kernelSource, packageHttpRoutes, upgradeHttpHosts = [], provisionGuestCA, baseCurl, nativeNetworkOrigins:_nativeNetworkOrigins, ...options
   } = globalThis.wasmAgentLaunchConfig ?? {};
+  if (!Array.isArray(upgradeHttpHosts) || upgradeHttpHosts.some(host =>
+      typeof host !== 'string' || !/^[a-z0-9][a-z0-9.-]*$/.test(host)))
+    throw Error('upgradeHttpHosts requires lowercase hostnames');
   const guestNet = globalThis.wasmAgentGuestNet;
   // Installation verifies tools in an isolated frame without network grants.
   const validating = globalThis.wasmAgentWorkspaceValidation;
@@ -121,6 +124,7 @@ try {
       'Check CPU count, memory, and the worker and cross-origin isolation required for SMP.');
   }
   const exchange = new MemoryFs();
+  const workspaceCache = new Map();
   if (baseCurl && !validating) {
     const response = await fetch(new URL('./tools/curl-aarch64', globalThis.wasmAgentWorkspaceBase));
     if (!response.ok) throw Error('Cannot load base shell curl: HTTP ' + response.status);
@@ -339,7 +343,10 @@ try {
               const name = h.slice(0, c).toLowerCase();
               if (name in reqHeaders && ['host','content-length','transfer-encoding'].includes(name))
                 return fail(new Error('Duplicate guest HTTPS framing header'));
-              reqHeaders[name] = h.slice(c + 1).trim();
+              // OCI clients send a separate Accept field per manifest format.
+              const value = h.slice(c + 1).trim();
+              reqHeaders[name] = name === 'accept' && reqHeaders[name]
+                ? reqHeaders[name] + ', ' + value : value;
             }
             const length = reqHeaders['content-length'];
             const encoding = reqHeaders['transfer-encoding']?.toLowerCase();
@@ -556,7 +563,16 @@ try {
           try { headText = new TextDecoder().decode(headBytes); } catch { return fail(new Error('guest-net: bad request bytes')); }
           const lines = headText.split('\r\n');
           const host = (reqHeaders.host || addr.host).split(':')[0];
-          const url = /^https?:\/\//i.test(reqTarget) ? reqTarget : 'http://' + host + reqTarget;
+          let url = /^https?:\/\//i.test(reqTarget) ? reqTarget : 'http://' + host + reqTarget;
+          // Upgrade only explicitly configured public mirror reads. The broker
+          // authorizes the resulting HTTPS origin before any external fetch.
+          if (upgradeHttpHosts.length && /^(GET|HEAD)$/.test(reqMethod)) {
+            const target = new URL(url);
+            if (target.protocol === 'http:' && !target.port && upgradeHttpHosts.includes(target.hostname)) {
+              target.protocol = 'https:';
+              url = target.href;
+            }
+          }
           gnLog(`fetch ${reqMethod} ${url}`);
           const t0 = Date.now();
           let bodyB64;
@@ -737,7 +753,11 @@ try {
   const chunkSize = 12*1024;
   const maxFile = 16*1024*1024;
   let incoming, outgoing;
+  const {jobTools}=await import('./jobs.mjs');
+  const {workspaceTools}=await import('./workspace.mjs');
   globalThis.terminal = {
+    ...jobTools(vm,guestCAReady,exchange),
+    ...workspaceTools(vm,exchange,guestCAReady,workspaceCache),
     async exec(command, stdin) {
       if (typeof command !== 'string' || !command.trim() || command.length > 16000 ||
           typeof stdin !== 'string' || stdin.length > 48000) throw Error('ui.tools.invalid');
@@ -757,7 +777,7 @@ try {
       transcript = '';
       return result;
     },
-    put(name, offset, data, eof) {
+    async put(name, offset, data, eof) {
       const path = pathFor(name);
       if (typeof data !== 'string' || data.length > chunkSize*4/3 ||
           !Number.isSafeInteger(offset) || offset < 0 || typeof eof !== 'boolean') throw Error('ui.tools.invalid');
@@ -771,8 +791,27 @@ try {
         const all = new Uint8Array(incoming.size);
         let position = 0;
         for (const part of incoming.parts) { all.set(part, position); position += part.length; }
-        exchange.writeFile(path,all);
         incoming = undefined;
+        // Commit via the guest VFS. It may have cached a negative lookup or
+        // the old inode for the destination before the transfer finished.
+        const temp='/incoming-'+crypto.randomUUID();
+        exchange.writeFile(temp,all);
+        try {
+          const result=await vm.exec('/bin/sh',['-c','mv -fT -- "$1" "$2"','wasm-agent',
+            '/mnt/exchange'+temp,'/mnt/exchange'+path],{signal:AbortSignal.timeout(15000)});
+          if(result.exitCode!==0)throw Error('ui.tools.call_failed');
+        } finally { exchange.rm(temp,{force:true}); }
+        if (/^\/workspace-[a-f0-9]{64}$/.test(path)) {
+          workspaceCache.delete(path);
+          workspaceCache.set(path,all.length);
+          let size = [...workspaceCache.values()].reduce((a,b)=>a+b,0);
+          for (const [key, length] of workspaceCache) {
+            if (size <= 64*1024*1024 && workspaceCache.size <= 128) break;
+            exchange.rm(key,{force:true});
+            workspaceCache.delete(key);
+            size -= length;
+          }
+        }
       }
     },
     get(name, offset) {

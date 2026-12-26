@@ -29,6 +29,15 @@ pub struct BrokerProvider {
     name: &'static str,
     backend: Arc<dyn ModelBackend>,
     last_error: Arc<Mutex<Option<String>>>,
+    input_sample: Arc<Mutex<Option<InputSample>>>,
+}
+
+struct InputSample {
+    model: String,
+    system_bytes: usize,
+    tool_bytes: usize,
+    input_bytes: usize,
+    input_tokens: usize,
 }
 
 impl BrokerProvider {
@@ -45,6 +54,7 @@ impl BrokerProvider {
             name,
             backend,
             last_error: Arc::new(Mutex::new(None)),
+            input_sample: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -96,6 +106,51 @@ impl BrokerProvider {
             cfg.model = model;
         }
         llm::wire::request(&cfg, system, messages, tools)
+    }
+
+    pub(crate) fn estimated_input(&self, model: &str, conversation_bytes: usize, chat: bool) -> Option<usize> {
+        let sample = self.input_sample.lock().unwrap();
+        let sample = sample.as_ref().filter(|sample| sample.model == model)?;
+        // Some endpoints report a placeholder or only uncached usage. A
+        // near-zero reading must not disable automatic compaction.
+        if sample.input_tokens.saturating_mul(32) < sample.input_bytes {
+            return None;
+        }
+        let bytes = conversation_bytes.saturating_add(sample.system_bytes)
+            .saturating_add(if chat { 0 } else { sample.tool_bytes });
+        // A margin reduces surprise when the language or content changes.
+        // Exact usage stays separate from this estimate.
+        Some(bytes.saturating_mul(sample.input_tokens).saturating_mul(5)
+            .div_ceil(sample.input_bytes.saturating_mul(4)))
+    }
+
+    pub(crate) async fn stream_inference(
+        &self,
+        model: &ModelConfig,
+        system: &str,
+        messages: &[Message],
+        tools: &[Tool],
+    ) -> Result<MessageStream, ProviderError> {
+        let stream = self.stream(model, system, messages, tools).await?;
+        let model = model.model_name.clone();
+        let system_bytes = system.len();
+        let tool_bytes = if tools.is_empty() { 0 } else {
+            serde_json::to_vec(tools).map_or(0, |serialized| serialized.len())
+        };
+        let input_bytes = crate::context::estimate(messages)
+            .saturating_add(system_bytes).saturating_add(tool_bytes).max(1);
+        let input_sample = self.input_sample.clone();
+        Ok(Box::pin(stream.map(move |frame| {
+            if let Ok((_, Some(usage))) = &frame
+                && let Some(tokens) = usage.usage.input_tokens.and_then(|n| usize::try_from(n).ok())
+                && tokens > 0
+            {
+                *input_sample.lock().unwrap() = Some(InputSample {
+                    model:model.clone(), system_bytes, tool_bytes, input_bytes, input_tokens:tokens,
+                });
+            }
+            frame
+        })))
     }
 }
 

@@ -35,6 +35,9 @@ pub enum Event {
     SetReadOnly {
         read_only: bool,
     },
+    SetContextPercent {
+        percent: usize,
+    },
     TaskPlan { plan: Option<crate::TaskPlan> },
     SetTodo {
         content: String,
@@ -160,6 +163,7 @@ pub fn apply(conversation: &mut Conversation, event: &Event) {
         | Event::SetReviewMode
         | Event::SetMode { .. }
         | Event::SetReadOnly { .. }
+        | Event::SetContextPercent { .. }
         | Event::TaskPlan { .. }
         | Event::SetTodo { .. }
         | Event::Approval { .. } => {}

@@ -66,7 +66,7 @@ function setup(seed = {}) {
   };
   vm.createContext(sandbox);
   vm.runInContext(source +
-    '\nglobalThis.__api={packages,changePackage,bindPluginVault,installPackage};', sandbox);
+    '\nglobalThis.__api={schema:spec=>schema(JSON.parse(JSON.stringify(spec))),checkValue,packages,changePackage,bindPluginVault,installPackage};', sandbox);
   const client = (fail = false) => ({
     removePluginData(id) {
       calls.vault.push(id);
@@ -163,4 +163,15 @@ test('update install keeps existing per-plugin data', async () => {
   await api.installPackage({file: manifestFile('target_plugin'), update: 'target_plugin'});
   assert.deepEqual(calls.vault, []);
   assert.deepEqual(calls.grants, []);
+});
+
+test('tool registry preserves string choices and rejects invalid operations before dispatch', () => {
+  const {api} = setup();
+  const rule = api.schema({type:'string',enum:['wait','poll','cancel']});
+  assert.equal(api.checkValue(rule,'unknown'),false);
+  assert.equal(api.checkValue(rule,'wait'),true);
+  assert.deepEqual([...rule.enum],['wait','poll','cancel']);
+  for (const values of [[],[false],['a',42],'wait']) {
+    assert.throws(()=>api.schema({type:'string',enum:values}));
+  }
 });

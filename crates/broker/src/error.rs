@@ -20,8 +20,7 @@ pub enum BrokerError {
     #[error("browser error: {0}")]
     Web(String),
     #[error(
-        "the browser/authenticator did not return a WebAuthn PRF result \
-         (passkey PRF unsupported on this browser + OS + authenticator combination)"
+        "create: the authenticator explicitly reported that WebAuthn PRF is unsupported"
     )]
     PrfUnsupported,
     #[error("驗證器有回應，但沒有帶回 WebAuthn PRF 結果。診斷：{0}")]
