@@ -23,6 +23,10 @@ pub trait Fs: MaybeSend + MaybeSync {
     }
     /// `Ok(None)` = no such file.
     async fn read(&self, path: &str) -> Result<Option<String>, String>;
+    /// Skip oversized files before decoding or transferring them where supported.
+    async fn read_for_search(&self, path: &str, limit: usize) -> Result<Option<String>, String> {
+        Ok(self.read(path).await?.filter(|text| text.len() <= limit))
+    }
     /// Create or replace, creating parent directories.
     async fn write(&self, path: &str, content: &str) -> Result<(), String>;
     /// Create or replace a file with raw bytes (uploads).
@@ -38,6 +42,9 @@ pub struct ReadOnlyFs(pub std::sync::Arc<dyn Fs>);
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl Fs for ReadOnlyFs {
+    async fn read_for_search(&self, path: &str, limit: usize) -> Result<Option<String>, String> {
+        self.0.read_for_search(path, limit).await
+    }
     fn read_only(&self) -> bool {
         true
     }
@@ -178,6 +185,9 @@ const WORKSPACE: &str = "wasm-agent/workspace/";
 #[cfg(target_arch = "wasm32")]
 #[async_trait(?Send)]
 impl Fs for OpfsFs {
+    async fn read_for_search(&self, path: &str, limit: usize) -> Result<Option<String>, String> {
+        broker::opfs::get_limited(&format!("{WORKSPACE}{path}"), limit).await.map_err(|e| e.to_string())
+    }
     async fn read(&self, path: &str) -> Result<Option<String>, String> {
         broker::opfs::get(&format!("{WORKSPACE}{path}"))
             .await
@@ -221,6 +231,9 @@ pub struct FsaFs(pub broker::fsa::DirHandle);
 #[cfg(target_arch = "wasm32")]
 #[async_trait(?Send)]
 impl Fs for FsaFs {
+    async fn read_for_search(&self, path: &str, limit: usize) -> Result<Option<String>, String> {
+        self.0.get_limited(path, limit).await.map_err(|e| e.to_string())
+    }
     async fn read(&self, path: &str) -> Result<Option<String>, String> {
         self.0.get(path).await.map_err(|e| e.to_string())
     }
@@ -363,6 +376,10 @@ impl ScopedFs {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl Fs for ScopedFs {
+    async fn read_for_search(&self, path: &str, limit: usize) -> Result<Option<String>, String> {
+        if !path_in_prefixes(path, &self.read_prefixes) { return Ok(None); }
+        self.inner.read_for_search(path, limit).await
+    }
     fn read_only(&self) -> bool {
         self.write_prefixes.is_empty()
     }

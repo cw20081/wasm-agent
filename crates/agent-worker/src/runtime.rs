@@ -34,28 +34,6 @@ impl Remote {
 }
 #[async_trait(?Send)]
 impl agent::RemoteDelegate for Remote {
-    async fn delegate(&self, server: Option<&str>, task: &str) -> Result<String, String> {
-        let result = self
-            .call(
-                "_wasm_agent/remote/delegate",
-                json!({"server":server,"task":task}),
-            )
-            .await?;
-        result["text"]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| "Invalid ACP response".into())
-    }
-    async fn delegate_with_receipt(&self, server: &str, task: &str) -> Result<Value, String> {
-        let result = self.call("_wasm_agent/remote/delegate", json!({"server":server,"task":task})).await?;
-        if result["stopReason"] != "end_turn" {
-            return Err("The remote ACP turn did not finish successfully.".into());
-        }
-        Ok(result)
-    }
-    async fn servers(&self) -> Result<Value, String> {
-        self.call("_wasm_agent/remote/servers", json!({})).await
-    }
     async fn schedule(&self, mut params: Value) -> Result<Value, String> {
         if let Some(turn)=self.browser_turn.borrow().as_ref(){
             params["sessionId"]=json!(turn.session);
@@ -282,6 +260,12 @@ impl RemoteFs {
 }
 #[async_trait(?Send)]
 impl Fs for RemoteFs {
+    async fn read_for_search(&self, path: &str, limit: usize) -> Result<Option<String>, String> {
+        let mut params = self.params(path);
+        params["maxBytes"] = limit.into();
+        let result = self.remote.call("_wasm_agent/fs/read_for_search", params).await?;
+        Ok(result["content"].as_str().map(str::to_owned))
+    }
     async fn read(&self, p: &str) -> Result<Option<String>, String> {
         match self
             .remote
@@ -602,6 +586,17 @@ impl Runtime {
             details,
             turn_details_start,
             task_plan: json!(agent.as_ref().and_then(|agent| agent.task_plan())),
+            context_usage: agent.as_ref().map(|agent| {
+                let (estimate, threshold, limit, percent) = agent.context_budget();
+                let last = agent.last_token_usage();
+                agent_wire::ContextUsage {
+                    estimate, threshold, limit, percent,
+                    estimated_input_tokens: agent.estimated_input_tokens(estimate),
+                    last_model: last.as_ref().map(|usage| usage.model.clone()),
+                    last_input: last.as_ref().and_then(|usage| usage.usage.input_tokens).map(i64::from),
+                    last_output: last.as_ref().and_then(|usage| usage.usage.output_tokens).map(i64::from),
+                }
+            }),
             sessions: self
                 .index
                 .borrow()
@@ -816,6 +811,16 @@ impl Runtime {
         }
         let result: Result<Value, RpcError> = match method.as_str() {
             "_wasm_agent/start" => self.start().await,
+            "_wasm_agent/session/acp-handoff" => {
+                let agent = self.verify_session(&p)?;
+                let task = text(&p, "task")?;
+                agent.acp_handoff(&task).await.map_err(err)
+            }
+            "_wasm_agent/session/acp-result" => {
+                let agent = self.verify_session(&p)?;
+                agent.record_acp_handoff(&text(&p, "prompt")?, &text(&p, "reply")?).await.map_err(err)?;
+                Ok(json!({}))
+            }
             "_wasm_agent/session/background-reply" => {
                 let agent = self.verify_session(&p)?;
                 let applied = agent
@@ -1111,6 +1116,34 @@ impl Runtime {
                     agent.clear().await.map_err(err)?;
                     *self.warning.borrow_mut() = None;
                     return Ok("已清除目前對話。".into());
+                }
+                Command::Context(percent) => {
+                    if let Some(percent) = percent {
+                        agent.set_context_percent(percent).await.map_err(err)?;
+                    }
+                    let (estimate, threshold, limit, percent) = agent.context_budget();
+                    let mut reply = format!(
+                        "對話預算估算：{estimate}。自動精簡門檻：{threshold}（設定 {percent}%，含輸出預留）。模型上下文上限：{limit} tokens。估算採保守位元組計數。使用 /compact 手動精簡。"
+                    );
+                    if let Some(tokens) = agent.estimated_input_tokens(estimate) {
+                        reply.push_str(&format!("\n校正後的輸入估算（包含上一筆正常推論的 system 與工具定義）：{tokens} tokens。"));
+                    }
+                    if let Some(last) = agent.last_token_usage() {
+                        let input = last.usage.input_tokens.map_or("—".into(), |n| n.to_string());
+                        let output = last.usage.output_tokens.map_or("—".into(), |n| n.to_string());
+                        reply.push_str(&format!("\n上一筆模型呼叫回報（{}）：輸入 {input}，輸出 {output} tokens。", last.model));
+                    }
+                    return Ok(reply);
+                }
+                Command::ContextSummary => {
+                    return Ok(agent.context_summary()
+                        .unwrap_or_else(|| "目前沒有可預覽的上下文摘要。".into()));
+                }
+                Command::Checkpoint => return serde_json::to_string_pretty(&agent.checkpoint()).map_err(err),
+                Command::PinRequest { index, pinned } => {
+                    let number = agent.pin_request(index, pinned).await.map_err(err)?;
+                    let action = if pinned { "已保留原文" } else { "已取消保留" };
+                    return Ok(format!("第 {number} 則使用者訊息{action}。"));
                 }
                 Command::Compact => {
                     return agent

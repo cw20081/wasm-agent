@@ -104,6 +104,7 @@ function guestRepository() {
 const server=http.createServer((req,res)=>{
   const path=new URL(req.url,'http://localhost').pathname.slice(1);
   network.push(path);
+  if(/^guest-tls\/(guest-tls\.mjs|pkg-web\/guest_tls(_bg\.wasm|\.js))$/.test(path))return res.end(fs.readFileSync(paths.join('examples/unkernel-workspace',path)));
   if(path==='service-worker.js' && webGatewayWorker){res.setHeader('Content-Type','text/javascript');return res.end(webGatewayWorker);}
   if(path==='tailnet-demo'){res.setHeader('Set-Cookie','demo=ok; Path=/; HttpOnly');res.setHeader('Content-Type','text/html');return res.end(`<html><head><script src="/tailnet-app.js"></script></head><body><button id="run" onclick="fetch('/tailnet-api').then(r=>r.text()).then(t=>document.querySelector('#result').textContent=t)">Run</button><div id="result"></div><button id="ws-run" onclick="let w=new WebSocket('ws://'+location.host+'/socket');w.onopen=()=>w.send('PAGE_WS_OK');w.onmessage=e=>document.querySelector('#ws-result').textContent=e.data">WS</button><div id="ws-result"></div></body></html>`);}
   if(path==='tailnet-app.js'){res.setHeader('Content-Type','text/javascript');return res.end('window.loadedFromTailnet=true');}
@@ -183,8 +184,11 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
       // The disposable profile must trust only this run's application origin.
       const worker = context.serviceWorkers().find(item => item.url().startsWith('chrome-extension:'))
         ?? await context.waitForEvent('serviceworker', {predicate: item => item.url().startsWith('chrome-extension:')});
-      await worker.evaluate(origin => chrome.storage.local.set({appOrigins:[origin]}),
+      const options=await context.newPage();
+      await options.goto(new URL('/options.html',worker.url()).href);
+      await options.evaluate(origin => chrome.storage.local.set({appOrigins:[origin]}),
         'http://127.0.0.1:' + server.address().port);
+      await options.close();
     }
     const page=await (context || browser).newPage();
     page.on('requestfailed',r=>console.error('REQUEST FAILED',r.url(),r.failure()?.errorText));
@@ -397,7 +401,7 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
       const companion=artifacts && await page.evaluate(async()=>JSON.parse(await wasmAgentPlan('auto','probe','{}')));
       if(artifacts) await page.evaluate(value=>{globalThis.wasmAgentCompanions={extension:value.http,extensionGuestHttp:value.guestHttp};},companion);
       const gui=process.env.GUEST_GUI==='1';
-      const example=gui ? 'manifest.gui.json' : process.env.GUEST_BASE ? 'manifest.base.json' : guestHttp?'manifest.guest-http.json':tailscale?(process.env.TAILSCALE_TEST_BASE?'manifest.tailscale-base.json':'manifest.tailscale.json'):'manifest.json';
+      const example=process.env.GUEST_BASE ? 'manifest.base.json' : guestHttp?'manifest.guest-http.json':tailscale?(process.env.TAILSCALE_TEST_BASE?'manifest.tailscale-base.json':'manifest.tailscale.json'):'manifest.json';
       const source=JSON.parse(fs.readFileSync('examples/unkernel-workspace/'+example,'utf8'));
       if(process.env.UNKERNEL_SDK_ARCHIVE) {
         const origin=artifacts?'http://127.0.0.1:'+artifacts.address().port:page.url();
@@ -405,8 +409,43 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
         const smp=source.workspaceArchives.find(a=>a.path==='dist/unkernel-smp.wasm');
         if(process.env.UNKERNEL_WEB_DIR && smp)smp.url=new URL('/official-smp.wasm.gz',origin).href;
         if(process.env.UNKERNEL_WEB_DIR)for(const asset of source.workspaceAssets)if(asset.path.startsWith('distros/'))asset.url=new URL('/official-'+asset.path.slice(8),origin).href;
+        if(guestHttp)for(const asset of source.workspaceAssets)if(asset.path.startsWith('guest-tls/'))asset.url=new URL('/'+asset.path,origin).href;
         if(process.env.XTERM_ARCHIVE)source.workspaceArchives.find(a=>a.url.includes('/@xterm/xterm/')).url=new URL('/xterm.tgz',origin).href;
         if(process.env.XTERM_FIT_ARCHIVE)source.workspaceArchives.find(a=>a.url.includes('/@xterm/addon-fit/')).url=new URL('/xterm-fit.tgz',origin).href;
+      }
+      if (gui) {
+        if(!artifacts || !source.canvas)throw Error('Use REAL_EXTENSION=1 with GUEST_HTTP=1 or TAILSCALE_ASSETS_DIR for GUI tests');
+        const assetOrigin='http://127.0.0.1:'+artifacts.address().port;
+        if(tailscale && !process.env.TAILSCALE_TEST_BASE)source.workspaceLaunchDefaults.distro='debian';
+        page.on('dialog',dialog=>guestDialog(dialog,[assetOrigin,'https://deb.debian.org','https://nodejs.org','wss://controlplane.tailscale.com']));
+        const pkg=await page.evaluate(source=>harness.installManifestFile(JSON.stringify(source)),source);
+        await page.evaluate(id => harness.open(id,true),pkg.id);
+        const call=(name,args={})=>page.evaluate(({pkg,name,args})=>
+          harness.call('wasm_ui_'+pkg.id+'__'+name,args,pkg.revision),{pkg,name,args});
+        const devices=await call('js_exec',{command:'ls /dev/fb0 /dev/input/event*; command -v firefox firefox-esr chromium Xorg Xvfb || true',stdin:''});
+
+        console.log('Guest display devices and installed programs:',JSON.stringify(devices));
+        assert.match(devices.stdout,/\/dev\/fb0/);
+        await call('js_write',{text:(process.env.TAILSCALE_TEST_BASE?'':'sudo -n ')+"sh -c 'for f in /dev/input/event*; do timeout 25 cat $f >/tmp/${f##*/} & done; exec 3<>/dev/fb0; dd if=/dev/zero bs=3200 count=600 >&3; sleep 25'\r"});
+        const frame=page.frames().find(f=>f!==page.mainFrame());
+        await page.addStyleTag({content:"iframe{width:600px;height:540px}"});
+        await frame.waitForFunction(()=>document.querySelector('#guest-display')?.width===800,null,{timeout:18000});
+        const image=await call('canvas_snapshot');
+        assert(image.width>0 && image.height>0 && image.base64.length>100);
+        await call('canvas_click',{x:0.5,y:0.5});
+        assert(await frame.evaluate(()=>document.activeElement.id==='guest-display'));
+        await call('canvas_type',{text:'a'});
+        await call('js_write',{text:'\x03'});
+        const events=await call('js_exec',{command:(process.env.TAILSCALE_TEST_BASE?'':'sudo -n ')+'sh -c \'cat /tmp/event* | base64\'',stdin:''});
+        const bytes=Buffer.from(events.stdout,'base64');
+        const down=code=>{
+          for(let i=0;i+24<=bytes.length;i+=24)
+            if(bytes.readUInt16LE(i+16)===1 && bytes.readUInt16LE(i+18)===code && bytes.readUInt32LE(i+20)===1)return true;
+          return false;
+        };
+        assert(down(30) && down(272),JSON.stringify(events).slice(0,1200));
+        console.log('PASS:',example,'framebuffer, canvas snapshot and guest evdev KEY_A + BTN_LEFT');
+        return;
       }
       if (guestHttps) {
         assert(companion?.guestHttp, 'Run the HTTPS smoke test with REAL_EXTENSION=1');
@@ -415,29 +454,6 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
           'https://release-assets.githubusercontent.com','https://registry.npmjs.org','https://dns.google','https://httpbingo.org'];
         page.on('dialog', dialog => guestDialog(dialog, allowed));
         const pkg = await page.evaluate(source => harness.installManifestFile(JSON.stringify(source)), source);
-        if (gui) {
-          await page.evaluate(id => harness.open(id,true),pkg.id);
-          const call=(name,args={})=>page.evaluate(({pkg,name,args})=>
-            harness.call('wasm_ui_unkernel_gui__'+name,args,pkg.revision),{pkg,name,args});
-          const devices=await call('js_exec',{command:'ls /dev/fb0 /dev/input/event*; command -v firefox firefox-esr chromium Xorg Xvfb || true',stdin:''});
-          console.log('Guest display devices and installed programs:',JSON.stringify(devices));
-          assert.match(devices.stdout,/\/dev\/fb0/);
-          await call('js_write',{text:"sudo -n sh -c 'for f in /dev/input/event*; do timeout 25 cat $f >/tmp/${f##*/} & done; exec 3<>/dev/fb0; dd if=/dev/zero bs=3200 count=600 >&3; sleep 25'\r"});
-          const frame=page.frames().find(f=>f!==page.mainFrame());
-          await frame.waitForFunction(()=>document.querySelector('#guest-display')?.width===800,null,{timeout:18000});
-          const image=await call('canvas_snapshot');
-          assert(image.width>0 && image.height>0 && image.base64.length>100);
-          await call('canvas_click',{x:0.5,y:0.5});
-          assert(await frame.evaluate(()=>document.activeElement.id==='guest-display'));
-          await call('canvas_type',{text:'a'});
-          await call('js_write',{text:'\x03'});
-          const events=await call('js_exec',{command:'sudo -n od -An -v -tu2 -w24 /tmp/event*',stdin:''});
-          const rows=events.stdout.trim().split('\n').map(row=>row.trim().split(/\s+/).map(Number));
-          const down=code=>rows.some(row=>row[8]===1 && row[9]===code && row[10]===1);
-          assert(down(30) && down(272),JSON.stringify(events).slice(0,1200));
-          console.log('PASS: Debian framebuffer, canvas snapshot and guest evdev KEY_A + BTN_LEFT');
-          return;
-        }
         await page.evaluate(id => harness.open(id), pkg.id);
         const run = (command) => page.evaluate(({command,pkg}) =>
           harness.call('wasm_ui_unkernel_terminal__js_exec',{command,stdin:''},pkg.revision),{command,pkg});

@@ -155,35 +155,6 @@ impl TaskPlan {
         true
     }
 
-    pub(crate) fn complete_remote(
-        &mut self,
-        id: &str,
-        server: &str,
-        receipt: Result<&serde_json::Value, &str>,
-    ) {
-        let Some(item) = self
-            .items
-            .iter_mut()
-            .find(|item| item.objective.id == id && item.status == Status::Running)
-        else {
-            return;
-        };
-        item.remote_server = Some(server.into());
-        match receipt {
-            Ok(receipt) => {
-                item.child_session = receipt["sessionId"].as_str().map(str::to_owned);
-                item.outcome = receipt["text"]
-                    .as_str()
-                    .map(|text| text.chars().take(2048).collect());
-                item.status = Status::Review;
-            }
-            Err(error) => {
-                item.outcome = Some(error.chars().take(2048).collect());
-                item.status = Status::Failed;
-            }
-        }
-    }
-
     pub(crate) fn interrupt(&mut self) -> bool {
         let mut changed = false;
         for item in &mut self.items {
@@ -262,7 +233,7 @@ mod tests {
         assert_eq!(plan.items[1].status, Status::Pending);
     }
     #[test]
-    fn a_failed_branch_leaves_independent_work_available_and_acp_requires_review() {
+    fn a_failed_branch_leaves_independent_work_available() {
         let objectives = serde_json::from_value(json!([
             {"id":"search","goal":"Locate a file","accept":"Record a source path","execution":"research"},
             {"id":"dependent","goal":"Read it","accept":"Quote a section","execution":"lead","depends_on":["search"]},
@@ -273,13 +244,6 @@ mod tests {
         assert!(plan.update_child("worker-a", Status::Failed, Some("missing file")));
         assert!(plan.edit("start", "dependent", None).is_err());
         plan.edit("start", "remote", None).unwrap();
-        plan.complete_remote(
-            "remote",
-            "fixture-acp",
-            Ok(&json!({"sessionId":"remote-7","text":"Evidence"})),
-        );
-        assert_eq!(plan.items[2].status, Status::Review);
-        assert_eq!(plan.items[2].child_session.as_deref(), Some("remote-7"));
         plan.edit(
             "verify",
             "remote",

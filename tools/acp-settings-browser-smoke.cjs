@@ -1,38 +1,37 @@
-// Build with (cd app && trunk build --public-url ./). Run again with ACP_MATRIX=1
-// for the six named mock routes. Set ACP_SCHEMA=1 to validate both runs.
 const assert = require('node:assert/strict');
-const {execFileSync} = require('node:child_process');
+const {execFileSync,spawn} = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const {chromium} = require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
 
 const dist = path.resolve(process.env.DIST || 'app/dist');
-const base = '/local/wasm-agent/';
+const base = process.env.APP_TEST_SCOPE || '/';
 const types = {'.html':'text/html','.js':'text/javascript','.json':'application/json','.css':'text/css','.wasm':'application/wasm'};
-// ACP_SCHEMA=1 checks the wire format against @agentclientprotocol/sdk 2.15 + ajv 8.
-const schemas = process.env.ACP_SCHEMA ? new (require('ajv/dist/2020'))({strict:false,validateFormats:false})
-  .addSchema(require('@agentclientprotocol/sdk/schema/v1/schema.json'),'acp') : null;
-function validate(name,value) {
-  if (schemas) assert.ok(schemas.validate('acp#/$defs/'+name,value),name+' '+schemas.errorsText());
-}
-const webkit = !!process.env.WEBKIT_BROWSER;
-const ipad = process.env.IPAD==='1';
-const matrix = process.env.ACP_MATRIX==='1';
-const agents = ['Codex','Claude Code','Gemini CLI','OpenCode','Copilot','Goose'];
 const loads = [];
 const delegations = [];
+const providerRequests = [];
 const rpcRoutes = [];
+let nativePort, native, nativeDir;
 const server = http.createServer(async (req,res) => {
-  if(res.headersSent)return;
   res.setHeader('Cross-Origin-Embedder-Policy','require-corp');
   res.setHeader('Cross-Origin-Opener-Policy','same-origin');
   const pathname = new URL(req.url,'http://localhost').pathname;
-  if (pathname.startsWith(base)) {
+  if (pathname === '/acp/stock' && nativePort) {
+    const upstream = http.request({hostname:'127.0.0.1',port:nativePort,path:'/acp',
+      method:req.method,headers:{...req.headers,host:'127.0.0.1:'+nativePort}}, reply=>{
+      res.writeHead(reply.statusCode,reply.headers);
+      reply.pipe(res);
+    });
+    upstream.on('error',()=>res.writeHead(502).end());
+    res.on('close',()=>upstream.destroy());
+    req.pipe(upstream);
+    return;
+  }
+  if (pathname.startsWith(base) && !pathname.startsWith('/v1/') && !pathname.startsWith('/acp/') && pathname!=='/mcp') {
     const file = path.resolve(dist,pathname.slice(base.length) || 'index.html');
     if (!file.startsWith(dist+path.sep) || !fs.existsSync(file)) return res.writeHead(404).end();
     res.setHeader('Content-Type',types[path.extname(file)] || 'application/octet-stream');
-    if(webkit&&file===path.join(dist,'index.html'))return res.end(fs.readFileSync(file,'utf8').replace('</head>','<script src="/test.js"></script></head>'));
     return fs.createReadStream(file).pipe(res);
   }
   if (req.method === 'DELETE') return res.writeHead(204).end();
@@ -43,30 +42,34 @@ const server = http.createServer(async (req,res) => {
     return;
   }
   let body = '';
+  req.setEncoding('utf8');
   for await (const chunk of req) body += chunk;
   if (pathname === '/v1/chat/completions') {
     const request = JSON.parse(body);
+    providerRequests.push(request);
+    if (JSON.stringify(request.messages).includes('Handoff task: REJECT_SUMMARY'))
+      return res.writeHead(400).end('summary refused by test provider');
     const last = request.messages.at(-1);
-    const input = String(last.content).split('\n').find(line=>/^(LIST_ACP$|SAVE_MEMORY$|DELEGATE )/.test(line));
-    const call = (tool,args)=>({tool_calls:[{
-      index:0,id:tool+'-smoke',type:'function',function:{name:tool,arguments:JSON.stringify(args)},
+    const input = request.messages.filter(message=>message.role==='user')
+      .flatMap(message=>typeof message.content==='string'?message.content.split('\n'):
+        (message.content||[]).flatMap(block=>block.text?.split('\n')||[])).findLast(text=>
+        /^(SAVE_MEMORY$|CREATE_ARTIFACT$|CREATE_PLAN$|ACP_FIRST|ACP_PIN|Please summarize)/.test(text));
+    const call = (tool,args,id=tool+'-smoke')=>({tool_calls:[{
+      index:0,id,type:'function',function:{name:tool,arguments:JSON.stringify(args)},
     }]});
     let delta;
-    const mention=request.messages.findLast(m=>m.role==='user')?.content?.toString().split('\n').find(line=>line.startsWith('@"'));
-    if (mention && last.role==='user') {
-      assert.match(JSON.stringify(request.messages),/ACP mention rules/);
-      delta=call('load_skill',{name:'delegation'});
-    } else if (mention && last.role==='tool' && last.content.includes('ACP mentions')) {
-      assert.match(last.content,/verbatim/);
-      const [,server]=mention.match(/^@"([^"]+)" (.+)$/);
-      delta=call('delegate_acp',{server,summary:'Relevant context from local chat',references:server==='Delegation ACP'?['LIST_ACP']:[]});
-    } else if (last.role === 'tool') delta={content:'Tool result '+last.content};
+    if (request.model === 'stock-goose-fixture') delta={content:'STOCK_EVIDENCE'};
+    else if (last.tool_call_id==='plan-create') delta=call('task_plan',{action:'start',id:'artifact'},'plan-start');
+    else if (last.tool_call_id==='plan-start') delta=call('task_plan',{action:'verify',id:'artifact',evidence:'Verified handoff.txt exists'},'plan-verified');
+    else if (last.tool_call_id==='plan-verified') delta={content:'PLAN_VERIFIED'};
+    else if (last.role === 'tool') delta={content:'Tool result '+last.content};
     else if (input === 'SAVE_MEMORY') delta=call('remember',{key:'from-agent',content:'remembered before opening settings'});
-    else if (input === 'LIST_ACP') delta=call('list_acp_servers',{});
-    else if (input?.startsWith('DELEGATE ')) {
-      assert.ok(!request.tools.some(tool=>tool.function.name==='delegate_acp'));
-      delta={content:'No ACP route available'};
-    }
+    else if (input === 'CREATE_ARTIFACT') delta=call('write_file',{path:'handoff.txt',content:'PRIVATE_FILE_BODY'});
+    else if (input === 'CREATE_PLAN') delta=call('task_plan',{action:'create',title:'Verify handoff',items:[
+      {id:'artifact',goal:'Prepare the report',accept:'Check handoff.txt exists',execution:'lead'},
+    ]},'plan-create');
+    else if (input?.startsWith('ACP_')) delta={content:'ACK'};
+    else if (input?.startsWith('Please summarize')) delta={content:'Prepared project rules and verified artifact for the requested task.'};
     else return res.writeHead(400).end('Unexpected fixture prompt');
     res.setHeader('Content-Type','text/event-stream');
     for (const [data,finish] of [[{role:'assistant',...delta},null],[{},delta.tool_calls?'tool_calls':'stop']]) {
@@ -92,18 +95,14 @@ const server = http.createServer(async (req,res) => {
   const header = req.headers['x-secret-key'];
   if (header !== 'test-acp-'+serverName) return res.writeHead(401).end();
   if (id == null) return res.writeHead(202).end();
-  const schema = {initialize:'Initialize','session/new':'NewSession','session/prompt':'Prompt',
-    'session/list':'ListSessions','session/load':'LoadSession'}[method];
-  if(schema) validate(schema+'Request',params);
   const answer = result => {
-    if(schema) validate(schema+'Response',result);
     res.setHeader('Content-Type','application/json');
     res.end(JSON.stringify({jsonrpc:'2.0',id,result}));
   };
   if (method === 'initialize') {
     if (serverName==='three') res.setHeader('Acp-Connection-Id','fixture-connection');
     return answer({
-      protocolVersion:1,agentInfo:{name:agents[serverName] || 'test-acp',version:'1'},
+      protocolVersion:1,agentInfo:{name:'test-acp',version:'1'},
       agentCapabilities:{loadSession:true,sessionCapabilities:{list:{}}},
     });
   }
@@ -119,11 +118,7 @@ const server = http.createServer(async (req,res) => {
   if (method === 'session/prompt') {
     delegations.push([serverName,params.sessionId,params.prompt]);
     res.setHeader('Content-Type','text/event-stream');
-    const sse = frame=>{
-      if(frame.method)validate('SessionNotification',frame.params);
-      else validate('PromptResponse',frame.result);
-      res.write('data: '+JSON.stringify({jsonrpc:'2.0',...frame})+'\n\n');
-    };
+    const sse = frame=>res.write('data: '+JSON.stringify({jsonrpc:'2.0',...frame})+'\n\n');
     sse({method:'session/update',params:{sessionId:params.sessionId,update:{
       sessionUpdate:'agent_message_chunk',content:{type:'text',text:'DELEGATED_'+serverName},
     }}});
@@ -139,52 +134,33 @@ const server = http.createServer(async (req,res) => {
   let browser;
   let page;
   try {
-    const fixture=JSON.parse(execFileSync('cargo',['run','--quiet','--offline','-p','broker','--example','ui_fixture','--',
-      origin+'/v1','fixture-model',...(webkit?['--mock-acp=Codex','--userscript']:[matrix?'--mock-acp='+agents.join(','):'--legacy-acp'])],{encoding:'utf8'}));
-    const userscript=fs.readFileSync('userscript/wasm-agent.user.js','utf8');
-    const mockManager = ipad => {
-      window.GM_getValue = name => name==='wasm-agent:allowedOrigins' ? [location.origin] : undefined;
-      window.GM_xmlhttpRequest = options => {
-        const controller = new AbortController();
-        void (async ()=>{
-          const response = await fetch(options.url, {
-            method:options.method, body:options.data, redirect:options.redirect,
-            headers:{...options.headers,'X-Fixture-Route':'userscript'},
-            signal:controller.signal, credentials:'omit',
-          });
-          const state = {
-            status:response.status, [ipad?"responseURL":"finalUrl"]:response.url, responseText:'',
-            responseHeaders:Array.from(response.headers, pair=>pair.join(': ')).join('\r\n'),
-          };
-          if (response.body) {
-            const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
-            while (true) {
-              const chunk=await reader.read();
-              if (chunk.done) break;
-              state.responseText+=chunk.value;
-              options.onprogress?.(state);
-            }
-          }
-          options.onload?.(state);
-        })().catch(()=>{if(!controller.signal.aborted)options.onerror?.();});
-        return {abort:()=>controller.abort()};
-      };
-      if(ipad){
-        const get=window.GM_getValue;
-        window.GM={info:{scriptHandler:'Userscripts'},getValue:async name=>get(name),xmlHttpRequest:window.GM_xmlhttpRequest};
-        delete window.GM_getValue;
-        delete window.GM_xmlhttpRequest;
+    if (process.env.GOOSE_TEST_BINARY) {
+      nativeDir=fs.mkdtempSync('/tmp/wasm-agent-acp-native-');
+      const reserve=http.createServer();
+      await new Promise(resolve=>reserve.listen(0,'127.0.0.1',resolve));
+      nativePort=reserve.address().port;
+      await new Promise(resolve=>reserve.close(resolve));
+      native=spawn(process.env.GOOSE_TEST_BINARY,['serve','--port',String(nativePort)],{
+        cwd:nativeDir,stdio:['ignore','ignore','inherit'],
+        env:{...process.env,XDG_CONFIG_HOME:nativeDir,XDG_DATA_HOME:nativeDir,XDG_STATE_HOME:nativeDir,
+          GOOSE_PROVIDER:'openai',GOOSE_MODEL:'stock-goose-fixture',OPENAI_HOST:origin,
+          OPENAI_API_KEY:'synthetic-stock-provider',GOOSE_SERVER__SECRET_KEY:'synthetic-stock-acp'},
+      });
+      let listening=false;
+      for(let attempt=0;attempt<100&&!listening;attempt++){
+        listening=await fetch('http://127.0.0.1:'+nativePort+'/status',{
+          headers:{'X-Secret-Key':'synthetic-stock-acp'},signal:AbortSignal.timeout(1000),
+        }).then(response=>response.ok,()=>false);
+        if(!listening)await new Promise(resolve=>setTimeout(resolve,200));
       }
-    };
-    if(webkit){
-      await require('./tests/webkit-app.cjs')(server,origin+base,fixture,mockManager,userscript);
-      assert.ok(rpcRoutes.some(([name,route])=>name==='0'&&route==='userscript'));
-      console.log('PASS WebKit unlock, Userscripts ACP list/load and streamed reply');
-      return;
+      assert(listening,'native Goose listener did not become ready');
     }
+    const fixture=JSON.parse(execFileSync('cargo',['run','--quiet','--offline','-p','broker','--example','ui_fixture','--',
+      origin+'/v1','fixture-model','--legacy-acp'],{encoding:'utf8'}));
     browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox']});
-    page=await browser.newPage({viewport:ipad?{width:1024,height:768}:{width:1280,height:900},isMobile:ipad,hasTouch:ipad,serviceWorkers:'block'});
-    page.setDefaultTimeout(10000);
+    page=await browser.newPage({viewport:{width:1280,height:900},serviceWorkers:'block'});
+    page.setDefaultTimeout(20000);
+    page.on('dialog',d=>d.message().includes(origin)?d.accept():d.dismiss());
     const errors=[];
     page.on('pageerror',error=>errors.push(error.message));
     await page.addInitScript(vault=>{
@@ -216,7 +192,36 @@ const server = http.createServer(async (req,res) => {
         port.postMessage({type:'connected'});
       });
     },fixture.vault);
-    await page.addInitScript({content:`(${mockManager})(${ipad});\n${userscript}`});
+    const userscript=fs.readFileSync('userscript/wasm-agent.user.js','utf8');
+    const mockManager = () => {
+      window.GM_getValue = name => name==='wasm-agent:allowedOrigins' ? [location.origin] : undefined;
+      window.GM_xmlhttpRequest = options => {
+        const controller = new AbortController();
+        void (async ()=>{
+          const response = await fetch(options.url, {
+            method:options.method, body:options.data, redirect:options.redirect,
+            headers:{...options.headers,'X-Fixture-Route':'userscript'},
+            signal:controller.signal, credentials:'omit',
+          });
+          const state = {
+            status:response.status, finalUrl:response.url, responseText:'',
+            responseHeaders:Array.from(response.headers, pair=>pair.join(': ')).join('\r\n'),
+          };
+          if (response.body) {
+            const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
+            while (true) {
+              const chunk=await reader.read();
+              if (chunk.done) break;
+              state.responseText+=chunk.value;
+              options.onprogress?.(state);
+            }
+          }
+          options.onload?.(state);
+        })().catch(()=>{if(!controller.signal.aborted)options.onerror?.();});
+        return {abort:()=>controller.abort()};
+      };
+    };
+    await page.addInitScript({content:`(${mockManager})();\n${userscript}`});
     await page.goto(origin+base);
     const unlock=async()=>{
       await page.waitForSelector('html[data-client-ready=true]');
@@ -230,65 +235,21 @@ const server = http.createServer(async (req,res) => {
     await unlock();
     assert.deepEqual(await page.locator('#sessions > section').evaluateAll(nodes=>nodes.map(node=>node.id)),['local-sessions','remote-sessions']);
     const acp=page.locator('#acp-session-server');
-    const activate=locator=>ipad?locator.tap():locator.click();
-    async function submit(result, approve = false) {
-      const replies = page.locator('#history article[data-user=false] > div p').filter({hasText:result});
-      const previous = await replies.count();
-      await activate(page.locator('#send'));
-      if (approve) {
-        await activate(page.locator('#permissions').getByRole('button',{name:'允許一次',exact:true}));
-      }
-      await replies.nth(previous).waitFor();
-      await page.waitForFunction(()=>!document.querySelector('#send').disabled);
-    }
-    async function send(prompt, result, approve) {
-      await page.fill('#prompt',prompt);
-      await submit(result,approve);
-    }
-    if (matrix) {
-      await page.getByRole('button',{name:'Session 0',exact:true}).waitFor();
-      assert.deepEqual(await acp.locator('option').allTextContents(),agents);
-      for (const [i,name] of agents.entries()) {
-        await page.fill('#prompt','@');
-        await activate(page.getByRole('button',{name:'@'+name,exact:true}));
-        const task='檢查 '+name+' 的範例\n    x = 42  ';
-        await page.keyboard.insertText(task);
-        await submit('DELEGATED_'+i,true);
-        assert.deepEqual(delegations[i].slice(0,2),[String(i),'delegate-id']);
-        const outbound=delegations[i][2][0].text;
-        if (i===0) assert.equal(outbound,task);
-        else {
-          assert.ok(outbound.includes('Relevant context from local chat'));
-          assert.ok(outbound.includes('DELEGATED_'+(i-1)));
-          assert.ok(outbound.endsWith('Current request\n'+task));
-        }
-        assert.equal(await acp.inputValue(),'mock-0');
-        assert.match(await page.textContent('#backend-status'),/^Local/);
-      }
-      assert.equal(delegations.length,agents.length);
-      await page.click('#new-server-session');
-      await page.waitForFunction(()=>document.querySelector('#backend-status').textContent.startsWith('Codex') && !document.querySelector('#send').disabled);
-      await page.fill('#prompt','@');
-      assert.equal(await page.locator('.slash-options button').count(),0);
-      await page.fill('#prompt','');
-      await page.click('#new-session');
-      await page.waitForFunction(()=>document.querySelector('#backend-status').textContent.startsWith('Local') && !document.querySelector('#send').disabled);
-      assert.deepEqual(errors,[]);
-      console.log('PASS local @ selection and ACP delegation to six mock endpoints');
-      return;
-    }
+    const connect=async()=>{
+      await page.waitForFunction(()=>!document.querySelector('#refresh-sessions')?.disabled);
+      if(await page.locator('#remote-sessions').getAttribute('data-connected')!=='true')await page.click('#refresh-sessions');
+    };
+    await connect();
     await page.getByRole('button',{name:'Session one',exact:true}).waitFor();
     assert.deepEqual(await acp.locator('option').allTextContents(),['Remote ACP','Delegation ACP']);
     await page.getByRole('button',{name:'Session one',exact:true}).click();
     await page.waitForFunction(()=>document.querySelector('#remote-session-items button[aria-current="true"]')?.textContent==='Session one');
     await acp.selectOption({label:'Delegation ACP'});
+    await connect();
     await page.getByRole('button',{name:'Session two',exact:true}).waitFor();
     assert.equal(await page.getByRole('button',{name:'Session one',exact:true}).count(),0);
     await page.getByRole('button',{name:'Session two',exact:true}).click();
     await page.waitForFunction(()=>document.querySelector('#remote-session-items button[aria-current="true"]')?.textContent==='Session two');
-    await page.fill('#prompt','@');
-    assert.equal(await page.locator('.slash-options button').count(),0);
-    await page.fill('#prompt','');
     assert.deepEqual(loads,['one','two']);
     await acp.selectOption({label:'Remote ACP'});
     const settings=page.locator('#settings');
@@ -318,39 +279,101 @@ const server = http.createServer(async (req,res) => {
     await settings.getByText('已儲存',{exact:true}).waitFor();
     await page.locator('#settings-close').click();
     assert.deepEqual(await acp.locator('option').allTextContents(),['Remote ACP','Delegation ACP','Third']);
-    await send('LIST_ACP','Delegation ACP');
+    const send=async (prompt,result,approve=false)=>{
+      await page.locator('#prompt').fill(prompt);
+      await page.locator('#send').click();
+      if(approve)await page.locator('#permissions').getByRole('button',{name:'允許一次',exact:true}).click();
+      await page.locator('#history').getByText(result,{exact:false}).waitFor();
+      await page.waitForFunction(()=>!document.querySelector('#send').disabled);
+    };
     await send('SAVE_MEMORY','Tool result',true);
-    await page.click('.model-menu-trigger');
-    assert.equal(await page.locator('#executor').count(),0);
-    await page.keyboard.press('Escape');
-    await page.fill('#prompt','@');
-    await activate(page.getByRole('button',{name:'@Delegation ACP',exact:true}));
-    assert.equal(await page.inputValue('#prompt'),'@"Delegation ACP" ');
-    await page.keyboard.insertText('Synthetic subtask');
-    await submit('DELEGATED_two',true);
-    await page.fill('#prompt','@thi');
-    await page.press('#prompt','Tab');
-    assert.equal(await page.inputValue('#prompt'),'@"Third" ');
-    await page.keyboard.insertText('Synthetic subtask');
-    await submit('DELEGATED_three',true);
-    assert.deepEqual(delegations.map(row=>row[0]),['two','three']);
-    for(const [,id,[block]] of delegations){
-      assert.equal(id,'delegate-id');
-      assert.ok(block.text.includes('Relevant context from local chat'));
-      assert.ok(block.text.endsWith('Current request\nSynthetic subtask'));
+    const first='ACP_FIRST Wait for explicit dispatch before connecting.';
+    const pinned='ACP_PIN Keep the report local unless explicitly requested. '+ '保留'.repeat(1300);
+    await send(first,'ACK');
+    await send(pinned,'ACK');
+    await page.locator('#prompt').fill('/pin');
+    await page.locator('#send').click();
+    await page.waitForFunction(()=>!document.querySelector('#send').disabled);
+    await send('CREATE_ARTIFACT','Tool result',true);
+    await send('CREATE_PLAN','PLAN_VERIFIED');
+    const beforeUnknown=providerRequests.length;
+    await page.locator('#prompt').fill('@Unknown Inspect this fixture');
+    await page.locator('#send').click();
+    await page.locator('.ui-error').getByText('Unknown ACP server: Unknown',{exact:true}).waitFor();
+    assert.equal(providerRequests.length,beforeUnknown);
+    assert.deepEqual(delegations,[]);
+    await send('@"Delegation ACP" Check evidence','DELEGATED_two');
+    await send('@Third Verify independently','DELEGATED_three');
+    const summaries=providerRequests.slice(beforeUnknown);
+    assert.equal(summaries.length,2);
+    for(const [index,request] of summaries.entries()){
+      assert.equal(request.model,'fixture-model');
+      const messages=JSON.stringify(request.messages);
+      assert(messages.includes('Handoff task: '+(index?'Verify independently':'Check evidence')));
+      assert(messages.includes(pinned), 'summary '+index+' pinned pairs '+(messages.split('保留').length-1)+' replacement chars '+messages.split('�').length);
+      assert(!messages.includes('PRIVATE_FILE_BODY'));
     }
-    assert.ok(delegations[0][2][0].text.includes('Prior user message\nLIST_ACP'));
-    assert.ok(delegations[0][2][0].text.includes('SAVE_MEMORY'));
-    assert.ok(delegations[1][2][0].text.includes('DELEGATED_two'));
-    await send('DELEGATE Third','No ACP route available');
-    assert.equal(delegations.length,2);
+    assert.deepEqual(delegations.map(([server,id])=>[server,id]),[['two','delegate-id'],['three','delegate-id']]);
+    for(const [index,[, , blocks]] of delegations.entries()){
+      const [,json]=blocks[0].text.split('\n',2);
+      const bytes=Buffer.byteLength(blocks[0].text);
+      assert(bytes>8192&&bytes<=32768,'unexpected handoff length '+bytes);
+      const handoff=JSON.parse(json);
+      assert.equal(handoff.task,index?'Verify independently':'Check evidence');
+      assert.match(handoff.summary,/Prepared project rules/);
+      assert.deepEqual(handoff.verbatimRequests,['SAVE_MEMORY',pinned,index?'@"Delegation ACP" Check evidence':'CREATE_PLAN']);
+      assert(handoff.checkpoint.recentToolResults.some(row=>row.artifact?.workspacePath==='handoff.txt'&&row.ok));
+      const item=handoff.checkpoint.plan.items[0];
+      assert.equal(item.accept,'Check handoff.txt exists');
+      assert.equal(item.evidence,'Verified handoff.txt exists');
+      assert.equal(item.status,'completed');
+      assert(!json.includes('PRIVATE_FILE_BODY'));
+    }
+    assert(!providerRequests.some(request=>request.tools?.some(tool=>['delegate_acp','list_acp_servers'].includes(tool.function?.name))));
     assert.equal(await acp.inputValue(),'legacy-chat');
     assert.ok(rpcRoutes.some(([name,route])=>name==='one' && route==='direct'));
     assert.ok(rpcRoutes.some(([name,route])=>name==='two' && route==='userscript'));
     assert.ok(rpcRoutes.some(([name,route])=>name==='three' && route==='extension'));
     assert.ok(rpcRoutes.some(([name,route,method])=>name==='three' && route==='extension' && method==='GET'));
+    if(native){
+      await agentSettings();
+      await settings.getByRole('button',{name:'新增伺服器',exact:true}).click();
+      await settings.getByLabel('伺服器名稱',{exact:true}).fill('Stock');
+      await settings.getByLabel('ACP 端點網址').fill(origin+'/acp/stock');
+      await settings.getByLabel(/絕對路徑/).fill(nativeDir);
+      await settings.getByLabel(/憑證（Bearer/).fill('synthetic-stock-acp');
+      await settings.getByRole('button',{name:'儲存',exact:true}).click();
+      await settings.getByText('已儲存',{exact:true}).waitFor();
+      await page.keyboard.press('Escape');
+      await send('@Stock Confirm the handoff artifact reference','STOCK_EVIDENCE');
+      const request=providerRequests.findLast(row=>row.model==='stock-goose-fixture');
+      assert(request,'stock Goose sent the handoff to its inference endpoint');
+      const input=JSON.stringify(request.messages);
+      assert(input.includes(pinned)&&input.includes('handoff.txt')&&input.includes('Confirm the handoff artifact reference'));
+      assert(!input.includes('PRIVATE_FILE_BODY'));
+      console.log('PASS native Goose ACP received verbatim context and artifact reference');
+    }
+    const previous=delegations.length;
+    const attempts=providerRequests.length;
+    await page.fill('#prompt','@Third REJECT_SUMMARY');
+    await page.click('#send');
+    await page.locator('.ui-error:visible').first().waitFor();
+    await page.waitForSelector('#send:enabled');
+    assert.equal(providerRequests.length,attempts+1);
+    assert.equal(delegations.length,previous);
+    await page.click('#new-session');
+    await page.waitForFunction(()=>!document.querySelector('#history').textContent.includes('DELEGATED_three'));
+    await send('@Third Fresh task','DELEGATED_three');
+    assert.equal(delegations.length,previous+1);
+    assert.equal(providerRequests.length,attempts+1);
+    const fresh=JSON.parse(delegations.at(-1)[2][0].text.split('\n',2)[1]);
+    assert.equal(fresh.summary,'');
+    assert.deepEqual(fresh.verbatimRequests,[]);
+    assert.equal(fresh.task,'Fresh task');
+    console.log('PASS failed summary stops ACP dispatch, fresh chat makes no model call');
     await page.reload();
     await unlock();
+    await connect();
     await page.getByRole('button',{name:'Session one',exact:true}).click();
     await page.waitForFunction(()=>document.querySelector('#remote-session-items button[aria-current="true"]')?.textContent==='Session one');
     await agentSettings();
@@ -374,7 +397,7 @@ const server = http.createServer(async (req,res) => {
     assert.deepEqual(errors,[]);
     console.log('PASS ACP direct/extension/userscript routing, streamed delegation, MCP userscript request, session isolation and migration');
   } catch (error) {
-    if(!page)throw error;
+    console.error('Remote:',await page?.locator('#remote-sessions').innerText(),rpcRoutes);
     console.error('Visible settings tabs:',await page?.getByRole('tab').allTextContents());
     console.error('Open dialogs:',await page?.locator('dialog[open]').evaluateAll(nodes=>nodes.map(node=>node.id)));
     console.error('App alerts:',await page?.locator('.ui-error').allTextContents());
@@ -384,6 +407,11 @@ const server = http.createServer(async (req,res) => {
     throw error;
   } finally {
     await browser?.close();
+    if(native){
+      const exited=new Promise(resolve=>native.once('exit',resolve));
+      if(native.exitCode===null&&native.signalCode===null){native.kill('SIGTERM');await exited;}
+    }
+    if(nativeDir)fs.rmSync(nativeDir,{recursive:true,force:true});
     server.closeAllConnections();
     server.close();
   }

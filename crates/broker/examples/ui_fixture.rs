@@ -11,7 +11,15 @@ fn main() {
     cfg.base_url = std::env::args()
         .nth(1)
         .unwrap_or("http://127.0.0.1:8081/v1".into());
-    cfg.context_limit = Some(128000);
+    cfg.context_limit = Some(
+        std::env::var("WASM_AGENT_FIXTURE_CONTEXT_LIMIT")
+            .ok()
+            .map(|limit| limit.parse().expect("numeric fixture context limit"))
+            .unwrap_or(128000)
+    );
+    if let Ok(max) = std::env::var("WASM_AGENT_FIXTURE_OUTPUT_LIMIT") {
+        cfg.max_tokens = max.parse().expect("numeric fixture output limit");
+    }
     file.blobs.insert(
         "provider_config".into(),
         vault

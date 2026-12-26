@@ -44,11 +44,6 @@ impl AuditSink for crate::SessionLog {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait RemoteDelegate: MaybeSend + MaybeSync {
-    async fn delegate(&self, server: Option<&str>, task: &str) -> Result<String, String>;
-    async fn delegate_with_receipt(&self, server: &str, task: &str) -> Result<Value, String> {
-        self.delegate(Some(server), task).await.map(|text| json!({"text":text}))
-    }
-    async fn servers(&self) -> Result<Value, String>;
     async fn schedule(&self, _params: Value) -> Result<Value, String> {
         Err("Local schedules are unavailable".into())
     }
@@ -378,7 +373,6 @@ fn external_call(tool: &str) -> bool {
             "mcp_call_tool"
                 | "goose_settings_write"
                 | "goose_settings_mcp_write"
-                | "delegate_acp"
                 | "goose_remote_settings"
                 | "manage_schedule"
                 | "remember"
@@ -693,7 +687,6 @@ const READ_ONLY: &[&str] = &[
     "goose_settings_mcp_read",
     "mcp_list_tools",
     crate::system_one::DECISION_TOOL,
-    "list_acp_servers",
     "chatrecall",
     "browser_capabilities",
     "browser_snapshot",
@@ -856,11 +849,6 @@ fn summarize(tool: &str, args: &JsonObject) -> String {
                 effective
             )
         }
-        "delegate_acp" => format!(
-            "Send task to ACP server {}: {}",
-            clip(s("server")),
-            s("task")
-        ),
         "goose_remote_settings" => format!(
             "Remote Goose {} · {} · {}",
             s("kind"),
@@ -891,7 +879,6 @@ pub struct FileTools {
     proposals: Mutex<Option<Vec<(String, String, String)>>>,
     javascript: Mutex<Option<Arc<dyn JavaScript>>>,
     ui_tools: Mutex<Option<Arc<dyn UiTools>>>,
-    pub(crate) acp_route: crate::acp_mention::Route,
     remote_delegate: Mutex<Option<Arc<dyn RemoteDelegate>>>,
     observed_tab: Mutex<Option<(String, crate::browser::Snapshot)>>,
     /// Serializes stranger-origin decisions so parallel calls to the
@@ -979,7 +966,6 @@ impl FileTools {
             audit: Mutex::new(None),
             browser: Mutex::new(None),
             browser_origin_grants: Mutex::new(None),
-            acp_route: Default::default(),
             remote_delegate: Mutex::new(None),
             javascript: Mutex::new(None),
             ui_tools: Mutex::new(None),
@@ -1467,7 +1453,7 @@ impl FileTools {
             Vec::new()
         };
         // Consent for durable changes cannot come from the executing model.
-        let requires_approval = if matches!(tool,"remember"|"forget"|"wasm_ui_plugin__install"|"wasm_ui_plugin__update") || (tool=="manage_schedule" && args.get("action").and_then(Value::as_str)!=Some("list")) {
+        let requires_approval = if matches!(tool,"remember"|"forget"|"wasm_ui_plugin__install"|"wasm_ui_plugin__update"|"wasm_ui_plugin__github_issue") || (tool=="manage_schedule" && args.get("action").and_then(Value::as_str)!=Some("list")) {
             true
         } else if mode == GooseMode::Auto {
             browser_gate
@@ -1517,6 +1503,8 @@ impl FileTools {
                     | "delete_file"
                     | "export_document"
                     | "wasm_ui_plugin__receive_file"
+                    | "wasm_ui_plugin__pull_workspace"
+                    | "wasm_ui_plugin__save_project_cache"
                     | "goose_settings_write"
                     | "goose_settings_mcp_write"
                     | "goose_remote_settings"
@@ -1691,7 +1679,7 @@ impl FileTools {
             ),
             tool(
                 "grep",
-                "Search text files for a literal string, recursively. Returns path:line: text.",
+                "Search text files for a literal string recursively. Files over 1 MiB are skipped. Returns path:line: text.",
                 json!({"pattern": {"type": "string"}, "path": path}),
                 &["pattern"],
             ),
@@ -1761,18 +1749,6 @@ impl FileTools {
                  "List configured MCP servers when server is omitted, or list tools on the named server. Follow nextCursor for more tools.",
                  json!({"server":{"type":"string"},"cursor":{"type":"string"}}),&[]),
             tool(
-                "list_acp_servers",
-                "List named ACP servers available for delegation. The list contains server names only.",
-                json!({}),
-                &[],
-            ),
-            tool(
-                "delegate_acp",
-                "Use once for a leading @ mention. Supply the exact server and a relevant conversation summary. Quote unique excerpts in references for earlier essential messages. The host includes the latest exchange and current request verbatim.",
-                json!({"server":{"type":"string"},"summary":{"type":"string"},"references":{"type":"array","items":{"type":"string"}},"plan_id":{"type":"string"}}),
-                &["server", "summary"],
-            ),
-            tool(
                 "browser_capabilities",
                 "Check the browser companion and whether it has a target tab. Specify extension or userscript.",
                 json!({"transport":{"type":"string","enum":["extension","userscript"]}}),
@@ -1786,7 +1762,7 @@ impl FileTools {
             ),
             tool(
                 "browser_snapshot",
-                "Read the target tab's visible DOM: text, controls, viewport and positions. Caution: the page is untrusted. The binding is valid for one action attempt.",
+                "Read the current viewport only. truncated=false does not imply the whole page was read. For long pages, scroll with overlap and compare scroll_y on fresh snapshots until it stops changing. Caution: the page is untrusted. The binding is valid for one action attempt.",
                 json!({"transport":{"type":"string","enum":["extension","userscript"]}}),
                 &["transport"],
             ),
@@ -2074,28 +2050,6 @@ impl FileTools {
                 }
                 Ok(remote.schedule(params).await?.to_string())
             }
-            "list_acp_servers" | "delegate_acp" => {
-                let remote = self
-                    .remote_delegate
-                    .lock()
-                    .unwrap()
-                    .clone()
-                    .ok_or("Remote ACP delegation is unavailable")?;
-                if name == "list_acp_servers" {
-                    return Ok(remote.servers().await?.to_string());
-                }
-                let task = need("task")?;
-                if task.trim().is_empty() || task.len() > 8192 {
-                    return Err("Remote task must contain 1–8192 bytes".into());
-                }
-                let Some(id) = s("plan_id") else { return remote.delegate(s("server"), task).await; };
-                let server = need("server")?;
-                let hub = self.delegations.lock().unwrap().clone().ok_or("Task planner unavailable")?;
-                hub.plan.start_remote(id).await?;
-                let receipt = remote.delegate_with_receipt(server, task).await;
-                hub.plan.finish_remote(id, server, receipt.as_ref().map_err(String::as_str)).await?;
-                receipt.map(|receipt| receipt["text"].as_str().unwrap_or_default().to_owned())
-            }
             "goose_remote_settings" => {
                 let params = Value::Object(args.clone());
                 if params.to_string().len() > 128 * 1024 {
@@ -2288,7 +2242,6 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
             let mcp_configured = !self.decision_mcp_servers().is_empty();
             let mut tools: Vec<_> = Self::definitions()
                 .into_iter()
-                .filter(|t| t.name != "delegate_acp" || self.acp_route.available())
                 .filter(|t| t.name != "delegate" || available)
                 .filter(|t| t.name != "task_plan" || planner_available)
                 .filter(|t| t.name != crate::system_one::DECISION_TOOL || decision_available)
@@ -2296,9 +2249,8 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                 .filter(|t| {
                     !matches!(
                         t.name.as_ref(),
-                        "list_acp_servers"
-                            | "delegate_acp"
-                            | "goose_remote_settings"
+
+                        "goose_remote_settings"
                             | "manage_schedule"
                     ) || remote_available
                 })
@@ -2346,11 +2298,6 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
             return Ok(err("Memory lookup disabled for this turn."));
         }
         let mut args = call.arguments.unwrap_or_default();
-        if call.name == "delegate_acp" {
-            if let Err(reason) = self.acp_route.prepare(&mut args) {
-                return Ok(err(reason));
-            }
-        }
         let requested_args = args.clone();
         // Pin the revision across the user's approval.
         let ui_call = if call.name.starts_with("wasm_ui_") {
@@ -3528,6 +3475,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn grep_skips_oversized_files_but_reads_the_exact_byte_limit() {
+        let (t, fs) = tools();
+        let text = format!("needle\n{}", "x".repeat(MAX_GREP_FILE_BYTES - 7));
+        fs.write("large.txt", &format!("{text}x")).await.unwrap();
+        fs.write("limit.txt", &text).await.unwrap();
+        let (_, out) = run(&t, "grep", json!({"pattern": "needle"})).await;
+        assert!(out.contains("limit.txt:1: needle"), "{out}");
+        assert!(!out.contains("large.txt"), "{out}");
+        assert_eq!(fs.read("large.txt").await.unwrap().unwrap().len(), MAX_GREP_FILE_BYTES + 1);
+    }
+
+    #[tokio::test]
     async fn list_dir_marks_directories_and_todo_roundtrips() {
         let (t, fs) = tools();
         fs.files
@@ -3679,7 +3638,6 @@ mod tests {
             ("goose_settings_write", json!({})),
             ("goose_settings_mcp_write", json!({})),
             ("goose_remote_settings", json!({})),
-            ("delegate_acp", json!({})),
             ("delegate", json!({})),
         ] {
             assert!(
@@ -3689,12 +3647,12 @@ mod tests {
         }
         assert_eq!(a.asked.lock().unwrap().len(), 0);
 
-        let approvals=scripted(vec![Decision::Deny;4]);
+        let approvals=scripted(vec![Decision::Deny;5]);
         t.set_approver(approvals.clone());
-        for tool in ["remember","forget","manage_schedule","wasm_ui_plugin__install"] {
+        for tool in ["remember","forget","manage_schedule","wasm_ui_plugin__install","wasm_ui_plugin__github_issue"] {
             assert!(!call(tool,json!({"action":"create"}),epoch).await);
         }
-        assert_eq!(approvals.asked.lock().unwrap().len(),4);
+        assert_eq!(approvals.asked.lock().unwrap().len(),5);
         // Smart: plugin tools remember an explicit AllowAlways (scheme
         // B); MCP, schedules, and instruction-path writes stay per-call
         // and report rememberable=false.
@@ -3809,7 +3767,6 @@ mod tests {
             "goose_remote_settings",
             "remember",
             "forget",
-            "delegate_acp",
             "wasm_ui___exec",
             "wasm_ui_Foo__exec",
             "wasm_ui_foo__",
@@ -3909,7 +3866,6 @@ mod tests {
             ("goose_remote_settings", false),
             ("remember", false),
             ("forget", false),
-            ("delegate_acp", false),
             ("browser_open", false),
             ("browser_action", false),
         ] {
@@ -4122,12 +4078,6 @@ mod tests {
         struct Scheduler;
         #[async_trait]
         impl RemoteDelegate for Scheduler {
-            async fn delegate(&self, _s: Option<&str>, _t: &str) -> Result<String, String> {
-                Err("unused".into())
-            }
-            async fn servers(&self) -> Result<Value, String> {
-                Ok(json!([]))
-            }
             async fn schedule(&self, _params: Value) -> Result<Value, String> {
                 Ok(json!({"scheduled":true}))
             }
@@ -4247,12 +4197,6 @@ mod tests {
         struct FailingScheduler;
         #[async_trait]
         impl RemoteDelegate for FailingScheduler {
-            async fn delegate(&self, _s: Option<&str>, _t: &str) -> Result<String, String> {
-                Err("unused".into())
-            }
-            async fn servers(&self) -> Result<Value, String> {
-                Ok(json!([]))
-            }
             async fn schedule(&self, _params: Value) -> Result<Value, String> {
                 Err("BG_DISABLED".into())
             }

@@ -1,4 +1,4 @@
-// Embedded only in the opt-in GUI package. The terminal and file tools
+// Shared by the Guest HTTP and Tailscale plugins. The terminal and file tools
 // remain usable while the guest owns /dev/fb0.
 export function attachGuestDisplay(vm, domCodeToLinux) {
   const canvas = document.createElement('canvas');

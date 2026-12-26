@@ -110,11 +110,18 @@ async fn open_file(root: &JsValue, path: &str) -> Result<Option<JsValue>, Broker
 
 /// Read a whole file as text. `Ok(None)` = no such file.
 pub async fn get(root: &JsValue, path: &str) -> Result<Option<String>, BrokerError> {
+    get_limited(root, path, usize::MAX).await
+}
+
+pub async fn get_limited(root: &JsValue, path: &str, limit: usize) -> Result<Option<String>, BrokerError> {
     let Some(file) = open_file(root, path).await? else {
         return Ok(None);
     };
+    if limit != usize::MAX && Reflect::get(&file, &"size".into())?.as_f64().unwrap_or(f64::INFINITY) > limit as f64 {
+        return Ok(None);
+    }
     let text = call(&file, "text", &[]).await?;
-    Ok(text.as_string())
+    Ok(text.as_string().filter(|text| text.len() <= limit))
 }
 
 /// Strict, bounded UTF-8 read for the editor. Blob.text() silently replaces

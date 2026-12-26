@@ -163,7 +163,10 @@ impl Operation<Session, Effect> for Instructions {
 struct ContextOperation {
     provider: Arc<BrokerProvider>,
     model: ModelConfig,
-    tried: std::sync::atomic::AtomicBool,
+    attempts: std::sync::atomic::AtomicUsize,
+    last_attempt_size: std::sync::atomic::AtomicUsize,
+    percent: usize,
+    chat: bool,
 }
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
@@ -181,7 +184,6 @@ impl Operation<Session, Effect> for ContextOperation {
         if conversation
             .last()
             .is_none_or(|m| m.role == GooseRole::Assistant)
-            || self.tried.load(Ordering::SeqCst)
         {
             return goose_agent::operation::not_applicable();
         }
@@ -196,13 +198,25 @@ impl Operation<Session, Effect> for ContextOperation {
             )]);
         }
         let config = self.provider.effective_model_config(&self.model);
-        if crate::context::estimate(conversation.messages())
-            < (config.context_limit() as f64
-                * goose_context_management::DEFAULT_COMPACTION_THRESHOLD) as usize
+        let size = crate::context::estimate(conversation.messages());
+        let budget = crate::context::input_budget(&config, self.percent);
+        let attempts = self.attempts.load(Ordering::SeqCst);
+        let previous = self.last_attempt_size.load(Ordering::SeqCst);
+        let estimated = self.provider.estimated_input(&config.model_name, size, self.chat);
+        // Once calibrated, compare tokens with tokens. Counting serialized
+        // history bytes as tokens as well caused repeated early summaries.
+        // New tool payloads may have a completely different token density.
+        let new_tool = conversation.messages().iter().rev()
+            .find(|message| message.is_agent_visible())
+            .is_some_and(|message| message.is_tool_response() &&
+                crate::context::estimate(std::slice::from_ref(message)) >= budget);
+        if (!new_tool && estimated.unwrap_or(size) < budget) || attempts >= 3
+            || (attempts > 0 && size < previous.saturating_add((budget / 8).max(1024)))
         {
             return goose_agent::operation::not_applicable();
         }
-        self.tried.store(true, Ordering::SeqCst);
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        self.last_attempt_size.store(size, Ordering::SeqCst);
         let work = std::pin::pin!(crate::context::compact(
             self.provider.clone(),
             config,
@@ -211,16 +225,25 @@ impl Operation<Session, Effect> for ContextOperation {
         ));
         let stop = std::pin::pin!(emit.cancel_token().cancelled());
         let result = match futures::future::select(work, stop).await {
-            futures::future::Either::Left((r, _)) => r?,
+            futures::future::Either::Left((Ok(result), _)) => result,
+            // Automatic maintenance must not discard user input or interrupt
+            // inference when an individual summary request fails.
+            futures::future::Either::Left((Err(_), _)) => {
+                self.provider.take_last_error();
+                return goose_agent::operation::not_applicable();
+            }
             _ => return goose_agent::operation::not_applicable(),
         };
         match result {
-            Some((messages, usage)) => goose_agent::operation::applied([
+            Some((messages, usage)) => {
+                self.last_attempt_size.store(crate::context::estimate(&messages), Ordering::SeqCst);
+                goose_agent::operation::applied([
                 Effect::Conversation(ConversationEffect::ReplaceConversation(
                     Conversation::new_unvalidated(messages),
                 )),
                 Effect::Usage(usage),
-            ]),
+                ])
+            }
             None => goose_agent::operation::not_applicable(),
         }
     }
@@ -237,6 +260,7 @@ struct Runtime {
     id: String,
     conversation: Arc<Mutex<Conversation>>,
     log: Arc<SessionLog>,
+    last_usage: Arc<Mutex<Option<ProviderUsage>>>,
 }
 
 impl Runtime {
@@ -248,6 +272,9 @@ impl Runtime {
         let mut conv = self.conversation.lock().unwrap();
         for e in &events {
             event::apply(&mut conv, e);
+        }
+        if let Some(Event::Usage { usage }) = events.iter().rev().find(|e| matches!(e, Event::Usage { .. })) {
+            *self.last_usage.lock().unwrap() = Some(usage.clone());
         }
         Ok(())
     }
@@ -302,6 +329,8 @@ pub struct Agent {
     workspace: Mutex<Arc<dyn Fs>>,
     read_only: Mutex<bool>,
     review_mode: Mutex<bool>,
+    context_percent: std::sync::atomic::AtomicUsize,
+    last_usage: Arc<Mutex<Option<ProviderUsage>>>,
 }
 
 #[derive(Debug)]
@@ -387,6 +416,8 @@ impl Agent {
         let mut read_only = false;
         let mut worker_selection = selection;
         let mut task_plan = None;
+        let mut context_percent = crate::context::DEFAULT_CONTEXT_PERCENT;
+        let mut last_usage = None;
         for event in &events {
             match event {
                 Event::WorkerSelection { selection } => worker_selection = selection.clone(),
@@ -395,6 +426,8 @@ impl Agent {
                 Event::SetReadOnly { read_only: value } => read_only = *value,
                 Event::SetTodo { content } => tools.restore_todo(content.clone()),
                 Event::TaskPlan { plan } => task_plan = plan.clone(),
+                Event::SetContextPercent { percent } if (40..=95).contains(percent) => context_percent = *percent,
+                Event::Usage { usage } => last_usage = Some(usage.clone()),
                 _ => {}
             }
         }
@@ -425,6 +458,8 @@ impl Agent {
             delegations,
             workspace: Mutex::new(workspace),
             read_only: Mutex::new(read_only),
+            context_percent: std::sync::atomic::AtomicUsize::new(context_percent),
+            last_usage: Arc::new(Mutex::new(last_usage)),
             review_mode:Mutex::new(review_mode),
             control: futures::lock::Mutex::new(()),
             blocked: Mutex::new(problem.clone()),
@@ -730,6 +765,9 @@ impl Agent {
                 Event::WorkerSelection {
                     selection: self.worker_selection(),
                 },
+                Event::SetContextPercent {
+                    percent: self.context_percent.load(std::sync::atomic::Ordering::Relaxed),
+                },
             ])
             .await
             .map_err(|e| anyhow!("清除失敗：{e}"))?;
@@ -738,6 +776,7 @@ impl Agent {
         self.delegations.begin();
         self.tools.set_mode(self.mode());
         *self.conversation.lock().unwrap() = Conversation::new_unvalidated([]);
+        *self.last_usage.lock().unwrap() = None;
         *self.blocked.lock().unwrap() = None;
         Ok(())
     }
@@ -762,6 +801,204 @@ impl Agent {
         self.runtime()
             .commit(vec![Event::Replace { messages }])
             .await
+    }
+
+    pub fn context_budget(&self) -> (usize, usize, usize, usize) {
+        let config = self.provider.effective_model_config(&self.model);
+        let conversation = self.conversation.lock().unwrap();
+        let percent = self.context_percent.load(std::sync::atomic::Ordering::Relaxed);
+        (crate::context::estimate(conversation.messages()),
+            crate::context::input_budget(&config, percent), config.context_limit(), percent)
+    }
+
+    pub fn estimated_input_tokens(&self, conversation_bytes: usize) -> Option<usize> {
+        let config = self.provider.effective_model_config(&self.model);
+        self.provider.estimated_input(&config.model_name, conversation_bytes, self.mode() == crate::GooseMode::Chat)
+    }
+
+    pub async fn set_context_percent(&self, percent: usize) -> Result<()> {
+        let _control = self.control.try_lock().ok_or_else(|| anyhow!("此對話已有執行中的操作"))?;
+        if let Some(why) = self.blocked.lock().unwrap().clone() {
+            anyhow::bail!(why);
+        }
+        if !(40..=95).contains(&percent) {
+            anyhow::bail!("上下文精簡門檻必須介於 40% 與 95%");
+        }
+        self.runtime().commit(vec![Event::SetContextPercent { percent }]).await?;
+        self.context_percent.store(percent, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub fn last_token_usage(&self) -> Option<ProviderUsage> {
+        self.last_usage.lock().unwrap().clone()
+    }
+
+    pub fn context_summary(&self) -> Option<String> {
+        self.conversation.lock().unwrap().messages().iter().rev()
+            .find(|message| message.is_agent_visible() && crate::context::is_summary(message))
+            .map(Message::as_concat_text)
+    }
+
+    pub async fn pin_request(&self, index: Option<usize>, pinned: bool) -> Result<usize> {
+        let _control = self.control.try_lock().ok_or_else(|| anyhow!("此對話已有執行中的操作"))?;
+        if let Some(why) = self.blocked.lock().unwrap().clone() {
+            anyhow::bail!(why);
+        }
+        let (number, message_id, restore_visibility) = {
+            let conversation = self.conversation.lock().unwrap();
+            let requests: Vec<_> = conversation.messages().iter().filter(|m| {
+                m.is_user_visible() && m.role == GooseRole::User
+                    && !m.is_tool_response() && !m.is_turn_context()
+            }).collect();
+            let number = index.unwrap_or(requests.len());
+            let message = number.checked_sub(1).and_then(|i| requests.get(i))
+                .ok_or_else(|| anyhow!("找不到這則使用者訊息"))?;
+            (number, message.id.clone().ok_or_else(|| anyhow!("訊息尚無識別碼"))?,
+                pinned && !message.is_agent_visible())
+        };
+        let mut events = vec![Event::SetOperationNote {
+            message_id: message_id.clone(),
+            operation: crate::context::PIN_OPERATION.into(),
+            key: crate::context::PIN_KEY.into(),
+            value: Value::Bool(pinned),
+        }];
+        if restore_visibility {
+            events.push(Event::SetVisibility { message_id, user_visible:true, agent_visible:true });
+        }
+        self.runtime().commit(events).await?;
+        Ok(number)
+    }
+
+    /// Read the persisted session's current plan and recent completed tool calls.
+    /// Pending tool requests, arguments and raw tool results stay out of the checkpoint.
+    pub fn checkpoint(&self) -> Value {
+        let conversation = self.conversation.lock().unwrap();
+        let mut requests = std::collections::HashMap::new();
+        let mut receipts = Vec::new();
+        for message in conversation.messages().iter().filter(|m| m.is_user_visible()) {
+            for block in &message.content {
+                if let Some(request) = block.as_tool_request()
+                    && let Ok(call) = &request.tool_call
+                {
+                    requests.insert(request.id.as_str(), call);
+                }
+                if let Some(response) = block.as_tool_response()
+                    && let Some(call) = requests.get(response.id.as_str())
+                {
+                    let name = call.name.as_ref();
+                    let result = response.tool_result.as_ref().ok();
+                    let ok = result.is_some_and(|r| r.is_error != Some(true));
+                    let mut receipt = serde_json::json!({
+                        "tool": name,
+                        "callId": response.id,
+                        "ok": ok,
+                    });
+                    if ok && matches!(name, "write_file" | "str_replace" | "wasm_ui_plugin__receive_file")
+                        && let Some(path) = call.arguments.as_ref().and_then(|args| args.get("path")).and_then(Value::as_str)
+                        && let Ok(path) = crate::fs::clean_path(path)
+                    {
+                        receipt["artifact"] = serde_json::json!({"workspacePath":path});
+                    }
+                    if name.ends_with("__js_start")
+                        && let Some(id) = result.and_then(|r| r.content.iter().find_map(|c| {
+                            let value: Value = serde_json::from_str(&c.as_text()?.text).ok()?;
+                            uuid::Uuid::parse_str(value["id"].as_str()?).ok()
+                        }))
+                    {
+                        receipt["jobId"] = serde_json::json!(id.to_string());
+                    }
+                    receipts.push(receipt);
+                }
+            }
+        }
+        let recent = receipts.len().saturating_sub(12);
+        serde_json::json!({
+            "plan": self.task_plan(),
+            "todo": self.tools.todo(),
+            "recentToolResults": &receipts[recent..],
+        })
+    }
+
+    pub async fn acp_handoff(&self, task: &str) -> Result<Value> {
+        let _control = self.control.try_lock().ok_or_else(|| anyhow!("此對話已有執行中的操作"))?;
+        if let Some(why) = self.blocked.lock().unwrap().clone() {
+            anyhow::bail!(why);
+        }
+        if task.trim().is_empty() || task.len() > 8192 {
+            anyhow::bail!("ACP task must contain 1–8192 bytes");
+        }
+        let messages = self.conversation_messages();
+        let mut exact = Vec::new();
+        let mut history = Vec::new();
+        for message in &messages {
+            if !message.is_user_visible() || message.is_turn_context() || message.is_tool_response() {
+                continue;
+            }
+            let text = message.as_concat_text();
+            if text.trim().is_empty() {
+                continue;
+            }
+            if message.role == GooseRole::User && (exact.is_empty() || crate::context::is_pinned(message)) {
+                exact.push(text.clone());
+            }
+            if message.is_agent_visible() {
+                history.push(if message.role == GooseRole::User {
+                    Message::user().with_text(text)
+                } else {
+                    Message::assistant().with_text(text)
+                });
+            }
+        }
+        if let Some(last) = messages.iter().rev().find(|m| m.role == GooseRole::User
+            && m.is_user_visible() && !m.is_turn_context() && !m.is_tool_response()) {
+            let text = last.as_concat_text();
+            if !text.trim().is_empty() && !exact.contains(&text) {
+                exact.push(text);
+            }
+        }
+        if let Some(previous) = self.context_summary() {
+            history.insert(0, Message::assistant().with_text(previous));
+        }
+        let mut summary = String::new();
+        if !history.is_empty() {
+            self.delegations.execution.reset();
+            let config = self.provider.effective_model_config(&self.model);
+            let model = goose_context_management::ProviderModel::new(self.provider.clone(), config);
+            history.push(Message::user().with_text(format!(
+                "Summarize the facts, decisions, constraints and acceptance criteria needed for this handoff. Do not execute it or include credentials, secrets or unrelated details. Handoff task: {task}"
+            )));
+            let cancel = CancellationToken::new();
+            *self.active_cancel.lock().unwrap() = Some(cancel.clone());
+            let _active = ActiveTurn(&self.active_cancel);
+            let options = Default::default();
+            let work = std::pin::pin!(goose_context_management::summarize(&model, None, &options, &history));
+            let stop = std::pin::pin!(cancel.cancelled());
+            summary = match futures::future::select(work, stop).await {
+                futures::future::Either::Left((result, _)) => result?.message.as_concat_text(),
+                _ => return Err(TurnCancelled.into()),
+            };
+            if summary.trim().is_empty() {
+                anyhow::bail!("ACP 交接摘要為空，未送出");
+            }
+        }
+        let mut checkpoint = self.checkpoint();
+        if let Some(items) = checkpoint.get_mut("plan").and_then(|plan| plan.get_mut("items")).and_then(Value::as_array_mut) {
+            for item in items.iter_mut().filter_map(Value::as_object_mut) {
+                item.remove("outcome");
+            }
+        }
+        Ok(serde_json::json!({"task":task,"summary":summary,"verbatimRequests":exact,
+            "checkpoint":checkpoint}))
+    }
+
+    pub async fn record_acp_handoff(&self, prompt: &str, reply: &str) -> Result<()> {
+        let _control = self.control.try_lock().ok_or_else(|| anyhow!("此對話已有執行中的操作"))?;
+        self.runtime().commit(vec![
+            Event::Append { message: Message::user().with_id(uuid::Uuid::new_v4().to_string()).with_text(prompt) },
+            Event::Append { message: Message::assistant().with_id(uuid::Uuid::new_v4().to_string()).with_text(reply).user_only() },
+            Event::Append { message: Message::assistant().with_id(uuid::Uuid::new_v4().to_string())
+                .with_text(crate::tools::fence_untrusted("acp_dispatch", reply)).agent_only() },
+        ]).await
     }
 
     pub async fn compact(&self) -> Result<bool> {
@@ -805,6 +1042,7 @@ impl Agent {
             id: self.id.clone(),
             conversation: self.conversation.clone(),
             log: self.log.clone(),
+            last_usage: self.last_usage.clone(),
         }
     }
 
@@ -887,10 +1125,6 @@ impl Agent {
             .control
             .try_lock()
             .ok_or_else(|| anyhow!("此對話已有執行中的操作"))?;
-        let mention = preference_scope.and_then(|_| {
-            crate::acp_mention::Mention::parse(text, || self.transcript())
-        });
-        let _route = self.tools.acp_route.begin(mention);
         let original_mode = self.tools.mode();
         let _mode = ScopedMode {
             tools: &self.tools,
@@ -1005,7 +1239,10 @@ impl Agent {
                 Step::Operation(Arc::new(ContextOperation {
                     provider: self.provider.clone(),
                     model: self.model.clone(),
-                    tried: std::sync::atomic::AtomicBool::new(false),
+                    attempts: std::sync::atomic::AtomicUsize::new(0),
+                    last_attempt_size: std::sync::atomic::AtomicUsize::new(0),
+                    percent: self.context_percent.load(std::sync::atomic::Ordering::Relaxed),
+                    chat: self.tools.mode() == crate::GooseMode::Chat,
                 })),
                 Step::Inference(Arc::new(inference)),
             ],
@@ -1436,12 +1673,17 @@ mod tests {
             "compact",
         )
         .await;
+        a.send("initial constraints").await.unwrap();
         a.send(&"history".repeat(1000)).await.unwrap();
+        a.send("latest instructions").await.unwrap();
         let before = a.transcript();
         assert!(a.compact().await.unwrap());
         assert_eq!(a.transcript(), before);
         let messages = a.conversation.lock().unwrap().messages().clone();
-        assert_eq!(messages.iter().filter(|m| m.is_agent_visible()).count(), 1);
+        assert_eq!(messages.iter().filter(|m| m.is_agent_visible()).count(), 3);
+        for text in ["initial constraints", "latest instructions"] {
+            assert!(messages.iter().any(|m| m.is_agent_visible() && m.as_concat_text() == text));
+        }
         assert!(
             messages
                 .iter()
@@ -1478,7 +1720,9 @@ mod tests {
             "compact-fail",
         )
         .await;
+        a.send("initial constraints").await.unwrap();
         a.send(&"history".repeat(1000)).await.unwrap();
+        a.send("latest instructions").await.unwrap();
         let before = serde_json::to_string(a.conversation.lock().unwrap().messages()).unwrap();
         let events = a.log.load().await.unwrap().len();
         *backend.fail.lock().unwrap() = true;
@@ -1505,12 +1749,13 @@ mod tests {
             "compact-auto",
         )
         .await;
+        a.send("initial constraints").await.unwrap();
         a.send(&"history".repeat(1000)).await.unwrap();
         a.send(&"next".repeat(2000)).await.unwrap();
         assert_eq!(
             *backend.calls.lock().unwrap(),
-            3,
-            "two turns plus one summary"
+            4,
+            "three turns plus one summary"
         );
         let messages = a.conversation.lock().unwrap().messages().clone();
         assert!(
@@ -1518,7 +1763,7 @@ mod tests {
                 .iter()
                 .any(|m| m.is_agent_visible() && m.as_concat_text() == "next".repeat(2000))
         );
-        assert_eq!(a.transcript().len(), 4);
+        assert_eq!(a.transcript().len(), 6);
     }
 
     #[tokio::test]

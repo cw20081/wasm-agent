@@ -1,7 +1,7 @@
 # wasm-agent companion extension
 
 Chrome／Edge（121+）及 Firefox（140+）共用的 MV3 extension，現行版本
-**0.7.12**。它為 wasm-agent 提供 provider HTTP 代理（繞過 CORS）、ChatGPT
+**0.7.14**。它為 wasm-agent 提供 provider HTTP 代理（繞過 CORS）、ChatGPT
 訂閱登入、瀏覽器分頁控制、插件資源下載（`artifact` 路由）、guest HTTP，
 以及關閉 app 分頁後仍可執行的背景工作（custodian 與 ticket 見
 [背景工作規格](../docs/background-tickets.md)）。執行環境由套件自帶；
@@ -27,7 +27,7 @@ Release 附未簽章的 `wasm-agent-companion-<version>.xpi`（供暫時載入�
 簽章版判 native；見
 [部署文件](../docs/deploy/README.md#companion-原生驗證與-release-流程)）。
 AMO 拒絕同一版本重複簽章，重新簽章必須先更新版本；不要把舊版套件改名
-冒充新版。無法安裝 extension 時，可改用 userscript（現行 1.5.8，前景
+冒充新版。無法安裝 extension 時，可改用 userscript（現行 1.5.9，前景
 功能大致對齊但非全部，見 [userscript README](../userscript/README.md)
 與 [Wiki：Companion 對照](../docs/wiki/companions.md)）。
 

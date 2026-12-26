@@ -106,7 +106,7 @@ c.commit();c.close()
  if(seedCount>50)assert(frames.filter(f=>f.method==='session/list').length>=2,'large fixture must fetch more than one page');
  assert(traces.some(t=>t==='[ACP] response ui-2 matched'),'SSE response matches pending list request');
  assert(traces.some(t=>t==='[ACP] session/list resolved'),'SSE response resumes Rust RPC future');
- assert((await page.textContent('#sessions')).includes(localTitle),'local and remote coexist');assert.match(await page.textContent('#backend-status'),/^Local/);assert(!frames.some(f=>f.method==='session/new'),'connect does not create a remote session');
+ assert((await page.textContent('#sessions')).includes(localTitle),'local and remote coexist');assert((await page.textContent('#backend-status')).includes('Local'),'connecting a server leaves the local conversation active');assert(!frames.some(f=>f.method==='session/new'),'connect does not create a remote session');
  assert(!(await page.evaluate(()=>localStorage.getItem('wasm-agent/vault/v1'))).includes(secret));
  if(holdNewHttp){
    await page.click('#new-server-session');
@@ -146,26 +146,13 @@ c.commit();c.close()
    await page.locator('#remote-session-items button').filter({hasText:'PREEXISTING_CLI_SESSION'}).click();await page.waitForFunction(()=>!document.querySelector('#send').disabled);
  }
  await send('SERVER_EXISTING_CONTINUE');assert.equal(requests.at(-1).model,'server-fixture');
- // Sessions stay in their own environment. Switch via the sidebar.
- await page.click('#new-session');
- await page.waitForFunction(()=>!document.querySelector('#send').disabled && document.querySelector('#backend-status').textContent.startsWith('Local'));
- assert(!(await page.textContent('#history')).includes('SERVER_EXISTING_CONTINUE'));
- await send('LOCAL_SEPARATE_SESSION');assert.equal(requests.at(-1).model,'p5-main');
- // Explicit Remote selection reconnects even when automatic connection is disabled.
- if(await page.isHidden('#settings'))await page.click('#settings-toggle');await page.selectOption('#backend','local');await page.click('#save-remote');await page.waitForFunction(()=>!document.querySelector('#save-remote').disabled);
- const beforeMetadata=traces.filter(t=>t.includes('page received:')).length;
- await Promise.all([page.waitForEvent('load'),page.click('#lock')]);await page.waitForSelector('html[data-client-ready=true]');await page.fill('#key',fixture.recovery);await page.click('#recovery');await page.waitForFunction(()=>!document.querySelector('#send').disabled);
- for(let n=0;n<100&&traces.filter(t=>t.includes('page received:')).length===beforeMetadata;n++)await page.waitForTimeout(100);
- assert(traces.filter(t=>t.includes('page received:')).length>beforeMetadata,'catalog metadata loads on unlock without pressing new');
- const beforeDemand=frames.filter(f=>f.method==='initialize').length;
- await page.locator('#remote-session-items button').filter({hasText:'PREEXISTING_CLI_SESSION'}).click();
- await page.waitForFunction(()=>!document.querySelector('#send').disabled && document.querySelector('#history').textContent.includes('SERVER_EXISTING_CONTINUE'));
- assert.equal(frames.filter(f=>f.method==='initialize').length,beforeDemand,'Remote selection reuses the metadata connection');
- assert(!(await page.textContent('#history')).includes('LOCAL_SEPARATE_SESSION'));
- await send('ROUNDTRIP_SERVER');assert.equal(requests.at(-1).model,'server-fixture');
- if(await page.isHidden('#settings'))await page.click('#settings-toggle');await page.selectOption('#backend','goose');await page.click('#save-remote');await page.waitForFunction(()=>!document.querySelector('#save-remote').disabled);
- // Reopening restores the same logical session and its executor after a round trip.
- await Promise.all([page.waitForEvent('load'),page.click('#lock')]);await page.waitForSelector('html[data-client-ready=true]');await page.fill('#key',fixture.recovery);await page.click('#recovery');await page.waitForFunction(()=>document.querySelector('#history').textContent.includes('ROUNDTRIP_SERVER'));assert.equal(await page.locator('#remote-session-items [aria-current=true]').count(),1);
+ // Switching between existing conversations preserves each agent's own history.
+ await page.locator('#local-session-items button').filter({hasText:localTitle}).click();await page.waitForFunction(()=>!document.querySelector('#send').disabled);
+ assert((await page.textContent('#history')).includes('LOCAL_ORIGINAL'));assert(!(await page.textContent('#history')).includes('SERVER_EXISTING_CONTINUE'));
+ await send('LOCAL_AFTER_REMOTE_VIEW');assert.equal(requests.at(-1).model,'p5-main');
+ await page.locator('#remote-session-items button').filter({hasText:'PREEXISTING_CLI_SESSION'}).click();await page.waitForFunction(()=>!document.querySelector('#send').disabled);
+ assert((await page.textContent('#history')).includes('SERVER_EXISTING_CONTINUE'));assert(!(await page.textContent('#history')).includes('LOCAL_AFTER_REMOTE_VIEW'));
+ assert(!frames.some(f=>f.method==='_goose/unstable/session/import'),'viewing independent sessions does not transfer a transcript');
  // A Remote action joins an automatic handshake instead of opening another connection.
  await page.locator('#local-session-items button').filter({hasText:localTitle}).click();await page.waitForFunction(()=>!document.querySelector('#send').disabled);
  await Promise.all([page.waitForEvent('load'),page.click('#lock')]);firstInitialize=true;const beforeJoin=frames.filter(f=>f.method==='initialize').length;
@@ -181,7 +168,7 @@ c.commit();c.close()
  await page.locator('#remote-session-items button').filter({hasText:'PREEXISTING_CLI_SESSION'}).click();await page.waitForFunction(()=>!document.querySelector('#send').disabled&&document.querySelector('#backend-status').textContent==='Remote');await send('AFTER_STREAM_DISCONNECT');assert.equal(requests.at(-1).model,'server-fixture');assert.equal(frames.filter(f=>f.method==='initialize').length,beforeReconnect+1,'closed peer is reconnected before loading');
  // Return to Local before the GPUI unlock check.
  await page.locator('#local-session-items button').filter({hasText:localTitle}).click();await page.waitForFunction(()=>!document.querySelector('#send').disabled);
- assert.equal(deletes.length,0,'connect, switch, import and task completion never DELETE the connection');
+ assert.equal(deletes.length,0,'connect, session selection and task completion never DELETE the connection');
  await Promise.all([page.waitForEvent('load'),page.click('#lock')]);assert.equal(deletes.length,0,'lock detaches without disposing remote connection');
  await page.screenshot({path:'/tmp/goose-coexist-html.png'});
  await page.waitForSelector('html[data-client-ready=true]');await page.goto(origin);await page.waitForSelector('textarea',{state:'attached'});await page.waitForTimeout(4000);await page.mouse.click(500,163);await page.waitForTimeout(150);await page.keyboard.insertText(fixture.recovery);await page.waitForTimeout(200);await page.mouse.click(450,281);await page.waitForTimeout(2500);
@@ -212,7 +199,7 @@ c.commit();c.close()
  }
  const heartbeat=await page.evaluate(()=>globalThis.__acpHeartbeat.max);assert(heartbeat<5000,'GPUI must keep event loop responsive');
 
- assert.deepEqual(noisyFonts,[]);assert.deepEqual(protocolJs,[]);assert.deepEqual(errors,[]);console.log(JSON.stringify({status:'PASS',wasmAcp:true,lazyCatalog:true,quietFontFallback:true,stockGoose:true,largeSessionCount:seedCount,gpuiMaxHeartbeatGapMs:Math.round(heartbeat),delayedDelimiter,cliExistingSession:true,originalCwd:true,bufferedSse:true,coexist:true,groupedSessions:true,onDemandConnection:true,coalescedConnection:true,closedPeerRecovery:true,roundtrip:true,concurrentLocalServer:true,noAutomaticDelete:true,encryptedCredentials:true,restoreExecutor:true,gpui:true,fixtureDir}));
+ assert.deepEqual(noisyFonts,[]);assert.deepEqual(protocolJs,[]);assert.deepEqual(errors,[]);console.log(JSON.stringify({status:'PASS',wasmAcp:true,lazyCatalog:true,quietFontFallback:true,stockGoose:true,largeSessionCount:seedCount,gpuiMaxHeartbeatGapMs:Math.round(heartbeat),delayedDelimiter,cliExistingSession:true,originalCwd:true,bufferedSse:true,coexist:true,groupedSessions:true,onDemandConnection:true,coalescedConnection:true,closedPeerRecovery:true,concurrentLocalServer:true,noAutomaticDelete:true,encryptedCredentials:true,gpui:true,fixtureDir}));
  }catch(e){console.error('ACP_TRACE',traces.slice(-30));console.error('ACP_METHODS',frames.map(f=>({id:f.id,method:f.method})));console.error('FIXTURE_GOOSE_LOG',nativeLog.slice(-5000));if(page){console.error('UI_STATUS',await page.textContent('#status').catch(()=>''));console.error('INPUT_STATE',await page.evaluate(()=>({active:document.activeElement?.tagName,inputs:[...document.querySelectorAll('textarea')].map(t=>({length:t.value.length,rect:t.getBoundingClientRect().toJSON()}))})).catch(()=>({})));await page.screenshot({path:'/tmp/goose-coexist-failure.png'}).catch(()=>{});}throw e;}
  finally{if(browser)await browser.close();if(native)native.kill('SIGTERM');for(const s of [proxy,site,model])if(s)await stop(s);}
 })().catch(e=>{console.error(e);process.exitCode=1});

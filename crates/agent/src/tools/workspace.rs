@@ -156,12 +156,9 @@ impl WorkspaceCall<'_> {
                     }
                     continue;
                 }
-                let Some(text) = self.fs.read(&full).await? else {
+                let Some(text) = self.fs.read_for_search(&full, MAX_GREP_FILE_BYTES).await? else {
                     continue;
                 };
-                if text.len() > MAX_GREP_FILE_BYTES {
-                    continue;
-                }
                 for (i, line) in text
                     .lines()
                     .enumerate()

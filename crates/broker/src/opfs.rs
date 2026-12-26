@@ -17,6 +17,10 @@ pub async fn get(path: &str) -> Result<Option<String>, BrokerError> {
     dirfs::get(&root().await?, path).await
 }
 
+pub async fn get_limited(path: &str, limit: usize) -> Result<Option<String>, BrokerError> {
+    dirfs::get_limited(&root().await?, path, limit).await
+}
+
 pub async fn text_file(
     path: &str,
     limit: usize,

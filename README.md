@@ -12,6 +12,10 @@ proxying, web-page control, and work that continues after you close the tab.
 
 For self-hosted models, configure your own endpoint and review plugin and network destinations separately. Use Browser Controller for signed-in tabs or the [optional Linux GUI](examples/unkernel-workspace/README.md) for a separate guest. Under Settings → Extensions, `run_javascript` is off by default. Prefer reviewed WASM plugins. Respect site terms and stop at verification prompts.
 
+For the active provider, expand the usage indicator or open **Settings → Models → Provider budget**. Select **Refresh budget** for [OpenRouter key limits and account credits](https://openrouter.ai/docs/api_reference/limits) or [DeepSeek balances](https://api-docs.deepseek.com/api/get-user-balance/). Account credits require sufficient permissions. Direct [LiteLLM](https://docs.litellm.ai/docs/proxy/key_budgets) connections display the last reported key budget when the gateway exposes both cost headers. See [billing API scope](docs/wiki/connections.md#模型供應商預算).
+
+The composer shows the estimated conversation size and automatic compaction threshold. Expand the indicator or use `/context` to see the context limit and the provider's latest reported token usage. In provider settings, set the context limit for custom deployments such as a local model server. Enter `/context 70` to set the conversation's automatic compaction threshold to 70%, subject to reserved output space. Use `/compact` to summarize now and `/pin` to retain the latest user message verbatim. Pass a user message number to `/pin` or `/unpin` to manage earlier messages. `/checkpoint` shows the saved task plan, to-do list, and recent tool receipts without sending another model request.
+
 ## What you can do
 
 | Area | What it means |
@@ -20,7 +24,7 @@ For self-hosted models, configure your own endpoint and review plugin and networ
 | Give it tools | Skills, recipes, sub-agents, Streamable HTTP MCP tools, a `run_javascript` sandbox, long-term memory you approve. |
 | Workspace | Files in OPFS or an authorized folder, edited in the built-in CodeMirror panel. |
 | Install WASM plugins | Core WASM, WASI Preview 1, WIT Component, Extism, and Web UI packages — including a Linux VM ([unkernel](examples/unkernel-workspace/README.md)), a Tailscale node, and the PhotoCraft / DeckCraft editors with their original interfaces plus agent tools on the same document. |
-| Connect remote agents | Named ACP v1 endpoints (including a native Goose server); delegate tasks (approval depends on mode; see Security). |
+| Connect remote agents | Named ACP v1 endpoints (including a native Goose server); dispatch explicitly with `@server task` in local chat. |
 | Control web pages | Open / snapshot / act on pages through the extension or userscript, see the [tool execution architecture](docs/wiki/architecture.md) (Chinese). |
 | Background work | Scheduled recipes, reminders, and resumed turns that run with the tab closed (browser still open), bounded by signed tickets. |
 | Own your data | Encrypted vault unlocked by a WebAuthn PRF passkey or a recovery key; encrypted backup export / restore. English and Traditional Chinese UI. |
@@ -59,8 +63,7 @@ First-run order, as it actually happens:
 2. Saving shows the **recovery key (once only)**: store it in a password
    manager or on paper, outside the browser. Lose it with no passkey and
    the vault data is unrecoverable. Confirming unlocks this session
-   automatically. Devices without passkey PRF get a recovery-key-only
-   vault (type the key at every unlock).
+   automatically. Choose **Use only a Vault key** to skip WebAuthn. The app generates a random 256-bit Vault key (the recovery key) and an independent random salt. Verify the origin before entering your key on subsequent visits. Add a passkey later in Settings. Use the Vault key at every unlock if you have no passkey.
 3. Ask something deterministic first, e.g. "Reply with exactly:
    wasm-agent works" — if that exact text comes back, provider, key and
    model are all wired correctly (weather needs web access this app
@@ -72,20 +75,24 @@ The vault is bound to **this origin + this browser**: another browser or
 address (even `localhost` vs `127.0.0.1`) is a new empty vault. Before
 clearing browser data or moving origins, export an encrypted backup in
 **Settings → App**; keep the backup key and recovery key separately.
-Importing a backup that includes settings requires binding the new
-device's passkey: if binding fails or is cancelled the import aborts and
-nothing is written (there is no skip option). A successful bind decouples
+For a backup that includes settings, choose a new passkey or a new Vault
+key alone. Failed or cancelled passkey enrollment aborts the import
+without writing data. Both successful options decouple
 the copy — the backup key and the original device's passkey stop
 unlocking it, and a fresh recovery key is issued. Copies imported before
 this rule that still accept the backup key can finish decoupling in
 **Settings → Authentication** with one click.
 
+### Connections and encrypted sync
+
+Under **Settings → App → Connections and sync**, configure GitHub or manually sync sandbox files, conversations and preferences to a private S3-compatible bucket. Each device keeps a separate Vault. Save the sync key outside the browser and use separate storage credentials per device. All sandbox files, including hidden files, are included. API profile transfer is opt-in and requires a separate code. Drive support is experimental. See [setup, enrollment and recovery](docs/wiki/connections.md).
+
 ### Passkey requirements and moving devices
 
 - Use HTTPS or `localhost`. Your browser, OS and chosen password manager or security key must support WebAuthn PRF together and verify you with a PIN, biometrics or equivalent. Ordinary passkey sign-in alone does not establish PRF support.
 - Password managers can sync credentials. The vault stays in the browser. Unlocking with a synced credential requires the matching vault, the same site domain, the enrolled credential and the same PRF result. A newly enrolled credential may also sync to other devices. For device-only access, choose a non-syncing PRF-capable authenticator.
-- **Before moving**, select **Provider and Goose settings** in the export and save the backup key separately. In an empty browser profile on the destination, import the archive, enter its backup key and create a new passkey. The source device need not be present. Save the new recovery key, reload, unlock with the new passkey and check your data before erasing the original.
-- Without PRF you can create a recovery-only vault but cannot complete this rebind. Exports without settings retain the original unlock methods. Keep the original vault recovery key or a usable original passkey. Rebinding leaves the original archive usable with its backup key, so store them separately.
+- **Before moving**, select **Provider and Goose settings** in the export and save the backup key separately. In an empty browser profile on the destination, import the archive, enter its backup key and select the new unlock method. The source device need not be present. Save the new recovery key, reload, unlock with the new key or passkey and check your data before erasing the original.
+- Without PRF, choose the Vault key option when restoring a backup that includes settings. This issues a new key for the restored copy. Exports without settings retain the original unlock methods. Keep the original vault recovery key or a usable original passkey. Rebinding leaves the original archive usable with its backup key, so store them separately.
 
 **Which release asset?** Each push to `main` publishes a prerelease with
 four assets. An extension version increase adds a signed Firefox package
@@ -146,9 +153,13 @@ agent-initiated installs and updates require confirmation even in Auto-allow. Re
 Servers**. A clean machine also needs Node.js, Rust stable and the
 vendor preparation; see [deployment](docs/wiki/deployment.md).
 
-Start chats from the Local or ACP section of the sidebar. To delegate a task from a local chat, type `@` at the start of a message, pick a configured server (or filter by prefix and press Tab), then enter the task. For example, `@"Claude Code" Review the preceding code block`. Only a leading mention enables one delegation to that server. The local model summarizes relevant history and selects earlier messages by unique quotations. The app sends the summary, the latest visible exchange, the full text of selected messages and the original task to a new remote session. With no history it sends only the task. Missing or ambiguous quotations and payloads over 8,192 UTF-8 bytes stop delivery.
+## Dispatch with @
 
-For stdio agents, use the [ACP gateway](tools/acp-stdio-gateway.mjs) and sign in on the agent host first. The gateway bearer token only authorizes gateway access. The web client does not handle the external agent's OAuth callbacks.
+In a local chat, enter `@reviewer Check the acceptance criteria` or `@"QA Team" Review the report`. Each dispatch creates a fresh remote ACP session and returns its reply to the original chat. Use text and paths only. The remote agent needs its own access to referenced files.
+
+**The browser agent assembles the handoff. The current chat model generates the summary.** Inference runs locally only if you configured a local model. A hosted model receives the history needed for summarization. Dispatch stops if summarization fails and skips summarization when there is no history.
+
+The target receives the task, summary, first and latest prior user messages and messages pinned with `/pin` verbatim, plus plan and artifact references. Check these before dispatch. Secrets in verbatim text are not automatically redacted.
 
 ## Architecture
 
@@ -158,8 +169,8 @@ flowchart TB
   Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose loop (GDK 0.1.0-alpha.13)"]
   Client --> Vault[("Vault: encrypted<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI plugins<br/>Worker / sandbox iframe"]
-  Client <-->|"origin allowlist"| Ext["Extension 0.7.12<br/>proxy / page control / tier-A background"]
-  Client <-->|"GM mailbox"| US["Userscript 1.5.8<br/>proxy / page control / guest-http"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.14<br/>proxy / page control / tier-A background"]
+  Client <-->|"GM mailbox"| US["Userscript 1.5.9<br/>proxy / page control / guest-http"]
   Client --> Provider["Model providers / MCP / ACP<br/>direct, CORS-bound"]
   Ext --> Provider
   US --> Provider
@@ -282,7 +293,7 @@ Full model: [security](docs/wiki/security.md) ·
 | Schedule error codes | `BG_SCHEDULE_PAST` pick a future time; `BG_SCHEDULE_INVALID_START_AT` needs a timezone (e.g. `2026-12-16T09:00:00+08:00`); `BG_SCHEDULE_INVALID_REPEAT` 1–525600 minutes; `BG_SCHEDULE_TOO_FAR` over one year; `BG_DISABLED` enable background execution in Settings → Agent first; `BG_PROVIDER_CHANGED` re-authorize after a provider change |
 | Reminder never fired | Nothing runs while the browser is fully closed; both the background and notification switches must be on, and wake timing is the browser's |
 | Vault gone after switching browser / clearing data | Vaults are per origin + browser; export an encrypted backup before moving. Clearing the static cache keeps the vault; "Reset all local app data" deletes it |
-| Passkey unavailable | Needs HTTPS or localhost; without PRF support you get a recovery-key-only vault |
+| Passkey unavailable | Needs HTTPS or localhost; choose **Use only a Vault key** if PRF is unavailable |
 
 Authoritative version sources: `extension/manifest.json`, the userscript
 `@version`, and `Cargo.toml`. Compatible combinations are in the

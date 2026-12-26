@@ -7,6 +7,7 @@
 //! hardening. Dropping the last Broker drops its Vault and wipes the Rust-side DEK.
 
 mod background;
+mod budget;
 pub mod chatgpt_oauth;
 mod error;
 mod fetch;
@@ -16,10 +17,12 @@ mod plan;
 pub use plan::{browser_bridge, browser_controller_transport};
 mod profiles;
 mod remote;
-mod system_one;
 mod security;
-pub use remote::{AcpServer, AcpServers, RemoteGoose, RemoteMcp, RemoteWorkspaceOptions, RpcConnection};
-pub use security::{BackupRebind, UiPreferences, now_ms, rebind_backup_vault, set_document_locale};
+mod system_one;
+pub use remote::{
+    AcpServer, AcpServers, RemoteGoose, RemoteMcp, RemoteWorkspaceOptions, RpcConnection,
+};
+pub use security::{now_ms, rebind_backup_vault, set_document_locale, BackupRebind, UiPreferences};
 mod provision;
 pub use llm::catalog;
 pub use profiles::{Profile, Profiles};
@@ -37,9 +40,9 @@ use vault::{RecoveryKey, Sealed, Vault, VaultFile};
 use zeroize::Zeroizing;
 
 pub use error::BrokerError;
-pub use fetch::{ByteStream, authorize_browser_origin, authorize_network};
 #[cfg(target_arch = "wasm32")]
 pub use fetch::rpc_fetch;
+pub use fetch::{authorize_browser_origin, authorize_network, ByteStream};
 pub use llm::{ChatMessage, ProviderConfig, ProviderKind, Role};
 
 pub const STORAGE_KEY: &str = "wasm-agent/vault/v1";
@@ -81,6 +84,7 @@ pub struct Broker {
     chat_options: std::sync::Mutex<Option<ProviderConfig>>,
     background_plan: Option<background::PlanCapability>,
     credential_update: std::sync::Mutex<Option<String>>,
+    key_budget: std::sync::Mutex<Option<budget::KeyBudget>>,
 }
 
 impl Broker {
@@ -155,6 +159,7 @@ impl Broker {
             chat_options: std::sync::Mutex::new(None),
             background_plan: None,
             credential_update: Default::default(),
+            key_budget: Default::default(),
         })
     }
 
@@ -189,6 +194,7 @@ impl Broker {
             chat_options: Default::default(),
             background_plan,
             credential_update: Default::default(),
+            key_budget: Default::default(),
         })
     }
 
@@ -271,24 +277,80 @@ impl Broker {
     ) -> Result<(), BrokerError> {
         self.update_provider(&self.profile_id, name, cfg, secret)
     }
+    /// Export only the current provider. Login sessions and grants are local.
+    pub fn provider_archive(&self) -> Result<(String, Zeroizing<String>), BrokerError> {
+        let (file, profiles) = self.profile_file()?;
+        let cfg = self.read_provider_config(&file, &profiles.active)?;
+        if cfg.kind == ProviderKind::ChatGptPlan {
+            return Err(BrokerError::Corrupt("subscription login is device-local"));
+        }
+        let key = profiles::secret_key(&profiles.active);
+        let secret = self.vault.open(&key, &file.blobs[&key])?;
+        let value = std::str::from_utf8(&secret)
+            .map_err(|_| BrokerError::Corrupt("provider credential"))?;
+        let bytes = Zeroizing::new(serde_json::to_vec(&("provider/v1", cfg, value))?);
+        Ok(vault::backup::seal(&bytes)?)
+    }
+
+    /// Never replace or activate a provider received from another device.
+    pub fn import_provider_archive(&self, archive: &str, code: &str) -> Result<(), BrokerError> {
+        let bytes = vault::backup::open(archive, code)?;
+        let (kind, cfg, secret): (String, ProviderConfig, String) = serde_json::from_slice(&bytes)?;
+        let secret = Zeroizing::new(secret);
+        if kind != "provider/v1" || cfg.kind == ProviderKind::ChatGptPlan {
+            return Err(BrokerError::Corrupt("unsupported provider archive"));
+        }
+        let (mut file, mut profiles) = self.profile_file()?;
+        let id: String = vault::random_bytes::<16>()?.iter().map(|b| format!("{b:02x}")).collect();
+        let name = format!("Sync · {}", cfg.model);
+        profiles.entries.push(Profile { id: id.clone(), name: name.clone() });
+        profiles::put(&self.vault, &mut file, &mut profiles, &id, &name, &cfg, &secret)?;
+        storage::set(STORAGE_KEY, &file.to_json()?)?;
+        Ok(())
+    }
+
     pub fn provider_config(&self, id: &str) -> Result<ProviderConfig, BrokerError> {
         let (file, _) = self.profile_file()?;
         self.read_provider_config(&file, id)
     }
-    fn read_provider_config(&self, file: &VaultFile, id: &str) -> Result<ProviderConfig, BrokerError> {
+    fn read_provider_config(
+        &self,
+        file: &VaultFile,
+        id: &str,
+    ) -> Result<ProviderConfig, BrokerError> {
         let key = profiles::config_key(id);
-        Ok(serde_json::from_slice(&self.vault.open(&key,
-            file.blobs.get(&key).ok_or(BrokerError::Corrupt("unknown profile"))?)?)?)
+        Ok(serde_json::from_slice(
+            &self.vault.open(
+                &key,
+                file.blobs
+                    .get(&key)
+                    .ok_or(BrokerError::Corrupt("unknown profile"))?,
+            )?,
+        )?)
     }
-    pub fn update_provider(&self, id: &str, name: &str, cfg: ProviderConfig, secret: String) -> Result<(), BrokerError> {
+    pub fn update_provider(
+        &self,
+        id: &str,
+        name: &str,
+        cfg: ProviderConfig,
+        secret: String,
+    ) -> Result<(), BrokerError> {
         let (mut file, mut profiles) = self.profile_file()?;
         let original = self.read_provider_config(&file, id)?;
         let mut secret = Zeroizing::new(secret);
         if secret.is_empty() && cfg.kind == original.kind && cfg.base_url == original.base_url {
             let key = profiles::secret_key(id);
-            *secret =
-                String::from_utf8(self.vault.open(&key, file.blobs.get(&key).ok_or(BrokerError::Corrupt("provider key"))?)?.to_vec())
-                    .map_err(|_| BrokerError::Corrupt("provider credential"))?;
+            *secret = String::from_utf8(
+                self.vault
+                    .open(
+                        &key,
+                        file.blobs
+                            .get(&key)
+                            .ok_or(BrokerError::Corrupt("provider key"))?,
+                    )?
+                    .to_vec(),
+            )
+            .map_err(|_| BrokerError::Corrupt("provider credential"))?;
         }
         profiles::put(
             &self.vault,
@@ -461,6 +523,7 @@ impl Broker {
         let opened = fetch::open_stream(&req).await?;
         opened
             .map(|stream| {
+                *self.key_budget.lock().unwrap() = stream.key_budget;
                 if cfg.kind == ProviderKind::Responses {
                     stream.require_plan_completion()
                 } else {
@@ -624,6 +687,15 @@ pub async fn setup_named(
     api_key: String,
     name: String,
 ) -> Result<Setup, BrokerError> {
+    setup_with_unlock(cfg, api_key, name, true).await
+}
+
+pub async fn setup_with_unlock(
+    cfg: ProviderConfig,
+    api_key: String,
+    name: String,
+    enroll: bool,
+) -> Result<Setup, BrokerError> {
     let api_key = Zeroizing::new(api_key);
     cfg.validate()?;
     cfg.validate_secret(&api_key)?;
@@ -640,23 +712,32 @@ pub async fn setup_named(
     // (e.g. Microsoft Password Manager: PRF on create only), fall back to recovery-key-only
     // instead of storing a vault the passkey could never reopen. Nothing is persisted before
     // this decision, so a failure leaves no trace.
-    let passkey = match enroll_passkey(&prf_salt).await {
-        Ok(p) => Some(p),
-        Err(
-            BrokerError::PrfMissing(_) | BrokerError::PrfUnsupported | BrokerError::PrfInconsistent,
-        ) => None,
-        // No authenticator, the user dismissed the passkey prompt, the origin
-        // is an IP address, or WebAuthn is unavailable in this context: the
-        // passkey path cannot run here at all, so fall back to the existing
-        // recovery-key-only vault instead of failing first-run setup.
-        Err(BrokerError::Web(msg))
-            if msg.starts_with("NotAllowedError")
-                || msg.contains("Passkey 不能在 IP 位址")
-                || msg.contains("WebAuthn is unavailable") =>
-        {
-            None
+    let (passkey, diagnostic) = if enroll {
+        match enroll_passkey(&prf_salt).await {
+            Ok(p) => (Some(p), None),
+            Err(
+                e @ (BrokerError::PrfMissing(_)
+                | BrokerError::PrfUnsupported
+                | BrokerError::PrfInconsistent),
+            ) => (None, Some(e.to_string())),
+            // No authenticator, the user dismissed the passkey prompt, the origin
+            // is an IP address, or WebAuthn is unavailable in this context: the
+            // passkey path cannot run here at all, so fall back to the existing
+            // recovery-key-only vault instead of failing first-run setup.
+            Err(BrokerError::Web(msg))
+                if msg.starts_with("NotAllowedError")
+                    || msg == "create: NotAllowedError"
+                    || msg == "get: NotAllowedError"
+                    || msg.contains("Passkey 不能在 IP 位址")
+                    || msg.contains("WebAuthn is unavailable") =>
+            {
+                (None, Some(msg))
+            }
+            Err(e) => return Err(e),
         }
-        Err(e) => return Err(e),
+    } else {
+        // Explicit key-only selection is independent of WebAuthn availability.
+        (None, None)
     };
 
     // Downgrading to recovery-only is a security-relevant choice (every
@@ -664,11 +745,10 @@ pub async fn setup_named(
     // passkey), so it needs an explicit confirmation, not just a status
     // line after the fact. Nothing is persisted yet, so declining here
     // leaves no vault behind.
-    if passkey.is_none() && !confirm_recovery_only() {
-        return Err(BrokerError::Web(
-            "已取消建立 Vault：未確認改用僅復原金鑰解鎖 / Vault creation cancelled: recovery-key-only unlock was not confirmed"
-                .into(),
-        ));
+    if let Some(reason) = diagnostic.filter(|reason| !confirm_recovery_only(reason)) {
+        return Err(BrokerError::Web(format!(
+            "Vault creation cancelled: recovery-key-only unlock was not confirmed. {reason}"
+        )));
     }
 
     let provision::Provisioned {
@@ -694,10 +774,12 @@ pub async fn setup_named(
 /// Explicit user confirmation before creating a recovery-key-only vault.
 /// In the browser this is a blocking confirm dialog; declining aborts setup
 /// before anything is persisted.
-fn confirm_recovery_only() -> bool {
+fn confirm_recovery_only(reason: &str) -> bool {
     let message = "Passkey 無法在此裝置/位址使用。將建立只能用復原金鑰解鎖的 Vault：之後每次解鎖都要輸入復原金鑰，且沒有 Passkey 的 origin 綁定防釣魚保護。確定要繼續嗎？\n\nPasskey is unavailable on this device/address. This will create a vault that can only be unlocked with the recovery key: every unlock will require typing it, without the passkey's origin-bound anti-phishing protection. Continue?";
     match web_sys::window() {
-        Some(window) => window.confirm_with_message(message).unwrap_or(false),
+        Some(window) => window
+            .confirm_with_message(&format!("{message}\n\n{reason}"))
+            .unwrap_or(false),
         // No window (native tests): there is no user to ask and no vault UI.
         None => true,
     }
@@ -708,7 +790,10 @@ async fn enroll_passkey(
     prf_salt: &[u8; 32],
 ) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>), BrokerError> {
     let (cred_id, created_prf) = webauthn::create_passkey(prf_salt).await?;
-    let (_, prf_output) = webauthn::prf_get(std::slice::from_ref(&cred_id), prf_salt).await?;
+    let (used_id, prf_output) = webauthn::prf_get(std::slice::from_ref(&cred_id), prf_salt).await?;
+    if used_id != cred_id {
+        return Err(BrokerError::PrfInconsistent);
+    }
     if let Some(created) = &created_prf {
         if created[..] != prf_output[..] {
             return Err(BrokerError::PrfInconsistent);
@@ -787,11 +872,9 @@ mod tests {
             assert!(!encrypted.contains(marker));
         }
         assert_eq!(broker.open_blob(label, &encrypted).unwrap(), credentials);
-        assert!(
-            broker
-                .open_blob("provider/chatgpt-plan/host", &encrypted)
-                .is_err()
-        );
+        assert!(broker
+            .open_blob("provider/chatgpt-plan/host", &encrypted)
+            .is_err());
         let (other, _, _) = provisioned();
         let other = Broker::from_unlocked(other.vault, &other.file).unwrap();
         assert!(other.open_blob(label, &encrypted).is_err());
@@ -912,11 +995,10 @@ mod tests {
         assert_ne!(a.file.blobs[BLOB_API_KEY], b.file.blobs[BLOB_API_KEY]);
         assert_ne!(a.file.slots[0].wrapped, b.file.slots[0].wrapped);
         // And one user's vault object cannot read the other's blobs.
-        assert!(
-            b.vault
-                .open(BLOB_API_KEY, &a.file.blobs[BLOB_API_KEY])
-                .is_err()
-        );
+        assert!(b
+            .vault
+            .open(BLOB_API_KEY, &a.file.blobs[BLOB_API_KEY])
+            .is_err());
     }
 
     #[test]
@@ -930,12 +1012,10 @@ mod tests {
         assert!(p.file.passkey_ids().is_empty());
         let key = RecoveryKey::parse(&p.recovery.to_display()).unwrap();
         let v = Vault::unlock_recovery(p.file.recovery_slot().unwrap(), &key).unwrap();
-        assert!(
-            Broker::from_unlocked(v, &p.file)
-                .unwrap()
-                .prepare(&[ChatMessage::user("hi")])
-                .is_ok()
-        );
+        assert!(Broker::from_unlocked(v, &p.file)
+            .unwrap()
+            .prepare(&[ChatMessage::user("hi")])
+            .is_ok());
     }
 
     #[test]
@@ -949,11 +1029,9 @@ mod tests {
         cfg.kind = ProviderKind::Google;
         cfg.base_url = ProviderKind::Google.default_base_url().into();
         let request = llm::build_raw_request(&cfg, &serde_json::json!({}), "fake").unwrap();
-        assert!(
-            request
-                .url
-                .contains("/models/worker-gemini:streamGenerateContent")
-        );
+        assert!(request
+            .url
+            .contains("/models/worker-gemini:streamGenerateContent"));
         assert!(broker.request_config(Some("")).is_err());
     }
     #[test]
