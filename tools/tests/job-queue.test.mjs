@@ -264,12 +264,13 @@ test('job row alone cannot decrypt payload or credential (attack re-test)', asyn
   assert.deepEqual(verifyRow.key.usages, ['verify']);
 });
 
-test('provider epoch mismatch is explicit needs_attention, schedule kept', async () => {
+test('provider epoch mismatch is explicit needs_attention, schedule kept', async (t) => {
+  t.mock.timers.enable({apis:['Date'], now:Date.now()});
   const queue = makeQueue('t-epoch');
   await provision(queue, [bundle('epoch2')]); // provider changed after ticket issued
   await queue.handle({action: 'schedule-create', schedule: {id: 's-epoch', repeatMs: 60000},
     due: Date.now() + 30, ticket: await ticket(), payload: {task: 'recipe'}}, 'owner', () => {});
-  await new Promise(r => setTimeout(r, 80));
+  t.mock.timers.tick(80);
   await queue.wake();
   let listed;
   await queue.handle({action: 'list'}, 'owner', rows => { listed = rows; });

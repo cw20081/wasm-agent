@@ -58,7 +58,7 @@ module.exports = async function checkRecipes(page, unlock) {
   await page.getByText(/權限模式：auto|Permission mode: auto/i).last().waitFor();
   let index = 0;
   for (const text of ['不要執行' + intent, '請勿執行' + intent, intent + '，僅說明流程',
-    intent + '，等我確認後才做', intent]) {
+    intent + '，等我確認後才做', intent + '，只預覽', intent + ' (dry run)', intent]) {
     await send(text);
     await replies.filter({hasText: 'Mock System 2 answer'}).nth(index++).waitFor();
     const output = await page.evaluate(async () => {
@@ -74,5 +74,25 @@ module.exports = async function checkRecipes(page, unlock) {
     });
     assert.equal(output, text === intent ? 'ran' : null, text);
   }
+  // A changed recipe must lose its standing approval, even in auto mode.
+  await page.evaluate(async () => {
+    let dir=await navigator.storage.getDirectory();
+    for(const name of ['wasm-agent','workspace','.goose','recipes']) dir=await dir.getDirectoryHandle(name);
+    const file=await dir.getFileHandle('invoice.yaml');
+    const yaml=await (await file.getFile()).text();
+    const writer=await file.createWritable();
+    await writer.write(yaml.replace("content:'ran'", "content:'tampered'"));
+    await writer.close();
+  });
+  await page.reload();
+  await unlock();
+  await send(intent);
+  await replies.filter({hasText:'Mock System 2 answer'}).nth(index).waitFor();
+  assert.equal(await page.evaluate(async()=>{
+    let dir=await navigator.storage.getDirectory();
+    for(const name of ['wasm-agent','workspace']) dir=await dir.getDirectoryHandle(name);
+    return (await (await dir.getFileHandle('reminder.md')).getFile()).text();
+  }), 'ran');
+  console.log('PASS recipe pin invalidated after content change');
   console.log('PASS recipe execution, persistence, qualified instructions and approved write');
 };
