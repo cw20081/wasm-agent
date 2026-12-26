@@ -1435,6 +1435,19 @@ impl AcpClient {
             .await
             .map_err(js_error)
     }
+    #[wasm_bindgen(js_name=documentBases)]
+    pub fn document_bases() -> String {
+        json!(broker::document_bases()).to_string()
+    }
+    #[wasm_bindgen(js_name=documentTarget)]
+    pub fn document_target(&self) -> Result<String, JsValue> {
+        Ok(json!(self.ui_broker()?.document_target()).to_string())
+    }
+    #[wasm_bindgen(js_name=askDocuments)]
+    pub async fn ask_documents(&self, base: String, model: String, prompt: String) -> Result<String, JsValue> {
+        self.ui_broker()?.ask_documents(base, model, prompt).await
+            .map_err(|_| JsValue::from_str("ui.docs.failed"))
+    }
     #[wasm_bindgen(js_name=modelCatalog)]
     pub async fn model_catalog(&self) -> Result<String, JsValue> {
         Ok(json!(self.ui_broker()?.model_catalog().await.map_err(js_error)?).to_string())

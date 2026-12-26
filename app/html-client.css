@@ -354,3 +354,18 @@ html[data-ui="html"] #history .turn-activity[open] { width:100%; border-radius:.
 html[data-ui="html"] #history > .turn-activity { margin-top:1rem; }
 #settings-notice:empty, #provider-error:empty { display:none; }
 #backend-status { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+
+/* Document Q&A */
+html[data-ui="html"] #empty-state .open-documents { pointer-events:auto; margin-top:1rem; border-color:var(--line); color:var(--text); }
+.doc-qa { overflow-wrap:anywhere; }
+.doc-qa input[type=file] { display:block; width:100%; max-width:18rem; font-size:.85rem; }
+.doc-qa p { font-size:.9rem; color:var(--dim); }
+.doc-qa .doc-target { border-left:3px solid #39ad90; padding:.5rem 1rem; background:#39ad9014; }
+.doc-qa details, .doc-qa button { margin:.7rem 0; }
+.doc-qa .doc-results { max-height:36dvh; overflow:auto; }
+.doc-results label { display:block; padding:.7rem; border:1px solid var(--line); border-radius:8px; cursor:pointer; margin-bottom:.4rem; }
+.doc-results label:has(:checked) { border-color:#39ad90; background:#39ad9014; }
+.doc-results label:focus { outline:2px solid var(--accent); outline-offset:-3px; }
+.doc-results input { margin-right:.6rem; }
+.doc-results label div, .doc-qa details div, .doc-answer>div { white-space:pre-wrap; }
+.doc-answer button { font:inherit; text-decoration:underline; margin:0; padding:0 .25rem; }
