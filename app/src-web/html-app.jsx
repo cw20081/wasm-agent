@@ -1,3 +1,5 @@
+import { changeSession, linked, verifySession } from './cloud-session.js';
+import { CloudGate } from './cloud-gate.jsx';
 import {flushSync} from 'react-dom';
 import {matchingDelegates, delegateAddress} from './acp-mention.mjs';
 import {NetworkSettings} from './network-settings.jsx';
@@ -212,7 +214,7 @@ export function HtmlApp({AcpClient, i18n}) {
   const state=useCallback(()=>JSON.parse(ref.current.client.state()),[]);
   const refresh=useCallback(()=>{if(!ref.current.client)return;const snapshot=state();update({snapshot,status:snapshot.warning||tr('ui.unlocked_state.368ce5a9',{state:tr(snapshot.running?'ui.running.60850418':'ui.ready.68ddad7f')})});},[state,update,tr]);
   const request=useCallback((method,params={})=>ref.current.client.request(method,JSON.stringify(params)),[]);
-  const scoped=async fn=>{if(ref.current.busy)return;update({busy:true});try{await fn();}finally{if(ref.current.client)update({busy:!!state().running});else update({busy:false});}};
+  const scoped=async fn=>{if(ref.current.busy||ref.current.cloudClosing)return;update({busy:true});try{await fn();}finally{if(ref.current.client)update({busy:!!state().running});else update({busy:false});}};
   const [jobToOpen,setJobToOpen]=useState(()=>new URLSearchParams(location.hash.slice(1)).get('background'));
   const openBackground=useCallback(async (id,original=false)=>{
     await request('_wasm_agent/background/open',{
@@ -227,7 +229,7 @@ export function HtmlApp({AcpClient, i18n}) {
     const client=data.client;
     let cancelled=false, syncing=false;
     const sync=async()=>{
-      if(cancelled||syncing||ref.current.client!==client||ref.current.busy||ref.current.snapshot?.running)return;
+      if(cancelled||syncing||ref.current.cloudClosing||ref.current.client!==client||ref.current.busy||ref.current.snapshot?.running)return;
       syncing=true;
       try {
         const result=JSON.parse(await client.request('_wasm_agent/background/sync',JSON.stringify({title:tr('ui.background.session_title'),fallback:tr('ui.background.run_failed'),toolFailure:tr('BG_TOOL_CALLS_UNEXECUTED')})));
@@ -279,11 +281,62 @@ export function HtmlApp({AcpClient, i18n}) {
     if(holding&&!confirm(tr('ui.background.lock_warning',{count:holding})))return;
     await lock();
   };
-  const unlock=passkey=>run(()=>scoped(async()=>{let key=recoveryInput.current?.value||'';if(recoveryInput.current)recoveryInput.current.value='';update({status:tr('ui.unlocking_and_starting_agent.85a19f7b')});const c=passkey?await(ref.current.forceLocal?AcpClient.unlockPasskeyLocal():AcpClient.unlockPasskey()):await(ref.current.forceLocal?AcpClient.unlockRecoveryLocal(key):AcpClient.unlockRecovery(key));key='';c.subscribe(onEvent);let prefs=JSON.parse(c.preferences());if(explicitLocale.current){prefs.locale=ref.current.prefs.locale;c.savePreferences(JSON.stringify(prefs));}explicitLocale.current=false;i18n.setLocale(prefs.locale);const acp=JSON.parse(await c.request(acpSettings,'{}')),config=JSON.parse(c.publicConfig());update({client:c,prefs,acp,error:'',model:config.model,appliedModel:config.model,effort:config.reasoning_effort||''});refresh();security();update({workspaceName:await c.restoreWorkspace(false)});activity.current=Date.now();requestAnimationFrame(()=>document.getElementById('prompt')?.focus());}));
-  const send=()=>run(async()=>{const x=ref.current,text=x.prompt.startsWith('@"')?x.prompt:x.prompt.trim();if(!x.client||x.busy)return;const c=x.client,id=state().active;
+  async function checkCloud(client) {
+    try {
+      await verifySession(client);
+      return true;
+    } catch (error) {
+      update({client:null, snapshot:null, dialog:'', cloudGate:{client,error:error.message},busy:false});
+      return false;
+    }
+  }
+  useEffect(()=>{
+    const client=data.client;
+    if(!client || !linked())return;
+    let checking=false;
+    const idle=()=>ref.current.client===client && !ref.current.busy && !ref.current.cloudClosing && !ref.current.pending.length && !state().running;
+    const check=async()=>{
+      if(checking || document.hidden || !idle())return;
+      checking=true;
+      try{await verifySession(client);}
+      catch(error){
+        if(idle())update({client:null,snapshot:null,dialog:'',cloudGate:{client,error:error.message}});
+      }finally{checking=false;}
+    };
+    document.addEventListener('visibilitychange',check);
+    window.addEventListener('pageshow',check);
+    return ()=>{
+      document.removeEventListener('visibilitychange',check);
+      window.removeEventListener('pageshow',check);
+    };
+  },[data.client,state,update]);
+  function queueCloud(initial) {
+    if(ref.current.cloudClosing)return;
+    if(editorDirty.current) throw Error('Save or discard editor changes first.');
+    if(initial && !confirm(data.prefs.locale==='en'
+      ? 'Convert this index to exclusive sessions? All devices must use this mode. Release from settings before switching devices.'
+      : '將索引轉為獨佔模式？所有裝置都必須使用此模式。切換裝置前請到設定釋放工作階段。'))return;
+    update({cloudClosing:{initial,release:!initial},dialog:''});
+  }
+  useEffect(()=>{
+    const {client,cloudClosing}=ref.current;
+    if(!client || !cloudClosing || ref.current.busy || ref.current.pending.length || state().running)return;
+    closeToolPanel();
+    update({client:null,snapshot:null,cloudClosing:null,cloudGate:{client,pending:true}});
+    changeSession(client,cloudClosing).then(()=>location.reload()).catch(error=>
+      update({cloudGate:{client,error:error.message}}));
+  },[data.cloudClosing,data.busy,data.snapshot,data.pending,closeToolPanel,state,update]);
+  const unlock=passkey=>run(()=>scoped(async()=>{let key=recoveryInput.current?.value||'';if(recoveryInput.current)recoveryInput.current.value='';update({status:tr('ui.unlocking_and_starting_agent.85a19f7b')});const c=passkey?await(ref.current.forceLocal?AcpClient.unlockPasskeyLocal():AcpClient.unlockPasskey()):await(ref.current.forceLocal?AcpClient.unlockRecoveryLocal(key):AcpClient.unlockRecovery(key));key='';if(!await checkCloud(c))return;c.subscribe(onEvent);let prefs=JSON.parse(c.preferences());if(explicitLocale.current){prefs.locale=ref.current.prefs.locale;c.savePreferences(JSON.stringify(prefs));}explicitLocale.current=false;i18n.setLocale(prefs.locale);const acp=JSON.parse(await c.request(acpSettings,'{}')),config=JSON.parse(c.publicConfig());update({client:c,prefs,acp,error:'',model:config.model,appliedModel:config.model,effort:config.reasoning_effort||''});refresh();security();update({workspaceName:await c.restoreWorkspace(false)});activity.current=Date.now();requestAnimationFrame(()=>document.getElementById('prompt')?.focus());}));
+  const send=()=>run(async()=>{const x=ref.current,text=x.prompt.startsWith('@"')?x.prompt:x.prompt.trim();if(!x.client||x.busy||x.cloudClosing)return;const c=x.client,id=state().active;
     if(text==='/help'||text==='/?'){setCommandReply('');update({prompt:'/',status:''});return;}
     const files=attachments[id]||[];
-    if (!text && !files.length) return;setCommandReply('');scroll.current.follow=true;history.current=history.current.at(-1)===text?history.current:[...history.current.slice(-99),text];historyIndex.current=-1;draft.current='';update({busy:true,prompt:'',stream:'',optimistic:{...x.optimistic,[id]:{text,base:(x.snapshot?.transcript||[]).length}}});try{const blocks=[];for(const file of files){if(file.block){blocks.push(file.block);continue;}const bytes=new Uint8Array(await file.file.arrayBuffer());if(x.snapshot?.backend==='goose'){if(file.file.type.startsWith('image/')||bytes.length<=128*1024)blocks.push(JSON.parse(c.remoteAttachment(id,file.name,file.file.type,bytes)));else {const path=await c.uploadRemote(id,'uploads/'+file.name,bytes);blocks.push({type:'text',text:path});}}else {const path=await c.uploadFile(file.name,bytes);blocks.push({type:'text',text:'/workspace/'+path});}}const result=JSON.parse(await c.request('session/prompt',JSON.stringify({sessionId:id,prompt:[...(text?[{type:'text',text}]:[]),...blocks],_meta:{wasm_agent:{attachments:files.length>0}}})));if(ref.current.client!==c)return;
+    if (!text && !files.length) return;
+    if(linked()){
+      update({busy:true});
+      if(!await checkCloud(c)||ref.current.client!==c)return;
+      if(ref.current.cloudClosing){update({busy:false});return;}
+    }
+    setCommandReply('');scroll.current.follow=true;history.current=history.current.at(-1)===text?history.current:[...history.current.slice(-99),text];historyIndex.current=-1;draft.current='';update({busy:true,prompt:'',stream:'',optimistic:{...x.optimistic,[id]:{text,base:(x.snapshot?.transcript||[]).length}}});try{const blocks=[];for(const file of files){if(file.block){blocks.push(file.block);continue;}const bytes=new Uint8Array(await file.file.arrayBuffer());if(x.snapshot?.backend==='goose'){if(file.file.type.startsWith('image/')||bytes.length<=128*1024)blocks.push(JSON.parse(c.remoteAttachment(id,file.name,file.file.type,bytes)));else {const path=await c.uploadRemote(id,'uploads/'+file.name,bytes);blocks.push({type:'text',text:path});}}else {const path=await c.uploadFile(file.name,bytes);blocks.push({type:'text',text:'/workspace/'+path});}}const result=JSON.parse(await c.request('session/prompt',JSON.stringify({sessionId:id,prompt:[...(text?[{type:'text',text}]:[]),...blocks],_meta:{wasm_agent:{attachments:files.length>0}}})));if(ref.current.client!==c)return;
     if(files.length)setAttachments(all=>{const next={...all};delete next[id];return next;});
     if(state().active!==id)return;refresh();
     // Replies recorded as conversation turns (recipe runs, /optimize)
@@ -466,7 +519,7 @@ export function HtmlApp({AcpClient, i18n}) {
       onChange:event=>{setCommandReply('');setField('prompt',event.target.value);},
       onKeyDown:handlePromptKey,
     },
-    'send':{disabled:locked||busy,onClick:send},'cancel':{disabled:locked||!busy,onClick:()=>data.client?.cancel()},'lock':{disabled:locked,onClick:()=>run(manualLock)},
+    'send':{disabled:locked||busy||!!data.cloudClosing,onClick:send},'cancel':{disabled:locked||!busy,onClick:()=>data.client?.cancel()},'lock':{disabled:locked,onClick:()=>run(manualLock)},
     'new-session':{disabled:locked||busy,onClick:()=>{update({sidebar:false});doSession('session/new',{backend:'local',cwd:'/workspace',mcpServers:[]});}},'new-server-session':{disabled:locked||busy||!s.remote_connected,onClick:()=>{update({sidebar:false});doSession('session/new',{backend:'goose'});}},
     'mode':{disabled:locked||busy,value:s.mode||'smart',children:snapshotMode.map(m=><option value={m.id} key={m.id}>{tr(m.name)}</option>),onChange:e=>doSession('session/set_mode',{sessionId:s.active,modeId:e.target.value})},
     'effort':{disabled:s.backend==='goose'||busy,value:data.effort,onChange:e=>{const value=e.target.value;update({effort:value});if(ref.current.model.trim())applyModel(ref.current.model,value);}},
@@ -602,7 +655,7 @@ export function HtmlApp({AcpClient, i18n}) {
             <StorageUsage client={data.client} tr={tr} locale={data.prefs.locale}/><InfoTip text={tr('ui.storage.scope')}/>
             <div><Backup tr={tr} client={data.client} AcpClient={AcpClient} running={busy||s.running}/></div>
           </section>
-          {data.client&&<Connections client={data.client} locale={data.prefs.locale} running={busy||s.running}/>}
+          {data.client&&<Connections onCloud={queueCloud} client={data.client} locale={data.prefs.locale} running={busy||s.running}/>}
           <Maintenance tr={tr} stop={stopForMaintenance}/>
         </Tabs.Panel>
         {field('settings-notice')}
@@ -684,7 +737,8 @@ export function HtmlApp({AcpClient, i18n}) {
     if(Object.hasOwn(props,'checked'))props.defaultChecked=undefined;
     return React.cloneElement(node,props,children);
   }
-  return <MantineProvider forceColorScheme={data.prefs.light?'light':'dark'}>{decorate(HtmlView())}
+  if(data.cloudGate)return <CloudGate gate={data.cloudGate} prefs={data.prefs}/>;
+  return <MantineProvider forceColorScheme={data.prefs.light?'light':'dark'}>{data.cloudClosing&&<div id="cloud-draining" role="status" style={{position:'fixed',top:0,zIndex:9999}}>{data.prefs.locale==='en'?'Waiting for current task…':'等待目前工作完成…'}</div>}{decorate(HtmlView())}
     {!online&&<div className="offline-notice" role="status">{tr('ui.the_browser_is_offline_features_requiring.625349ef')}</div>}
     {data.error&&!locked&&<div className="ui-error" role="alert">{tr(data.error)}<button aria-label={tr('ui.off.c7fdddf7')} onClick={()=>update({error:''})}><Icon name="close"/></button></div>}
     <Modal opened={search.open} onClose={()=>setSearch(x=>({...x,open:false}))} title={tr('ui.search_local_sessions.4053fbbb')} closeButtonProps={{'aria-label':tr('ui.off.c7fdddf7')}}>

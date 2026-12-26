@@ -267,6 +267,11 @@ async function main() {
       });
     });
     await page.goto(base);
+    // Profile changes first render the locked view, then reload after
+    // the broker closes. Enter the key only in the new document.
+    const reloadAfter = trigger => Promise.all([
+      page.waitForEvent('domcontentloaded'), trigger(),
+    ]);
     const unlock = async () => {
       await page.locator('#key').fill(fixture.recovery);
       await page.locator('#recovery').click();
@@ -294,11 +299,11 @@ async function main() {
     await page.locator('#provider-url').fill(decisionBase);
     await page.locator('#provider-model').fill('any-model-name');
     await page.locator('#provider-secret').fill(fakeToken);
-    await page.locator('#provider-form button[type=submit]').click();
+    await reloadAfter(() => page.locator('#provider-form button[type=submit]').click());
     await unlock();
     await page.locator('#settings-toggle').click();
     await page.getByRole('tab',{name:/Models|模型/}).click();
-    await page.locator('#settings-models').getByRole('button',{name:/^Use$|^使用$/}).first().click();
+    await reloadAfter(() => page.locator('#settings-models').getByRole('button',{name:/^Use$|^使用$/}).first().click());
     await unlock();
     await page.locator('#settings-toggle').click();
     await page.getByRole('tab',{name:/Models|模型/}).click();
@@ -464,7 +469,7 @@ async function main() {
     await page.locator('#provider-url').fill('https://api.cloudflare.com/client/v4/accounts/example/ai/v1');
     await page.locator('#provider-secret').fill(fakeToken);
     await page.locator('#provider-transport').selectOption('extension');
-    await page.locator('#provider-form button[type=submit]').click();
+    await reloadAfter(() => page.locator('#provider-form button[type=submit]').click());
     await unlock();
     await page.locator('#settings-toggle').click();
     await page.getByRole('tab',{name:/Models|模型/}).click();

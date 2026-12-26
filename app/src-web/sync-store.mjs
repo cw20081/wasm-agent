@@ -155,6 +155,17 @@ export function reconcile(local, base, remote) {
   return { result, conflicts };
 }
 
+export async function validateCheckpoint(index, data, previous) {
+  if (!Number.isSafeInteger(index.revision) || index.revision < 0 || !Array.isArray(index.files))
+    throw Error('Invalid index');
+  if (
+    previous &&
+    (index.revision < previous.revision ||
+      (index.revision === previous.revision && previous.hash !== (await digest(data))))
+  )
+    throw Error('Storage rollback detected');
+}
+
 // Only the encrypted head is mutable. Immutable object IDs hash ciphertext,
 // never a path or plaintext. Local history is used as a three-way merge base.
 export async function synchronize(store, secret, local, previous, validate, rotateTo, previousKey) {
@@ -188,14 +199,7 @@ export async function synchronize(store, secret, local, previous, validate, rota
     head && !head.empty
       ? JSON.parse(decode(await open('head', head.data)))
       : { revision: 0, files: [], deleted: [] };
-  if (!Number.isSafeInteger(index.revision) || index.revision < 0 || !Array.isArray(index.files))
-    throw Error('Invalid index');
-  if (
-    previous &&
-    (index.revision < previous.revision ||
-      (index.revision === previous.revision && previous.hash !== (await digest(head.data))))
-  )
-    throw Error('Storage rollback detected');
+  await validateCheckpoint(index, head?.data, previous);
   async function read(files, readKey = key) {
     const map = new Map();
     for (const [path, id] of files) {

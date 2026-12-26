@@ -6,7 +6,7 @@ function workerRequest(worker,action,data){return new Promise((resolve,reject)=>
  worker.postMessage({type:'wasm-agent-maintenance',action,data},[port2]);
 });}
 // Pause background jobs and reject concurrent app windows for the entire snapshot/restore.
-export async function withMaintenance(action){
+export async function withMaintenance(action,{drain=false}={}){
  if(!navigator.locks||!navigator.serviceWorker)throw Error('ui.backup.browser_unsupported');
  return navigator.locks.request('wasm-agent-backup:'+location.origin,{mode:'exclusive',ifAvailable:true},async lock=>{
   if(!lock)throw Error('ui.maintenance.other_tabs');
@@ -18,13 +18,33 @@ export async function withMaintenance(action){
   const ext=(action,data)=>extension.request({action,data},{maintenance:true});
   const direct=(name,data)=>workerRequest(worker,name,data);
   let companion=false;
-  const prepareExtension=async()=>{
-   if(!companion){await ext('prepare');companion=true;}
+  const prepare=async send=>{
+   // prepare waits for a running job for one second. Keep waiting during
+   // handoff without cancelling a tool or retrying unrelated failures.
+   for(;;){
+    try{return await send('prepare');}
+    catch(error){
+     if(!drain || (error.code||error.message)!=='ui.maintenance.running')throw error;
+     await new Promise(resolve=>setTimeout(resolve,250));
+    }
+   }
   };
-  await direct('prepare');
+  const prepareExtension=async()=>{
+   if(!companion){await prepare(ext);companion=true;}
+  };
+  await prepare(direct);
   try{
    if(extension?.used())await prepareExtension();
    return await action(async(name,data)=>{
+    if(name==='cloud-pause'){
+     // A long transfer may outlive either worker's in-memory prepare flag.
+     // Recheck for new tabs and running jobs before changing durable policy.
+     await prepare(direct);
+     if(companion)await prepare(ext);
+     await direct(name,data);
+     if(companion)await ext(name,data);
+     return true;
+    }
     if(name==='backup-export'){
      const local=await direct(name);
      return companion?{...local,extension:await ext(name)}:local;

@@ -273,8 +273,8 @@ const server = http.createServer(async (req,res) => {
     await selectConnection('Extension');
     await settings.getByLabel('伺服器名稱',{exact:true}).fill('Third');
     await settings.getByLabel('ACP 端點網址').fill(origin+'/acp/three');
-    await settings.getByLabel(/絕對路徑/).fill('/test');
-    await settings.getByLabel(/憑證（Bearer/).fill('test-acp-three');
+    await settings.getByRole('textbox',{name:/絕對路徑/}).fill('/test');
+    await settings.locator('input').and(settings.getByLabel(/憑證（Bearer/)).fill('test-acp-three');
     await settings.getByRole('button',{name:'儲存',exact:true}).click();
     await settings.getByText('已儲存',{exact:true}).waitFor();
     await page.locator('#settings-close').click();
@@ -340,8 +340,8 @@ const server = http.createServer(async (req,res) => {
       await settings.getByRole('button',{name:'新增伺服器',exact:true}).click();
       await settings.getByLabel('伺服器名稱',{exact:true}).fill('Stock');
       await settings.getByLabel('ACP 端點網址').fill(origin+'/acp/stock');
-      await settings.getByLabel(/絕對路徑/).fill(nativeDir);
-      await settings.getByLabel(/憑證（Bearer/).fill('synthetic-stock-acp');
+      await settings.getByRole('textbox',{name:/絕對路徑/}).fill(nativeDir);
+      await settings.locator('input').and(settings.getByLabel(/憑證（Bearer/)).fill('synthetic-stock-acp');
       await settings.getByRole('button',{name:'儲存',exact:true}).click();
       await settings.getByText('已儲存',{exact:true}).waitFor();
       await page.keyboard.press('Escape');
@@ -385,7 +385,7 @@ const server = http.createServer(async (req,res) => {
     await tab('擴充功能').click();
     const mcp=settings.locator('details').filter({has:page.locator('summary').getByText('MCP',{exact:true})});
     await mcp.locator('summary').click();
-    await mcp.getByLabel('Streamable HTTP (JSON)').fill(JSON.stringify([{name:'fixture',type:'http',url:origin+'/mcp',connection:'userscript'}]));
+    await mcp.getByRole('textbox',{name:'Streamable HTTP (JSON)'}).fill(JSON.stringify([{name:'fixture',type:'http',url:origin+'/mcp',connection:'userscript'}]));
     await mcp.getByRole('button',{name:'儲存',exact:true}).click();
     await mcp.getByRole('button',{name:'測試連線',exact:true}).click();
     await mcp.getByText('fixture_status',{exact:true}).waitFor();

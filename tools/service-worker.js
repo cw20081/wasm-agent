@@ -14,8 +14,8 @@ const assetUrls = new Set(ASSETS.map(path => new URL(path, self.registration.sco
 // refuses the page outright ("Response served by service worker has
 // redirections"). Rebuild such responses by hand, which drops the flag
 // while keeping status, headers (COOP/COEP/CORP included) and body.
-const unredirect = async response => {
-  if (!response?.redirected) return response;
+const unredirect = async (response, consume = false) => {
+  if (!consume && !response?.redirected) return response;
   return new Response(await response.blob(), {
     status: response.status,
     statusText: response.statusText,
@@ -32,7 +32,9 @@ self.addEventListener('install', event => {
       const request = new Request(new URL(path, self.registration.scope), {cache:'reload'});
       const response = await fetch(request);
       if (!response.ok) throw new Error(`precache ${path}: ${response.status}`);
-      return [request, await unredirect(response)];
+      // Drain each body immediately. Waiting for all headers before reading
+      // large WASM responses can exhaust the HTTP/1.1 connection pool.
+      return [request, await unredirect(response, true)];
     }));
     await Promise.all(fetched.map(([request, response]) => cache.put(request, response)));
     await self.skipWaiting();

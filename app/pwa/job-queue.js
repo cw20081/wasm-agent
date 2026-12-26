@@ -308,7 +308,7 @@ export function createJobQueue({
       {name: 'AES-GCM', length: 256}, false, ['encrypt', 'decrypt']);
   }
 
-  const enabled = rows => rows.some(row => row.id === POLICY && row.enabled);
+  const enabled = rows => rows.some(row => row.id === POLICY && row.enabled && !row.cloudPaused);
 
   async function verifyTicket(ticket, internal = false) {
     if (!ticket || ticket.v !== 2 || typeof ticket.ticketId !== 'string') throw Error('BG_TICKET_INVALID');
@@ -1422,6 +1422,15 @@ export function createJobQueue({
 
   async function maintain(message, reply) {
     if (message.action === 'resume') { maintenance = false; await scheduleWake(); reply(true); return; }
+    if (message.action === 'cloud-pause') {
+      if (!maintenance || typeof message.data !== 'boolean') throw Error('BG_INVALID');
+      await transactJobs((store, rows) => {
+        const policy = rows.find(row => row.id === POLICY) ?? {id: POLICY, enabled: false};
+        store.put({...policy, cloudPaused: message.data});
+      });
+      reply(true);
+      return;
+    }
     if (message.action === 'backup-export') {
       if (!maintenance) throw Error('BG_DISABLED');
       await migrate();

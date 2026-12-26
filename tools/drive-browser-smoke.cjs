@@ -61,11 +61,11 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
     await ready(page);
     await page.evaluate((v) => localStorage.setItem('wasm-agent/vault/v1', v), fix.vault);
     await page.reload();
-    async function unlock() {
+    async function unlock(gated = false) {
       await ready(page);
       await page.fill('#key', fix.recovery);
       await page.click('#recovery');
-      await page.waitForSelector('#prompt');
+      await page.waitForSelector(gated ? '#cloud-open' : '#prompt');
     }
     await unlock();
     async function setup() {
@@ -99,7 +99,7 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
       }, value);
     await setup();
     await panel.locator('input[type=password]').last().fill(key);
-    return { token, panel, sync, setup, error, file };
+    return { page, unlock, token, panel, sync, setup, error, file };
   }
   const a = await device();
   await a.file('first secret');
@@ -133,6 +133,7 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
   await a.setup();
   await a.sync();
   assert.equal(await a.file(), 'offline edit');
+  await require('./cloud-session-e2e.cjs')(a,b,'drive',key, value => { revoked = value; });
   console.log(
     'PASS Chromium Drive sync, expiry, revocation, reauthorization, conflict and recovery (controlled Google API)',
   );

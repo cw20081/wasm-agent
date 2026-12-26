@@ -34,6 +34,6 @@ export function InfoLabel({text,hint}){
 // A section heading with its explanation behind the i icon.
 export function InfoHeading({text,hint,size='sm'}){
   return <Group gap={4} wrap="nowrap">
-    <Text fw={600} size={size}>{text}</Text><InfoTip text={hint} label={typeof text==='string'?text:undefined}/>
+    <Text component="h3" fw={600} size={size}>{text}</Text><InfoTip text={hint} label={typeof text==='string'?text:undefined}/>
   </Group>;
 }

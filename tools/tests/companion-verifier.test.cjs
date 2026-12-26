@@ -94,12 +94,13 @@ write(tampered, contents)
   assert.ok(tampered.mismatches.includes('manifest.json'));
 });
 
-test('signed 0.7.4 xpi is not native for the current manifest', async (t) => {
-  const xpi = path.join(os.homedir(), 'workspace/user/files/abcb2baa45e84410a44f-0.7.4.xpi');
-  if (!fs.existsSync(xpi)) return t.skip('0.7.4 xpi not present');
+test('signed legacy xpi is not native for the current manifest', async (t) => {
+  const xpi = process.env.LEGACY_SIGNED_XPI || path.join(os.homedir(), 'workspace/user/files/abcb2baa45e84410a44f-0.7.4.xpi');
+  if (!process.env.LEGACY_SIGNED_XPI && !fs.existsSync(xpi)) return t.skip('Set LEGACY_SIGNED_XPI to a signed prior release');
   const result = await verifyCompanionFile(
-    asFile('companion-0.7.4.xpi', fs.readFileSync(xpi)), manifest);
+    asFile(path.basename(xpi), fs.readFileSync(xpi)), manifest);
   assert.equal(result.kind, 'extension');
   assert.equal(result.native, false);
+  assert.equal(result.signed, true);
   assert.ok(result.mismatches.length >= 1);
 });

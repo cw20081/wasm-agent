@@ -191,7 +191,7 @@ const createBackgroundJob=async ({app,action,task,scheduleId,due})=>{
   }
   const extensionDir=legacyDir || process.env.EXTENSION_DIR || path.resolve('extension');
   const {chromium}=require(process.env.PLAYWRIGHT_PACKAGE||'playwright');
-  context=await chromium.launchPersistentContext('',{headless:process.env.HEADLESS!=='0',executablePath:process.env.CHROMIUM_EXECUTABLE,args:[
+  context=await chromium.launchPersistentContext('',{ignoreDefaultArgs:['--disable-extensions'],headless:process.env.HEADLESS!=='0',executablePath:process.env.CHROMIUM_EXECUTABLE,args:[
    '--no-sandbox','--disable-extensions-except='+extensionDir,'--load-extension='+extensionDir,
   ]});
   context.on('page',p=>p.on('pageerror',e=>console.error('Page error:',e.message)));
@@ -269,6 +269,17 @@ const createBackgroundJob=async ({app,action,task,scheduleId,due})=>{
   // Regression: the first gated operation after reopening must not wait
   // for the absent userscript's probe timeout cycle (~16s).
   assert(scheduleCreateMs<8000,'schedule create stalled '+scheduleCreateMs+'ms');
+  const standby = paused=>page.evaluate(async data=>{
+   const send=action=>wasmAgentBackgroundExtension.request({action,data},{maintenance:true});
+   await send('prepare');
+   try { await send('cloud-pause'); } finally { await send('resume'); }
+  },paused);
+  await standby(true);
+  await page.waitForTimeout(11000);
+  await page.evaluate(()=>wasmAgentBackgroundExtension.request({action:'wake'}));
+  assert.equal(requests,1,'a due extension job cannot run while the cloud session is on standby');
+  await standby(false);
+  await call('wake');
   let second;
   for(let i=0;i<320;i++){
    second=(await call('list')).find(row=>row.scheduleId==='notifications-off'&&row.state==='completed');
@@ -277,6 +288,8 @@ const createBackgroundJob=async ({app,action,task,scheduleId,due})=>{
   }
   assert.equal((await call('read',{id:second.id})).text,'proxy background completed');
   assert.deepEqual(await extension.evaluate(()=>chrome.notifications.getAll()),{});
+  assert.equal(requests,2);
+  console.log('PASS cloud standby blocks due extension jobs until resumed');
   const stored=await extension.evaluate(async scope=>{
    const readAll=async(name,store)=>{
     const db=await new Promise((resolve,reject)=>{const r=indexedDB.open(name);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});

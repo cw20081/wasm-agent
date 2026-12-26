@@ -55,7 +55,7 @@ const fs = require('node:fs'),
   path = require('node:path'),
   http = require('node:http'),
   cp = require('node:child_process');
-const { chromium } = require('../app/node_modules/playwright');
+const { chromium } = require(process.env.PLAYWRIGHT_PACKAGE || '../app/node_modules/playwright');
 const root = process.cwd(),
   dist = path.resolve(process.env.APP_DIST || 'app/dist');
 async function asset(url, sha) {
@@ -190,10 +190,22 @@ const server = http.createServer(async (req, res) => {
     const completedRequests = [];
     const summaryRequest = messages => JSON.stringify(messages.at(-1)).includes(
       'Please summarize the conversation history provided in the system prompt.');
-    await page.route('**/*', route => {
-      const url=route.request().url();
-      return url.startsWith(base+'/')||handoff&&url.startsWith('http://127.0.0.1:19848/')?route.continue():route.abort();
-    });
+    if (handoff) {
+      // Intercepting every PUT copies entire guest images across the
+      // Playwright transport. Apply the same allowlist in Chromium.
+      const network = await browser.newCDPSession(page);
+      await network.send('Network.enable', {maxPostDataSize: 0});
+      await network.send('Network.setBlockedURLs', {
+        urlPatterns: [base, 'http://127.0.0.1:19848'].map(origin => ({
+          urlPattern: origin + '/*', block: false,
+        })),
+        urls: ['http://*', 'https://*'],
+      });
+    } else {
+      await page.route('**/*', route =>
+        route.request().url().startsWith(base + '/') ? route.continue() : route.abort(),
+      );
+    }
     modelRelay=async (request,responseToBrowser)=>{
       request.setEncoding('utf8');
       let input='';

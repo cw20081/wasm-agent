@@ -724,7 +724,8 @@ test('revoking a domain recalls issued tickets; re-grant restores the schedule',
   assert.ok(audit.some(e => e.type === 'origin-grants-updated'));
 });
 
-test('unsynced or tampered grant copy fails closed; provider and reminder unaffected', async () => {
+test('unsynced or tampered grant copy fails closed; provider and reminder unaffected', async (t) => {
+  t.mock.timers.enable({apis: ['Date'], now: Date.now()});
   const providerBundle = {
     providerRef: {profileId: 'p1', credentialEpoch: 'epoch1'},
     provider: JSON.stringify([{kind: 'openai', base_url: 'https://provider.example/v1'},
@@ -772,7 +773,7 @@ test('unsynced or tampered grant copy fails closed; provider and reminder unaffe
     ticket: await ticket({providerRef: null, secret: false,
       scope: scope({tools: [], writePaths: [], readPaths: [], origins: [], memory: 'none'})}),
     payload: {task: '喝水'}}, 'owner', () => {});
-  await new Promise(r => setTimeout(r, 80));
+  t.mock.timers.tick(80);
   await reminderQueue.wake();
   assert.deepEqual(notifications.map(n => n.message), ['喝水']);
   // Synced, then the sealed copy is tampered with in storage: access
@@ -869,4 +870,32 @@ test('grant sync CAS: stale version cannot resurrect a revocation; missing field
     e => e.message === 'BG_INVALID');
   // A genuinely newer sync still lands.
   await sync({browser: ['https://b.example'], network: [], version: 7});
+});
+
+test('cloud standby survives worker restart and policy updates until the next acquisition', async()=>{
+  const name = 'cloud-standby';
+  const queue = makeQueue(name);
+  const pause = async (worker,data) => {
+    for(const action of ['prepare','cloud-pause','resume'])
+      await worker.maintain({action,data},()=>{});
+  };
+  await provision(queue);
+  navigator.onLine=false;
+  try {
+    await queue.handle({action:'enqueue',ticket:await ticket(),payload:{task:'wait'}},'owner',()=>{});
+    await pause(queue,true);
+  } finally {
+    navigator.onLine=true;
+  }
+  let calls=0;
+  const restarted=makeQueue(name,{runtime:async()=>{
+    calls++;
+    return JSON.stringify({text:'done'});
+  }});
+  await restarted.handle({action:'policy',enabled:true},'owner',()=>{});
+  await restarted.wake();
+  assert.equal(calls,0);
+  await pause(restarted,false);
+  await restarted.wake();
+  assert.equal(calls,1);
 });
