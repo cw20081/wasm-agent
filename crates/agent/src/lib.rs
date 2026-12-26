@@ -19,6 +19,7 @@ pub use delegation::WorkerSelection;
 mod event;
 mod fs;
 pub mod hints;
+pub mod knowledge;
 mod index;
 mod log;
 pub mod mcp;

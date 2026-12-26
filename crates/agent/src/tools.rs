@@ -686,7 +686,7 @@ fn result_blocks(tool: &str, mut value: Value) -> CallToolResult {
 /// skills are fenced like any other file content.
 fn output_is_untrusted(tool: &str, args: &JsonObject) -> bool {
     match tool {
-        "read_file" | "grep" | "retrieve" | "chatrecall" | "browser_snapshot" | "mcp_call_tool"
+        "read_file" | "grep" | "retrieve" | "chatrecall" | "knowledge_search" | "browser_snapshot" | "mcp_call_tool"
         | "list_skills" => true,
         "load_skill" => !args
             .get("name")
@@ -706,6 +706,7 @@ const READ_ONLY: &[&str] = &[
     "glob",
     "file_info",
     "retrieve",
+    "knowledge_search",
     "goose_settings_read",
     "goose_settings_mcp_read",
     "mcp_list_tools",
@@ -818,6 +819,16 @@ fn summarize(tool: &str, args: &JsonObject) -> String {
             clip(s("content"))
         ),
         "forget" => format!("Remove a long-term memory: {}", clip(s("key"))),
+        "knowledge_write" => format!(
+            "Compiled knowledge {}: {}",
+            s("action"),
+            clip(
+                args.get("note")
+                    .and_then(|n| n.get("title"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| s("id"))
+            )
+        ),
         "manage_schedule" => {
             let notify_only = args
                 .get("notify_only")
@@ -1244,8 +1255,15 @@ impl FileTools {
         self.policy.lock().unwrap().epoch
     }
     fn memory_read_blocked(&self, tool: &str) -> bool {
-        matches!(tool, "retrieve" | "chatrecall") && self.services.lock().unwrap().as_ref()
+        matches!(tool, "retrieve" | "chatrecall" | "knowledge_search") && self.services.lock().unwrap().as_ref()
             .is_some_and(|s| s.skip_memory.load(std::sync::atomic::Ordering::Acquire))
+    }
+    pub async fn knowledge_context(&self, query: &str) -> String {
+        let service = self.services.lock().unwrap().clone();
+        match service {
+            Some(service) => service.knowledge_context(query, "").await.unwrap_or_default(),
+            None => String::new(),
+        }
     }
     pub fn begin_memory_review(&self, enabled: bool) {
         *self.proposals.lock().unwrap() = enabled.then(Vec::new);
@@ -2080,6 +2098,18 @@ impl FileTools {
                 &[],
             ),
             tool(
+                "knowledge_search",
+                "Search compiled knowledge notes (sourced facts/decisions with verification and lifecycle status) in the encrypted vault. action=search with query returns BM25+graph hits with alerts for superseded/contradicting notes; action=index returns the capped title index (progressive disclosure, no bodies); action=get with id returns one note. Deprecated/stale hits must not be presented as current facts.",
+                json!({"action":{"type":"string","enum":["search","index","get"]},"query":{"type":"string"},"id":{"type":"string"},"today":{"type":"string","description":"YYYY-MM-DD for staleness checks"}}),
+                &["action"],
+            ),
+            tool(
+                "knowledge_write",
+                "Write compiled knowledge (approval required). action=put with note {id,title,content,kind,aliases,tags,sources,verified,status,relations:[{kind,target}],effective_from,stale_after}: duplicate guard proposes merge instead of writing unless force=true. action=correct with id+content (+source/verified/effective_from, or status=retracted) runs three-state correction. action=merge with id+target. action=forget with id. Never store credentials. Knowledge writes never change preferences, recipes, or standing rules.",
+                json!({"action":{"type":"string","enum":["put","correct","merge","forget"]},"id":{"type":"string"},"target":{"type":"string"},"note":{"type":"object"},"force":{"type":"boolean"},"content":{"type":"string"},"source":{"type":"string"},"verified":{"type":"boolean"},"effective_from":{"type":"string"},"status":{"type":"string"}}),
+                &["action"],
+            ),
+            tool(
                 "forget",
                 "Delete a named memory from the encrypted global vault.",
                 json!({"key":{"type":"string"}}),
@@ -2374,6 +2404,61 @@ impl FileTools {
                 Ok(crate::workspace_config::manage(fs.as_ref(), &params)
                     .await?
                     .to_string())
+            }
+            "knowledge_search" | "knowledge_write" => {
+                let service = self
+                    .services
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .ok_or("encrypted tool storage unavailable")?;
+                let action = need("action")?;
+                match (name, action) {
+                    ("knowledge_search", "search") => {
+                        let today = s("today").unwrap_or("");
+                        service
+                            .memory(
+                                "knowledge-search",
+                                &format!("{}\u{1f}{today}", need("query")?),
+                                None,
+                            )
+                            .await
+                    }
+                    ("knowledge_search", "index") => {
+                        service.memory("knowledge-index", "", None).await
+                    }
+                    ("knowledge_search", "get") => {
+                        service.memory("knowledge-get", need("id")?, None).await
+                    }
+                    ("knowledge_write", "put") => {
+                        let note = args.get("note").ok_or("Missing note")?;
+                        let payload = json!({"note": note, "force": args.get("force").and_then(Value::as_bool).unwrap_or(false)});
+                        service
+                            .memory("knowledge-put", "", Some(&payload.to_string()))
+                            .await
+                    }
+                    ("knowledge_write", "correct") => {
+                        let payload = json!({
+                            "content": s("content").unwrap_or(""),
+                            "source": s("source"),
+                            "verified": args.get("verified").and_then(Value::as_bool).unwrap_or(false),
+                            "effective_from": s("effective_from"),
+                            "status": s("status"),
+                        });
+                        service
+                            .memory("knowledge-correct", need("id")?, Some(&payload.to_string()))
+                            .await
+                    }
+                    ("knowledge_write", "merge") => {
+                        service
+                            .memory("knowledge-merge", need("id")?, Some(need("target")?))
+                            .await
+                    }
+                    ("knowledge_write", "forget") => {
+                        service.memory("knowledge-forget", need("id")?, None).await
+                    }
+                    _ => Err("Unknown knowledge action".into()),
+                }
             }
             "remember" | "retrieve" | "forget" | "chatrecall" => {
                 let service = self

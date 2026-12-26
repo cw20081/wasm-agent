@@ -1093,5 +1093,9 @@
   "ui.optimize.intents": "Source intents",
   "ui.optimize.constraint": "Constraint",
   "ui.optimize.signature": "Procedure signature",
-  "ui.optimize.disable": "Disable rule"
+  "ui.optimize.disable": "Disable rule",
+  "ui.memory.kind_knowledge": "Compiled knowledge draft",
+  "ui.memory.knowledge": "Compiled knowledge",
+  "ui.memory.knowledge_description": "Sourced facts and decisions with verification and lifecycle status, stored encrypted with memories. Relevant notes are loaded into ordinary conversation automatically (capped); deprecated or stale facts are labelled, never presented as current.",
+  "ui.memory.knowledge_empty": "No compiled knowledge notes yet."
 }

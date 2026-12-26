@@ -17,6 +17,9 @@ struct MemoryState {
     candidates: Vec<MemoryCandidate>,
     #[serde(default)]
     undo: BTreeMap<String, Option<String>>,
+    /// Compiled-knowledge notes, same encrypted blob as preferences.
+    #[serde(default)]
+    knowledge: BTreeMap<String, crate::knowledge::KnowledgeNote>,
 }
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub struct MemoryCandidate {
@@ -333,7 +336,9 @@ impl Services {
         };
         if action == "overview" {
             return Ok(serde_json::json!({
-                "entries":state.entries,"metadata":state.metadata,"referenced":self.referenced.lock().unwrap().clone(),"candidates":candidates(),"undo":state.undo.keys().collect::<Vec<_>>()
+                "entries":state.entries,"metadata":state.metadata,"referenced":self.referenced.lock().unwrap().clone(),"candidates":candidates(),"undo":state.undo.keys().collect::<Vec<_>>(),
+                "knowledge":state.knowledge.values().collect::<Vec<_>>(),
+                "knowledge_index":crate::knowledge::index_text(&state.knowledge, 2000)
             }).to_string());
         }
         if action == "retrieve" {
@@ -355,6 +360,197 @@ impl Services {
             return serde_json::to_string(&state.undo.keys().collect::<Vec<_>>())
                 .map_err(|e| e.to_string());
         }
+        // Compiled-knowledge actions. Read actions return JSON and write
+        // nothing; write actions fall through to the shared save below.
+        // They never touch preference entries, recipes, or rules.
+        if let Some(op) = action.strip_prefix("knowledge-") {
+            use crate::knowledge as kn;
+            match op {
+                "index" => {
+                    return Ok(serde_json::json!({
+                        "index": kn::index_text(&state.knowledge, 2000),
+                        "count": state.knowledge.len(),
+                    })
+                    .to_string());
+                }
+                "search" => {
+                    let (query, today) = match key.split_once('\u{1f}') {
+                        Some((q, t)) => (q, t),
+                        None => (key, ""),
+                    };
+                    let hits = kn::search(&state.knowledge, query, 10, today);
+                    return serde_json::to_string(&hits).map_err(|e| e.to_string());
+                }
+                "get" => {
+                    let note = state
+                        .knowledge
+                        .get(key)
+                        .ok_or_else(|| format!("Unknown knowledge note {key}"))?;
+                    return serde_json::to_string(note).map_err(|e| e.to_string());
+                }
+                "duplicates" => {
+                    let dups = kn::duplicate_candidates(&state.knowledge, key, value.unwrap_or(""));
+                    return Ok(serde_json::json!({"duplicates": dups
+                        .iter().map(|(id, sim)| serde_json::json!({"id": id, "similarity": sim}))
+                        .collect::<Vec<_>>()})
+                    .to_string());
+                }
+                "correct-plan" => {
+                    let plan = kn::correction_plan(&state.knowledge, key, value.unwrap_or(""))?;
+                    return Ok(serde_json::json!({"plan": plan}).to_string());
+                }
+                "put" => {
+                    let payload: serde_json::Value = serde_json::from_str(value.unwrap_or(""))
+                        .map_err(|_| "Knowledge put requires a JSON note")?;
+                    let force = payload["force"].as_bool().unwrap_or(false);
+                    let mut note: kn::KnowledgeNote =
+                        serde_json::from_value(payload["note"].clone())
+                            .map_err(|e| format!("Invalid knowledge note: {e}"))?;
+                    note.validate()?;
+                    let existing = state.knowledge.get(&note.id).cloned();
+                    if existing.is_none() && !force {
+                        let dups =
+                            kn::duplicate_candidates(&state.knowledge, &note.title, &note.content);
+                        if !dups.is_empty() {
+                            // Duplicate guard: propose merge, write nothing.
+                            return Ok(serde_json::json!({
+                                "status": "duplicate",
+                                "candidates": dups.iter().map(|(id, sim)| serde_json::json!({"id": id, "similarity": sim})).collect::<Vec<_>>(),
+                                "hint": "merge into the existing note (knowledge-merge) or resend with force=true"
+                            }).to_string());
+                        }
+                    }
+                    state.serial += 1;
+                    note.revision = state.serial;
+                    if note.status.is_empty() {
+                        note.status = "active".into();
+                    }
+                    state.knowledge.insert(note.id.clone(), note);
+                }
+                "correct" => {
+                    // Three-state: authoritative updated (old version kept
+                    // deprecated), live restatements become links,
+                    // historical/source records untouched. A retraction
+                    // (status=retracted) keeps the note but demotes it.
+                    let payload: serde_json::Value = serde_json::from_str(value.unwrap_or(""))
+                        .map_err(|_| "Knowledge correct requires JSON")?;
+                    let old = state
+                        .knowledge
+                        .get(key)
+                        .cloned()
+                        .ok_or_else(|| format!("Unknown knowledge note {key}"))?;
+                    let new_content = payload["content"].as_str().unwrap_or("").to_string();
+                    let retract = payload["status"].as_str() == Some("retracted");
+                    if new_content.is_empty() && !retract {
+                        return Err("Correction needs new content or status=retracted".into());
+                    }
+                    state.serial += 1;
+                    let mut archived = old.clone();
+                    archived.id = format!("{}#v{}", old.id, old.revision);
+                    archived.status = if retract {
+                        "retracted".into()
+                    } else {
+                        "deprecated".into()
+                    };
+                    archived.superseded_by = Some(old.id.clone());
+                    state.knowledge.insert(archived.id.clone(), archived);
+                    let mut updated = old.clone();
+                    if !new_content.is_empty() {
+                        updated.content = new_content;
+                    }
+                    if retract {
+                        updated.status = "retracted".into();
+                    } else if updated.demoted() {
+                        updated.status = "active".into();
+                        updated.superseded_by = None;
+                    }
+                    if let Some(src) = payload["source"].as_str() {
+                        if !updated.sources.iter().any(|s| s == src) {
+                            updated.sources.push(src.into());
+                        }
+                    }
+                    if payload["verified"].as_bool() == Some(true) {
+                        updated.verified = true;
+                    }
+                    if let Some(eff) = payload["effective_from"].as_str() {
+                        updated.effective_from = Some(eff.into());
+                    }
+                    updated.revision = state.serial;
+                    let title = updated.title.clone();
+                    state.knowledge.insert(key.into(), updated);
+                    // Restatements become links.
+                    let snippet: String = old.content.chars().take(60).collect();
+                    for other in state.knowledge.values_mut() {
+                        if other.id == key
+                            || other.id.starts_with(&format!("{key}#v"))
+                            || other.status == "historical"
+                            || other.kind == "source"
+                            || other.demoted()
+                        {
+                            continue;
+                        }
+                        let restates = other.relations.iter().any(|r| r.target == key)
+                            || (!snippet.is_empty() && other.content.contains(&snippet));
+                        if restates {
+                            other.content =
+                                format!("See [[{title}]] ({key}) for the current fact.");
+                            if !other.relations.iter().any(|r| r.target == key) {
+                                other.relations.push(kn::Relation {
+                                    kind: "complements".into(),
+                                    target: key.into(),
+                                });
+                            }
+                        }
+                    }
+                }
+                "merge" => {
+                    // Merge note `key` into target id in value; source is
+                    // deprecated with superseded_by, never deleted.
+                    let target_id = value.unwrap_or("");
+                    let source = state
+                        .knowledge
+                        .get(key)
+                        .cloned()
+                        .ok_or_else(|| format!("Unknown knowledge note {key}"))?;
+                    let mut target = state
+                        .knowledge
+                        .get(target_id)
+                        .cloned()
+                        .ok_or_else(|| format!("Unknown knowledge note {target_id}"))?;
+                    for alias in std::iter::once(source.title.clone()).chain(source.aliases.clone())
+                    {
+                        if alias != target.title && !target.aliases.contains(&alias) {
+                            target.aliases.push(alias);
+                        }
+                    }
+                    for src in source.sources.clone() {
+                        if !target.sources.contains(&src) {
+                            target.sources.push(src);
+                        }
+                    }
+                    for rel in source.relations.clone() {
+                        if rel.target != target.id && !target.relations.contains(&rel) {
+                            target.relations.push(rel);
+                        }
+                    }
+                    state.serial += 1;
+                    target.revision = state.serial;
+                    state.knowledge.insert(target.id.clone(), target);
+                    let mut deprecated = source;
+                    deprecated.status = "deprecated".into();
+                    deprecated.superseded_by = Some(target_id.into());
+                    state.knowledge.insert(key.into(), deprecated);
+                }
+                "forget" => {
+                    if state.knowledge.remove(key).is_none() {
+                        return Err(format!("Unknown knowledge note {key}"));
+                    }
+                }
+                _ => return Err("Unknown knowledge action".into()),
+            }
+            self.save(&state, head).await?;
+            return Ok("knowledge updated".into());
+        }
         match action {
             "accept" | "dismiss" => {
                 let idx = state
@@ -364,7 +560,25 @@ impl Services {
                     .ok_or("Candidate no longer exists")?;
                 let candidate = state.candidates.remove(idx);
                 let base = state.bases.remove(key);
-                if action == "accept" {
+                if action == "accept" && candidate.kind == "knowledge" {
+                    // Retrospective knowledge draft: content is a JSON
+                    // note. Accepting compiles it into the knowledge
+                    // layer only; preferences stay untouched. Until
+                    // accepted it is not a fact and never searched.
+                    let mut note: crate::knowledge::KnowledgeNote =
+                        serde_json::from_str(&candidate.content)
+                            .map_err(|e| format!("Invalid knowledge draft: {e}"))?;
+                    note.validate()?;
+                    state.serial += 1;
+                    note.revision = state.serial;
+                    if note.sources.is_empty() {
+                        note.sources.push(format!(
+                            "session {} turn {}",
+                            candidate.session, candidate.turn
+                        ));
+                    }
+                    state.knowledge.insert(note.id.clone(), note);
+                } else if action == "accept" {
                     if base != Some(state.revision(&candidate.key)) {
                         return Err(
                             "Stale proposal. Review the current value and save manually.".into(),
@@ -466,6 +680,72 @@ impl Services {
         }
         self.save(&state, head).await?;
         Ok("memory updated".into())
+    }
+    /// Relevant compiled knowledge for ordinary conversation: top hits
+    /// only, capped, with status/source/staleness attached so the model
+    /// cannot present a deprecated or stale fact as current. Unrelated
+    /// turns load nothing (zero tokens). Negated/opt-out turns load
+    /// nothing either.
+    pub async fn knowledge_context(&self, query: &str, today: &str) -> Result<String, String> {
+        if query.trim().is_empty() || skips_memory(query) {
+            return Ok(String::new());
+        }
+        let lower = query.to_lowercase();
+        if [
+            "不要查知識",
+            "不用查知識",
+            "ignore knowledge",
+            "don't use knowledge",
+        ]
+        .iter()
+        .any(|w| lower.contains(w))
+        {
+            return Ok(String::new());
+        }
+        let (state, _) = self.memories().await?;
+        if state.knowledge.is_empty() {
+            return Ok(String::new());
+        }
+        let hits = crate::knowledge::search(&state.knowledge, query, 3, today);
+        let mut lines = Vec::new();
+        let mut used = 0usize;
+        for hit in hits {
+            if hit.demoted_status() {
+                continue;
+            }
+            let line = format!(
+                "- {} [{}|{}{}] {}{}{}",
+                hit.title,
+                hit.status,
+                if hit.verified {
+                    "verified"
+                } else {
+                    "unverified"
+                },
+                if hit.stale {
+                    "|STALE: re-verify before use"
+                } else {
+                    ""
+                },
+                hit.excerpt.chars().take(200).collect::<String>(),
+                if hit.sources.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (sources: {})", hit.sources.join(", "))
+                },
+                if hit.alerts.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ALERTS: {}", hit.alerts.join("; "))
+                }
+            );
+            if used + line.len() > 1600 {
+                break;
+            }
+            used += line.len();
+            lines.push(line);
+        }
+        Ok(lines.join("\n"))
     }
     pub async fn recall(&self, query: &str) -> Result<String, String> {
         if query.trim().is_empty() {
@@ -570,7 +850,7 @@ mod tests {
         let overview = service.memory("overview", "", None).await.unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&overview).unwrap(),
-            serde_json::json!({"entries":{"language":"en"},"metadata":{},"referenced":[],"undo":[],"candidates":[]})
+            serde_json::json!({"entries":{"language":"en"},"metadata":{},"referenced":[],"undo":[],"candidates":[],"knowledge":[],"knowledge_index":""})
         );
         let candidate = MemoryCandidate {
             key: "language".into(),
@@ -783,5 +1063,128 @@ mod tests {
                 .is_err()
         );
         assert_eq!(store.map.lock().unwrap()["state/memory/v1"], "corrupt");
+    }
+    #[tokio::test]
+    async fn knowledge_layer_lifecycle_and_isolation() {
+        let service = Services::new(
+            Arc::new(crate::MemoryStore::default()),
+            Arc::new(crate::log::test_support::FakeCipher),
+        );
+        service
+            .memory("remember", "coffee", Some("無糖"))
+            .await
+            .unwrap();
+        let put = |note: serde_json::Value, force: bool| {
+            let service = &service;
+            async move {
+                service
+                    .memory(
+                        "knowledge-put",
+                        "",
+                        Some(&serde_json::json!({"note": note, "force": force}).to_string()),
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+        put(serde_json::json!({"id":"price","title":"Acme API 價格","content":"每百萬 token 2 美元","kind":"fact","sources":["official"],"verified":true,"status":"active"}), false).await;
+        // Duplicate guard proposes merge and writes nothing.
+        let dup = put(serde_json::json!({"id":"price2","title":"Acme API 價格 Guide","content":"1.5 美元","kind":"fact","status":"active"}), false).await;
+        assert!(dup.contains("duplicate"), "{dup}");
+        assert!(
+            service
+                .memory("knowledge-get", "price2", None)
+                .await
+                .is_err()
+        );
+        // Restatement + historical record, then three-state correction.
+        put(serde_json::json!({"id":"wiki","title":"價格說明","content":"每百萬 token 2 美元 是現價","kind":"concept","status":"active","relations":[{"kind":"complements","target":"price"}]}), true).await;
+        put(serde_json::json!({"id":"raw1","title":"原始紀錄","content":"每百萬 token 2 美元","kind":"source","status":"historical"}), true).await;
+        let plan = service
+            .memory("knowledge-correct-plan", "price", Some("1.5"))
+            .await
+            .unwrap();
+        assert!(plan.contains("restatement"), "{plan}");
+        service
+            .memory("knowledge-correct", "price", Some(r#"{"content":"每百萬 token 1.5 美元","source":"official-2026-12","verified":true}"#))
+            .await
+            .unwrap();
+        let current = service
+            .memory("knowledge-get", "price", None)
+            .await
+            .unwrap();
+        assert!(current.contains("1.5"), "{current}");
+        let wiki = service.memory("knowledge-get", "wiki", None).await.unwrap();
+        assert!(wiki.contains("See [["), "{wiki}");
+        let raw = service.memory("knowledge-get", "raw1", None).await.unwrap();
+        assert!(raw.contains("2 美元"), "historical untouched: {raw}");
+        // Preference isolation + context relevance/cap.
+        assert!(
+            service
+                .memory("retrieve", "coffee", None)
+                .await
+                .unwrap()
+                .contains("無糖")
+        );
+        let ctx = service
+            .knowledge_context("Acme API 價格多少", "2026-12-27")
+            .await
+            .unwrap();
+        assert!(ctx.contains("1.5") && ctx.len() <= 1700, "{ctx}");
+        assert!(
+            service
+                .knowledge_context("今天天氣如何", "")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            service
+                .knowledge_context("不要查知識 Acme API 價格", "")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // Retrospective knowledge draft: not a fact until accepted.
+        let candidate = MemoryCandidate {
+            key: "sop-x".into(),
+            content: serde_json::json!({"id":"sop/x","title":"發票檢查流程","content":"讀發票 有逾期寫草稿","kind":"pattern","status":"active"}).to_string(),
+            kind: "knowledge".into(),
+            session: "s1".into(),
+            turn: "t1".into(),
+        };
+        service.queue(vec![candidate.clone()]).await.unwrap();
+        assert!(
+            service
+                .memory("knowledge-search", "發票檢查流程", None)
+                .await
+                .unwrap()
+                == "[]"
+        );
+        service
+            .memory("accept", &candidate.id(), None)
+            .await
+            .unwrap();
+        assert!(
+            service
+                .memory("knowledge-search", "發票檢查流程", None)
+                .await
+                .unwrap()
+                .contains("sop/x")
+        );
+        // Merge deprecates source with superseded_by.
+        put(serde_json::json!({"id":"price-alt","title":"Acme 定價","content":"定價頁","kind":"fact","status":"active"}), true).await;
+        service
+            .memory("knowledge-merge", "price-alt", Some("price"))
+            .await
+            .unwrap();
+        let merged = service
+            .memory("knowledge-get", "price-alt", None)
+            .await
+            .unwrap();
+        assert!(
+            merged.contains("deprecated") && merged.contains("\"superseded_by\":\"price\""),
+            "{merged}"
+        );
     }
 }

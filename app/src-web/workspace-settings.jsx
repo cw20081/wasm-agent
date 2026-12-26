@@ -164,7 +164,7 @@ function MemoryReviewToggle({request,tr}) {
 function Memory({request, tr}) {
   const {busy, notice, setNotice, run} = useOperation(tr);
   const [overview, setOverview] = useState(null);
-  const {entries={},metadata={},referenced=[],scope,candidates=[],undo=[]} = overview || {};
+  const {entries={},metadata={},referenced=[],scope,candidates=[],undo=[],knowledge=[]} = overview || {};
   const [key, setKey] = useState(''), [value, setValue] = useState('');
   const [selected,setSelected] = useState(null);
   const load = useCallback(async () => {
@@ -213,7 +213,7 @@ function Memory({request, tr}) {
     <Text fw={600}>{tr('ui.memory.candidates')}</Text>
     {overview && candidates.length === 0 && <Text size="sm" c="dimmed">{tr('ui.memory.no_candidates')}</Text>}
     {candidates.map(candidate=><Stack key={candidate.id} gap={4}>
-      <Text fw={500}>{candidate.key} · {tr(candidate.kind === 'workflow' ? 'ui.memory.kind_workflow' : 'ui.memory.kind_preference')}</Text>
+      <Text fw={500}>{candidate.key} · {tr(candidate.kind === 'workflow' ? 'ui.memory.kind_workflow' : candidate.kind === 'knowledge' ? 'ui.memory.kind_knowledge' : 'ui.memory.kind_preference')}</Text>
       <Text size="xs" c="dimmed">{tr('ui.memory.source',{session:candidate.session,turn:candidate.turn})}</Text>
       <Code block>{candidate.content}</Code>
       {Object.hasOwn(entries,candidate.key) && <Text size="sm">{tr('ui.memory.replace')} · {entries[candidate.key]}</Text>}
@@ -222,6 +222,15 @@ function Memory({request, tr}) {
         <Button variant="default" disabled={busy || candidate.stale} onClick={()=>review('accept',candidate.id)}>{tr('ui.memory.accept')}</Button>
         <Button variant="subtle" disabled={busy} onClick={()=>review('dismiss',candidate.id)}>{tr('ui.memory.dismiss')}</Button>
       </Group>
+    </Stack>)}
+    <Text fw={600}>{tr('ui.memory.knowledge')}</Text>
+    <Group gap={4}><InfoTip text={tr('ui.memory.knowledge_description')}/></Group>
+    {overview && knowledge.length === 0 && <Text size="sm" c="dimmed">{tr('ui.memory.knowledge_empty')}</Text>}
+    {knowledge.map(note=><Stack key={note.id} gap={2} style={{border:'1px solid var(--mantine-color-default-border)',borderRadius:8,padding:8}}>
+      <Text fw={500}>{note.title}</Text>
+      <Text size="xs" c="dimmed">{note.kind} · {note.status}{note.verified ? ' · verified' : ''}{note.superseded_by ? ` · superseded_by ${note.superseded_by}` : ''}</Text>
+      <Text size="sm">{String(note.content||'').slice(0,240)}</Text>
+      {(note.sources||[]).length>0 && <Text size="xs" c="dimmed">{note.sources.join(' · ')}</Text>}
     </Stack>)}
     <Text size="sm" role="status">{tr(notice)}</Text>
   </Stack>;

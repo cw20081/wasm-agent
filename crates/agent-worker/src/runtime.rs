@@ -1125,7 +1125,28 @@ impl Runtime {
     }
     async fn optimize_review(&self) -> Result<agent::optimize::ReviewReport, String> {
         let episodes = self.collect_episodes().await;
-        agent::optimize::review(self.fs().as_ref(), episodes).await
+        let report = agent::optimize::review(self.fs().as_ref(), episodes).await?;
+        // Same retrospective, second product: a knowledge draft per
+        // qualifying cluster, queued for human approval beside memory
+        // candidates. Unapproved drafts are never searched as facts.
+        if let Some(agent) = self.agent.borrow().clone() {
+            let candidates = report
+                .drafts
+                .iter()
+                .map(|evidence| {
+                    let (key, content) = agent::optimize::knowledge_draft(evidence);
+                    agent::services::MemoryCandidate {
+                        key,
+                        content,
+                        kind: "knowledge".into(),
+                        session: evidence.sessions.first().cloned().unwrap_or_default(),
+                        turn: evidence.slug.clone(),
+                    }
+                })
+                .collect();
+            let _ = agent.services().queue(candidates).await;
+        }
+        Ok(report)
     }
     async fn optimize_command(&self, rest: &str) -> Result<String, String> {
         let fs = self.fs();

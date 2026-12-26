@@ -942,6 +942,37 @@ pub async fn record_observation(fs: &dyn Fs, mark: Observation) -> Result<usize,
     Ok(repeats)
 }
 
+/// Knowledge draft compiled from the same retrospective evidence as a
+/// recipe draft: what the procedure is, why, and its constraint. It is
+/// queued as a memory candidate (kind=knowledge) and only becomes a
+/// searchable fact after human approval — the same review queue as
+/// preferences and recipe drafts, so nothing piles up elsewhere.
+pub fn knowledge_draft(evidence: &Evidence) -> (String, String) {
+    let title = evidence
+        .intents
+        .first()
+        .cloned()
+        .unwrap_or_else(|| evidence.slug.clone());
+    let note = serde_json::json!({
+        "id": format!("sop/{}", evidence.slug),
+        "title": title,
+        "content": format!(
+            "Repeated successful procedure ({} bound tools: {}). Constraint: {}. Evidence intents: {}",
+            evidence.bound_tools.len(),
+            evidence.bound_tools.join(", "),
+            evidence.constraint,
+            evidence.intents.join("; ")
+        ),
+        "kind": "pattern",
+        "aliases": [evidence.slug],
+        "tags": ["retrospective", "sop"],
+        "sources": evidence.sessions.iter().map(|s| format!("session {s}")).collect::<Vec<_>>(),
+        "verified": false,
+        "status": "active",
+        "relations": [],
+    });
+    (evidence.slug.clone(), note.to_string())
+}
 pub fn report_text(report: &ReviewReport) -> String {
     let mut lines = vec![format!(
         "自動優化復盤完成：檢查 {} 個 episode，歸類成 {} 種流程。",

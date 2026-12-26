@@ -1093,5 +1093,9 @@
   "ui.optimize.intents": "來源意圖",
   "ui.optimize.constraint": "約束",
   "ui.optimize.signature": "流程簽名",
-  "ui.optimize.disable": "停用規則"
+  "ui.optimize.disable": "停用規則",
+  "ui.memory.kind_knowledge": "知識草稿",
+  "ui.memory.knowledge": "編譯知識",
+  "ui.memory.knowledge_description": "附來源、驗證與生命週期狀態的事實與決策，與記憶同存加密庫。相關筆記會自動載入一般對話（有上限）；已取代或過期的事實會標示，不會當成現行事實。",
+  "ui.memory.knowledge_empty": "尚無編譯知識筆記。"
 }

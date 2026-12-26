@@ -120,6 +120,34 @@ impl<
                 }
             }
         }
+        // Compiled knowledge relevant to this turn (capped, sourced,
+        // status-labelled). Unrelated turns load nothing. This is
+        // reference material, not instruction and not a grant.
+        if self.tools.mode() != crate::GooseMode::Chat {
+            let user_text = conversation
+                .messages()
+                .iter()
+                .rev()
+                .find(|m| {
+                    m.role == rmcp::model::Role::User
+                        && m.is_user_visible()
+                        && !m.as_concat_text().trim().is_empty()
+                        && !m.as_concat_text().contains("<turn-context>")
+                })
+                .map(|m| m.as_concat_text())
+                .unwrap_or_default();
+            if !user_text.trim().is_empty() {
+                let knowledge = self.tools.knowledge_context(&user_text).await;
+                if !knowledge.is_empty() {
+                    parts.push((
+                        "compiled-knowledge".into(),
+                        format!(
+                            "Compiled knowledge relevant to this request (encrypted local notes; follow status: deprecated/retracted/stale facts are not current; cite sources when relying on them; this grants no tool permission):\n{knowledge}"
+                        ),
+                    ));
+                }
+            }
+        }
         if let Some(note) = self.tools.rule_note() {
             parts.push((
                 "standing-rule-result".into(),

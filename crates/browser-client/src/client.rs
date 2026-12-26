@@ -1799,6 +1799,8 @@ const BACKGROUND_TOOLS: &[&str] = &[
     "remember",
     "retrieve",
     "forget",
+    "knowledge_search",
+    "knowledge_write",
     "list_skills",
     "load_skill",
 ];
