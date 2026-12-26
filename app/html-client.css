@@ -354,3 +354,43 @@ html[data-ui="html"] #history .turn-activity[open] { width:100%; border-radius:.
 html[data-ui="html"] #history > .turn-activity { margin-top:1rem; }
 #settings-notice:empty, #provider-error:empty { display:none; }
 #backend-status { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+
+/* Local table analysis */
+html[data-ui="html"] #auth { overflow:auto; min-height:0; }
+html[data-ui="html"] #auth.first-visit {
+  width:min(100%,68rem); max-width:none; display:grid; grid-template-columns:1.2fr 1fr;
+  gap:clamp(1rem,5vw,5rem); background:none; border:none; align-items:center;
+}
+.first-visit .vault-access { background:var(--panel); border:1px solid var(--line); border-radius:18px; padding:1.5rem; min-width:0; }
+.first-visit .vault-access h1 { font-size:1.35rem; margin:0; }
+.first-visit .vault-access p,.first-report p,.report-dialog p { color:var(--dim); font-size:.91rem; }
+.first-visit .vault-access #create-vault { background:var(--accent); color:var(--bg); }
+.first-report { min-width:0; }
+.first-report small { font-weight:700; letter-spacing:.12em; color:#5bd8bb; }
+html[data-theme="light"] .first-report small { color:#096750; }
+.first-report h2 { white-space:pre-line; font-size:clamp(1.65rem,3.4vw,2.85rem); line-height:1.18; letter-spacing:-.035em; margin:1rem 0; }
+.sample-report { overflow-wrap:anywhere; border:1px solid var(--line); border-radius:15px; padding:1.25rem; margin:1rem 0; font-variant-numeric:tabular-nums; background:linear-gradient(125deg,#36c2a314,transparent),var(--panel); }
+.sample-report>div:first-child { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.5rem; }
+.sample-report>div:first-child strong { font-size:1.45rem; }
+.report-bars>div { display:grid; grid-template-columns:24% 1fr fit-content(40%); gap:.75rem; margin-top:.75rem; align-items:center; font-size:.88rem; }
+.report-bars span { background:#8882; border-radius:6px; }
+.report-bars i { display:block; height:.72rem; border-radius:6px; }
+.report-bars strong { text-align:right; min-width:3rem; }
+.report-dialog button { margin:.4rem .5rem .4rem 0; }
+html[data-ui="html"] button.report-primary, html[data-ui="html"] button.report-primary:hover:enabled { background:#6de5c6; color:#07332b; font-weight:650; }
+.report-open { pointer-events:auto; margin-top:.7rem; }
+.report-fields { display:grid; grid-template-columns:1fr 1fr; gap:1rem; }
+.report-fields label { min-width:0; }
+.report-dialog :is(select,textarea,input[type=file]) { display:block; width:100%; margin:.5rem 0; font-size:1rem; }
+.report-dialog textarea { resize:vertical; font-family:monospace; }
+.report-drop { display:block; border:1px dashed var(--dim); padding:1rem; border-radius:10px; }
+.report-dialog details { margin:1rem 0; }
+.report-dialog summary { cursor:pointer; }
+@media(max-width:780px) {
+  html[data-ui="html"] #auth.first-visit { display:block; padding:1.2rem; }
+  .first-visit .vault-access { margin-top:1.5rem; padding:1rem; }
+}
+.report-mask { display:block; margin:.75rem 0; }
+.report-mask input { vertical-align:middle; width:1rem; height:1rem; }
+html[data-ui="html"] .report-dialog button:not(.report-primary),html[data-ui="html"] #empty-state .report-open { border-color:var(--line); }
+.first-report small b { color:var(--text); }
