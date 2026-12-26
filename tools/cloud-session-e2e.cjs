@@ -41,6 +41,14 @@ module.exports = async function cloudSessions(a, b, provider, secret, fault) {
   await b.page.click('#cloud-' + provider);
   await b.page.getByText('其他裝置正在使用此雲端工作區').waitFor();
   assert.equal(await b.page.locator('#prompt').count(), 0);
+  // Declining recovery must leave the waiting device free to disconnect.
+  const handlers = b.page.listeners('dialog');
+  b.page.removeAllListeners('dialog');
+  b.page.once('dialog', dialog => dialog.dismiss());
+  await b.page.click('#cloud-recover');
+  await b.page.waitForSelector('#cloud-open:enabled');
+  for (const handler of handlers) b.page.on('dialog',handler);
+  assert(await b.page.isVisible('#cloud-detach'));
   await a.file('exclusive one');
   await settings(a);
   await fault(true);

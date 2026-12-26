@@ -58,7 +58,7 @@ export function s3Store({
     secretAccessKey,
     sessionToken,
   });
-  return async (name, body, etag) => {
+  return async function store(name, body, etag) {
     if (!objectName.test(name)) throw Error('Invalid object');
     const headers = body
       ? {
@@ -91,15 +91,9 @@ export function s3Store({
       if (body && [409, 412].includes(response.status)) {
         // A lost success response is indistinguishable from a race until read
         // back. Accept only an exact match of the authenticated ciphertext.
-        const check = await signer.sign(target, {
-          method: 'GET',
-          redirect: 'error',
-          credentials: 'omit',
-          cache: 'no-store',
-        });
-        const current = await fetch(check, { signal: AbortSignal.timeout(30000) });
-        if (current.ok && (await digest(await current.arrayBuffer())) === (await digest(body)))
-          return;
+        // A reset during reconciliation is just as retryable as an initial GET.
+        const current = await store(name);
+        if (current && (await digest(current.data)) === (await digest(body))) return;
         throw Error('Concurrent update. Sync again.');
       }
       if (!response.ok) throw Error('S3 HTTP ' + response.status);

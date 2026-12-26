@@ -134,14 +134,19 @@ export async function changeSession(client, { initial, release, recover, credent
       }
 
       if (record.phase === 'closing') throw Error('Retry the pending handoff.');
-      if (current.owner && current.owner !== record.owner && !recover) {
+      const occupied = current.owner && current.owner !== record.owner;
+      if (occupied && (await recover?.(current.operation)) !== true) {
         save(client, { ...record, owner: null, phase: 'standby' });
         throw Error('Cloud workspace in use');
       }
       if (current.owner !== record.owner || !record.owner) record.owner = crypto.randomUUID();
       record.phase = 'opening';
       save(client, record);
-      const lock = await head.open(record.owner, { acquire: true, recover });
+      // Never transfer consent to a successor who acquired during the dialog.
+      const lock = await head.open(record.owner, {
+        acquire: true,
+        recover: operation => Boolean(occupied) && operation === current.operation,
+      });
       await transfer(client, record, lock);
       await lock.check();
       connections(client).save(record.kind, record.config);
