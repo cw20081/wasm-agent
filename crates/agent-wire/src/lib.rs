@@ -103,6 +103,18 @@ impl Detail {
     }
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ContextUsage {
+    pub estimate: usize,
+    pub estimated_input_tokens: Option<usize>,
+    pub threshold: usize,
+    pub limit: usize,
+    pub percent: usize,
+    pub last_model: Option<String>,
+    pub last_input: Option<i64>,
+    pub last_output: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Snapshot {
     #[serde(default)]
     pub remote_connected: bool,
@@ -139,6 +151,8 @@ pub struct Snapshot {
     pub turn_details_start: usize,
     #[serde(default)]
     pub task_plan: Value,
+    #[serde(default)]
+    pub context_usage: Option<ContextUsage>,
     pub mode: String,
     pub read_only: bool,
     #[serde(default)]

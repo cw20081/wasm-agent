@@ -1,5 +1,7 @@
 # wasm-agent Wiki
 
+[連線、加密同步與裝置復原](connections.md)
+
 wasm-agent 是跑在瀏覽器裡的 AI 工作區：網站是純靜態檔案，沒有自家後端；
 agent（[Goose](https://github.com/aaif-goose/goose) 的 SDK 迴圈）編譯成
 WASM 在瀏覽器內執行，資料加密存在本機，瀏覽器直接連模型供應商與選用的
@@ -19,8 +21,8 @@ companion（extension 或 userscript）。
 | --- | --- | --- |
 | App（workspace） | 0.1.0 | `Cargo.toml` `[workspace.package]` |
 | Goose GDK | 0.1.0-alpha.13（crates.io 釘選，`goose-context-management` 本機 WASM patch） | `Cargo.toml` |
-| Extension companion | 0.7.15 | `extension/manifest.json` |
-| Userscript companion | 1.5.9 | `userscript/wasm-agent.user.js` `@version` |
+| Extension companion | 0.7.16 | `extension/manifest.json` |
+| Userscript companion | 1.5.10 | `userscript/wasm-agent.user.js` `@version` |
 | PhotoCraft 範例插件 | 0.24.6 | `examples/photocraft/manifest.json` |
 | DeckCraft 範例插件 | 0.20.0 | `examples/deckcraft/manifest.json` |
 | unkernel 範例插件 | 0.3.5 / 0.3.7 / 0.3.8-derp（依 manifest） | `examples/unkernel-workspace/manifest*.json` |

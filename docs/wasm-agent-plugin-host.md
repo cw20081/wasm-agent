@@ -149,13 +149,13 @@ Agent 可用 `wasm_ui_plugin__inspect` 掃描工作區套件的靜態相依，�
 
 JavaScript bridge 的 workspace manifest 可選擇宣告 `workspaceStartupError` CSS selector。當宣告的元素出現時，host 將其文字作為啟動錯誤回傳，不再只等待操作逾時。獨立示例清單可宣告上游的 `#boot-error:not([hidden])`；只有上游應用實際呈現錯誤時才能取得原因，沒有呈現錯誤時仍會回報逾時。安裝驗證失敗不會將插件註冊為可用。
 
-JavaScript 方法可宣告 `append`，在單一字串參數後加上固定字串。unkernel 各份 manifest 的 `js_execute` 用此功能在指令後送出換行（Enter），Agent 在互動終端機執行指令應使用 `js_execute`（不需自帶換行），或用 `js_exec` 在獨立 shell 取得 stdout/stderr/exit status；`js_write` 維持原始輸入、不會按 Enter，沒有結尾換行的指令只會停在提示行不執行，僅供 Ctrl+C、回答提示等原始輸入。`js_read` 是畫面文字，不是完整終端輸出或退出狀態；輸入成功也不代表命令完成。更新已安裝的工作區插件時可呼叫 `wasm_ui_plugin__update`，提供插件 id 與新 manifest 來源；宿主重新核驗現有檔案和宣告的 SHA-256，驗證成功後更新 manifest 和註冊資訊，不需重新下載資源。重新掛載會使運行中的記憶體狀態重置。設定中的已下載套件也能透過更新按鈕選取新 manifest。
+JavaScript 方法可宣告 `append`，在單一字串參數後加上固定字串。unkernel 各份 manifest 的 `js_execute` 用此功能在指令後送出換行（Enter），Agent 在互動終端機執行指令應使用 `js_execute`（不需自帶換行），短命令用 `js_exec` 在獨立 shell 取得 stdout/stderr/exit status。長命令用 `js_start` 取得 id，再用 `js_job` 查詢狀態或取消；`js_write` 維持原始輸入、不會按 Enter，沒有結尾換行的指令只會停在提示行不執行，僅供 Ctrl+C、回答提示等原始輸入。`js_read` 是畫面文字，不是完整終端輸出或退出狀態；輸入成功也不代表命令完成。更新已安裝的工作區插件時可呼叫 `wasm_ui_plugin__update`，提供插件 id 與新 manifest 來源；宿主重新核驗現有檔案和宣告的 SHA-256，驗證成功後更新 manifest 和註冊資訊，不需重新下載資源。重新掛載會使運行中的記憶體狀態重置。設定中的已下載套件也能透過更新按鈕選取新 manifest。
 
 ### 套件邊界
 
 宿主不得依插件名稱或來源匯入、打包或調用插件專屬程式碼，也不得提供專用安裝捷徑。上游 Web 套件及設定可作為獨立範例或驗收資料；通用固定橋接、Manifest 與能力機制只能依宣告和介面運作。Manifest、Web Bridge 與 localStorage 匯入包裝是本專案自訂協定，不是 WIT、WASI、Extism 或 Component Model 標準；不宣稱任意二進位或網頁皆可相容。
 
-終端機範例匯入 [manifest.json](../examples/unkernel-workspace/manifest.json)。它下載固定 release 的官方 SDK、SMP 核心、Alpine／Debian 映像，以及固定版的 xterm.js 與 FitAddon。所有下載均驗證 SHA-256。套件入口可在 `examples/unkernel-workspace/terminal.html` 檢閱。工作區 JavaScript 套件可宣告 `headless: true`。Agent 呼叫時不會展開側欄。手動從右側面板選擇插件時，顯示的是同一個 iframe 及執行個體。
+終端機範例匯入 [manifest.json](../examples/unkernel-workspace/manifest.json)。它下載固定 release 的官方 SDK、SMP 核心、Alpine／Debian 映像，以及固定版的 xterm.js 與 FitAddon。所有下載均驗證 SHA-256。套件入口可在 `examples/unkernel-workspace/terminal.html` 檢閱。工作區 JavaScript 套件可宣告 `headless: true`。Agent 呼叫終端工具時不會展開側欄。使用畫面工具時會展開同一個客體。手動從右側面板選擇插件時，顯示的是同一個 iframe 及執行個體。
 
 `workspaceLaunchDefaults` 可宣告 JSON 預設值。使用者能在「設定 → WASM Plugin」逐一編輯啟動參數。密碼庫保存原始設定，插件啟動時只解析使用者已明確授權給該插件的 `!secret.name`（manifest 或匯入檔案中的引用本身不構成授權；安裝/更新/匯入/儲存啟動設定時會列出引用並要求確認，取消則不授權且引用在掛載時 fail-closed），並在隔離框內透過 `globalThis.wasmAgentLaunchConfig` 提供合併後的設定。儲存會重新掛載該插件並重置執行期狀態。終端機範例使用上游 SDK 的參數名稱，例如 `cpus`、`memoryMiB`、`disks`、`distro`、`jit`、`worker` 和 `cmdline`。多核心需要跨來源隔離與瀏覽器支援。磁碟可使用 `{"kind":"data","template":"bundled","mode":"snapshot","size":33554432}` 加入暫存資料碟。隔離執行環境目前供離線套件資源使用，瀏覽器持久磁碟、遠端磁碟及網路功能須有對應能力才可使用。
 
@@ -179,10 +179,10 @@ JavaScript 工作區插件宣告 `workspaceFileExchange: true` 後，可在側�
 
 ### Guest 的兩種網路模式
 
-安裝步驟、啟動 JSON、Headscale 與 Exit Node 的設定見 [unkernel 範例 README](../examples/unkernel-workspace/README.md)。宿主管理的 guest HTTP（含 HTTPS MITM 和套件鏡像）需要 native companion 的 `guest-http` 能力（app 位於 loopback 開發 origin 時，非 native 亦放行），現行 extension 0.7.10 與 userscript 1.5.3 均支援（無 extension 時 app 改用 native userscript；轉址在 Safari 只能事後偵測拒絕，extension 則事前拒絕）。companion 無法連線、未允許應用來源或缺少該能力時會回報錯誤。
+安裝步驟、啟動 JSON、Headscale 與 Exit Node 的設定見 [unkernel 範例 README](../examples/unkernel-workspace/README.md)。宿主管理的 guest HTTP（含 HTTPS MITM 和套件鏡像）需要 native companion 的 `guest-http` 能力（app 位於 loopback 開發 origin 時，非 native 亦放行），支援版本與使用限制見[配套元件](wiki/companions.md)。companion 無法連線、未允許應用來源或缺少該能力時會回報錯誤。
 
 - **Tailscale DERP** 使用 `examples/unkernel-workspace/manifest.tailscale.json`。unkernel 使用固定 SDK 自帶的 DERP client，控制面與 DERP WebSocket origin 需經授權；exit node 必須在 tailnet 核准。
-- **Guest 套件下載** 使用 `examples/unkernel-workspace/manifest.guest-http.json`。範例預設啟動單核心 Debian，透過上游 SDK 的 `fetchRoutes` 將指定 hostname 的 guest HTTP GET／HEAD 送到 `packageHttpRoutes` 設定的 upstream origin。預設列出 Debian 和 Alpine 官方套件鏡像，使用 HTTPS 上游。guest 的套件來源須設定為 `http://`，並維持 apt 或 apk 的簽章驗證。companion 以獨立 HTTP 路由保留上游的狀態碼、Range 及快取驗證標頭。安裝時的工具驗證在離線 frame 進行，掛載後首次請求每一個 origin 時才詢問授權。每個回應上限 128 MiB，可同時執行 8 個請求。上游轉址會中止，鏡像應設定為可直接取得內容的 origin。
+- **Guest HTTP 與 GUI** 使用 `examples/unkernel-workspace/manifest.guest-http.json`。預設 Debian 使用 HTTPS MITM。下載套件時，`upgradeHttpHosts` 可指定要將讀取請求升級為 HTTPS 的鏡像。若另設非空的 `packageHttpRoutes`，則改用 SDK 的 `fetchRoutes`，只將指定主機的 HTTP GET／HEAD 送到設定的上游。請保留套件管理器的簽章驗證。
 - **Guest HTTPS** 使用 `examples/unkernel-workspace/manifest.json`，預設啟動 Debian。需可用的 native companion 和核准 DNS、目標站的 origin。插件內的 Rustls WASM 終止 guest 在 443 的 TLS，再將 HTTP/1.1 請求交給宿主 broker。broker 透過瀏覽器驗證外站 TLS，並對每個 origin 檢查授權。guest CA 每次掛載重新產生，私鑰留在 WASM 記憶體，只有公開憑證安裝到 guest。host 不攜帶瀏覽器憑證，guest 的 Authorization 僅在 HTTPS 轉送，Cookie 不轉送。支援 Fetch 可發出的 method，CONNECT、TRACE、TRACK 受 Fetch 規範禁止。上傳上限 1 MiB，回應上限 128 MiB。跨站重新導向不會自動跟隨，憑證釘選、HTTP/3 與任意 TCP 不在此介面範圍。
 - **Base shell 安裝** 使用 `examples/unkernel-workspace/manifest.base.json`。此清單不下載 Alpine 或 Debian 映像，預設單核心及 512 MiB 記憶體，並使用與一般清單相同的插件 ID。Base shell 啟動時將短期 MITM CA 寫入憑證庫，並安裝經 SHA-256 驗證的靜態 aarch64 curl；使用 curl 存取 HTTPS。BusyBox wget 的內建 TLS 不驗證憑證。要使用 Alpine 或 Debian，需安裝一般清單，並在啟動設定選擇對應 distro。iPad 的實際記憶體限制與安裝結果仍需在裝置上驗證。
 - **網路介面限制** 套件鏡像的 `fetchRoutes` 僅支援 GET 與 HEAD。需要其他 HTTP 方法時請使用 Guest HTTPS。Tailscale 的節點連線與網站瀏覽設定見 [Tailscale 插件說明](../examples/tailscale/README.md)。

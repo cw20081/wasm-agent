@@ -12,11 +12,45 @@ const routes = {
   jwks: ['https://auth.openai.com/.well-known/jwks.json', 'GET'],
 };
 
+// Fetch hides Location on opaque redirects. Observe only this extension's own
+// HTTPS registry reads. Concurrent ambiguous matches fail closed.
+async function registryRead(url,options) {
+  const api=globalThis.browser??globalThis.chrome;
+  const event=api?.webRequest?.onHeadersReceived;
+  const own=api?.runtime?.getURL?.('/');
+  const locations=[];
+  const capture=d=>{
+    if(d.url!==url.href||d.method!==options.method||
+       ![301,302,303,307,308].includes(d.statusCode)||
+       ![d.initiator,d.originUrl].some(s=>s===own||s===own.slice(0,-1)))return;
+    for(const h of d.responseHeaders||[])if(h.name.toLowerCase()==='location')locations.push(h.value);
+  };
+  if(event&&own)event.addListener(capture,{urls:['https://'+url.hostname+'/*']},['responseHeaders']);
+  try {
+    const response=await fetch(url.href,options);
+    if(response.type!=='opaqueredirect'&&![301,302,303,307,308].includes(response.status))return response;
+    await response.body?.cancel();
+    // Chromium may dispatch the non-blocking webRequest event after
+    // resolving fetch's opaque redirect. Wait for that event, never follow.
+    if(!locations.length&&!response.headers?.has('location')&&event&&own)
+      await new Promise(resolve=>setTimeout(resolve,250));
+    const location=response.headers?.get('location')||(locations.length===1&&locations[0]);
+    if(!location)throw Error('auth.proxy.guest_redirect');
+    const dest=new URL(location,url);
+    if(dest.protocol!=='https:'||dest.username||dest.password||dest.hash)throw Error('auth.proxy.guest_redirect');
+    // Do not follow here. The app must obtain a separate destination grant.
+    return {url:url.href,status:307,body:null,headers:new Headers({'x-agent-redirect':dest.href})};
+  } finally {if(event&&own)event.removeListener(capture);}
+}
+
 // Fixed routes only. Broker owns credentials, encryption, OAuth validation and request formatting.
 export async function openRequest(payload, signal) {
   if (payload?.route === 'guest-http') {
     const {url,method,headers,body} = guestRequest(payload);
-    const response = await fetch(url.href,{method,headers,body,signal,credentials:'omit',cache:'no-store',redirect:'manual'});
+    const options={method,headers,body,signal,credentials:'omit',cache:'no-store',redirect:'manual'};
+    if(payload.registryRead===true&&['GET','HEAD'].includes(method)&&url.protocol==='https:')
+      return registryRead(url,options);
+    const response = await fetch(url.href,options);
     if (response.type === 'opaqueredirect' || [301,302,303,307,308].includes(response.status)) {
       void response.body?.cancel().catch(() => {});
       throw Error('auth.proxy.guest_redirect');

@@ -10,6 +10,10 @@ userscript）補上跨來源代理、網頁控制，以及關閉分頁後繼續�
 
 使用地端模型時，請分別核對推論端點、插件與網路目的地。已登入的網站可用 Browser Controller，獨立工作環境可用 [Linux GUI 插件](examples/unkernel-workspace/README.md)。設定 → 擴充功能中的 `run_javascript` 預設關閉，建議優先用已審核的 WASM 插件。請遵守網站規範，遇到驗證就停止並接手。
 
+展開輸入區用量指標或到**設定 → 模型 → 供應商預算**。按「更新預算」查詢目前連線的 [OpenRouter 金鑰上限與帳戶餘額](https://openrouter.ai/docs/api_reference/limits) 或 [DeepSeek 分幣別餘額](https://api-docs.deepseek.com/api/get-user-balance/)。帳戶餘額需要相應權限。直連 [LiteLLM](https://docs.litellm.ai/docs/proxy/key_budgets) 時，若閘道公開兩個費用標頭，會自動顯示上次回報的金鑰預算。詳見[帳務資料範圍](docs/wiki/connections.md#模型供應商預算)。
+
+輸入區顯示對話大小估算與自動精簡門檻。展開指標或輸入 `/context` 可查看上下文上限及供應商最近一次回報的 token 用量。本機模型伺服器等自訂部署可在供應商設定指定上下文上限。用 `/context 70` 可把目前對話的自動精簡門檻設為 70%，仍會保留模型輸出空間。`/compact` 立即精簡，`/pin` 固定最近一則使用者訊息原文。也可以用 `/pin [編號]` 固定較早的使用者訊息，或用 `/unpin [編號]` 取消。`/checkpoint` 顯示目前的工作計畫、待辦與最近的工具紀錄，查詢時不會再次執行工具或呼叫模型。
+
 ## 能做什麼
 
 | 項目 | 說明 |
@@ -18,7 +22,7 @@ userscript）補上跨來源代理、網頁控制，以及關閉分頁後繼續�
 | 給它工具 | Skill、recipe、子代理、Streamable HTTP MCP 工具、`run_javascript` 沙盒、經你審核的長期記憶。 |
 | 工作區 | OPFS 或授權資料夾的檔案，在內建 CodeMirror 面板編輯。 |
 | 安裝 WASM 插件 | Core WASM、WASI Preview 1、WIT Component、Extism、Web UI 套件——含 Linux VM（[unkernel](examples/unkernel-workspace/README.md)）、Tailscale 節點，以及 PhotoCraft／DeckCraft 原介面 + agent 工具操作同一文件。 |
-| 連遠端 agent | 具名 ACP v1 端點（含原生 Goose server）；委派是否核准依模式而定（見安全段）。 |
+| 連遠端 agent | 具名 ACP v1 端點（含原生 Goose server）；在本機對話以 `@伺服器 任務` 明確派工。 |
 | 操作網頁 | 經 extension 或 userscript 開啟／快照／操作頁面，核准卡依模式而定；擴充套件支援全域暫停及恢復。詳見[工具執行架構](docs/wiki/architecture.md)。 |
 | 背景工作 | 排程 recipe、提醒、未完成回合接續，分頁關閉（瀏覽器還開著）時執行，受簽章 ticket 約束。 |
 | 資料自己管 | 加密 Vault 以 WebAuthn PRF passkey 或復原金鑰解鎖；加密備份匯出／還原。介面英文／正體中文。 |
@@ -50,8 +54,7 @@ extension 封包。完整清單見[限制](docs/wiki/limitations.md)。
    表單裡。
 2. 儲存後顯示**復原金鑰（只顯示一次）**：存進密碼管理器或寫在紙上、
    放在瀏覽器外。遺失且沒有 Passkey 時 Vault 資料無法復原。確認後
-   本次自動解鎖，不用再貼回去。裝置不支援 Passkey PRF 時可建
-   「僅復原金鑰」Vault，每次解鎖都要輸入復原金鑰。
+   本次自動解鎖，不用再貼回去。建立時可勾選「只使用 Vault 鑰匙」，完全略過 WebAuthn。程式會產生隨機的 256 位元 Vault 鑰匙（即復原金鑰）及獨立隨機鹽。重開後請先核對網址，再用 Vault 鑰匙解鎖。可於設定中另加 Passkey。沒有 Passkey 時，每次解鎖都要輸入 Vault 鑰匙。
 3. 第一句問確定性的，例如「只回覆這句：wasm-agent works」——原句
    回來就代表 provider、key、model 都通（天氣需要本 app 預設沒有的
    網路查詢）。直連受 provider 的 CORS
@@ -60,18 +63,22 @@ extension 封包。完整清單見[限制](docs/wiki/limitations.md)。
 Vault 綁定**這個 origin + 這個瀏覽器**：換瀏覽器、換網址（連
 `localhost` 與 `127.0.0.1` 都算不同）都是新的空 Vault。清除瀏覽器
 資料或換 origin 前，先到**設定 → 應用程式**匯出加密備份；備份金鑰
-與復原金鑰都要另外保存。匯入含設定的備份必須綁定新裝置的 Passkey：
-綁定失敗或取消會中止匯入且不寫入任何資料（沒有略過選項）；綁定成功
-即完成解離，備份碼與原裝置 Passkey 不再能解鎖此副本，並會發出新的
+與復原金鑰都要另外保存。匯入含設定的備份可綁定新裝置的 Passkey，或只建立新的 Vault 鑰匙。
+選擇 Passkey 後若綁定失敗或取消，匯入會中止且不寫入資料。
+兩種方式成功時都會完成解離，備份碼與原裝置 Passkey 不再能解鎖此副本，並會發出新的
 復原金鑰。此規則之前匯入、仍可用備份碼解鎖的副本，可在
 **設定 → 驗證**一鍵完成解離。
+
+### 連線與加密同步
+
+在 **設定 → 應用程式 → 連線與同步** 可連接 GitHub，或手動同步沙盒、對話和偏好至私有 S3 相容儲存。每部裝置保留自己的 Vault，請分別配置儲存憑證並另存同步鑰匙。沙盒內含隱藏檔，模型 API 設定需另選移轉並保管移轉碼。Drive 為實驗功能。詳見[連線、加入裝置與復原](docs/wiki/connections.md)。
 
 ### Passkey 條件與換機
 
 - 使用 HTTPS 或 `localhost`。瀏覽器、作業系統與所選的密碼管理器或安全金鑰必須一起支援 WebAuthn PRF，並能以 PIN、生物辨識等方式完成使用者驗證。能用 Passkey 登入一般網站，不代表能產生 Vault 解密所需的 PRF 結果。
 - 雲端密碼管理器可同步憑證，Vault 資料仍留在原瀏覽器。要用同步的憑證解鎖，必須有對應的 Vault、相同的網站網域與已綁定憑證，且能取得相同的 PRF 結果。若新憑證也會同步，其他裝置可能取得它。需要限制在單一裝置時，請選用不會同步且支援 PRF 的驗證器。
-- **換機前**，匯出時勾選「Provider 與 Goose 設定」，另存備份復原金鑰。在新裝置用空白的瀏覽器設定檔開啟應用程式，匯入備份檔、輸入備份復原金鑰並建立新 Passkey。無須舊裝置在場。保存新復原金鑰，重新載入並用新 Passkey 解鎖，確認資料完整後再清除舊裝置。
-- 無 PRF 時可建立僅用復原金鑰的 Vault，但無法完成上述重新綁定。未含設定的備份保留原解鎖方式，須保留原 Vault 復原金鑰或可用的原 Passkey。重新綁定不會使原備份檔失效，請將備份檔和備份復原金鑰分開保管。
+- **換機前**，匯出時勾選「Provider 與 Goose 設定」，另存備份復原金鑰。在新裝置用空白的瀏覽器設定檔開啟應用程式，匯入備份檔、輸入備份復原金鑰並選擇新的解鎖方式。無須舊裝置在場。保存新 Vault 鑰匙，重新載入並用新鑰匙或 Passkey 解鎖，確認資料完整後再清除舊裝置。
+- 沒有 PRF 時，匯入含設定的備份可選擇只使用 Vault 鑰匙。程式會為還原的副本產生新鑰匙。未含設定的備份保留原解鎖方式，須保留原 Vault 復原金鑰或可用的原 Passkey。重新綁定不會使原備份檔失效，請將備份檔和備份復原金鑰分開保管。
 
 **Release 資產選哪個？** 每次 push `main` 發布一個預發行版本，含四個
 資產。擴充套件升版且 AMO 簽章成功時另附簽章版 Firefox 封包。
@@ -126,9 +133,13 @@ Passkey 需要 HTTPS 或 localhost。建立 Vault（順序同上）、建 **Loca
 Node.js、Rust stable 與 vendor 準備，見
 [部署與資產](docs/wiki/deployment.md#本機開發)。
 
-在側邊欄的本機或 ACP 區塊建立對話。若要在本機對話委派單一任務，請在訊息開頭輸入 `@`，點選已設定的 ACP 伺服器，或輸入名稱前綴後按 Tab，再輸入任務，例如 `@"Claude Code" 檢查上一段程式碼`。每次開頭的 @ 只允許向指定伺服器派工一次。本機模型摘要相關背景，並以唯一引文選取更早的關鍵訊息。系統將摘要、最近一輪可見問答、選取訊息全文與本次任務原文送入新的遠端對話。首次對話只傳任務。引文查無結果、有多筆符合或整份內容超過 8,192 UTF-8 位元組時，系統會停止傳送。
+## 用 @ 派工給 ACP
 
-只有 stdio 的代理需透過 [ACP 閘道](tools/acp-stdio-gateway.mjs) 連接。請先在執行代理的環境登入。閘道的 Bearer 憑證僅授權存取閘道，應用程式不會代辦代理的 OAuth 回呼。
+在本機對話輸入 `@reviewer 檢查驗收條件`，名稱含空格時用 `@"QA Team" 檢查報告`。每次建立獨立的遠端對話，結果帶回原對話。只接受文字與路徑引用，遠端必須自己能存取檔案。
+
+**瀏覽器中的 agent 整理交接內容，摘要由目前對話設定的模型產生。** 使用本機模型時才在本機推論。若選雲端模型，摘要所需的前文會傳給該供應商。有歷史時先摘要，失敗就停止派工。無歷史時直接送出任務。
+
+目標 ACP 會收到任務、摘要、首則與最近一則使用者訊息及用 `/pin` 固定的使用者原文，另附計畫和產物引用。請先確認這些內容可提供給對方，原文中的機密不會自動遮蔽。詳見[交接流程](docs/wiki/architecture.md#派工給-acp)。
 
 ## 架構
 
@@ -138,8 +149,8 @@ flowchart TB
   Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose 迴圈 (GDK 0.1.0-alpha.13)"]
   Client --> Vault[("Vault：加密<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI 插件<br/>Worker / sandbox iframe"]
-  Client <-->|"origin allowlist"| Ext["Extension 0.7.15<br/>代理 / 網頁控制 / tier A 背景"]
-  Client <-->|"GM 信箱"| US["Userscript 1.5.9<br/>代理 / 網頁控制 / guest-http"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.16<br/>代理 / 網頁控制 / tier A 背景"]
+  Client <-->|"GM 信箱"| US["Userscript 1.5.10<br/>代理 / 網頁控制 / guest-http"]
   Client --> Provider["模型 / MCP / ACP<br/>直連，受 CORS 約束"]
   Ext --> Provider
   US --> Provider

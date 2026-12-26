@@ -7,6 +7,10 @@ pub enum Command<'a> {
     Help,
     Clear,
     Compact,
+    Context(Option<usize>),
+    ContextSummary,
+    Checkpoint,
+    PinRequest { index: Option<usize>, pinned: bool },
     Mode(Option<GooseMode>),
     ReviewMode,
     Model {
@@ -33,6 +37,10 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ("/?", ""),
     ("/clear", ""),
     ("/compact", ""),
+    ("/context", ""),
+    ("/checkpoint", ""),
+    ("/pin", ""),
+    ("/unpin", ""),
     ("/mode", " "),
     ("/model", " "),
     ("/worker", " "),
@@ -103,7 +111,7 @@ pub async fn workspace_shortcuts(fs: &dyn crate::Fs) -> Result<Vec<Shortcut>, St
         .map(Option::unwrap_or_default)
 }
 
-pub const HELP: &str = "/export 匯出目前對話為加密檔（同一 vault 才能開啟）\n/import 工作區路徑：匯入加密檔或 Goose JSON 為新對話（純文字紀錄）\n/clear 清除目前對話\n/compact 摘要上下文（會呼叫模型）\n/mode [auto|approve|smart|review|chat] 查看或切換權限\n/worker [模型|inherit] [none|minimal|low|medium|high|xhigh] 查看或切換子代理模型\n/model [模型] [none|minimal|low|medium|high|xhigh] 查看或切換模型與推理強度\n/plan 需求：只產生計畫\n/recipe 路徑 [參數 JSON]\n/skill 名稱 [需求]\n/skills [名稱…] 列出或載入技能\n/prompts [--extension server] 列出 MCP prompts\n/prompt server/name [--info | key=value ... | JSON] 執行 MCP prompt\n/optimize [list | enable 草稿名] 復盤過去對話，歸類重複流程並產生待審 recipe 草稿；enable 核准啟用\n// 送出以 / 開頭的普通訊息";
+pub const HELP: &str = "/export 匯出目前對話為加密檔（同一 vault 才能開啟）\n/import 工作區路徑：匯入加密檔或 Goose JSON 為新對話（純文字紀錄）\n/clear 清除目前對話\n/context 查看上下文預算估算\n/compact 摘要上下文（會呼叫模型）\n/mode [auto|approve|smart|review|chat] 查看或切換權限\n/worker [模型|inherit] [none|minimal|low|medium|high|xhigh] 查看或切換子代理模型\n/model [模型] [none|minimal|low|medium|high|xhigh] 查看或切換模型與推理強度\n/plan 需求：只產生計畫\n/recipe 路徑 [參數 JSON]\n/skill 名稱 [需求]\n/skills [名稱…] 列出或載入技能\n/prompts [--extension server] 列出 MCP prompts\n/prompt server/name [--info | key=value ... | JSON] 執行 MCP prompt\n/optimize [list | enable 草稿名] 復盤過去對話，歸類重複流程並產生待審 recipe 草稿；enable 核准啟用\n// 送出以 / 開頭的普通訊息";
 
 pub fn parse(text: &str) -> Result<Command<'_>, String> {
     let text = text.trim();
@@ -139,6 +147,24 @@ pub fn parse(text: &str) -> Result<Command<'_>, String> {
         "/compact" => {
             empty()?;
             Command::Compact
+        }
+        "/context" if rest == "summary" => Command::ContextSummary,
+        "/context" => {
+            Command::Context(if rest.is_empty(){None}else{
+                Some(rest.parse::<usize>().ok().filter(|p|(40..=95).contains(p))
+                    .ok_or("用法：/context [40–95|summary]")?)
+            })
+        }
+        "/checkpoint" => {
+            empty()?;
+            Command::Checkpoint
+        }
+        "/pin" | "/unpin" => {
+            let index = if rest.is_empty() { None } else {
+                Some(rest.parse::<usize>().ok().filter(|index| *index > 0)
+                    .ok_or("用法：/pin [使用者訊息編號] 或 /unpin [使用者訊息編號]")?)
+            };
+            Command::PinRequest { index, pinned: name == "/pin" }
         }
         "/mode" if rest=="review" => Command::ReviewMode,
         "/mode" => Command::Mode(match rest {

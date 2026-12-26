@@ -50,7 +50,7 @@ flowchart LR
 
 1. 建立時產生隨機 256-bit 資料金鑰（DEK）與獨立復原金鑰。相容 passkey 以
    WebAuthn PRF 在本機運算；兩種解鎖方式各自以 HKDF-SHA-256 派生包裝金鑰
-   （KEK），都能解開同一把 DEK。無 PRF 時可建復原金鑰專用 Vault。
+   （KEK），都能解開同一把 DEK。註冊或從含設定的備份還原時，可明確選擇只用 Vault 鑰匙並略過 WebAuthn。鑰匙與各槽的鹽各自隨機產生。還原時舊憑證及備份碼會從新副本移除。
 2. Broker 在瀏覽器本機解鎖，DEK 只留記憶體，按用途派生金鑰做
    XChaCha20-Poly1305 認證加密。localStorage 的 Vault 紀錄存包裝後的金鑰、
    加密設定與解鎖中繼資料；本機 session 日誌與索引加密存 OPFS。
@@ -112,11 +112,11 @@ Passkey 需要 HTTPS 或 localhost。復原金鑰請存瀏覽器外；清除瀏�
   自動允許下的提示注入仍可能導致工具執行、指令檔被改寫或資料經已授權服務外送。
 - **智慧審核（修改前詢問，SmartApprove）**：新對話的**預設模式**，
   模式選擇依對話持久保存。外部呼叫（插件工具、`mcp_call_tool`、
-  `delegate_acp`、排程、設定／記憶寫入）先跳卡；唯一放寬是已安裝
+  排程、設定／記憶寫入）先跳卡；唯一放寬是已安裝
   插件自有工具選「本次對話一律允許」後，以 plugin **目前
   revision** 為單位在本 session epoch 內記住（卡上列出該 plugin
   全部工具名；plugin 更新／重裝／sandbox 變更換 revision 後重新
-  詢問）；host 管理／MCP／委派／排程／設定／記憶寫入逐次，卡片不
+  詢問）；host 管理／MCP／排程／設定／記憶寫入逐次，卡片不
   提供「一律允許」。一般本機工具可選「本次對話一律允許」並在
   epoch 內記住（不跨對話／重載）；指令類路徑寫入不被記住且卡片
   顯示內容預覽。網頁操作高風險動作需核准；導覽到陌生 origin 或
@@ -211,10 +211,9 @@ HTTPS-only，Debian http 是例外）；guest 講 socket、宿主只有 fetch，
   轉送，Cookie 不轉送，轉址不自動跟隨。
 - 上傳上限 1 MiB、回應上限 128 MiB；CONNECT／TRACE／TRACK 受 Fetch 規範
   禁止；憑證釘選、HTTP/3、任意 TCP 不在此介面範圍。
-- 啟用方式依 manifest 而定：`manifest.json`／`manifest.base.json` 是
-  guest-net（MITM）路徑；`manifest.tailscale*.json` 走 Tailscale DERP、
-  預設 `distro: "none"`，不啟用 MITM；`manifest.guest-http.json` 只做
-  指定鏡像的 HTTP GET／HEAD。選哪份就是選哪種網路模式，每次掛載一種。
+- `manifest.json`、`manifest.base.json` 和 `manifest.guest-http.json` 預設使用 guest-net（MITM）。Guest HTTP 的 `upgradeHttpHosts` 可以把指定鏡像的 HTTP GET／HEAD 提升為 HTTPS，仍需核准目的來源。
+- 需要限制下載來源時，在 Guest HTTP 保留非空的 `packageHttpRoutes`，只啟用指定鏡像的 HTTP GET／HEAD。載入新版預設值會切回一般 HTTPS，企業部署請先確認設定。
+- `manifest.tailscale*.json` 使用 Tailscale DERP，預設 `distro: "none"`，不啟用 MITM。每次掛載使用一種網路模式。
 
 ## 供應鏈
 

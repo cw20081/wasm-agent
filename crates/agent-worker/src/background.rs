@@ -252,12 +252,6 @@ struct BackgroundHost {
 
 #[async_trait(?Send)]
 impl RemoteDelegate for BackgroundHost {
-    async fn delegate(&self, _server: Option<&str>, _task: &str) -> Result<String, String> {
-        Err("BG_NEEDS_ATTENTION: ACP delegation unavailable in background".into())
-    }
-    async fn servers(&self) -> Result<Value, String> {
-        Ok(json!([]))
-    }
     async fn schedule(&self, params: Value) -> Result<Value, String> {
         // manage_schedule in background = custodian-issued sub-ticket.
         // Scope/budget/expiry are capped at the parent ticket here and

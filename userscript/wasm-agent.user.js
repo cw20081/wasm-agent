@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         wasm-agent provider bridge
 // @namespace    wasm-agent
-// @version      1.5.9
+// @version      1.5.10
 // @downloadURL  https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @updateURL    https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @description  OAuth and HTTP bridge for the wasm-agent application
@@ -162,9 +162,9 @@ void (async () => {
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = 'e508896e98cf0819a8a8979dfe085405715552d2f1167db4a5d81356b356a5cb';
+  const companionBuildHash = 'ed8538ab04ea326301dce10938c72cf35279c9ae7fa0cd3d6c3175285a5df256';
   const companionIdentity = () => ({kind: 'userscript',
-    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.9',
+    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.10',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
 // Shared by the extension content script and the bundled userscript.
 (() => {
@@ -1283,7 +1283,7 @@ function createUserscriptBrowser(isApp, isTarget) {
         catch { throw Error('auth.provider.invalid_request'); }
         if (data.byteLength > 1024 * 1024) throw Error('auth.provider.invalid_request');
       }
-      const responseHeaders = new Set(['accept-ranges','content-encoding','content-length','content-range','content-type','etag','last-modified']);
+      const responseHeaders = new Set(['accept-ranges','content-encoding','content-length','content-range','content-type','etag','last-modified','www-authenticate','docker-content-digest','docker-distribution-api-version','retry-after']);
       let bytes, offset = 0, waiting = false;
       const flush = () => {
         if (!waiting || !bytes) return;
@@ -1396,7 +1396,7 @@ function createUserscriptBrowser(isApp, isTarget) {
           ? {type:'ready',status:response.status,headers:String(response.responseHeaders||'')
               .split(/\r?\n/).map(line=>{const at=line.indexOf(':');
                 return at<1?null:[line.slice(0,at).trim().toLowerCase(),line.slice(at+1).trim()];})
-              .filter(pair=>pair && ['accept-ranges','content-encoding','content-length','content-range','content-type','etag','last-modified'].includes(pair[0]))}
+              .filter(pair=>pair && ['accept-ranges','content-encoding','content-length','content-range','content-type','etag','last-modified','www-authenticate','docker-content-digest','docker-distribution-api-version','retry-after'].includes(pair[0]))}
           : {type:'ready'});}
       }
       const text=response.responseText || '';

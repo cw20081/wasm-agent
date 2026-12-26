@@ -39,6 +39,7 @@ Thumbs.db
 *:Zone.Identifier
 
 # Local planning and review notes
+/wasm-agent-roadmap.local.md
 /docs/internal/
 /docs/TODO.md
 /docs/*-review*.md

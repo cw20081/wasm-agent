@@ -71,11 +71,17 @@ async fn invoke(creds: &JsValue, method: &str, options: &Object) -> Result<JsVal
     let f: Function = get(creds, method)?
         .dyn_into()
         .map_err(|_| BrokerError::Web(format!("navigator.credentials.{method} is missing")))?;
+    let ceremony_error = |error: JsValue| {
+        let name = get(&error, "name").ok().and_then(|v| v.as_string())
+            .filter(|v| !v.is_empty() && v.len() <= 64 && v.bytes().all(|b| b.is_ascii_alphabetic()))
+            .unwrap_or_else(|| "WebAuthnError".into());
+        BrokerError::Web(format!("{method}: {name}"))
+    };
     let promise: Promise = f
-        .call1(creds, options)?
+        .call1(creds, options).map_err(&ceremony_error)?
         .dyn_into()
         .map_err(|_| BrokerError::Web(format!("credentials.{method} did not return a Promise")))?;
-    Ok(JsFuture::from(promise).await?)
+    JsFuture::from(promise).await.map_err(ceremony_error)
 }
 
 fn extension_results(cred: &JsValue) -> Result<JsValue, BrokerError> {
@@ -169,8 +175,8 @@ pub async fn create_passkey(prf_salt: &[u8; 32]) -> Result<(Vec<u8>, Option<Prf>
     let cred = invoke(&creds, "create", &options).await?;
     let ext = extension_results(&cred)?;
     let prf = get(&ext, "prf")?;
-    let enabled = !absent(&prf) && get(&prf, "enabled")?.as_bool().unwrap_or(false);
-    if !enabled {
+    let enabled = if absent(&prf) { None } else { get(&prf, "enabled")?.as_bool() };
+    if enabled == Some(false) {
         return Err(BrokerError::PrfUnsupported);
     }
     Ok((raw_id(&cred)?, prf_first(&ext)?))
@@ -207,7 +213,7 @@ pub async fn prf_get(
     let ext = extension_results(&cred)?;
     match prf_first(&ext)? {
         Some(prf) => Ok((raw_id(&cred)?, prf)),
-        None => Err(BrokerError::PrfMissing(describe_missing_prf(&cred, &ext))),
+        None => Err(BrokerError::PrfMissing(format!("get: {}", describe_missing_prf(&cred, &ext)))),
     }
 }
 
@@ -233,8 +239,17 @@ fn describe_missing_prf(cred: &JsValue, ext: &JsValue) -> String {
         && get(&prf, "results")
             .map(|r| has(&r, "first"))
             .unwrap_or(false);
+    // WebAuthn authenticator data starts with the RP ID hash and one flags byte.
+    let flags = get(cred, "response").ok()
+        .and_then(|response| get(&response, "authenticatorData").ok())
+        .and_then(|data| data.dyn_into::<js_sys::ArrayBuffer>().ok())
+        .filter(|data| data.byte_length() >= 33)
+        .map(|data| js_sys::Uint8Array::new(&data).get_index(32));
+    let backup = flags.map(|value| format!(
+        ", backupEligible={}, backupState={}", value & 0x08 != 0, value & 0x10 != 0
+    )).unwrap_or_default();
     format!(
         "attachment={attachment}, ext.prf={has_prf}, prf.enabled={enabled}, \
-         prf.results={has_results}, results.first={has_first}"
+         prf.results={has_results}, results.first={has_first}{backup}"
     )
 }

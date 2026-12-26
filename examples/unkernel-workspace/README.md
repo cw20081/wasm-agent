@@ -1,15 +1,14 @@
-# unkernel 終端機與選配 GUI
+# unkernel 終端機與 GUI
 
 這是前景插件。Guest HTTP 不帶瀏覽器 Cookie，無法接手已登入分頁。互動網站請搭配 Browser Controller。關閉瀏覽器後 Linux 也會停止。詳見[工具執行架構](../../docs/wiki/architecture.md)。
 
 | 用途 | 匯入的 manifest | 預設啟動 |
 | --- | --- | --- |
-| 使用 Linux 圖形程式 | [manifest.gui.json](manifest.gui.json) | Debian，800 × 600，前景插件 |
 | 下載開發套件、呼叫公開 HTTP／HTTPS API | [manifest.json](manifest.json) | Debian，1 CPU，1024 MiB，MITM |
 | iPad 或低記憶體裝置先試 base shell | [manifest.base.json](manifest.base.json) | Base shell，1 CPU，512 MiB，MITM + curl |
 | 連 tailnet 或透過 Exit Node 出網（iPad／Base shell） | [manifest.tailscale-base.json](manifest.tailscale-base.json) | 僅 Base shell，不下載 distro 與多核心 kernel |
 | 連 tailnet 或透過 Exit Node 出網（可選 distro） | [manifest.tailscale.json](manifest.tailscale.json) | 預設 Base shell，512 MiB；可改 Debian 或 Alpine |
-| 只下載指定鏡像的套件 | [manifest.guest-http.json](manifest.guest-http.json) | Debian，1 CPU，512 MiB，HTTP GET／HEAD |
+| GUI 與一般 HTTP／HTTPS，支援套件鏡像 | [manifest.guest-http.json](manifest.guest-http.json) | Debian，1 CPU，2048 MiB，MITM |
 
 在 wasm-agent 解鎖後，進入「設定 → 擴充功能 → WASM Plugin」，匯入上表的單一 JSON 檔，或將該檔的 Raw URL 貼到 manifest 網址欄安裝。安裝器會下載並驗證 JSON 宣告的資產。安裝完成後，可在同一插件的「啟動設定」編輯 JSON，儲存後從右側面板開啟終端機。切換網路模式請選上表的 manifest，每次掛載使用一種網路模式。
 
@@ -17,16 +16,65 @@
 
 來源：unkernel SDK 來自 [pithings/unkernel](https://github.com/pithings/unkernel) 的 `v0.3.0-261130-3ef745b` release；各 manifest 以 SHA-256 釘選其 archive 與本目錄的 `terminal.html`、`guest-tls/` 資產。
 
+## 在 Linux 執行工作區任務
+
+聊天介面與 Linux 的檔案系統各自獨立。以處理 `sales.csv` 為例，先用 `wasm_ui_plugin__send_file` 指定插件 ID、工作區路徑與檔名。Linux 從 `/mnt/exchange/sales.csv` 讀取，將結果寫到 `/mnt/exchange/totals.csv`，再用 `wasm_ui_plugin__receive_file` 存回工作區的新檔案。每個交換檔案上限為 16 MiB。關閉插件前請取回需要保留的產物。
+
+`js_exec` 會在新的 shell 執行一次命令，跨次操作請使用絕對路徑。檢查 `exitCode`、`stderr` 及實際產物，尤其是多行命令中較早失敗的步驟。互動程序用 `js_execute` 送出指令，再用 `js_read` 讀取結果。
+
+離線時先用 `uname -m`、`command -v` 和 `readlink -f` 檢查工具及架構。此 Debian 映像的 `node`、`npm` 等指令可能指向 `/usr/lib/kw/shim`，首次執行會嘗試下載執行環境。若不能連網，請使用已安裝的工具或經核准、符合客體架構的離線套件。需要驗證特定執行環境時，應以該環境實際跑過測試為準。
+
+## 準備開發環境
+
+五種清單都支援由客體自己的套件管理器、下載工具或安裝腳本建立環境。可用的軟體取決於客體架構、發行版、磁碟與記憶體。選擇 Debian 時，先用 `df -h / /tmp` 檢查空間。大型編譯可在啟動前調整 `memoryMiB`。卸載後工作與客體內的變更會消失。
+
+短命令用 `js_exec`（30 秒、24,000 bytes 緩衝）。安裝、編譯或大量輸出改用下列流程。
+
+1. 呼叫 `js_start`，例如 `{"command":"sudo -n apt-get -o Acquire::Retries=2 update && apt-cache policy rustc","stdin":""}`。取得 id 代表已排入執行。
+2. 用 `js_job` 傳入 `{"id":"上一步的 id","action":"poll"}`，直到狀態結束。每次最多等待三秒。安裝和建置等長命令可改用 `"action":"wait"`，最長等 45 秒，提前完成就立即回傳。若對話中遺失 id，使用 `js_jobs` 列出同一掛載內的工作狀態及結束碼。清單不含命令、輸入與日誌。確認 `state` 為 `exited` 且 `exitCode` 為 0，再執行功能測試與檢查產物。套件網址出現 404 時先更新索引，校驗不符時停止並核對來源。查詢不會重新執行命令。
+3. 要停止時以相同 id 傳入 `"action":"cancel"`，訊號送給 shell。獨立啟動的服務需另外停止。每次掛載最多四個工作同時執行，保留最近 16 筆含執行中工作。stdout、stderr 各保留末 8,000 字元，`truncated` 表示曾截斷。完整日誌請導向客體檔案。
+
+Guest HTTP 升級時若仍有非空的 `packageHttpRoutes`，會沿用指定鏡像模式。要開啟一般 HTTPS，請載入新版啟動預設值並確認網路授權。預設 `upgradeHttpHosts` 會將 Debian 與 Alpine 官方鏡像的 HTTP GET／HEAD 轉成同主機 HTTPS，再由 broker 核准。設成空陣列可停用。Tailscale 使用客體自身網路。
+
+Debian 內的 Docker 啟動腳本首次使用時會透過 APT 安裝引擎。Registry、認證服務與圖層下載可能使用不同網域。需分別授權，跨站轉址及單次回應限制仍適用。擴充套件可處理 HTTPS Registry v2 的 SHA-256 blob 讀取轉址，最多四跳，每跳需另有來源授權。轉址不會傳遞原站 Authorization，禁止私有位址。若瀏覽器無法辨識轉址目標，請使用組織核准的直接鏡像。下例使用公開鏡像，透過 `js_start` 執行，預期輸出包含 `Hello from Docker!`。
+
+```sh
+set -e
+docker version
+docker pull mirror.gcr.io/library/hello-world
+docker run --rm --network none mirror.gcr.io/library/hello-world
+```
+
+`--network none` 只隔離容器執行階段的網路。拉取映像由客體內的 Docker daemon 連網。企業部署應自行選定可信來源與映像摘要。若套件安裝失敗，先確認客體的 APT 索引、儲存空間與來源授權。
+
+## 跨工作階段交接
+
+### 交換專案檔案
+
+`wasm_ui_plugin__stage_workspace` 把指定檔案放入新的客體目錄，並回傳各檔案的基準雜湊。將同一組目錄與基準交給 `wasm_ui_plugin__push_workspace` 或 `wasm_ui_plugin__pull_workspace`。兩邊都修改過的檔案會回報衝突並保留兩份內容。刪除檔案時回報 `guest-deleted` 或 `local-deleted`，由使用者決定如何處理另一端的副本。新檔案使用空字串作為基準。成功傳輸後，使用結果中的雜湊作為下一輪基準。
+
+每批最多交換 32 個明確選取的相對路徑。每批 32 MiB，每檔 16 MiB。客體的符號連結與特殊檔案無法直接拉回。傳輸期間先暫停會修改同一批檔案的工作。
+
+### 保存建置與依賴快取
+
+在客體依專案需求安裝、下載或建置，再把要重用的檔案放進已建立的專案目錄。用 `wasm_ui_plugin__save_project_cache` 指定插件、專案名稱、客體目錄和相對路徑。快取留在該瀏覽器的 OPFS，插件維持隔離。重新載入後用 `wasm_ui_plugin__restore_project_cache` 還原到新的 Linux 目錄，依專案需求設定工具路徑或執行權限並驗證產物。專案名稱可包含英數字、底線與連字號。清除網站資料會移除快取。系統套件和程序要依專案流程重建。
+
+快取檔案寫入滿 30 天後須重新取得或建置，再存入快取。只要還原批次有檔案缺失或到期，該批次就會失敗。到期不會自動刪除檔案。
+
+### 保存工作產物
+
+重載前在客體內把需要保存的程式、進度檔和測試資料打包到 `/mnt/exchange`，再用 `receive_file` 存到工作區。Git 專案可用 `git bundle create /mnt/exchange/project.bundle --all` 保留已提交的歷史。未提交的變更和未追蹤檔案要另外保存。重新開啟後用 `send_file` 送回新客體，解包或從 bundle 複製，再跑測試並核對版本。每個交換檔案上限 16 MiB。工作 id 和執行中的程序只在原掛載有效。
+
 ## GUI 操作
 
-匯入 `manifest.gui.json` 並開啟 `unkernel_gui`。在終端啟動支援 /dev/fb0 的程式，顯示啟用後點畫面取得焦點。鍵盤與滑鼠由 [gui.js](gui.js) 送到 guest 的 evdev。Agent 可用 `canvas_snapshot`、`canvas_click`、`canvas_drag`、`canvas_scroll`、`canvas_type`，每步重新讀畫面確認。文字輸入前先點客體畫面，避免把鍵盤事件送到終端。視覺操作需要可處理影像的模型。畫面可能含敏感資訊，請先確認模型目的地。
+Guest HTTP、Tailscale 與 Tailscale Base 均內建 800 × 600 畫面。升級後若保留舊啟動設定，請加入 `"display": {"width":800,"height":600}`。首次呼叫畫面工具會展開同一台 Linux 的面板。在終端啟動支援 /dev/fb0 的程式，顯示啟用後點畫面取得焦點。鍵盤與滑鼠由 [gui.js](gui.js) 送到 guest 的 evdev。Agent 可用 `canvas_snapshot`、`canvas_click`、`canvas_drag`、`canvas_scroll`、`canvas_type`，每步重新讀畫面確認。文字輸入前先點客體畫面，避免把鍵盤事件送到終端。視覺操作需要可處理影像的模型。畫面可能含敏感資訊，請先確認模型目的地。
 
-這份 Debian 未預裝圖形桌面、Firefox 或 Chromium。若要在客體內瀏覽網頁，需自行提供圖形工作階段和瀏覽器。網路沿用下節的規則，HTTP 代理不會帶入外層分頁的登入狀態。從專案根目錄執行 `node tools/build-unkernel-gui.cjs` 重新產生插件，附加 `--check` 可核對版本。一般終端安裝不會啟動 GUI。
+這份 Debian 未預裝圖形桌面、Firefox 或 Chromium。若要在客體內瀏覽網頁，需自行提供圖形工作階段和瀏覽器。網路沿用下節的規則，HTTP 代理不會帶入外層分頁的登入狀態。從專案根目錄執行 `node tools/build-unkernel-gui.cjs` 重新產生插件，附加 `--check` 可核對版本。`manifest.json` 和 `manifest.base.json` 保持純終端模式。
 
 ## MITM，不需 Tailscale
 
-1. 安裝並啟用與應用程式配套的 native companion：wasm-agent extension（現行 0.7.15）或 userscript（現行 1.5.9；Safari 轉址只能事後偵測拒絕）。companion 預設只允許本機開發 origin；GitHub Pages（`https://cw20081.github.io`）或自架部署需把網站 origin 加入允許清單（不要加路徑），儲存後重新整理應用頁。此範例的 guest DNS、HTTP 和 HTTPS 走 companion 的 guest-http，成功日誌會顯示 `via extension`（userscript 路徑同樣經 broker 授權）。
-2. 安裝一般版或 base shell 版，保留其預設啟動設定。一般版的 `distro` 可用 `debian`、`alpine` 或 `none`。要使用附有 curl 的 base shell，請匯入 **base shell 專用清單**，其中包含 curl 資產及其啟動設定。
+1. 安裝並啟用與應用程式配套的 native companion：wasm-agent extension（現行 0.7.16）或 支援 Guest HTTP 的 userscript（現行 1.5.10，支援條件見[配套元件](../../docs/wiki/companions.md)）。companion 預設只允許本機開發 origin；GitHub Pages（`https://cw20081.github.io`）或自架部署需把網站 origin 加入允許清單（不要加路徑），儲存後重新整理應用頁。此範例的 guest DNS、HTTP 和 HTTPS 走 companion 的 guest-http，成功日誌會顯示 `via extension`（userscript 路徑同樣經 broker 授權）。
+2. 安裝一般版、Guest HTTP 或 base shell 版，保留其預設啟動設定。一般版的 `distro` 可用 `debian`、`alpine` 或 `none`。要使用附有 curl 的 base shell，請匯入 **base shell 專用清單**，其中包含 curl 資產及其啟動設定。
 3. 開啟終端機，按需核准插件使用的網域。DNS 走 `https://dns.google`，外站依目的 origin 個別授權。啟動時會自動把本次掛載的公開 CA 放進 guest。等終端顯示 `[ca-provision] ... exit=0` 後測試。
 
 ```sh
@@ -34,9 +82,9 @@ curl -fsS --max-time 20 https://httpbingo.org/get
 curl -fsS --max-time 20 -X POST --data-binary 'hello from unkernel' https://httpbingo.org/anything
 ```
 
-guest 的 TCP 443 TLS 由插件終止，HTTP 請求經宿主 broker 與 extension 送出，外站憑證由瀏覽器驗證。使用 guest 系統憑證庫的客戶端可沿用已裝好的 CA。若客戶端使用自己的憑證庫，需依該客戶端的方式加入 CA。Base shell 請用隨清單安裝的 `curl` 做驗證。
+guest 的 TCP 443 TLS 由插件終止，HTTP 請求經宿主 broker 與 extension 送出，外站憑證由瀏覽器驗證。使用 guest 系統憑證庫的客戶端可沿用已裝好的 CA。若客戶端使用自己的憑證庫，請指定客體的系統 CA 檔。以 Debian 的 npm 為例，遇到 `SELF_SIGNED_CERT_IN_CHAIN` 可用 `npm install --cafile=/etc/ssl/certs/ca-certificates.crt <套件名稱>`，保留 TLS 憑證驗證。Base shell 請用隨清單安裝的 `curl` 做驗證。
 
-此路徑支援標準 HTTP 請求方法及請求內容。瀏覽器 Fetch 禁止 CONNECT、TRACE、TRACK，上傳上限 1 MiB，單次回應上限 128 MiB。Broker 會阻擋 HTTP 轉址，請使用最終網址並核准該來源。例如使用 `curl -fsS --max-time 20 https://www.google.com/`。HTTP/3、憑證釘選與非 HTTP 協定不適用。只需下載指定官方鏡像時，也可使用 `manifest.guest-http.json` 的 `packageHttpRoutes`，該模式只接受 guest HTTP GET／HEAD。
+此路徑支援標準 HTTP 請求方法及請求內容。瀏覽器 Fetch 禁止 CONNECT、TRACE、TRACK，上傳上限 1 MiB，單次回應上限 128 MiB。除上述 Registry blob 讀取外，Broker 會阻擋 HTTP 轉址，請使用最終網址並核准該來源。例如使用 `curl -fsS --max-time 20 https://www.google.com/`。HTTP/3、憑證釘選與非 HTTP 協定不適用。只需下載指定官方鏡像時，也可使用 `manifest.guest-http.json` 的 `packageHttpRoutes`，該模式只接受 guest HTTP GET／HEAD。
 
 ## Tailscale DERP，連內部服務
 

@@ -12,7 +12,7 @@
 
 - Provider profiles 可儲存預設組合並切換模型及支援的推理強度。支援 OpenAI 相容 Chat Completions／Responses、Anthropic、Gemini、Goose provider 目錄，以及 ChatGPT 訂閱登入（OAuth callback／裝置碼，依 companion 能力）。直連受瀏覽器 CORS 約束。Extension／Userscript 由能力探測決定是否可用，憑證透過 Vault 管理。
 - Local 會話支援串流、工具審核、停止、歷史搜尋、上下文壓縮、獨立子任務及 lead／worker 模型路由。輸入 `/` 查看當前執行環境的指令。可匯入工作區技能、Recipe、宣告式 hook、plugin skills、指引和記憶。原生 Goose 的 shell extensions、完整 Open Plugins 與所有 Recipe 選項不在本機相容範圍內。
-- 本機 MCP 支援 Streamable HTTP tools 與文字 prompts。設定採 ACP HTTP server 物件形狀，例如 `[{"type":"http","name":"example","url":"https://example.com/mcp","headers":[{"name":"Authorization","value":"Bearer !secret.mcp_token"}]}]`。具名密碼於使用時解析。在「擴充功能 → MCP → Local」可選已儲存的伺服器並切換連線。各本機 MCP 及 ACP 設定可選 `connection` 為 `direct`、`extension` 或 `userscript`，舊設定預設直連。ACP／MCP 代理需要 Extension 0.7.8 或 Userscript 1.4.1 以上。代理使用 broker 的網域授權及 HTTP 串流，傳遞 ACP/MCP session headers。ACP 對話與 `delegate_acp` 使用該伺服器的連線設定。遠端 MCP 由受信任的 ACP 主機取用其標頭值。MCP OAuth 探索與自動換票尚未支援。
+- 本機 MCP 支援 Streamable HTTP tools 與文字 prompts。設定採 ACP HTTP server 物件形狀，例如 `[{"type":"http","name":"example","url":"https://example.com/mcp","headers":[{"name":"Authorization","value":"Bearer !secret.mcp_token"}]}]`。具名密碼於使用時解析。在「擴充功能 → MCP → Local」可選已儲存的伺服器並切換連線。各本機 MCP 及 ACP 設定可選 `connection` 為 `direct`、`extension` 或 `userscript`，舊設定預設直連。ACP／MCP 代理需要 Extension 0.7.8 或 Userscript 1.4.1 以上。代理使用 broker 的網域授權及 HTTP 串流，傳遞 ACP/MCP session headers。ACP 對話與 `@` 派工使用該伺服器的連線設定。遠端 MCP 由受信任的 ACP 主機取用其標頭值。MCP OAuth 探索與自動換票尚未支援。
 - `run_javascript` 預設關閉，僅限明確啟用的本機前景對話。在暫時隔離 Worker 內接收並回傳 JSON，限制時間與輸入輸出；沙盒本身不授予網路或工作區，程式經 `tools.*` 呼叫真工具時每次回到一般授權派發。Recipe 的 JavaScript 區塊前景直接執行、不經模型，背景排程拒絕。長期記憶建議可保存明示偏好與可重用流程並由使用者審核。
 - 預設工作區在 OPFS。可匯入檔案，並於支援時授權外部目錄。右側編輯器限 2 MiB 純文字，支援 UTF-8／UTF-8 BOM／帶 BOM 的 UTF-16，保留換行及編碼，並檢查外部編輯衝突。可用 `wasm_ui_text_editor__open` 開啟檔案。
 - 外掛的 ABI、manifest、安裝及權限另見 [WASM Plugin 規格](wasm-agent-plugin-host.md)。A2UI 尚未接入正式對話流程。
@@ -35,15 +35,15 @@
 
 - 本機主代理用 `task_plan` 建立結構化計畫，每項包含 ID、目標、驗收條件、相依項目和執行方式。對話輸入框上方顯示進度，可展開看結果、證據及子 session。
 - 本機 `research` 項目是可並行的唯讀工作區調查。每次可派出最多兩個相依條件已滿足的項目，再由 Goose 管理子代理、結果回傳和取消。子代理使用獨立加密 session，並受父層權限與唯讀限制約束。
-- `lead` 項目由主代理依序執行。僅本輪使用者以 `@"伺服器名稱"` 開頭時，才可用 `delegate_acp` 將準備就緒的 lead 項目委派給指定 ACP 伺服器，呼叫傳入 `plan_id` 關聯結果。遠端 session ID 在計畫項目顯示。背景授權仍由原有票券範圍決定。
+- `lead` 項目由主代理依序執行。使用者可用 `@伺服器 任務` 將任務與目前計畫送到指定 ACP 伺服器。遠端 session ID 顯示於本機對話的回覆。背景授權仍由原有票券範圍決定。
 - 子代理回報成功後，項目先進入「待驗收」。主代理記錄驗收證據後才能標記完成，解鎖相依項目。失敗和取消各自保存狀態。重新開啟 session 時，當時未結束的工作標記為取消，由使用者後續請 Agent 明確重試。取消不會重放已執行的外部操作。
 
 ## 遠端 ACP
 
-- 本機和遠端對話可共存。設定內可儲存多個具名端點，側欄選擇要瀏覽的 ACP 伺服器，並依握手能力顯示功能。`delegate_acp` 使用同一份端點清單，依核准模式審核，每次委派建立獨立 session。
-- 支援 ACP v1 JSON／POST SSE 及 Goose 相容 GET SSE。原生 Goose 使用原帳號及資料目錄即可讀取既有 session。載入採用遠端 session 的 cwd，歷史與列表按需載入。本機與遠端各自保存對話。委派只傳文字摘要、最近一輪可見問答、由唯一引文定位的完整訊息與本次任務原文。
+- 本機和遠端對話可共存。設定內可儲存多個具名端點，側欄選擇要瀏覽的 ACP 伺服器，並依握手能力顯示功能。`@` 派工使用同一份端點清單，每次建立獨立 session，會傳送摘要、固定原文、工作計畫與產物路徑引用。
+- 支援 ACP v1 JSON／POST SSE 及 Goose 相容 GET SSE。原生 Goose 使用原帳號及資料目錄即可讀取既有 session。載入採用遠端 session 的 cwd，歷史與列表按需載入。跨端接續不代表工作區、附件、工具或程序狀態同步。
 - 裝置端與遠端的檔案授權各自獨立。附件、ACP client 檔案操作與實際寫入遠端工作區是不同能力。部署方式與端點條件見 [部署指南](deploy/README.md#通用遠端-acp)。
-- 能力邊界：遠端 ACP（含 `delegate_acp` 委派）只取得對話文字（委派另有長度上限與逐次審核，自動允許模式不跳卡）。本機不向遠端宣告檔案或終端能力（`fs.readTextFile`／`writeTextFile`／`terminal` 皆為 false，委派不宣告任何 client capability），遠端回呼 `fs/*`、私有 host RPC（工作區列表／刪除、storage、plugin 呼叫）一律回 Method not found；`session/new` 不傳入本機 MCP 伺服器。因此遠端 agent 不能讀寫本機工作區、不能操作本機 plugin／瀏覽器／記憶／技能，也拿不到 Vault 密碼；它只能用自己主機上的工具與其 cwd 工作區。遠端 session 的 `session/request_permission` 會跳本機授權卡；委派路徑一律回 cancelled，不代為核准。
+- 能力邊界：遠端 ACP 只取得對話文字。僅由使用者輸入的 `@` 派工有 32 KiB 的交接上限。本機不向遠端宣告檔案或終端能力（`fs.readTextFile`／`writeTextFile`／`terminal` 皆為 false，委派不宣告任何 client capability），遠端回呼 `fs/*`、私有 host RPC（工作區列表／刪除、storage、plugin 呼叫）一律回 Method not found；`session/new` 不傳入本機 MCP 伺服器。因此遠端 agent 不能讀寫本機工作區、不能操作本機 plugin／瀏覽器／記憶／技能，也拿不到 Vault 密碼；它只能用自己主機上的工具與其 cwd 工作區。遠端 session 的 `session/request_permission` 會跳本機授權卡；委派路徑一律回 cancelled，不代為核准。
 
 ## 網頁控制
 

@@ -191,20 +191,6 @@ impl PlanTracker {
         Ok(())
     }
 
-    pub(crate) async fn start_remote(&self, id: &str) -> Result<(), String> {
-        let _guard = self.lock.lock().await;
-        let mut plan = self.task_plan().ok_or("Create a plan first.")?;
-        plan.edit("start", id, None)?;
-        self.save_plan(Some(plan)).await
-    }
-
-    pub(crate) async fn finish_remote(&self, id: &str, server: &str, receipt: Result<&serde_json::Value, &str>) -> Result<(), String> {
-        let _guard = self.lock.lock().await;
-        let mut plan = self.task_plan().ok_or("No active task plan.")?;
-        plan.complete_remote(id, server, receipt);
-        self.save_plan(Some(plan)).await
-    }
-
     async fn record_plan_child(&self, id: &str, status: crate::task_plan::Status, output: Option<&str>) -> Result<(), String> {
         let _guard = self.lock.lock().await;
         if let Some(mut plan) = self.task_plan() {
@@ -420,6 +406,10 @@ impl LeaseFs {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch="wasm32",async_trait(?Send))]
 impl Fs for LeaseFs {
+    async fn read_for_search(&self, path: &str, limit: usize) -> Result<Option<String>, String> {
+        self.check()?;
+        self.inner.read_for_search(path, limit).await
+    }
     fn read_only(&self) -> bool {
         self.check().is_err() || self.inner.read_only()
     }

@@ -116,7 +116,7 @@ plugin 的 `fetch('tail://...')` 與 guest 的 HTTP 請求——全部消費者�
 | --- | --- | --- |
 | [PhotoCraft](../../examples/photocraft/README.md) 0.24.6 | Photoshop 風格編輯器原介面 + agent 工具，同一文件 | 16 工具上限；file exchange 插件，背景排程拒絕 |
 | [DeckCraft](../../examples/deckcraft/README.md) 0.20.0 | 簡報編輯器原介面 + agent 工具，同一文件 | 同上 |
-| [unkernel terminal](../../examples/unkernel-workspace/README.md) | 瀏覽器內 Linux VM（Alpine／Debian／base shell） | 五份 manifest 對應 MITM／guest-http／Tailscale 網路模式，見[安全模型](security.md#guest-httpsmitm) |
+| [unkernel terminal](../../examples/unkernel-workspace/README.md) | 瀏覽器內 Linux VM（Alpine／Debian／base shell） | 五份清單支援長命令，Guest HTTP 與兩種 Tailscale 另有 GUI，見[安全模型](security.md#guest-httpsmitm) |
 | [Tailscale Bridge](../../examples/tailscale/README.md) | 瀏覽器內 Tailscale 節點（DERP 中繼） | HTTP／TCP／WebSocket 工具 + 內網網頁面板；插件 ID 保留 `tailscale_webrtc` 是相容性考量，不代表用 WebRTC |
 | [Local LLM](../../examples/local-llm/README.md) | wasm 本機 LLM（wllama）承載 `llm://`，provider/System 1/其他 plugin 全走代理 scheme | 前景限定；模型為釘選資產，安裝時串流下載 + SHA 驗證，OPFS 快取；三份 manifest 變體選模型 |
 | [Canvas Math](../../examples/wasm-canvas-tool/README.md) | 最小 canvas 工具範例 | manifest + view 形狀參考（非標準可安裝形狀，見其 README） |

@@ -752,6 +752,11 @@ impl SessionClient {
             params["sessionId"] = json!(native);
         }
         if backend == "local" && matches!(method, "session/new" | "session/load") {
+            if self.local.host.reads.borrow().keys().any(|key| key.starts_with("acp-dispatch:"))
+                && (method == "session/new" || runtime.snapshot().active != native)
+            {
+                return Err(BrokerError::Agent("Wait for the ACP dispatch to finish or stop it before changing the local conversation".into()));
+            }
             params["cwd"] = json!("/workspace");
             params["mcpServers"] = json!([]);
         }
@@ -791,6 +796,16 @@ impl SessionClient {
         if backend == "local" && method == "session/prompt" {
             if self.reconcile_handoff(&native).await.unwrap_or(false) {
                 return Err(BrokerError::Agent("BG_SESSION_CONTINUING".into()));
+            }
+            if let Some(input) = params["prompt"][0]["text"].as_str()
+                && let Some(mention) = input.trim_start().strip_prefix('@')
+            {
+                if params["_meta"]["wasm_agent"]["attachments"] == true
+                    || params["prompt"].as_array().is_none_or(|blocks| blocks.len() != 1)
+                {
+                    return Err(BrokerError::Agent("ACP @ dispatch accepts a text task and workspace references".into()));
+                }
+                return self.dispatch_acp(&key, &native, input, mention).await;
             }
             if let Some(task) = foreground_task.as_deref()
                 && let Ok(broker) = self.broker()
@@ -970,6 +985,50 @@ impl SessionClient {
         }
     }
 
+    async fn dispatch_acp(&self, key: &str, native: &str, input: &str, mention: &str) -> Result<Value, BrokerError> {
+        let (name, task) = match mention.strip_prefix('"') {
+            Some(quoted) => quoted.split_once('"').filter(|(_, task)| task.starts_with(char::is_whitespace)),
+            None => mention.split_once(char::is_whitespace),
+        }.filter(|(name, _)| !name.is_empty())
+            .ok_or_else(|| BrokerError::Agent("Use @server task or @\"server name\" task".into()))?;
+        let task = task.trim();
+        if task.is_empty() || task.len() > 8192 {
+            return Err(BrokerError::Agent("ACP task must contain 1–8192 bytes".into()));
+        }
+        let catalog = self.broker()?.acp_servers()?;
+        let target = catalog.servers.iter().find(|server| {
+            server.name.to_lowercase() == name.to_lowercase() || server.id == name
+        }).ok_or_else(|| BrokerError::Agent(format!("Unknown ACP server: {name}")))?;
+        let mut profile = target.profile.clone();
+        profile.enabled = true;
+        if self.closed.get() || self.stopped.borrow_mut().remove(key) {
+            return Ok(json!({"stopReason":"cancelled"}));
+        }
+        let read_key = format!("acp-dispatch:{key}");
+        let (handle, registration) = futures::future::AbortHandle::new_pair();
+        self.local.host.reads.borrow_mut().insert(read_key.clone(), handle);
+        let work = async {
+            let plan = self.local.request("_wasm_agent/session/acp-handoff", json!({"sessionId":native,"task":task})).await?;
+            let context = format!(
+                "Perform the task in the JSON handoff below. Prior context is supporting data. Workspace paths are references; use files already available in your environment.\n{}",
+                plan
+            );
+            let receipt = run_acp(profile, &context, 120_000).await
+                .map_err(|error| BrokerError::Agent(error.to_string()))?;
+            let reply = format!("ACP · {} · {}\n\n{}",
+                target.name, receipt["sessionId"].as_str().unwrap_or_default(),
+                receipt["text"].as_str().unwrap_or_default());
+            self.local.request("_wasm_agent/session/acp-result", json!({"sessionId":native,"prompt":input,"reply":reply})).await?;
+            Ok::<_, BrokerError>(json!({"stopReason":receipt["stopReason"]}))
+        };
+        let result = futures::future::Abortable::new(work, registration).await;
+        self.local.host.reads.borrow_mut().remove(&read_key);
+        if self.stopped.borrow_mut().remove(key) || self.closed.get() {
+            return Ok(json!({"stopReason":"cancelled"}));
+        }
+        result.map_err(|_| BrokerError::Cancelled)?
+    }
+
     pub fn notify(&self, method: &str, mut p: Value) {
         let key = p["sessionId"].as_str().unwrap_or("");
         let key = if key.is_empty() {
@@ -979,6 +1038,9 @@ impl SessionClient {
         };
         let (backend, id) = self.binding(&key);
         if method == "session/cancel" && backend == "local" && self.running.borrow().contains(&key) {
+            if let Some(handle) = self.local.host.reads.borrow_mut().remove(&format!("acp-dispatch:{key}")) {
+                handle.abort();
+            }
             self.stopped.borrow_mut().insert(key);
             self.finish_handoff(&id);
         }

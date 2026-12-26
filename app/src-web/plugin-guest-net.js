@@ -5,7 +5,7 @@ const maxBodyBytes = 1024 * 1024;
 const maxResponseBytes = 128 * 1024 * 1024;
 const maxRequests = 8;
 const requestHeaders = new Set(['accept','authorization','content-type','range','if-range','if-modified-since','if-none-match','if-match','if-unmodified-since']);
-const responseHeaders = new Set(['accept-ranges','content-encoding','content-length','content-range','content-type','etag','last-modified']);
+const responseHeaders = new Set(['accept-ranges','content-encoding','content-length','content-range','content-type','etag','last-modified','www-authenticate','docker-content-digest','docker-distribution-api-version','retry-after']);
 const dnsEndpoint = 'https://dns.google/resolve';
 
 function requestUrl(value) {
@@ -121,7 +121,7 @@ export function guestNetHandler(pkg, post) {
     post({id,answers,via:url.hostname});
   }
 
-  async function download(data,request) {
+  async function download(data,request,hops=0) {
     const {id} = data;
     const {signal} = request.controller;
     const url = isProxySchemeUrl(data.url) ? new URL(data.url) : requestUrl(data.url);
@@ -181,7 +181,9 @@ export function guestNetHandler(pkg, post) {
     await authorize(url,signal,method);
     signal.throwIfAborted();
 
-    const call = bridge(companionId,'http',JSON.stringify({route:'guest-http',url:url.href,method,headers:[...headers],bodyB64:data.bodyB64}));
+    const registryRead=companionId==='auto'&&url.protocol==='https:'&&['GET','HEAD'].includes(method)&&
+      (hops>0||/^\/v2\/.+\/blobs\/sha256:[a-f0-9]{64}$/.test(url.pathname));
+    const call = bridge(companionId,'http',JSON.stringify({route:'guest-http',url:url.href,method,headers:[...headers],bodyB64:data.bodyB64,...(registryRead?{registryRead}: {})}));
     const cancel = () => call.cancel?.();
     signal.addEventListener('abort',cancel,{once:true});
     let reader;
@@ -190,6 +192,13 @@ export function guestNetHandler(pkg, post) {
       reader = stream.reader;
       if (!reader || stream.url !== url.href || !Number.isInteger(stream.status))
         throw Error('Invalid guest HTTP response from companion');
+      if(registryRead&&stream.status===307){
+        const target=requestUrl(new Headers(stream.headers).get('x-agent-redirect'));
+        if(hops>=4||target.protocol!=='https:'||isPrivateOrigin(target.origin))throw Error('Unsafe registry redirect');
+        await reader.cancel?.();
+        headers.delete('authorization');
+        return download({...data,url:target.href,headers:[...headers]},request,hops+1);
+      }
       const head = {status:stream.status,via:companionId === 'userscript' ? 'userscript' : 'extension',finalUrl:stream.url,
         headers:stream.headers.filter(([name]) => responseHeaders.has(name))};
       signal.throwIfAborted();

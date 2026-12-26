@@ -2,8 +2,10 @@ import {flushSync} from 'react-dom';
 import {matchingDelegates, delegateAddress} from './acp-mention.mjs';
 import {NetworkSettings} from './network-settings.jsx';
 import {Maintenance} from './maintenance.jsx';
+import {Connections} from './connections.jsx';
 import {Backup} from './backup.jsx';
 import {CredentialStore} from './credential-store.jsx';
+import {ProviderBudget} from './provider-budget.jsx';
 import {StorageUsage} from './storage-usage.jsx';
 import {ToolPanel} from './tool-panel.jsx';
 import {ToolPackages,usePackages} from './tool-packages.jsx';
@@ -153,12 +155,15 @@ export function HtmlApp({AcpClient, i18n}) {
     const unbind=bindToolHost(async ({pkg,tool},args,signal)=>{
       if(!active)throw Error('ui.tools.unavailable');
       if(busy)throw Error('ui.tools.busy');
-      if(pkg.view && !pkg.headless && activeTool.current.id!==pkg.id && !discardEditor())throw Error('ui.tools.cancelled');
+      // Canvas hit testing and animation frames require a visible iframe.
+      // Reveal the existing VM without remounting it for visual operations.
+      const reveal=!pkg.headless || (pkg.canvas && tool.name.startsWith('canvas_'));
+      if(pkg.view && reveal && activeTool.current.id!==pkg.id && !discardEditor())throw Error('ui.tools.cancelled');
       const cancel=new AbortController();
       const abort=()=>cancel.abort(Error('ui.tools.cancelled'));
       busy=true;
       pendingTool.current={revision:pkg.revision,abort};
-      if(!pkg.headless)cancelTool.current=abort;
+      if(reveal)cancelTool.current=abort;
       currentCall.signal.addEventListener('abort',abort,{once:true});
       signal.addEventListener('abort',abort,{once:true});
       const unwatch=watchPackages(rows=>{if(!rows.some(row=>isEnabledPlugin(row)&&row.revision===pkg.revision))abort();});
@@ -168,7 +173,8 @@ export function HtmlApp({AcpClient, i18n}) {
         if(pkg.artifact)return await invokeBinary(pkg,args,cancel.signal);
         if(pkg.headless) {
           setHeadlessRevisions(current=>current.includes(pkg.revision)?current:[...current,pkg.revision]);
-        } else {
+        }
+        if(reveal) {
           setSelectedTool(pkg.id);
           setEditorOpen(true);
         }
@@ -287,14 +293,16 @@ export function HtmlApp({AcpClient, i18n}) {
     const recorded=reply&&(state().transcript||[]).some(([user,body])=>!user&&body===reply);
     if(text.startsWith('/')&&reply&&!recorded)setCommandReply(reply);
     update({stream:''});}catch(e){if(ref.current.client===c){if(state().active===id)update({prompt:text});report(e);}}finally{if(ref.current.client===c)update(x=>{const optimistic={...x.optimistic};delete optimistic[id];return {optimistic,pending:x.pending.filter(p=>p.params.sessionId!==id),busy:!!state().running};});}});
-  const providerOpen=(action,id)=>{const c=ref.current.client,original=c&&action==='edit'?JSON.parse(c.publicConfig(id)):{},kind=original.decision_api==='cloudflare'?'cloudflaredecision':original.kind||'openai',p=c?JSON.parse(c.profiles()):null;update({providerAction:action,providerId:id,providerOriginal:original,provider:{name:action==='edit'?p.entries.find(x=>x.id===(id||p.active))?.name||'Default':'Default',kind,url:original.base_url||defaults[kind],model:original.model||'auto',secret:'',transport:original.userscript_proxy?'userscript':original.extension_proxy?'extension':'direct',login:original.device_login?'device':'callback',max:original.max_tokens||1024,budget:original.thinking_budget??'',auth:original.requires_auth!==false,cache:!!original.disable_prompt_cache,thinking:!!original.preserve_thinking,catalog:''},dialog:'provider-dialog'});};
+  const providerOpen=(action,id)=>{const c=ref.current.client,original=c&&action==='edit'?JSON.parse(c.publicConfig(id)):{},kind=original.decision_api==='cloudflare'?'cloudflaredecision':original.kind||'openai',p=c?JSON.parse(c.profiles()):null;update({providerAction:action,providerId:id,providerOriginal:original,provider:{name:action==='edit'?p.entries.find(x=>x.id===(id||p.active))?.name||'Default':'Default',kind,url:original.base_url||defaults[kind],model:original.model||'auto',secret:'',transport:original.userscript_proxy?'userscript':original.extension_proxy?'extension':'direct',login:original.device_login?'device':'callback',max:original.max_tokens||1024,context:original.context_limit??'',budget:original.thinking_budget??'',auth:original.requires_auth!==false,cache:!!original.disable_prompt_cache,thinking:!!original.preserve_thinking,catalog:''},dialog:'provider-dialog'});};
   const saveProvider=()=>run(async()=>{const x=ref.current,p=x.provider;
     if(!p.name?.trim())throw Error('ui.provider.error_empty_name');
     if(!p.model?.trim())throw Error('ui.provider.error_empty_model');
+    if(p.kind!=='chatgptplan'&&p.context&&Number(p.context)<=Number(p.max))throw Error('ui.context.output_too_large');
     const secretInput=(p.secret||'').trim();
     if(p.kind!=='chatgptplan'&&p.auth&&!secretInput&&x.providerAction!=='edit')throw Error('ui.provider.error_empty_key');
     if(secretInput&&/[^\x21-\x7e]/.test(secretInput))throw Error('ui.provider.error_bad_key');
-    const config={...x.providerOriginal,kind:p.kind==='cloudflaredecision'?'openai':p.kind,decision_api:p.kind==='cloudflaredecision'?'cloudflare':null,base_url:p.url.trim(),model:p.model.trim(),max_tokens:Number(p.max),thinking_budget:p.budget===''?null:Number(p.budget),requires_auth:p.auth,disable_prompt_cache:p.cache,preserve_thinking:p.thinking,extension_proxy:p.transport!=='direct',userscript_proxy:p.transport==='userscript',device_login:p.login==='device'};let secret=p.secret;update({provider:{...p,secret:''}});if(p.kind==='chatgptplan'&&!secret&&(x.providerAction!=='edit'||p.transport==='userscript'))secret='auto';if(x.providerAction==='setup'){const result=JSON.parse(await AcpClient.setupVault(JSON.stringify(config),secret,p.name.trim()));secret='';update({dialog:'recovery-dialog',recovery:result.recovery,recoveryDescription:'ui.recovery.setup_description',status:result.passkeyEnabled?'ui.vault_created_save_the_recovery_key.b80860f3':'ui.passkey_prf_is_unavailable_save_the.00206795'});}else{x.client.saveProvider(p.name.trim(),JSON.stringify(config),secret,x.providerAction==='create',x.providerId);secret='';update({dialog:''});await noteProviderChange();if(x.providerId&&x.providerId!==x.profiles.active){profiles();update(state=>({dialog:'settings',providerRevision:(state.providerRevision||0)+1}));}else{await lock();}}});
+    if(p.context!==''&&p.context!=null&&(!Number.isSafeInteger(Number(p.context))||Number(p.context)<1))throw Error('ui.context.invalid_limit');
+    const config={...x.providerOriginal,kind:p.kind==='cloudflaredecision'?'openai':p.kind,decision_api:p.kind==='cloudflaredecision'?'cloudflare':null,base_url:p.url.trim(),model:p.model.trim(),max_tokens:Number(p.max),context_limit:p.context===''||p.context==null?null:Number(p.context),thinking_budget:p.budget===''?null:Number(p.budget),requires_auth:p.auth,disable_prompt_cache:p.cache,preserve_thinking:p.thinking,extension_proxy:p.transport!=='direct',userscript_proxy:p.transport==='userscript',device_login:p.login==='device'};let secret=p.secret;update({provider:{...p,secret:''}});if(p.kind==='chatgptplan'&&!secret&&(x.providerAction!=='edit'||p.transport==='userscript'))secret='auto';if(x.providerAction==='setup'){const result=JSON.parse(await AcpClient.setupVault(JSON.stringify(config),secret,p.name.trim(),!!p.keyOnly));secret='';update({dialog:'recovery-dialog',recovery:result.recovery,recoveryDescription:'ui.recovery.setup_description',status:p.keyOnly?'ui.vault.created':result.passkeyEnabled?'ui.vault_created_save_the_recovery_key.b80860f3':'ui.passkey_prf_is_unavailable_save_the.00206795'});}else{x.client.saveProvider(p.name.trim(),JSON.stringify(config),secret,x.providerAction==='create',x.providerId);secret='';update({dialog:''});await noteProviderChange();if(x.providerId&&x.providerId!==x.profiles.active){profiles();update(state=>({dialog:'settings',providerRevision:(state.providerRevision||0)+1}));}else{await lock();}}});
   useEffect(()=>{document.documentElement.dataset.clientReady='true';return()=>{delete document.documentElement.dataset.clientReady;};},[]);
   // Host consent dialogs (secret/sandbox/clipboard) consult this: Auto
   // mode （自動允許） suppresses ordinary approval prompts (stranger origins and risk-word matches still card). Remote
@@ -480,10 +488,10 @@ export function HtmlApp({AcpClient, i18n}) {
   controls.profiles={children:data.profiles?.entries.map(entry=><div key={entry.id}><span>{entry.name}{entry.id===data.profiles.active?' ✓':''}{entry.id===data.profiles.default?' ★':''}</span>{entry.id!==data.profiles.active&&<button onClick={()=>run(async()=>{data.client.selectProfile(entry.id,false);await noteProviderChange();await lock();})}>{tr('ui.use.cdfd0b34')}</button>}{entry.id!==data.profiles.default&&<button onClick={()=>run(async()=>{data.client.selectProfile(entry.id,true);await noteProviderChange();await lock();})}>{tr('ui.set_default.a02e4c13')}</button>}<button onClick={()=>providerOpen('edit',entry.id)}>{tr('ui.edit.34418049')}</button>{data.profiles.entries.length>1&&entry.id!==data.profiles.active&&<button onClick={()=>run(async()=>{if(confirm(tr('ui.confirm_deletion_of_profile_and_sign.7996f37c'))){await data.client.deleteProfile(entry.id);await noteProviderChange();profiles();}})}>{tr('ui.delete.3c8f5b36')}</button>}</div>)};
   controls.passkeys={children:data.passkeys.map(([credential,label])=><div key={credential}><span>Passkey · {label}…</span><button onClick={()=>run(()=>{if(!busy&&confirm(tr('ui.remove_this_passkey_s_access_to.25e041a6'))){data.client.removePasskey(credential);security();}})}>{tr('ui.remove.6135d415')}</button></div>)};
   const catalog=JSON.parse(AcpClient.providerCatalog());
-  controls['provider-catalog']={value:data.provider.catalog||'',children:[<option value="" key="custom">{tr('ui.custom.1fe98839')}</option>,...catalog.map((p,i)=><option value={i} key={i}>{p.name}</option>)],onChange:e=>{const index=e.target.value;if(index===''){setProvider('catalog','');return;}const c=catalog[Number(index)].config;update(x=>({providerOriginal:c,provider:{...x.provider,catalog:index,kind:c.kind,url:c.base_url,model:c.model,auth:c.requires_auth!==false}}));}};
+  controls['provider-catalog']={value:data.provider.catalog||'',children:[<option value="" key="custom">{tr('ui.custom.1fe98839')}</option>,...catalog.map((p,i)=><option value={i} key={i}>{p.name}</option>)],onChange:e=>{const index=e.target.value;if(index===''){setProvider('catalog','');return;}const c=catalog[Number(index)].config;update(x=>({providerOriginal:c,provider:{...x.provider,catalog:index,kind:c.kind,url:c.base_url,model:c.model,context:c.context_limit??'',auth:c.requires_auth!==false}}));}};
   for(const [id,field] of Object.entries({'provider-name':'name','provider-url':'url','provider-model':'model','provider-secret':'secret','provider-transport':'transport','provider-login':'login','provider-max':'max','provider-budget':'budget'}))controls[id]={value:data.provider[field]??'',onChange:e=>setProvider(field,e.target.value)};
   for(const [id,field] of Object.entries({'provider-auth':'auth','provider-cache':'cache','provider-thinking':'thinking'}))controls[id]={checked:!!data.provider[field],onChange:e=>setProvider(field,e.target.checked)};
-  controls['provider-kind']={value:data.provider.kind||'openai',onChange:e=>{const kind=e.target.value;update(x=>({provider:{...x.provider,kind,url:defaults[kind],model:kind==='chatgptplan'?'auto':kind==='cloudflaredecision'?'@cf/cloudflare/clef-2':''}}));}};
+  controls['provider-kind']={value:data.provider.kind||'openai',onChange:e=>{const kind=e.target.value;update(x=>({provider:{...x.provider,kind,url:defaults[kind],context:'',model:kind==='chatgptplan'?'auto':kind==='cloudflaredecision'?'@cf/cloudflare/clef-2':''}}));}};
   for(const id of ['settings','activity','recovery-dialog'])controls[id]={ref:el=>{dialogs.current[id]=el;},onClose:()=>{if(ref.current.dialog===id)update({dialog:'',...(id==='recovery-dialog'?{recovery:''}:{})});}};
   const dragEnter=e=>{if(!e.dataTransfer?.types.includes('Files')||!ref.current.client)return;e.preventDefault();e.currentTarget.classList.add('file-drag');};
   const dragLeave=e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.classList.remove('file-drag');};
@@ -494,7 +502,7 @@ export function HtmlApp({AcpClient, i18n}) {
     if(!React.isValidElement(node))return node;
     if(node.type==='header')return null;
     if(['status','activity','activity-toggle'].includes(node.props.id))return null;
-    if(node.props.id==='provider-dialog')return <ProviderDialog opened={data.dialog==='provider-dialog'} close={()=>update({dialog:ref.current.providerAction==='setup'?'':'settings',provider:{...ref.current.provider,secret:''}})} save={saveProvider} provider={data.provider} set={setProvider} setKind={kind=>update(x=>({provider:{...x.provider,kind,url:defaults[kind],model:kind==='chatgptplan'?'auto':kind==='cloudflaredecision'?'@cf/cloudflare/clef-2':''}}))} chooseCatalog={index=>{if(index===''){setProvider('catalog','');return;}const c=catalog[Number(index)].config;update(x=>({providerOriginal:c,provider:{...x.provider,catalog:index,kind:c.kind,url:c.base_url,model:c.model,auth:c.requires_auth!==false}}));}} catalog={catalog} tr={tr} status={data.status}/>;
+    if(node.props.id==='provider-dialog')return <ProviderDialog setup={data.providerAction==='setup'} opened={data.dialog==='provider-dialog'} close={()=>update({dialog:ref.current.providerAction==='setup'?'':'settings',provider:{...ref.current.provider,secret:''}})} save={saveProvider} provider={data.provider} set={setProvider} setKind={kind=>update(x=>({provider:{...x.provider,kind,url:defaults[kind],context:'',model:kind==='chatgptplan'?'auto':kind==='cloudflaredecision'?'@cf/cloudflare/clef-2':''}}))} chooseCatalog={index=>{if(index===''){setProvider('catalog','');return;}const c=catalog[Number(index)].config;update(x=>({providerOriginal:c,provider:{...x.provider,catalog:index,kind:c.kind,url:c.base_url,model:c.model,context:c.context_limit??'',auth:c.requires_auth!==false}}));}} catalog={catalog} tr={tr} status={data.status}/>;
     const props={...controls[node.props.id]};
     if(node.type==='option'&&['none','minimal','low','medium','high','xhigh'].includes(node.props.children)){props.value=node.props.children;props.children=tr({none:'ui.none.da5930e5',minimal:'ui.minimal.8b5f2a61',low:'ui.low.aa9e366f',medium:'ui.medium.a567bdaa',high:'ui.high.b1c27820',xhigh:'ui.extra_high.8672864e'}[node.props.children]);}
     for(const attr of ['aria-label','placeholder','title'])if(typeof node.props[attr]==='string')props[attr]=tr(node.props[attr]);
@@ -534,7 +542,7 @@ export function HtmlApp({AcpClient, i18n}) {
       ];
       children=<Tabs defaultValue="models" keepMounted={false}>
         <Tabs.List>{tabs.map(([value,label])=><Tabs.Tab key={value} value={value}>{tr(label)}</Tabs.Tab>)}</Tabs.List>
-        <Tabs.Panel value="models"><h3>{tr('ui.system_one.system2_title')}</h3>{field('settings-models')}{data.client&&<SystemOneSettings key={data.providerRevision||0} request={settingsRequest} tr={tr} companions={availableCompanions}/>}</Tabs.Panel>
+        <Tabs.Panel value="models"><h3>{tr('ui.system_one.system2_title')}</h3>{field('settings-models')}{data.client&&<ProviderBudget client={data.client} locale={data.prefs.locale}/>}{data.client&&<SystemOneSettings key={data.providerRevision||0} request={settingsRequest} tr={tr} companions={availableCompanions}/>}</Tabs.Panel>
         <Tabs.Panel value="chat"><section className="settings-block">
           <Select label={tr('ui.permissions.2133803e')} value={s.mode||'smart'} comboboxProps={{withinPortal:false}}
             data={snapshotMode.map(mode=>({value:mode.id,label:tr(mode.name)}))}
@@ -594,6 +602,7 @@ export function HtmlApp({AcpClient, i18n}) {
             <StorageUsage client={data.client} tr={tr} locale={data.prefs.locale}/><InfoTip text={tr('ui.storage.scope')}/>
             <div><Backup tr={tr} client={data.client} AcpClient={AcpClient} running={busy||s.running}/></div>
           </section>
+          {data.client&&<Connections client={data.client} locale={data.prefs.locale} running={busy||s.running}/>}
           <Maintenance tr={tr} stop={stopForMaintenance}/>
         </Tabs.Panel>
         {field('settings-notice')}
@@ -635,6 +644,8 @@ export function HtmlApp({AcpClient, i18n}) {
     }
     if(node.props.className==='composer'){
       const queued=attachments[s.active]||[];
+      const context=s.backend==='local'?s.context_usage:null;
+      const number=new Intl.NumberFormat(data.prefs.locale==='en'?'en':'zh-TW');
       Object.assign(props,{onDragEnter:dragEnter,onDragOver:dragEnter,onDragLeave:dragLeave,onDrop:dropFiles});
       children=<>{queued.length>0&&<div className="queued-attachments">
         {queued.map((file,index)=><div className="attachment-card" key={index}>{file.preview?<img src={file.preview} alt={file.name}/>:<details><summary><Icon name="file"/> {file.name}</summary>{file.file?.type==='text/plain'&&<TextPreview file={file.file}/>}</details>}<button type="button" disabled={busy} aria-label={file.name+' · '+tr('ui.remove.6135d415')} onClick={()=>setAttachments(all=>({...all,[s.active]:all[s.active].filter((_,i)=>i!==index)}))}><Icon name="close"/></button></div>)}
@@ -649,6 +660,19 @@ export function HtmlApp({AcpClient, i18n}) {
           title={command.description||undefined}
           onClick={()=>{insertCommand(command.name+command.suffix);setCommands([]);}}>{command.name}{command.description&&<span className="slash-description">{tr(command.description)}</span>}</Button>)}
       </div>}
+      {context&&context.threshold>0&&<details className="context-usage">
+        <summary>
+          {tr('ui.context.estimate')} {number.format(context.estimate)} / {number.format(context.threshold)}
+          <meter aria-label={tr('ui.context.estimate')} min={0} max={context.threshold}
+            value={Math.min(context.estimate,context.threshold)}/>
+        </summary>
+        <div>{tr('ui.context.limit')} {number.format(context.limit)} tokens · {context.percent}%</div>
+        {context.estimated_input_tokens!=null&&<div>{tr('ui.context.calibrated')} {number.format(context.estimated_input_tokens)} tokens</div>}
+        {context.last_model&&<div>{tr('ui.context.provider_usage')} ({context.last_model}) ·
+          {' '}{context.last_input==null?'—':number.format(context.last_input)} / {context.last_output==null?'—':number.format(context.last_output)} tokens</div>}
+        <div>{tr('ui.context.help')}</div>
+        {data.client&&<ProviderBudget client={data.client} locale={data.prefs.locale} compact/>}
+      </details>}
       {children}</>;
       return <React.Fragment key="composer-area">{s.backend==='local'&&<TaskPlan plan={s.task_plan} tr={tr} busy={busy} onOpen={sessionId=>doSession('session/load',{sessionId,cwd:'/workspace',mcpServers:[]})}/>}{React.cloneElement(node,props,children)}</React.Fragment>;
     }

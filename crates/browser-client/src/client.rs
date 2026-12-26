@@ -168,57 +168,6 @@ impl Host {
                 self.reads.borrow_mut().remove(&key);
                 result.unwrap_or(Err(BrokerError::Cancelled)).map_err(error)
             }
-            "_wasm_agent/remote/delegate" => {
-                if self.closing.get() {
-                    return Err(error("host locked"));
-                }
-                if self.reads.borrow().contains_key("acp-delegation") {
-                    return Err(error("Remote delegation is already running"));
-                }
-                let task = field(&p, "task")?;
-                let catalog = broker.acp_servers().map_err(error)?;
-                let name = p["server"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty());
-                let target = if let Some(name) = name {
-                    catalog
-                        .servers
-                        .iter()
-                        .find(|server| server.name.to_lowercase() == name.to_lowercase())
-                } else if catalog.servers.len() == 1 {
-                    catalog.servers.first()
-                } else {
-                    None
-                }
-                .ok_or_else(|| {
-                    error("Choose a configured ACP server by name. Use list_acp_servers.")
-                })?;
-                let mut profile = target.profile.clone();
-                profile.enabled = true;
-                let (abort, registration) = futures::future::AbortHandle::new_pair();
-                let key = id.key();
-                self.reads.borrow_mut().insert(key.clone(), abort.clone());
-                self.reads
-                    .borrow_mut()
-                    .insert("acp-delegation".into(), abort);
-                let result =
-                    futures::future::Abortable::new(run_acp(profile, &task, 120_000), registration)
-                        .await;
-                self.reads.borrow_mut().remove(&key);
-                self.reads.borrow_mut().remove("acp-delegation");
-                result.unwrap_or_else(|_| Err(error("Remote delegation cancelled")))
-            }
-            "_wasm_agent/remote/servers" => {
-                let catalog = broker.acp_servers().map_err(error)?;
-                Ok(json!(
-                    catalog
-                        .servers
-                        .iter()
-                        .map(|server| &server.name)
-                        .collect::<Vec<_>>()
-                ))
-            }
             "_wasm_agent/background/schedule" => {
                 if self.closing.get() {
                     return Err(error("host locked"));
@@ -599,6 +548,16 @@ impl Host {
                         Ok(json!({}))
                     }
                 }
+            }
+            "_wasm_agent/fs/read_for_search" => {
+                let path = self.path(&p)?;
+                let limit = serde_json::from_value::<usize>(p["maxBytes"].clone()).map_err(error)?;
+                let handle = self.workspace.borrow().clone();
+                let content = match handle {
+                    WorkspaceHandle::Sandbox => broker::opfs::get_limited(&format!("wasm-agent/workspace/{path}"), limit).await,
+                    WorkspaceHandle::Folder(h) => h.get_limited(&path, limit).await,
+                }.map_err(error)?;
+                Ok(json!({"content":content}))
             }
             "fs/read_text_file" => {
                 let path = self.path(&p)?;
@@ -1105,6 +1064,7 @@ impl RuntimeClient {
             details: s.details.clone(),
             turn_details_start: s.turn_details_start,
             task_plan: s.task_plan.clone(),
+            context_usage: s.context_usage.clone(),
             mode: s.mode.clone(),
             read_only: s.read_only,
             local_read_only: s.local_read_only,
@@ -1232,7 +1192,6 @@ impl Drop for RuntimeClient {
 include!("remote_client.rs");
 include!("session_client.rs");
 include!("acp_settings.rs");
-
 #[wasm_bindgen]
 pub struct AcpClient {
     inner: Rc<SessionClient>,
@@ -1360,9 +1319,10 @@ impl AcpClient {
         config: String,
         secret: String,
         name: String,
+        key_only: Option<bool>,
     ) -> Result<String, JsValue> {
         let cfg: broker::ProviderConfig = serde_json::from_str(&config).map_err(js_error)?;
-        let setup = broker::setup_named(cfg, secret, name)
+        let setup = broker::setup_with_unlock(cfg, secret, name, !key_only.unwrap_or(false))
             .await
             .map_err(js_error)?;
         Ok(
@@ -1411,9 +1371,10 @@ impl AcpClient {
     pub async fn rebind_backup_vault(
         vault_json: String,
         backup_code: String,
+        key_only: Option<bool>,
     ) -> Result<String, JsValue> {
         let backup_code = zeroize::Zeroizing::new(backup_code);
-        let outcome = broker::rebind_backup_vault(&vault_json, &backup_code)
+        let outcome = broker::rebind_backup_vault(&vault_json, &backup_code, key_only.unwrap_or(false))
             .await
             .map_err(js_error)?;
         Ok(json!({
@@ -1636,6 +1597,18 @@ impl AcpClient {
             .await
             .map(|v| v.to_string())
             .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+    #[wasm_bindgen(js_name=lastKeyBudget)]
+    pub fn last_key_budget(&self) -> Result<Option<String>, JsValue> {
+        Ok(self.ui_broker()?.last_key_budget())
+    }
+    #[wasm_bindgen(js_name=budgetProvider)]
+    pub fn budget_provider(&self) -> Result<Option<String>, JsValue> {
+        Ok(self.ui_broker()?.budget_provider().map(str::to_owned))
+    }
+    #[wasm_bindgen(js_name=providerBudget)]
+    pub async fn provider_budget(&self) -> Result<String, JsValue> {
+        Ok(self.ui_broker()?.provider_budget().await.to_string())
     }
     #[wasm_bindgen(js_name=publicConfig)]
     pub fn public_config(&self, profile_id: Option<String>) -> Result<String, JsValue> {
@@ -1997,7 +1970,7 @@ async fn background_job(broker: &Broker, p: Value) -> Result<Value, RpcError> {
         return Err(error("BG_DISABLED"));
     }
     let task = field(&p, "task")?;
-    if task.trim().is_empty() || task.len() > 8192 {
+    if task.trim().is_empty() || task.len() > 32 * 1024 {
         return Err(RpcError::invalid(
             "BG_INVALID_TASK: task must be non-empty text up to 8192 bytes",
         ));
@@ -2044,8 +2017,10 @@ async fn run_acp(
     task: &str,
     timeout_ms: u32,
 ) -> Result<Value, RpcError> {
-    if task.trim().is_empty() || task.len() > 8192 {
-        return Err(RpcError::invalid("Remote task must contain 1–8192 bytes"));
+    // The raw task is checked before summarization. Allow space for the
+    // summary, pinned messages, JSON escaping and checkpoint here.
+    if task.trim().is_empty() || task.len() > 32 * 1024 {
+        return Err(RpcError::invalid("ACP handoff must contain 1–32768 bytes"));
     }
     profile.validate().map_err(error)?;
     let transport = RemoteHttp::new(&profile.endpoint, &profile.secret, profile.connection).map_err(error)?;
@@ -2244,6 +2219,44 @@ impl AcpClient {
     #[wasm_bindgen(js_name = removePluginData)]
     pub fn remove_plugin_data(&self, id: String) -> Result<(), JsValue> {
         self.ui_broker()?.remove_plugin_data(&id).map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = providerArchive)]
+    pub fn provider_archive(&self) -> Result<String, JsValue> {
+        let (archive, code) = self.ui_broker()?.provider_archive().map_err(js_error)?;
+        Ok(json!({"archive":archive,"code":code.as_str()}).to_string())
+    }
+
+    #[wasm_bindgen(js_name = importProviderArchive)]
+    pub fn import_provider_archive(&self, archive: String, code: String) -> Result<(), JsValue> {
+        let code = zeroize::Zeroizing::new(code);
+        self.ui_broker()?.import_provider_archive(&archive, &code).map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = syncLog)]
+    pub fn sync_log(&self, label: String, text: String, seal: bool) -> Result<String, JsValue> {
+        if !agent_wire::storage_key(&label) || !(label == "index" || label.starts_with("sessions/")) {
+            return Err(JsValue::from_str("invalid sync log label"));
+        }
+        let broker = self.ui_broker()?;
+        if seal {
+            broker.seal_blob(&label, text.as_bytes()).map_err(js_error)
+        } else {
+            String::from_utf8(broker.open_blob(&label, &text).map_err(js_error)?).map_err(js_error)
+        }
+    }
+
+    // UI-only namespace outside the worker's storage_key capability.
+    #[wasm_bindgen(js_name = sealConnection)]
+    pub fn seal_connection(&self, value: String) -> Result<String, JsValue> {
+        let value = zeroize::Zeroizing::new(value);
+        self.ui_broker()?.seal_blob("connections/v1", value.as_bytes()).map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = openConnection)]
+    pub fn open_connection(&self, sealed: String) -> Result<String, JsValue> {
+        let bytes = self.ui_broker()?.open_blob("connections/v1", &sealed).map_err(js_error)?;
+        String::from_utf8(bytes).map_err(js_error)
     }
 
     #[wasm_bindgen(js_name = secretNames)]

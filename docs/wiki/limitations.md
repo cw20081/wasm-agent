@@ -68,8 +68,8 @@
 - Guest 網路：MITM 路徑上傳 ≤1 MiB、回應 ≤128 MiB；憑證釘選、HTTP/3、
   任意 TCP 不支援。guest CA 每次掛載重新產生。Tailscale 使用 DERP 中繼，
   exit node 與 DNS 取決於部署設定。
-- MCP OAuth 探索與自動換票未支援；進階 Recipe、Open Plugins、A2UI、
-  儲存同步（S3／R2）不支援。
+- MCP OAuth 探索與自動換票未支援；進階 Recipe、Open Plugins、A2UI 不支援。
+- [同步](connections.md)僅涵蓋沙盒、對話及部分設定，需手動啟動。S3 相容端點需支援條件寫入與 CORS。
 - 編輯器限 2 MiB 純文字；GPUI 是獨立選用建置，不是主介面。
 
 ## 平台相容性

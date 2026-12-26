@@ -227,3 +227,55 @@ test('guest network falls back to a native userscript companion', async () => {
     delete globalThis.wasmAgentPlan;
   }
 });
+
+test('registry authentication and digests reach the guest without cookies or redirects', async () => {
+  const source = fs.readFileSync(path.join(__dirname,'../../extension/guest-http.js'));
+  const {guestResponseHeaders} = await import('data:text/javascript;base64,'+source.toString('base64'));
+  const allowed = {
+    'docker-content-digest':'sha256:1234',
+    'docker-distribution-api-version':'registry/2.0',
+    'retry-after':'60',
+    'www-authenticate':'Bearer realm="https://auth.example/token"',
+  };
+  const response = new Response(null,{status:401,headers:{
+    ...allowed,'set-cookie':'sid=private',location:'https://other.example/',
+  }});
+  assert.deepEqual(Object.fromEntries(guestResponseHeaders(response)),allowed);
+});
+
+test('registry redirects reauthorize each origin and never forward the original bearer',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../../app/src-web/plugin-guest-net.js'),'utf8')
+  .replace("import {isProxySchemeUrl,proxyFetchWithMeta} from './proxy-scheme.js';",
+   'const isProxySchemeUrl = () => false; const proxyFetchWithMeta = async () => { throw Error("no proxy in this test"); };')
+  .replace("import {authorizePluginOrigin,isPrivateOrigin} from './plugin-network.js';",
+   "const authorizePluginOrigin=async (id,name,origin)=>globalThis.approved.push(origin);const isPrivateOrigin=o=>o.includes('localhost');");
+ const {guestNetHandler}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+ globalThis.wasmAgentCompanions={extensionGuestHttp:true};
+ globalThis.approved=[];
+ const requests=[];
+ let dest='https://storage.example/file';
+ globalThis.wasmAgentPlan=async(_,op,raw)=>{
+  const req=JSON.parse(raw);requests.push(req);
+  const redirect=req.url.startsWith('https://registry.example/');
+  return {url:req.url,status:redirect?307:200,headers:redirect?[['x-agent-redirect',dest]]:[],reader:{async read(){return {done:true}},async cancel(){}}};
+ };
+ const call=()=>new Promise(resolve=>{
+  const handler=guestNetHandler({id:'test',name:'test'},reply=>{
+   if(reply.error||reply.done){handler.close();resolve(reply);}
+  });
+  handler.message({id:1,op:'fetch',url:'https://registry.example/v2/library/test/blobs/sha256:'+'a'.repeat(64),method:'GET',headers:[['authorization','Bearer fixture']]});
+ });
+ try{
+  assert.equal((await call()).done,true);
+  assert.deepEqual(globalThis.approved,['https://registry.example','https://storage.example']);
+  assert.equal(new Headers(requests[1].headers).has('authorization'),false);
+  dest='https://localhost/private';
+  assert.match((await call()).error,/Unsafe/);
+  assert.equal(requests.length,3);
+  dest='https://registry.example/again';
+  assert.match((await call()).error,/Unsafe/);
+  assert.equal(requests.length,8);
+ }finally{
+  delete globalThis.approved;delete globalThis.wasmAgentPlan;delete globalThis.wasmAgentCompanions;
+ }
+});

@@ -200,6 +200,7 @@ pub struct ByteStream {
     plan_monitor: Option<llm::sse::PlanMonitor>,
     bridge_cancel: Option<Function>,
     idle_budget: Duration,
+    pub(crate) key_budget: Option<crate::budget::KeyBudget>,
 }
 
 impl ByteStream {
@@ -256,9 +257,17 @@ pub async fn open_stream(
     } else {
         authorize_network_method(&req.url, "POST").await?;
         let request = build(req, Some(&abort), "POST")?;
+        // Local CPU inference can prefill a long prompt before emitting
+        // headers; remote connection limits stay unchanged.
+        let local = url::Url::parse(&req.url).ok().is_some_and(|url| match url.host() {
+            Some(url::Host::Domain("localhost")) => true,
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            _ => false,
+        });
         timed(
             JsFuture::from(global_fetch(&request)?),
-            Duration::from_secs(30),
+            Duration::from_secs(if local { 180 } else { 30 }),
             "連線",
         )
         .await??
@@ -304,6 +313,7 @@ pub async fn open_stream(
         } else {
             Duration::from_secs(60)
         },
+        key_budget: crate::budget::KeyBudget::from_headers(&response.headers()),
     }))
 }
 
@@ -314,6 +324,7 @@ impl ByteStream {
             reader: Reflect::get(&value, &"reader".into())?,
             abort: AbortController::new()?,
             plan_monitor: None,
+            key_budget: None,
             bridge_cancel: Some(Reflect::get(&value, &"cancel".into())?.dyn_into()?),
             idle_budget: Duration::from_secs(60),
         })

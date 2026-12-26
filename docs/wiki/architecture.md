@@ -1,5 +1,7 @@
 # 架構
 
+[外部連線與加密同步資料流](connections.md)
+
 ## 一句話
 
 純靜態網站 + 瀏覽器內 WASM agent + 本機加密 Vault；companion（extension／
@@ -26,8 +28,8 @@ flowchart TB
     SW -.-> Worker
   end
   subgraph Companion["Companion（選用）"]
-    Ext["Extension 0.7.15<br/>代理 / 網頁控制 / 背景 custodian (tier A)"]
-    US["Userscript 1.5.9<br/>代理 / 網頁控制 / guest-http（前景）"]
+    Ext["Extension 0.7.16<br/>代理 / 網頁控制 / 背景 custodian (tier A)"]
+    US["Userscript 1.5.10<br/>代理 / 網頁控制 / guest-http（前景）"]
   end
   Client <-->|"origin allowlist 橋樑"| Ext
   Client <-->|"GM 信箱 / XHR"| US
@@ -65,8 +67,7 @@ flowchart TB
 - **插件**：Core WASM、WASI Preview 1、WIT Component、Extism、Web UI
   （v2 workspace package）。見 [Plugin 標準](plugins.md)。
 - **遠端 agent**：具名 ACP v1 端點（含原生 Goose），本機與遠端 session 共存；
-  `delegate_acp` 委派是否需核准依核准模式而定（自動允許不跳卡，見
-  [安全模型](security.md)）。本機使用者以 `@"伺服器名稱"` 指定單次派工，主機在審核前組合摘要、關鍵原文與任務。
+  使用者可輸入 `@伺服器 任務`，將必要摘要、固定原文、計畫與產物路徑送到獨立遠端 session。
 - **MCP**：本機 Streamable HTTP tools 與文字 prompts；具名密碼 `!secret.name`
   使用時解析。MCP OAuth 探索與自動換票尚未支援。
 - **網頁控制**：`browser_open`／`browser_snapshot`／`browser_action`，經
@@ -88,15 +89,23 @@ flowchart TB
   A --> G["工具權限、核准與版本檢查"]
   G --> J["選配 JavaScript 沙盒 · 僅限前景"]
   G --> P["WASM 與 Web 插件宿主"]
-  G --> S["MCP 工具與 ACP 委派"]
+  G --> S["MCP 工具"]
+  UI -->|"使用者 @伺服器 任務"| Dispatch["ACP 派工 · 建立獨立遠端對話"]
+  A -->|"摘要、固定原文、計畫、產物引用"| Dispatch
+  Dispatch --> ACP["具名 ACP 伺服器"]
   G --> D["Browser Controller"]
   D --> E["Extension · 暫停與快照檢查"]
   D --> U["Userscript · 分頁配對與快照檢查"]
   E --> T["已綁定分頁的 DOM 與登入狀態"]
   U --> T
   P --> L["unkernel · 前景 Linux"]
-  L <--> F["選配 GUI · framebuffer 與 evdev"]
-  L --> H["Guest HTTP / HTTPS · 插件終止 TLS"]
+  L <--> F["Guest HTTP 與兩種 Tailscale 內建 GUI · framebuffer 與 evdev"]
+  L --> R["js_exec 短命令 · js_start 長命令"]
+  R --> BJob["js_jobs 列出工作 · js_job 等待、查詢或取消"]
+  L <-->|send_file / receive_file| Saved["工作區 · 保存產物與進度檔"]
+  R --> Tools["客體套件管理器、下載工具與容器引擎"]
+  Tools -->|Tailscale| Tailnet["依 tailnet 路由"]
+  Tools --> H["Guest HTTP / HTTPS · 插件終止 TLS"]
   H --> N["核對目的地、方法與授權"]
   N --> C["Companion 代理"] --> W["外部或內部服務"]
 ```
@@ -109,6 +118,36 @@ flowchart TB
 | 轉換結構化資料 | 限權 WASM 插件或[選配 JavaScript 沙盒](security.md) | 工具輸出可能回傳給模型 |
 
 使用地端模型時，模型端點、插件來源、DNS、MCP 和網站仍各自建立連線。限制外連的部署需分別配置允許的服務與套件來源。unkernel 預設 HTTPS 模式使用 `dns.google` 解析網域。
+
+## 派工給 ACP
+
+本機對話的第一個非空白字元是 `@` 時，browser-client 解析伺服器名稱或 ID。範例為 `@reviewer 核對交付清單` 或 `@"QA Team" 重現問題`。任務文字限制為 1 至 8192 個 UTF-8 位元組。含前置指令與 JSON 的完整交接內容上限為 32768 個位元組。超過時請縮短任務或解除不必要的固定原文。找不到目標或含附件時，會在呼叫模型前拒絕。
+
+```mermaid
+sequenceDiagram
+  participant U as 本機對話
+  participant A as 瀏覽器 agent
+  participant M as 目前對話的模型供應商
+  participant R as 指定 ACP
+  U->>A: @名稱 任務
+  A->>A: 選取關鍵原文與檢查點
+  opt 有可摘要的前文
+    A->>M: 既有摘要、可見對話文字、派工任務
+    M-->>A: 事實、決策、限制與驗收條件摘要
+  end
+  alt 摘要失敗、空白或已取消
+    A-->>U: 停止派工
+  else 可交接
+    A->>R: 建立新 session 並傳送 JSON
+    R-->>A: session ID 和回覆
+    A-->>U: 記錄派工與回覆
+  end
+```
+
+- **模型選擇**由該對話的 provider 與模型設定決定。agent-worker 呼叫 Goose 的摘要功能。只有設定本機推論端點才會在本機摘要。使用託管模型時，該供應商會看到摘要輸入。沒有前文時略過推論。
+- **交接資料**包含 `task`、`summary`、`verbatimRequests` 和 `checkpoint`。原文由程式獨立取出首則、用 `/pin` 固定的使用者文字及最近一則使用者文字。最近一則若已包含就不重複。要讓中間某輪的條件逐字保留，請在該輪使用 `/pin`。
+- **資料邊界**為摘要輸入排除工具回應與隱藏的回合上下文。檢查點仍可含計畫、驗收證據及產物路徑。派工不會自動複製工作區檔案。要求模型省略機密無法保證去識別化，尤其原文與證據會直接傳送。請先審查可分享範圍。
+- 每次派工建立新遠端對話。回覆顯示在原對話，並標記為不受信任的外部資料供後續模型使用。若要接續既有遠端 session，請直接在遠端對話清單開啟該 session。
 
 ## 原始碼地圖
 
