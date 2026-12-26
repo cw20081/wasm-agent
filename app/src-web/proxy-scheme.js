@@ -441,7 +441,7 @@ export async function proxyFetchWithMeta(request, {signal, callerPluginId, follo
         'proxy-redirect');
     }
     await response.body?.cancel().catch(() => {});
-    if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === 'POST')) {
+    if ((response.status === 303 && !['GET', 'HEAD'].includes(method)) || ((response.status === 301 || response.status === 302) && method === 'POST')) {
       method = 'GET'; body = null;
       headers = headers.filter(([name]) => !['content-type', 'content-length'].includes(name.toLowerCase()));
     }

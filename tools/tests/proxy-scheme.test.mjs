@@ -47,14 +47,14 @@ function fakeFrame(handler) {
   };
   return port;
 }
-function echoHandler(requests) {
+function echoHandler(requests, redirectStatus = 302) {
   const pending = new Map();
   return (message, reply) => {
     if (message.op === 'fetch') {
       requests.push(message.request);
       const url = message.request.url;
       if (url.endsWith('/redirect')) {
-        reply({id: message.id, head: {status: 302, headers: [['location', 'https://nas.internal/landed']]}});
+        reply({id: message.id, head: {status: redirectStatus, headers: [['location', 'https://nas.internal/landed']]}});
         pending.set(message.id, ['']);
       } else if (url.endsWith('/redirect-other')) {
         reply({id: message.id, head: {status: 302, headers: [['location', 'tail://other.internal/x']]}});
@@ -150,6 +150,19 @@ test('redirect in target-scheme form maps back to proxy scheme', async () => {
     assert.equal(await response.text(), 'hello proxy');
     assert.deepEqual(requests.map(r => r.url),
       ['https://nas.internal/redirect', 'https://nas.internal/landed']);
+  } finally { unregister(); }
+});
+
+test('303 preserves HEAD and converts POST to GET', async () => {
+  store.clear(); bindTail(); confirmAnswer = true;
+  const requests = [];
+  const unregister = registerFake(pkg, echoHandler(requests, 303));
+  try {
+    for (const method of ['HEAD', 'POST']) {
+      const response = await proxyFetch({url: 'tail://nas.internal/redirect', method});
+      await response.text();
+    }
+    assert.deepEqual(requests.map(r => r.method), ['HEAD', 'HEAD', 'POST', 'GET']);
   } finally { unregister(); }
 });
 

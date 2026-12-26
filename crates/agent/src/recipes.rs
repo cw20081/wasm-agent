@@ -111,7 +111,7 @@ fn extract_script(text: &str) -> Result<(String, Option<String>), String> {
 /// runs. Plain bodies with their own `return` pass through unchanged.
 fn wrap_iife(code: &str) -> String {
     let head = code.trim_start();
-    let tail = code.trim_end().trim_end_matches(';').trim_end();
+    let expression = head.trim_end().trim_end_matches(';').trim_end();
     // A whole-block function expression/declaration: invoke it (an
     // uninvoked arrow would otherwise silently succeed doing nothing).
     // An already-invoked IIFE is returned as-is, never double-invoked.
@@ -126,11 +126,16 @@ fn wrap_iife(code: &str) -> String {
     if !function_form {
         return code.to_owned();
     }
-    if tail.ends_with("()") && (head.starts_with('(') || tail.contains("}()")) {
-        format!("return await ({code});")
-    } else {
-        format!("return await ({code})();")
+    if expression.ends_with("()") && (head.starts_with('(') || expression.ends_with("}()")) {
+        return format!("return await ({expression});");
     }
+    // A named helper followed by statements is an ordinary function body.
+    if (head.starts_with("function") || head.starts_with("async function"))
+        && !expression.ends_with('}')
+    {
+        return code.to_owned();
+    }
+    format!("return await ({expression})();")
 }
 
 async fn prepare_with(

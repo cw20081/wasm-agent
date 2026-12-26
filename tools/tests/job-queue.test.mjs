@@ -605,7 +605,8 @@ test('browser host: empty browserActions denies every action', async () => {
   assert.equal(seen[2].op, 'end');
 });
 
-test('schedule validation errors name the cause; near-due schedule is not "past"', async () => {
+test('schedule validation errors name the cause; near-due schedule is not "past"', async (t) => {
+  t.mock.timers.enable({apis: ['Date'], now: Date.now()});
   const queue = makeQueue('t-schedule-errors');
   await provision(queue);
   const reminder = () => ticket({providerRef: null, secret: false,
@@ -623,11 +624,21 @@ test('schedule validation errors name the cause; near-due schedule is not "past"
   await assert.rejects(create({payload: {task: '  '}}), /BG_INVALID_TASK/);
   await assert.rejects(queue.handle({action: 'bogus'}, 'owner', () => {}),
     /BG_UNKNOWN_ACTION/);
-  // Due 30ms out: async ticket verification must not turn this into "past"
-  // (regression: created was captured after verifyTicket).
+  // Make verification cross the deadline deterministically. The one-shot
+  // reminder may fire in wake(), so use a separate future row for list/remove.
+  const verify = crypto.subtle.verify.bind(crypto.subtle);
+  t.mock.method(crypto.subtle, 'verify', async (...args) => {
+    const valid = await verify(...args);
+    t.mock.timers.tick(50);
+    return valid;
+  }, {times: 1});
+  const due = Date.now() + 30;
+  await create({due, schedule: {id: 'during-verify', repeatMs: null}});
+  assert.ok(Date.now() > due);
+
   let created;
   await queue.handle({action: 'schedule-create', schedule: {id: 'near-due', repeatMs: null},
-    due: Date.now() + 30, ticket: await reminder(), payload: {task: '喝水'}},
+    due: Date.now() + 60000, ticket: await reminder(), payload: {task: '喝水'}},
     'owner', row => { created = row; });
   assert.equal(created.state, 'scheduled');
   // list / duplicate / remove lifecycle.
@@ -791,7 +802,8 @@ test('unsynced or tampered grant copy fails closed; provider and reminder unaffe
     e => e.message === 'BG_INVALID');
 });
 
-test('child ticket inherits revocation intersection', async () => {
+test('child ticket inherits revocation intersection', async (t) => {
+  t.mock.timers.enable({apis: ['Date'], now: Date.now()});
   const results = [];
   const queue = makeQueue('t-child-revoke', {
     browserCall: async () => ({ok: true}),
@@ -825,7 +837,7 @@ test('child ticket inherits revocation intersection', async () => {
   // Revoke after the child ticket was issued, before it runs.
   await queue.handle({action: 'origin-grants', browser: [], network: []},
     'owner', () => {});
-  await new Promise(r => setTimeout(r, 90));
+  t.mock.timers.tick(90);
   await queue.wake();
   assert.deepEqual(results, ['BG_ORIGIN_REVOKED']);
 });

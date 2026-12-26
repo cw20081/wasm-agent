@@ -1345,7 +1345,7 @@ fn terms(text: &str) -> BTreeSet<String> {
         ("模擬題", "面試"), ("職缺", "jd"), ("投遞", "履歷"), ("投這", "履歷"),
         ("文案", "翻譯"), ("繁中", "翻譯"), ("台灣", "翻譯"),
         ("用語", "翻譯"), ("補齊", "翻譯"), ("沒翻", "翻譯"), ("同步", "翻譯"),
-        
+
     ];
     let mut canonical = BTreeSet::new();
     for (from, to) in SYNONYMS {
@@ -1429,7 +1429,7 @@ impl EnabledRule {
     /// naming a different file than the procedure's defaults.
     pub fn auto_run_block(&self, user_text: &str) -> Option<String> {
         let lower = user_text.to_ascii_lowercase();
-        let negated = ["不要", "不用", "別執行", "先別", "禁止", "停用", "取消執行", "暫停", "跳過", "先放著", "do not", "don't", "never run", "stop running", "skip", "hold off", "pause"]
+        let negated = ["請勿", "切勿", "勿執行", "僅說明", "只說明", "不要", "不用", "別執行", "先別", "禁止", "停用", "取消執行", "暫停", "跳過", "先放著", "do not", "don't", "never run", "stop running", "skip", "hold off", "pause"]
             .iter().any(|w| lower.contains(w));
         if negated {
             return Some("本次請求含否定/停用語意，未自動執行".into());
@@ -1484,6 +1484,17 @@ impl EnabledRule {
                 && !known.contains(&term)
             {
                 return Some(format!("本次指定了不同檔案 {term}，與規則預設路徑不同，未自動執行"));
+            }
+        }
+        // Similarity selects guidance, not permission to replay side effects.
+        // A changed instruction (including any extra qualification) needs review.
+        if self.has_script && self.bound_tools.iter().any(|t| !READ_ONLY.contains(&t.as_str())) {
+            let request = user_text.trim();
+            let request = self.read_paths.iter()
+                .find_map(|path| request.strip_prefix(&format!("用 {path} ")))
+                .unwrap_or(request);
+            if !self.intents.iter().any(|intent| request == intent.trim()) {
+                return Some("本次要求與已核准的操作不完全相同，未自動執行".into());
             }
         }
         None
@@ -2082,11 +2093,12 @@ mod tests {
     #[test]
     fn stress_auto_run_block_negation_meta_and_other_file() {
         let rule = invoice_rule();
-        for text in ["不要檢查發票逾期寫提醒", "發票逾期規則是什麼", "發票逾期提醒寫好了嗎",
+        for text in ["請勿執行檢查發票逾期並寫提醒", "檢查發票逾期並寫提醒，僅說明流程",
+                     "檢查發票逾期並寫提醒，等我確認後才做", "不要檢查發票逾期寫提醒", "發票逾期規則是什麼", "發票逾期提醒寫好了嗎",
                      "檢查發票逾期寫提醒，用 billing-2026.json", "停用發票逾期規則"] {
             assert!(rule.auto_run_block(text).is_some(), "應擋自動執行: {text}");
         }
-        for text in ["檢查發票逾期寫提醒", "用 invoices.json 檢查發票逾期寫提醒"] {
+        for text in ["檢查發票逾期並寫提醒", "用 invoices.json 檢查發票逾期並寫提醒"] {
             assert!(rule.auto_run_block(text).is_none(), "不應擋: {text}");
         }
     }

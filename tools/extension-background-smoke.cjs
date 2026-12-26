@@ -18,6 +18,15 @@ const assets=new Map([
 const prefix='/local/wasm-agent/';
 let requests=0;
 
+// A mounted app offers a reload instead of interrupting an unlock in progress.
+// Exercise that button when present and verify the new document is controlled.
+function readyAfterInstall(release) {
+ if (!navigator.serviceWorker.controller || typeof globalThis.wasmAgentProbeCompanions !== 'function') return false;
+ if (!release || performance.getEntriesByType('navigation')[0]?.type === 'reload') return true;
+ document.querySelector('.pwa-update-notice button')?.click();
+ return false;
+}
+
 // Page-side: create a tier-A background job the way the unlocked broker
 // does — a signed ticket plus a provision bundle for the custodian. The
 // pre-ticket shape ({job:{provider,task}}) is refused with
@@ -119,8 +128,7 @@ const createBackgroundJob=async ({app,action,task,scheduleId,due})=>{
    if(process.env.BACKGROUND_DIST){
     let ready=false;
     for(let i=0;!ready && i<100;i++){
-     ready=await gecko.evaluate(()=>typeof globalThis.wasmAgentProbeCompanions==='function' && navigator.serviceWorker.controller &&
-      performance.getEntriesByType('navigation')[0]?.type==='reload').catch(()=>false);
+     ready=await gecko.evaluate(readyAfterInstall,true).catch(()=>false);
      if(!ready)await new Promise(r=>setTimeout(r,100));
     }
     assert(ready,'the first-load Service Worker reload must settle');
@@ -196,8 +204,7 @@ const createBackgroundJob=async ({app,action,task,scheduleId,due})=>{
   if(!legacy)await extension.evaluate(origins=>chrome.storage.local.set({appOrigins:origins}),[origin]);
   let page=await context.newPage();
   await page.goto(app);
-  await page.waitForFunction(release=>!!navigator.serviceWorker.controller &&
-   (!release || performance.getEntriesByType('navigation')[0]?.type==='reload'),!!process.env.BACKGROUND_DIST);
+  await page.waitForFunction(readyAfterInstall, !!process.env.BACKGROUND_DIST);
   const capabilities=await page.evaluate(()=>wasmAgentProbeCompanions());
   if (!capabilities.extension) console.error(await page.evaluate(async()=>{
    const results=[];

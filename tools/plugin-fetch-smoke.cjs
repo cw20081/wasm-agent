@@ -5,7 +5,9 @@ const path=require('node:path');
 const {chromium}=require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
 (async()=>{
   const bytes=Buffer.from([0,97,115,109,1,0,0,0]);
+  let pageRequests=0;
   const artifact=http.createServer((req,res)=>{
+    if(req.headers.origin===origin) pageRequests++;
     if(req.url==='/cors') return res.writeHead(200,{'access-control-allow-origin':'*','content-type':'application/wasm'}).end(bytes);
     if(req.url==='/redirect') return res.writeHead(302,{location:'/artifact'}).end();
     if(req.url==='/large') return res.writeHead(200,{'content-type':'application/wasm','content-length':17*1024*1024}).end(Buffer.alloc(17*1024*1024,42));
@@ -14,6 +16,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
   const app=http.createServer((req,res)=>{
     if(req.url==='/plugin-fetch.js') return res.writeHead(200,{'content-type':'text/javascript'}).end(fs.readFileSync('app/src-web/plugin-fetch.js'));
     if(req.url==='/chatgpt-plan.js') return res.writeHead(200,{'content-type':'text/javascript'}).end(fs.readFileSync('app/js/chatgpt-plan.js'));
+    if(req.url==='/pwa/network-policy.js') return res.writeHead(200,{'content-type':'text/javascript'}).end(fs.readFileSync('app/pwa/network-policy.js'));
     if(req.url==='/network-policy.js') return res.writeHead(200,{'content-type':'text/javascript'}).end(fs.readFileSync('app/js/network-policy.js'));
     res.writeHead(200,{'content-type':'text/html'}).end('<script src="/network-policy.js"></script><script src="/chatgpt-plan.js"></script>');
   });
@@ -31,9 +34,19 @@ const {chromium}=require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
     const bytes=new Uint8Array(await (await fetchPlugin(target.replace('/redirect','/large'))).arrayBuffer());
     return {length:bytes.length,first:bytes[0],last:bytes.at(-1)};
   },{target,kind});
-  let context, browser;
-  try {
-    const extension=path.resolve('extension');
+  let context, browser, addonDir;
+  async function extensionPage(extension) {
+    if(process.env.FIREFOX_EXECUTABLE) {
+      addonDir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'plugin-fetch-'));
+      const xpi=path.join(addonDir,'addon.xpi');
+      require('node:child_process').execFileSync('zip',['-q','-r',xpi,'.','-x','tests/*','web-ext-artifacts/*'],{cwd:extension});
+      context=await require('./firefox-addon-driver.cjs').launchFirefox(
+        process.env.GECKODRIVER || 'geckodriver',process.env.FIREFOX_EXECUTABLE,xpi);
+      await context.authorizeOrigins('wasm-agent@local',[origin]);
+      await context.begin(origin);
+      await context.evaluate(url=>wasmAgentNetworkPolicy.add(url),target);
+      return context;
+    }
     context=await chromium.launchPersistentContext('',{headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox',`--disable-extensions-except=${extension}`,`--load-extension=${extension}`]});
     // Seed this run's random-port origin into the bridge allowlist (the
     // defaults are only the two :8080 loopback origins).
@@ -42,8 +55,11 @@ const {chromium}=require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
     const page=await context.newPage();
     page.on('dialog',dialog=>dialog.accept());
     await page.goto(origin);
-    let pageRequests=0;
     page.on('request',request=>{if(request.url().startsWith(`http://127.0.0.1:${artifact.address().port}/`))pageRequests++;});
+    return page;
+  }
+  try {
+    const page=await extensionPage(path.resolve('extension'));
     const result=await run(page,'extension');
     assert.deepEqual(result.bytes,[...bytes]);assert.match(result.url,/\/artifact$/);
     assert.deepEqual(await runLarge(page,'extension'),{length:17*1024*1024,first:42,last:42});
@@ -109,5 +125,5 @@ const {chromium}=require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
     assert.deepEqual(direct,[...bytes]);
     assert.equal(userPageRequests,1,'direct fetch remains available without a companion');
     console.log('PASS direct cross-origin fetch when no companion is available');
-  } finally {await context?.close();await browser?.close();app.close();artifact.close();}
+  } finally {await context?.close();await browser?.close();app.close();artifact.close();if(addonDir)fs.rmSync(addonDir,{recursive:true,force:true});}
 })().catch(error=>{console.error(error);process.exitCode=1;});
