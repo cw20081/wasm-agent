@@ -1,6 +1,7 @@
 import React from 'react';
+import {isTableCandidate} from './table-report.mjs';
 
-function Markdown({events, copyLabel, onCopy}) {
+function Markdown({events, copyLabel, onCopy, openReport, tr}) {
   const root = {children: []}, stack = [root];
   for (const [op, value] of events) {
     const parent = stack.at(-1);
@@ -21,7 +22,10 @@ function Markdown({events, copyLabel, onCopy}) {
     const element = React.createElement(item.tag, props, ...item.children.map(node));
     if (item.tag !== 'pre') return element;
     const text = item.children.map(function extract(x) { return typeof x === 'string' ? x : x.children.map(extract).join(''); }).join('');
-    return <React.Fragment key={key}><button type="button" onClick={() => onCopy(text)}>{copyLabel}</button>{element}</React.Fragment>;
+    return <React.Fragment key={key}><button type="button" onClick={() => onCopy(text)}>{copyLabel}</button>
+      {openReport && isTableCandidate(text) &&
+        <button type="button" onClick={()=>openReport(text)}>{tr('ui.table.import')}</button>}
+      {element}</React.Fragment>;
   }
   return <div>{root.children.map(node)}</div>;
 }
@@ -34,8 +38,8 @@ function Sessions({sessions, labels, onSelect, onRename, onDelete, remoteCanDele
     </div></details>
   </div>);
 }
-function Transcript({messages, labels, eventsFor, onCopy, activity, routes, pendingActivity, activityLabels, tr}) {
-  return <>{messages.map(([user,text], i) => <article data-message-index={i} data-user={String(user)} key={i}><strong>{user ? labels.user : labels.assistant}</strong>{!user&&<MessageActivity details={activity?.[i]||[]} route={routes?.[i]} labels={activityLabels} tr={tr}/>}<button onClick={() => onCopy(text)}>{labels.copy}</button><Markdown events={eventsFor(text)} copyLabel={labels.copyCode} onCopy={onCopy}/></article>)}
+function Transcript({openReport, messages, labels, eventsFor, onCopy, activity, routes, pendingActivity, activityLabels, tr}) {
+  return <>{messages.map(([user,text], i) => <article data-message-index={i} data-user={String(user)} key={i}><strong>{user ? labels.user : labels.assistant}</strong>{!user&&<MessageActivity details={activity?.[i]||[]} route={routes?.[i]} labels={activityLabels} tr={tr}/>}<button onClick={() => onCopy(text)}>{labels.copy}</button><Markdown tr={tr} openReport={openReport} events={eventsFor(text)} copyLabel={labels.copyCode} onCopy={onCopy}/></article>)}
     <MessageActivity details={pendingActivity||[]} labels={activityLabels} tr={tr}/></>;
 }
 function TaskPlan({plan, tr, onOpen, busy}) {
