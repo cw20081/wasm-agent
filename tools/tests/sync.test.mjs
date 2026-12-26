@@ -359,3 +359,20 @@ test('broker rejects stale revisions, expired tokens and unlisted operations bef
     else globalThis.localStorage = original;
   }
 });
+
+test('S3 retries a reset during conflict readback without replaying the PUT', async (t) => {
+  const store = s3Store({
+    endpoint: 'https://storage.test', bucket: 'bucket', region: 'us-east-1',
+    accessKeyId: 'temporary-id', secretAccessKey: 'signing-secret',
+  });
+  const body = new Uint8Array([1, 2, 3]);
+  const methods = [];
+  t.mock.method(globalThis, 'fetch', async (request) => {
+    methods.push(request.method);
+    if (request.method === 'PUT') return new Response(null, {status: 412});
+    if (methods.length === 2) throw TypeError('connection reset');
+    return new Response(body, {headers: {ETag: '"after"'}});
+  });
+  await store('head', body, '"before"');
+  assert.deepEqual(methods, ['PUT', 'GET', 'GET']);
+});

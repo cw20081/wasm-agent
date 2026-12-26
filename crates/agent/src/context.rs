@@ -26,7 +26,10 @@ pub fn input_budget(config: &ModelConfig, percent: usize) -> usize {
     selected.min(limit.saturating_sub(reserve)).max(1)
 }
 
-/// Conservative byte upper bound; does not claim an exact tokenizer count.
+/// Approximate token count; does not claim an exact tokenizer count.
+/// Serialized bytes are divided by 3 (English ~4 chars/token, CJK ~3
+/// UTF-8 bytes/token): comparing raw bytes against the token-denominated
+/// compaction threshold compacted at roughly a fifth of the context.
 /// Image blocks count as a fixed vision cost, not their base64 length:
 /// serialized, a 640px preview is ~87k chars but only a few hundred
 /// vision tokens, and counting bytes triggered premature compaction
@@ -34,7 +37,7 @@ pub fn input_budget(config: &ModelConfig, percent: usize) -> usize {
 pub fn estimate(messages: &[Message]) -> usize {
     use goose_provider_types::conversation::message::MessageContentBlock;
     use rmcp::model::ContentBlock;
-    const IMAGE_ESTIMATE_BYTES: usize = 1600;
+    const IMAGE_ESTIMATE_TOKENS: usize = 1600;
     messages
         .iter()
         .filter(|m| m.is_agent_visible())
@@ -60,8 +63,8 @@ pub fn estimate(messages: &[Message]) -> usize {
                     _ => {}
                 }
             }
-            serde_json::to_vec(&message).map_or(0, |v| v.len())
-                + images * IMAGE_ESTIMATE_BYTES
+            serde_json::to_vec(&message).map_or(0, |v| v.len() / 3)
+                + images * IMAGE_ESTIMATE_TOKENS
         })
         .sum()
 }
@@ -304,6 +307,16 @@ mod prune_tests {
         let big = tool_image("a", &"A".repeat(200_000));
         let est = estimate(&[big]);
         assert!(est < 10_000, "estimate {est} must not scale with base64");
+    }
+
+    #[test]
+    fn estimate_is_token_denominated_not_bytes() {
+        // 300k ASCII chars is ~75-100k tokens: under the 128k*0.8
+        // compaction threshold, not over it as raw bytes would claim.
+        let msg = Message::user().with_text("x".repeat(300_000));
+        let est = estimate(&[msg]);
+        assert!(est < 102_400, "estimate {est} must be tokens, not bytes");
+        assert!(est > 50_000, "estimate {est} must still scale with size");
     }
 
     #[test]

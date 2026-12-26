@@ -32,10 +32,13 @@
     el.getAttribute('placeholder') || (el instanceof HTMLInputElement ?
       (['button','submit','reset'].includes(el.type) ? el.value : '') : el.textContent?.trim()) || referencedLabel(el));
   const disabled = el => el.matches(':disabled') || !!el.closest('[aria-disabled=true]');
-  // formaction="" is valid HTML and means the document URL; treating
-  // the empty string as the destination made new URL('') throw (or
-  // compare unequal forever). Empty/absent falls back to form.action.
-  const formDestination = el => el.getAttribute('formaction') || el.form?.action || '';
+  // Use the IDL properties, which the browser resolves exactly as it
+  // will submit: formaction="" means the document URL (not form.action),
+  // and relative values resolve against <base href>, not location.
+  // Reading raw attributes here let both shapes misreport the
+  // destination origin/query to the risk and stranger-origin gates.
+  const formDestination = el =>
+    (el.hasAttribute?.('formaction') ? el.formAction : el.form?.action) || '';
   const target = el => el instanceof HTMLAnchorElement
     ? el.href : (el.form ? formDestination(el) : '');
   const isObscured = el => {
@@ -108,6 +111,14 @@
       (el.form && el.matches('button:not([type]),button[type=submit],input[type=submit],input[type=image]'));
     if (submits) {
       if (el.form && Array.from(el.form.elements).some(field => isPersonalField(field, personal))) return 'personal_data';
+      // The form destination itself gets the same check as a link or
+      // navigate target: a preset query (POST sends it verbatim) or a
+      // transaction path must card even when the button reads "Search"
+      // and the GET search exemption below would otherwise apply.
+      try {
+        const risk = navigationRisk(new URL(formDestination(el), document.baseURI), policy);
+        if (risk) return risk;
+      } catch { /* destination validation reports the bad URL later */ }
       if (!(search.test(own) && (el.form?.method ?? 'get') === 'get' && (el.getAttribute('formmethod') ?? 'get').toLowerCase() === 'get'))
         return 'submission';
     }
@@ -145,11 +156,125 @@
   };
   const safeUrl = () => location.origin + location.pathname;
   const clear = message => { throw new Error(message); };
-  globalThis.createWasmAgentBrowserPage = ({crossOrigin = false, validateNavigation, handoff, describeNavigation = false, riskPolicy} = {}) => {
-    let lease;
+  // Popup seal: the agent never controls a page-opened popup, and a popup
+  // URL can carry data to a stranger origin unseen by the authorization
+  // gate. While this document is agent-controlled, new-tab/window
+  // navigations are blocked; same-tab navigation/redirects stay allowed.
+  // The extension adds a main-world guard injected into the controlled
+  // tab only plus child-tab closing (popup-block.js); this layer covers
+  // the userscript realm and capture-phase link/form targets in every companion.
+  const sameTabTarget = target =>
+    !target || ['_self', '_parent', '_top'].includes(String(target).toLowerCase());
+  function installPopupGuard() {
+    if (typeof document === 'undefined' || !document.addEventListener) return () => {};
+    const block = event => { event.preventDefault(); event.stopImmediatePropagation(); };
+    const onClick = event => {
+      const path = event.composedPath?.() ?? [event.target];
+      for (const el of path) {
+        if (!el || typeof el.getAttribute !== 'function') continue;
+        const target = el.getAttribute('formtarget') ??
+          (typeof HTMLAnchorElement !== 'undefined' && el instanceof HTMLAnchorElement
+            ? el.getAttribute('target') : null);
+        if (target !== null && target !== undefined && !sameTabTarget(target)) { block(event); return; }
+      }
+    };
+    const onSubmit = event => {
+      if (!sameTabTarget(event.target?.getAttribute?.('target'))) block(event);
+    };
+    document.addEventListener('click', onClick, true);
+    document.addEventListener('submit', onSubmit, true);
+    // Override window.open in every realm reachable from here: this realm,
+    // and the page realm when the userscript manager exposes unsafeWindow.
+    const restores = [];
+    const guardWindow = win => {
+      if (!win || typeof win.open !== 'function' || win.open.__wasmAgentPopupGuard) return;
+      const original = win.open;
+      const guarded = function (url, target, features) {
+        if (!sameTabTarget(target ?? '_blank')) return null;
+        return original.call(win, url, target, features);
+      };
+      guarded.__wasmAgentPopupGuard = true;
+      try { win.open = guarded; } catch { return; }
+      if (win.open === guarded) restores.push(() => { try { win.open = original; } catch { /* gone */ } });
+    };
+    guardWindow(window);
+    guardWindow(globalThis.unsafeWindow);
+    // Userscript managers may run this in an isolated realm where the
+    // override above never reaches page code. Inject the same guard into
+    // the page realm; a strict page CSP can block the injection, which
+    // is the documented userscript ceiling (the extension instead injects
+    // its main-world guard into the controlled tab only).
+    try {
+      const script = document.createElement('script');
+      script.textContent = `(() => {
+        if (window.__wasmAgentPopupGuard) return;
+        Object.defineProperty(window, '__wasmAgentPopupGuard', {value: true});
+        const controlled = () => !!document.querySelector('[data-wasm-agent-browser-ui]');
+        const sameTab = t => !t || ['_self','_parent','_top'].includes(String(t).toLowerCase());
+        const originalOpen = window.open;
+        const guardedOpen = function (url, target, features) {
+          if (controlled() && !sameTab(target ?? '_blank')) return null;
+          return originalOpen.call(window, url, target, features);
+        };
+        window.open = guardedOpen;
+        const proto = window.HTMLFormElement && window.HTMLFormElement.prototype;
+        if (proto) {
+          const originalSubmit = proto.submit;
+          try { proto.submit = function () {
+            if (controlled() && !sameTab(this.getAttribute && this.getAttribute('target'))) return;
+            return originalSubmit.call(this);
+          }; } catch { /* read-only in some realms */ }
+        }
+      })();`;
+      (document.documentElement ?? document.body)?.append(script);
+      script.remove();
+    } catch { /* injection blocked; capture listeners still apply */ }
+    const formProto = typeof HTMLFormElement !== 'undefined' ? HTMLFormElement.prototype : null;
+    let originalSubmit, originalRequestSubmit, submitInstalled = false;
+    if (formProto && !formProto.submit.__wasmAgentPopupGuard) {
+      originalSubmit = formProto.submit;
+      const guardedSubmit = function () {
+        if (!sameTabTarget(this.getAttribute?.('target'))) return;
+        return originalSubmit.call(this);
+      };
+      guardedSubmit.__wasmAgentPopupGuard = true;
+      try { formProto.submit = guardedSubmit; submitInstalled = formProto.submit === guardedSubmit; }
+      catch { /* read-only prototype in some content-script realms */ }
+      originalRequestSubmit = formProto.requestSubmit;
+      if (submitInstalled && originalRequestSubmit) {
+        try {
+          formProto.requestSubmit = function (submitter) {
+            const target = submitter?.getAttribute?.('formtarget') ?? this.getAttribute?.('target');
+            if (!sameTabTarget(target)) return;
+            return originalRequestSubmit.call(this, submitter);
+          };
+        } catch { originalRequestSubmit = undefined; }
+      }
+    }
+    return () => {
+      document.removeEventListener('click', onClick, true);
+      document.removeEventListener('submit', onSubmit, true);
+      for (const restore of restores) restore();
+      if (formProto && submitInstalled && originalSubmit) {
+        try {
+          formProto.submit = originalSubmit;
+          if (originalRequestSubmit) formProto.requestSubmit = originalRequestSubmit;
+        } catch { /* read-only prototype; guard stays for this document */ }
+      }
+    };
+  }
+  globalThis.createWasmAgentBrowserPage = ({crossOrigin = false, validateNavigation, handoff, describeNavigation = false, riskPolicy, blockPopups = false} = {}) => {
+    let lease, uninstallPopupGuard;
     const page = (tabId, op, request, scopedOrigins, currentRiskPolicy = riskPolicy) => {
       if (op === 'capabilities') return {version: 1, available: true, actions, reason: null};
-      if (op === 'end') { lease = undefined; return null; }
+      if (op === 'end') {
+        lease = undefined;
+        uninstallPopupGuard?.();
+        uninstallPopupGuard = undefined;
+        return null;
+      }
+      if (blockPopups && ['snapshot', 'inspect', 'action'].includes(op))
+        uninstallPopupGuard ??= installPopupGuard();
       // Recheck at dispatch too. A verification prompt can appear after a snapshot.
       if (['snapshot','inspect','action'].includes(op) &&
           (/^(?:just a moment(?:…|\.{3})|verify you are human|attention required!.*cloudflare|人機驗證|安全性驗證|429 too many requests|403 forbidden)$/i.test(document.title?.trim()) ||
@@ -253,7 +378,7 @@
         // The form destination is known before submission: validate it like
         // a link destination (scoped origins, userscript https-only) instead
         // of discovering an unpairable page after the navigation.
-        try { destination = new URL(formDestination(el), location.href); }
+        try { destination = new URL(formDestination(el), document.baseURI); }
         catch { return clear('INVALID_NAVIGATION_URL'); }
         if (!['http:', 'https:'].includes(destination.protocol) || destination.username ||
             destination.password) return clear('INVALID_NAVIGATION_URL');
@@ -299,11 +424,13 @@
       } else if (action.type === 'scroll') {
         window.scrollBy({left: action.x, top: action.y, behavior: 'instant'});
       } else if (action.type === 'click' || action.type === 'submit') {
-        // Links that normally open a new tab stay in the controlled tab.
-        if (crossOrigin && el instanceof HTMLAnchorElement) {
+        // Links/forms that normally open a new tab stay in the controlled
+        // tab: their destination is known and gated above, unlike a
+        // page-JS popup, which the popup guard blocks outright.
+        if (el instanceof HTMLAnchorElement) {
           const original = el.getAttribute('target');
           const href = el.getAttribute('href');
-          const routed = handoff?.(destination);
+          const routed = crossOrigin ? handoff?.(destination) : undefined;
           el.setAttribute('target', '_self');
           if (routed) el.setAttribute('href', routed);
           try { el.click(); }
@@ -312,6 +439,23 @@
             if (el.getAttribute('target') === '_self') {
               if (original === null) el.removeAttribute('target');
               else el.setAttribute('target', original);
+            }
+          }
+        } else if (el.form) {
+          const form = el.form;
+          const originalFormTarget = form.getAttribute?.('target') ?? null;
+          const originalButtonTarget = el.getAttribute?.('formtarget') ?? null;
+          form.setAttribute?.('target', '_self');
+          el.setAttribute?.('formtarget', '_self');
+          try { el.click(); }
+          finally {
+            if (form.getAttribute?.('target') === '_self') {
+              if (originalFormTarget === null) form.removeAttribute?.('target');
+              else form.setAttribute?.('target', originalFormTarget);
+            }
+            if (el.getAttribute?.('formtarget') === '_self') {
+              if (originalButtonTarget === null) el.removeAttribute?.('formtarget');
+              else el.setAttribute?.('formtarget', originalButtonTarget);
             }
           }
         } else {

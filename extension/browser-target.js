@@ -2,7 +2,7 @@
   const api = globalThis.browser ?? globalThis.chrome;
   // describeNavigation: inspect reports click/submit destinations so the
   // agent-side stranger-origin gate can check them before approval.
-  const page = globalThis.createWasmAgentBrowserPage({crossOrigin:true,describeNavigation:true});
+  const page = globalThis.createWasmAgentBrowserPage({crossOrigin:true,describeNavigation:true,blockPopups:true});
   const {mark, clear, owns} = globalThis.createWasmAgentBrowserFrame();
   let snapshotEpoch;
   api.runtime.onMessage.addListener((message, sender, respond) => {

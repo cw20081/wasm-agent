@@ -264,12 +264,13 @@ test('job row alone cannot decrypt payload or credential (attack re-test)', asyn
   assert.deepEqual(verifyRow.key.usages, ['verify']);
 });
 
-test('provider epoch mismatch is explicit needs_attention, schedule kept', async () => {
+test('provider epoch mismatch is explicit needs_attention, schedule kept', async (t) => {
+  t.mock.timers.enable({apis:['Date'], now:Date.now()});
   const queue = makeQueue('t-epoch');
   await provision(queue, [bundle('epoch2')]); // provider changed after ticket issued
   await queue.handle({action: 'schedule-create', schedule: {id: 's-epoch', repeatMs: 60000},
     due: Date.now() + 30, ticket: await ticket(), payload: {task: 'recipe'}}, 'owner', () => {});
-  await new Promise(r => setTimeout(r, 80));
+  t.mock.timers.tick(80);
   await queue.wake();
   let listed;
   await queue.handle({action: 'list'}, 'owner', rows => { listed = rows; });
@@ -437,6 +438,26 @@ test('backup export carries no credential payload', async () => {
   assert.equal(exported.schedules[0].ticket.mac, undefined);
 });
 
+test('policy read does not poison backup export/import', async () => {
+  // Regression: opening the background settings reads the policy; that
+  // read used to store a row without `enabled`, and the exported backup
+  // then failed import with BG_INVALID.
+  const queue = makeQueue('t-backup-policy');
+  await queue.handle({action: 'policy'}, 'owner', () => {});
+  assert.equal(jobRows('t-backup-policy').some(row => row.id === 'background-policy'), false);
+  await queue.maintain({action: 'prepare'}, () => {});
+  let exported;
+  await queue.maintain({action: 'backup-export'}, r => { exported = r; });
+  assert.equal(exported.policy, null);
+  // Legacy archives already carrying the malformed policy still import.
+  const legacy = {schedules: [], policy: {id: 'background-policy'}};
+  const fresh = makeQueue('t-backup-policy-fresh');
+  await fresh.maintain({action: 'prepare'}, () => {});
+  await fresh.maintain({action: 'backup-import', data: legacy}, () => {});
+  const row = jobRows('t-backup-policy-fresh').find(r => r.id === 'background-policy');
+  assert.equal(row.enabled, false);
+});
+
 test('plugin scope: provisioned bundle callable only for granted id:tool', async () => {
   const wasm = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
   const sha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', wasm))]
@@ -585,7 +606,8 @@ test('browser host: empty browserActions denies every action', async () => {
   assert.equal(seen[2].op, 'end');
 });
 
-test('schedule validation errors name the cause; near-due schedule is not "past"', async () => {
+test('schedule validation errors name the cause; near-due schedule is not "past"', async (t) => {
+  t.mock.timers.enable({apis: ['Date'], now: Date.now()});
   const queue = makeQueue('t-schedule-errors');
   await provision(queue);
   const reminder = () => ticket({providerRef: null, secret: false,
@@ -603,11 +625,21 @@ test('schedule validation errors name the cause; near-due schedule is not "past"
   await assert.rejects(create({payload: {task: '  '}}), /BG_INVALID_TASK/);
   await assert.rejects(queue.handle({action: 'bogus'}, 'owner', () => {}),
     /BG_UNKNOWN_ACTION/);
-  // Due 30ms out: async ticket verification must not turn this into "past"
-  // (regression: created was captured after verifyTicket).
+  // Make verification cross the deadline deterministically. The one-shot
+  // reminder may fire in wake(), so use a separate future row for list/remove.
+  const verify = crypto.subtle.verify.bind(crypto.subtle);
+  t.mock.method(crypto.subtle, 'verify', async (...args) => {
+    const valid = await verify(...args);
+    t.mock.timers.tick(50);
+    return valid;
+  }, {times: 1});
+  const due = Date.now() + 30;
+  await create({due, schedule: {id: 'during-verify', repeatMs: null}});
+  assert.ok(Date.now() > due);
+
   let created;
   await queue.handle({action: 'schedule-create', schedule: {id: 'near-due', repeatMs: null},
-    due: Date.now() + 30, ticket: await reminder(), payload: {task: '喝水'}},
+    due: Date.now() + 60000, ticket: await reminder(), payload: {task: '喝水'}},
     'owner', row => { created = row; });
   assert.equal(created.state, 'scheduled');
   // list / duplicate / remove lifecycle.
@@ -693,7 +725,8 @@ test('revoking a domain recalls issued tickets; re-grant restores the schedule',
   assert.ok(audit.some(e => e.type === 'origin-grants-updated'));
 });
 
-test('unsynced or tampered grant copy fails closed; provider and reminder unaffected', async () => {
+test('unsynced or tampered grant copy fails closed; provider and reminder unaffected', async (t) => {
+  t.mock.timers.enable({apis: ['Date'], now: Date.now()});
   const providerBundle = {
     providerRef: {profileId: 'p1', credentialEpoch: 'epoch1'},
     provider: JSON.stringify([{kind: 'openai', base_url: 'https://provider.example/v1'},
@@ -741,7 +774,7 @@ test('unsynced or tampered grant copy fails closed; provider and reminder unaffe
     ticket: await ticket({providerRef: null, secret: false,
       scope: scope({tools: [], writePaths: [], readPaths: [], origins: [], memory: 'none'})}),
     payload: {task: '喝水'}}, 'owner', () => {});
-  await new Promise(r => setTimeout(r, 80));
+  t.mock.timers.tick(80);
   await reminderQueue.wake();
   assert.deepEqual(notifications.map(n => n.message), ['喝水']);
   // Synced, then the sealed copy is tampered with in storage: access
@@ -771,7 +804,8 @@ test('unsynced or tampered grant copy fails closed; provider and reminder unaffe
     e => e.message === 'BG_INVALID');
 });
 
-test('child ticket inherits revocation intersection', async () => {
+test('child ticket inherits revocation intersection', async (t) => {
+  t.mock.timers.enable({apis: ['Date'], now: Date.now()});
   const results = [];
   const queue = makeQueue('t-child-revoke', {
     browserCall: async () => ({ok: true}),
@@ -805,7 +839,7 @@ test('child ticket inherits revocation intersection', async () => {
   // Revoke after the child ticket was issued, before it runs.
   await queue.handle({action: 'origin-grants', browser: [], network: []},
     'owner', () => {});
-  await new Promise(r => setTimeout(r, 90));
+  t.mock.timers.tick(90);
   await queue.wake();
   assert.deepEqual(results, ['BG_ORIGIN_REVOKED']);
 });
@@ -837,4 +871,32 @@ test('grant sync CAS: stale version cannot resurrect a revocation; missing field
     e => e.message === 'BG_INVALID');
   // A genuinely newer sync still lands.
   await sync({browser: ['https://b.example'], network: [], version: 7});
+});
+
+test('cloud standby survives worker restart and policy updates until the next acquisition', async()=>{
+  const name = 'cloud-standby';
+  const queue = makeQueue(name);
+  const pause = async (worker,data) => {
+    for(const action of ['prepare','cloud-pause','resume'])
+      await worker.maintain({action,data},()=>{});
+  };
+  await provision(queue);
+  navigator.onLine=false;
+  try {
+    await queue.handle({action:'enqueue',ticket:await ticket(),payload:{task:'wait'}},'owner',()=>{});
+    await pause(queue,true);
+  } finally {
+    navigator.onLine=true;
+  }
+  let calls=0;
+  const restarted=makeQueue(name,{runtime:async()=>{
+    calls++;
+    return JSON.stringify({text:'done'});
+  }});
+  await restarted.handle({action:'policy',enabled:true},'owner',()=>{});
+  await restarted.wake();
+  assert.equal(calls,0);
+  await pause(restarted,false);
+  await restarted.wake();
+  assert.equal(calls,1);
 });

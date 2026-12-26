@@ -1,5 +1,6 @@
 // Explicit grants cover only requests issued through this broker. They are not
 // a security boundary for a same-origin, unsandboxed plugin.
+import {isProxySchemeUrl,proxyFetch} from './proxy-scheme.js';
 const key='wasm-agent-plugin-network-grants-v1';
 const clipboardKey='wasm-agent-plugin-clipboard-grants-v1';
 const read=()=>{try {const value=JSON.parse(localStorage.getItem(key)||'{}');return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}catch{return {};}};
@@ -101,6 +102,31 @@ export function revokeClipboardGrant(id){
 // boundary. Body is text only and capped at 1 MiB. Redirects fail closed.
 const allowedHeaders=new Set(['authorization','content-type','accept','x-api-key','x-goog-api-key','anthropic-version','anthropic-dangerous-direct-browser-access']);
 export async function pluginNetworkFetch(pkg,request,signal,socketOrigins=[]){
+  // Custom scheme: route through the registered connection-proxy plugin.
+  // The proxy layer authorizes the destination (scheme+host+plugin+method)
+  // and follows redirects with re-authorization; header/body limits below
+  // still apply to what a plugin may send.
+  if(isProxySchemeUrl(request.url)){
+    const method=(request.method || 'GET').toUpperCase();
+    if(!['GET','HEAD','POST'].includes(method))throw Error('Plugin network broker supports GET, HEAD and POST only');
+    const headers=[];
+    for(const pair of request.headers || []){
+      if(!Array.isArray(pair) || pair.length!==2 || typeof pair[0]!=='string' || typeof pair[1]!=='string' ||
+        !allowedHeaders.has(pair[0].toLowerCase()) || /[\r\n]/.test(pair[1]))throw Error('Plugin network header not allowed');
+      headers.push([pair[0],pair[1]]);
+    }
+    let body=null;
+    if(method==='POST'){
+      if(typeof request.body!=='string')throw Error('Plugin network POST body must be text');
+      if(new TextEncoder().encode(request.body).length>1024*1024)throw Error('Plugin network request body exceeds 1 MiB');
+      body=new TextEncoder().encode(request.body);
+    }
+    const response=await proxyFetch({url:request.url,method,headers,body},
+      {signal,callerPluginId:pkg.id});
+    const data=await response.arrayBuffer();
+    if(data.byteLength>16*1024*1024)throw Error('Plugin network response exceeds 16 MiB');
+    return {status:response.status,statusText:response.statusText,headers:[...response.headers],data};
+  }
   const url=new URL(request.url);
   if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.hash)throw Error('Invalid plugin network URL');
   const method=(request.method || 'GET').toUpperCase();

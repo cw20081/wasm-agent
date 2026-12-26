@@ -308,7 +308,7 @@ export function createJobQueue({
       {name: 'AES-GCM', length: 256}, false, ['encrypt', 'decrypt']);
   }
 
-  const enabled = rows => rows.some(row => row.id === POLICY && row.enabled);
+  const enabled = rows => rows.some(row => row.id === POLICY && row.enabled && !row.cloudPaused);
 
   async function verifyTicket(ticket, internal = false) {
     if (!ticket || ticket.v !== 2 || typeof ticket.ticketId !== 'string') throw Error('BG_TICKET_INVALID');
@@ -1306,13 +1306,18 @@ export function createJobQueue({
     } else if (message.action === 'policy') {
       const result = await transactJobs((store, rows) => {
         const policy = {...rows.find(row => row.id === POLICY), id: POLICY};
-        if(typeof message.daytime==='boolean')policy.daytime=message.daytime;
-        if ('startHour' in message || 'endHour' in message)
-          Object.assign(policy,reminderHours({...policy,...message}));
-        if (typeof message.enabled === 'boolean') policy.enabled = message.enabled;
-        if (typeof message.notifications === 'boolean') policy.notifications = message.notifications;
-        if (['en', 'zh-Hant'].includes(message.locale)) policy.locale = message.locale;
-        store.put(policy);
+        // Only a field that passes its type check counts as a write: a
+        // malformed value ({enabled:'yes'}) must not create a policy row
+        // with enabled coerced to false and silently disable background.
+        let writes = false;
+        if(typeof message.daytime==='boolean'){policy.daytime=message.daytime;writes=true;}
+        if ('startHour' in message || 'endHour' in message) { // reminderHours throws BG_INVALID on bad values
+          Object.assign(policy,reminderHours({...policy,...message})); writes = true;
+        }
+        if (typeof message.enabled === 'boolean') { policy.enabled = message.enabled; writes = true; }
+        if (typeof message.notifications === 'boolean') { policy.notifications = message.notifications; writes = true; }
+        if (['en', 'zh-Hant'].includes(message.locale)) { policy.locale = message.locale; writes = true; }
+        if (writes) store.put({...policy, enabled: !!policy.enabled});
         if (message.enabled === false) {
           for (const row of rows) {
             if (['held', 'queued', 'failed', 'interrupted', 'unlock_required'].includes(row.state)) store.delete(row.id);
@@ -1417,6 +1422,15 @@ export function createJobQueue({
 
   async function maintain(message, reply) {
     if (message.action === 'resume') { maintenance = false; await scheduleWake(); reply(true); return; }
+    if (message.action === 'cloud-pause') {
+      if (!maintenance || typeof message.data !== 'boolean') throw Error('BG_INVALID');
+      await transactJobs((store, rows) => {
+        const policy = rows.find(row => row.id === POLICY) ?? {id: POLICY, enabled: false};
+        store.put({...policy, cloudPaused: message.data});
+      });
+      reply(true);
+      return;
+    }
     if (message.action === 'backup-export') {
       if (!maintenance) throw Error('BG_DISABLED');
       await migrate();
@@ -1437,7 +1451,12 @@ export function createJobQueue({
           schedules.push({...base, ticket: {...row.ticket, mac: undefined}});
         }
       }
-      reply({policy: rows.find(row => row.id === POLICY) ?? null, schedules, version: 2});
+      const storedPolicy = rows.find(row => row.id === POLICY);
+      reply({policy: storedPolicy ? {id: POLICY, enabled: !!storedPolicy.enabled,
+        notifications: !!storedPolicy.notifications, daytime: !!storedPolicy.daytime,
+        ...reminderHours(storedPolicy),
+        locale: storedPolicy.locale === 'zh-Hant' ? 'zh-Hant' : 'en'} : null,
+        schedules, version: 2});
       return;
     }
     if (message.action === 'backup-import') {
@@ -1476,10 +1495,12 @@ export function createJobQueue({
             error: 'BG_REIMPORT_REQUIRES_REAUTHORIZE'});
         }
       }
-      if (data.policy && (data.policy.id !== POLICY || typeof data.policy.enabled !== 'boolean')) throw Error('BG_INVALID');
+      if (data.policy && (data.policy.id !== POLICY ||
+          (data.policy.enabled !== undefined && typeof data.policy.enabled !== 'boolean')))
+        throw Error('BG_INVALID');
       await transactJobs((store, rows) => {
         if (rows.length) throw Error('ui.backup.not_empty');
-        if (data.policy) store.add({id: POLICY, enabled: data.policy.enabled,
+        if (data.policy) store.add({id: POLICY, enabled: !!data.policy.enabled,
           notifications: !!data.policy.notifications, daytime:!!data.policy.daytime, ...reminderHours(data.policy), locale: data.policy.locale === 'zh-Hant' ? 'zh-Hant' : 'en'});
         for (const row of records) store.add(row);
       });

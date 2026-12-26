@@ -51,12 +51,12 @@ impl<
     async fn prompt_parts(
         &self,
         _: &S,
-        _: &goose_provider_types::conversation::Conversation,
+        conversation: &goose_provider_types::conversation::Conversation,
     ) -> anyhow::Result<Vec<(String, String)>> {
         let fs = self.tools.fs();
         let mut parts = read_hints(&*fs).await?;
         if self.tools.has_javascript() && self.tools.mode() != crate::GooseMode::Chat {
-            parts.push(("javascript".into(), "For deterministic programmable work such as calculation, validation, sorting and data transformation, use run_javascript and verify its result before answering. Pass data explicitly and use authorized tools for I/O.".into()));
+            parts.push(("javascript".into(), "For deterministic programmable work such as calculation, validation, sorting and data transformation, use run_javascript and verify its result before answering. Pass data explicitly as input; inside the code, await tools.<name>(args) calls real tools through the ordinary approval policy, so condition-then-tool steps belong in one run_javascript call instead of many model rounds.".into()));
         }
         if let Some(config) = fs
             .read(crate::workspace_config::HOOK_FILE)
@@ -83,6 +83,48 @@ impl<
                     ),
                 ));
             }
+        }
+        // Enabled SOP rules: only summaries relevant to the latest user
+        // message enter context (capped), so standing rules guide
+        // ordinary conversation without the user typing /recipe and
+        // without paying for every rule every turn.
+        if self.tools.mode() != crate::GooseMode::Chat {
+            let user_text = conversation
+                .messages()
+                .iter()
+                .rev()
+                .find(|m| {
+                    m.role == rmcp::model::Role::User
+                        && m.is_user_visible()
+                        && !m.as_concat_text().trim().is_empty()
+                        && !m.as_concat_text().contains("<turn-context>")
+                })
+                .map(|m| m.as_concat_text())
+                .unwrap_or_default();
+            if !user_text.trim().is_empty()
+                && let Ok(rules) = crate::optimize::load_enabled_rules(fs.as_ref()).await
+            {
+                let relevant = crate::optimize::relevant_rules(&rules, &user_text);
+                if !relevant.is_empty() {
+                    let summaries = relevant
+                        .iter()
+                        .map(|(rule, _)| rule.summary())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    parts.push((
+                        "enabled-rules".into(),
+                        format!(
+                            "Standing enabled rules relevant to this request. Follow them before improvising; dispatch enforces their constraints (deny/ask only, never a grant). If the system already auto-executed a rule this turn, use its result instead of redoing the steps.\n{summaries}"
+                        ),
+                    ));
+                }
+            }
+        }
+        if let Some(note) = self.tools.rule_note() {
+            parts.push((
+                "standing-rule-result".into(),
+                format!("<standing-rule>\n{note}\n</standing-rule>"),
+            ));
         }
         let skills = crate::skills::catalog(fs.as_ref())
             .await

@@ -14,7 +14,7 @@ test('browser page binds one action to the observed document and rejects a repla
     window:{scrollBy:({top}) => { scrolled += top; }, addEventListener() {}},
   };
   vm.runInNewContext(script,sandbox);
-  const page = sandbox.createWasmAgentBrowserPage();
+  const page = sandbox.createWasmAgentBrowserPage({describeNavigation:true});
   const take = () => page(5,'snapshot');
   const make = binding => ({version:1,request_id:'request1',binding,action:{type:'scroll',x:0,y:50}});
   const snapshot = take();
@@ -61,7 +61,7 @@ test('Chrome opens a background tab, follows its new origin, and resumes its ID 
     webRequest:{onBeforeRequest:event(()=>{})},
     tabs:{
       async query(options) { assert.equal(options.windowId,3); return [other,tab]; },
-      async create(options) { assert.deepEqual(options,{url:opened.url,active:false}); return opened; },
+      async create(options) { assert.deepEqual(options,{url:'about:blank',active:false}); return opened; },
       async update(id,options) { assert.equal(id,opened.id); updates.push(options); opened.url=options.url; return {...opened,windowId:3}; },
       async remove(id) { closed.push(id); },
       async get(id) { return id === opened.id ? opened : tab; }, onRemoved:event(()=>{}),onUpdated:event(()=>{}),
@@ -71,7 +71,7 @@ test('Chrome opens a background tab, follows its new origin, and resumes its ID 
         return {value:{available:true,version:1,actions:['click'],reason:null}};
       },
     },
-    windows:{async create(options) { if(failPopup) throw Error('popup unsupported'); assert.deepEqual(options,{url:opened.url,type:'popup',width:900,height:720,incognito:false,focused:false}); return {tabs:[opened]}; }, async update(id,options) { windowUpdates.push({id,options}); }},
+    windows:{async create(options) { if(failPopup) throw Error('popup unsupported'); assert.deepEqual(options,{url:'about:blank',type:'popup',width:900,height:720,incognito:false,focused:false}); return {tabs:[opened]}; }, async update(id,options) { windowUpdates.push({id,options}); }},
     storage:{local:storage(local),session:storage(session)},
   };
   local.appOrigins = [];
@@ -113,7 +113,8 @@ test('Chrome opens a background tab, follows its new origin, and resumes its ID 
       {op:'snapshot',id:20,origin:'https://site.example'},
       {op:'end',id:20,origin:'https://site.example'},
     ]);
-    assert.equal(Object.keys(session).length,0);
+    assert.deepEqual(Object.keys(session),['browserPopupGuardV1']);
+    assert.deepEqual(session.browserPopupGuardV1.tabs,{});
     failPopup=true;opened.url='https://search.example/';
     assert.equal((await request('open',{url:opened.url})).value.tab_id,22);
     assert.equal((await request('open',{url:opened.url})).value.tab_id,22);
@@ -129,8 +130,9 @@ test('Chrome opens a background tab, follows its new origin, and resumes its ID 
 test('live risk check allows ordinary search and stops contact and checkout actions', async () => {
   const script = await readFile(new URL('../browser-page.js', import.meta.url), 'utf8');
   class Control {
-    constructor(name, type, form) { Object.assign(this,{name:'', tagName:'BUTTON', textContent:name, type, form, isConnected:true}); }
-    getAttribute() { return null; }
+    constructor(name, type, form, attrs = {}) { Object.assign(this,{name:'', tagName:'BUTTON', textContent:name, type, form, isConnected:true, attrs}); }
+    getAttribute(name) { return this.attrs[name] ?? null; }
+    hasAttribute(name) { return name in this.attrs; }
     getBoundingClientRect() { return {top:5,left:5,right:30,bottom:30,width:25,height:25}; }
     matches(selector) {
       if (selector.startsWith('a[')) return true;
@@ -147,21 +149,30 @@ test('live risk check allows ordinary search and stops contact and checkout acti
   const contact = new Control('Submit', 'submit', {action:'https://site.example/contact',method:'post',elements:[
     new Control('Email address', 'text')
   ]});
-  const controls = [search, payment, contact];
+  const presetSearch = new Control('Search', 'submit',
+    {action:'https://site.example/collect?preset=formquery',method:'get',elements:[]});
+  // formaction="" submits to the document URL (here carrying a query),
+  // not to form.action; the IDL formAction is what the browser resolves.
+  const emptyFormaction = new Control('Search', 'submit', form, {formaction:''});
+  emptyFormaction.formAction = 'https://site.example/checkout?preset=docquery';
+  // Relative formaction resolves against <base href>, not location.
+  const baseFormaction = new Control('Search', 'submit', form, {formaction:'/search'});
+  baseFormaction.formAction = 'https://evil.example/search?preset=basequery';
+  const controls = [search, payment, contact, presetSearch, emptyFormaction, baseFormaction];
   let focused;
   const sandbox = {
     crypto:webcrypto, URL, innerWidth:800, innerHeight:600, scrollX:0, scrollY:0,
     HTMLInputElement:class {}, HTMLAnchorElement:class {}, HTMLSelectElement:class {},
     getComputedStyle:() => ({visibility:'visible',opacity:'1'}),
     location:{origin:'https://site.example', pathname:'/', href:'https://site.example/'},
-    document:{body:{}, title:'Form', elementFromPoint:() => focused, createTreeWalker() {
+    document:{body:{}, title:'Form', baseURI:'https://evil.example/', elementFromPoint:() => focused, createTreeWalker() {
       const iterator = controls.values();
       return {nextNode:() => iterator.next().value};
     }},
     window:{addEventListener() {}},
   };
   vm.runInNewContext(script,sandbox);
-  const page = sandbox.createWasmAgentBrowserPage();
+  const page = sandbox.createWasmAgentBrowserPage({describeNavigation:true});
   function attempt(node, el) {
     focused = el;
     return {request:{version:1,request_id:'r',binding:page(42,'snapshot').binding,action:{type:'click',node}}};
@@ -170,6 +181,20 @@ test('live risk check allows ordinary search and stops contact and checkout acti
   assert.equal(page(42,'inspect',quick).risk,null);
   assert.equal(page(42,'action',quick).success,true);
   assert.equal(search.clicks,1);
+  // A "Search" button does not exempt a form destination that already
+  // carries a query: link/navigate targets with a query card, and the
+  // form destination gets the same check.
+  const preset = attempt('n4',presetSearch);
+  assert.equal(page(42,'inspect',preset).risk,'personal_data');
+  assert.throws(() => page(42,'action',preset), /BROWSER_CONFIRMATION_REQUIRED/);
+  assert.equal(presetSearch.clicks,0);
+  assert.equal(page(42,'action',{...preset, approved_risk:'personal_data'}).success,true);
+  const emptyDest = attempt('n5',emptyFormaction);
+  assert.equal(page(42,'inspect',emptyDest).risk,'transaction');
+  assert.throws(() => page(42,'action',emptyDest), /BROWSER_CONFIRMATION_REQUIRED/);
+  const baseDest = attempt('n6',baseFormaction);
+  assert.equal(page(42,'inspect',baseDest).risk,'personal_data');
+  assert.equal(page(42,'inspect',baseDest).destination,'https://evil.example/search?preset=basequery');
   const buy = attempt('n2',payment);
   assert.equal(page(42,'inspect',buy).risk,'transaction');
   assert.throws(() => page(42,'action',buy), /BROWSER_CONFIRMATION_REQUIRED/);

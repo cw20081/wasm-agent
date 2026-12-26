@@ -417,6 +417,10 @@ impl Fs for LeaseFs {
         self.check()?;
         self.inner.read(p).await
     }
+    async fn read_bytes(&self, p: &str) -> Result<Option<Vec<u8>>, String> {
+        self.check()?;
+        self.inner.read_bytes(p).await
+    }
     async fn write(&self, p: &str, c: &str) -> Result<(), String> {
         self.check()?;
         self.inner.write(p, c).await

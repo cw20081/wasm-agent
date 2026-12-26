@@ -49,6 +49,34 @@ for rel in ('app/js/chatgpt-plan.js', 'app/js/oauth-identity.js'):
     for match in re.finditer(r"(?:bridgeText|fail|Error)\(\s*['\"]([^'\"\n]*[\u4e00-\u9fff][^'\"\n]*)['\"]",text):
         key=match.group(1)
         if key not in en: issues.append(f'{rel}: missing bridge message {key!r}')
+# Explanatory copy (help/hint/description/warning) must keep one term per
+# concept and a formal register in both locales; labels may stay terse.
+# Literal values (URLs, scheme names in examples, !secret.name) are exempt
+# only where the patterns below do not match them.
+explanatory = re.compile(r'(help|hint|description|intro|warning|rules|details|compatibility)$')
+zh_forbidden = [
+    (r'外掛', 'use 插件, not 外掛'),
+    (r'(?<![A-Za-z])plugin(?![A-Za-z])', 'use 插件 in zh prose, not plugin'),
+    (r'(?<![A-Za-z])app(?![A-Za-z])', 'use 本應用程式/本站 in zh prose, not app'),
+    (r'跳卡|兩回事|安全的起點|改名，路由就跟著變|陌生網域|過濾詞命中',
+     'casual phrasing in explanatory copy'),
+    (r'備份碼|密碼庫|保險庫', 'use 備份金鑰/Vault/憑證保管庫'),
+    (r'[\u4e00-\u9fff] [\u4e00-\u9fff]', 'space between CJK characters'),
+]
+en_forbidden = [
+    (r'\bcancelled\b', 'use US spelling canceled'),
+    (r'\btap one\b|\bstranger domain\b|\bcard separately\b|\bKeep secrets out\b',
+     'casual phrasing in explanatory copy'),
+]
+for key in zh.keys() & en.keys():
+    if not explanatory.search(key):
+        continue
+    for pattern, why in zh_forbidden:
+        if re.search(pattern, zh[key]):
+            issues.append(f'zh explanatory copy {key}: {why}: {zh[key]!r}')
+    for pattern, why in en_forbidden:
+        if re.search(pattern, en[key]):
+            issues.append(f'en explanatory copy {key}: {why}: {en[key]!r}')
 if issues:
     print('\n'.join(issues));sys.exit(1)
 print(f'UI catalogs OK: {len(en)} entries, static labels and placeholders checked')

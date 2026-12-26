@@ -594,7 +594,7 @@
     {
       "path": "tailscale.html",
       "url": "tailscale.html",
-      "sha256": "5b69cbd964e4d92443776f3b85496b57fc65133e46dd048276c7b5dc36d641a1"
+      "sha256": "7e57b96e9c567915ffd78ce5f560312908a57de3391fe7381f82b8ff96bb8f0d"
     },
     {
       "path": "tailscale-websocket.js",

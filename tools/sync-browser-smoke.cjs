@@ -64,11 +64,11 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
       await page.goto(origin);
       await ready(page);
       await page.evaluate((v) => localStorage.setItem('wasm-agent/vault/v1', v), fix.vault);
-      const unlock = async () => {
+      const unlock = async (gated = false) => {
         await ready(page);
         await page.fill('#key', fix.recovery);
         await page.click('#recovery');
-        await page.waitForSelector('#prompt');
+        await page.waitForSelector(gated ? '#cloud-open' : '#prompt');
       };
       await page.reload();
       await unlock();
@@ -178,7 +178,7 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
         console.log('reloaded file', JSON.stringify(await file()));
         first = false;
       };
-      return { file, sync, page };
+      return { file, sync, page, unlock };
     };
     const a = await create(),
       b = await create();
@@ -355,6 +355,12 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
     console.log(
       'PASS Linux MinIO, SigV4, browser CORS, separate Vaults, restored chat and offline merge',
     );
+    const head = endpoint + '/' + bucket + '/wasm-agent/head';
+    await a.page.unroute(head);
+    await require('./cloud-session-e2e.cjs')(a,b,'s3',replacement, async value=>{
+      if(value) await a.page.route(head,route=>route.fulfill({status:403,headers:{'Access-Control-Allow-Origin':'*'}}));
+      else await a.page.unroute(head);
+    });
   } finally {
     server.kill();
   }

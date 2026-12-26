@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 
 // Load the app-side manifest + proxy-client in a sandbox with a fake bridge.
-async function loadApp(probeValue, hostname = 'example.com') {
+async function loadApp(probeValue, hostname = 'example.com', probeFn = null) {
   const manifest = await readFile(new URL('../../app/js/companion-manifest.js', import.meta.url), 'utf8');
   const proxy = await readFile(new URL('../../app/js/proxy-client.js', import.meta.url), 'utf8');
   const calls = [];
@@ -15,7 +15,9 @@ async function loadApp(probeValue, hostname = 'example.com') {
   context.globalThis = context;
   context.wasmAgentPlan = (id, operation, json) => {
     calls.push({id, operation, json});
-    const promise = Promise.resolve(JSON.stringify(probeValue));
+    const promise = probeFn
+      ? probeFn(id, operation, json)
+      : Promise.resolve(JSON.stringify(probeValue));
     promise.cancel = () => {};
     return promise;
   };
@@ -119,6 +121,44 @@ test('native companion passes the gate', async () => {
   assert.equal(context.wasmAgentCompanions.extensionGuestHttp, true);
   await context.wasmAgentPlan('auto', 'background-job',
     JSON.stringify({request: {action: 'enqueue'}}));
+});
+
+test('gate waits only for its own kind; concurrent probes dedupe', async () => {
+  // Regression: the first sensitive operation after page load waited for
+  // BOTH companions to probe. An absent userscript takes the full
+  // connect-timeout/retry cycle (~16s) to report not_found, stalling an
+  // extension background-job provision behind it (near-term schedules
+  // then failed BG_SCHEDULE_PAST). The gate must await only its kind,
+  // and overlapping refresh/gate probes must share one in-flight probe.
+  let releaseUserscript;
+  const userscriptProbe = new Promise(resolve => { releaseUserscript = resolve; });
+  const {context, calls, manifest} = await loadApp(null, 'example.com',
+    (id, operation) => {
+      if (operation === 'probe' && id === 'userscript')
+        return userscriptProbe.then(() => { throw Error('auth.bridge.not_found'); });
+      if (operation === 'probe')
+        return Promise.resolve(JSON.stringify({http: true, guestHttp: true,
+          identity: {kind: 'extension', version: manifestRef.extension.version,
+            buildHash: manifestRef.extension.buildHash, protocol: 1,
+            integrity: true}}));
+      return Promise.resolve('{}');
+    });
+  const manifestRef = manifest;
+  // Refresh (both kinds) and the gated operation start together; the
+  // operation must complete while the userscript probe is still pending.
+  const refresh = context.wasmAgentProbeCompanions();
+  const refreshAgain = context.wasmAgentProbeCompanions();
+  await context.wasmAgentPlan('auto', 'background-job',
+    JSON.stringify({request: {action: 'provision'}}));
+  assert.equal(context.wasmAgentCompanions.extensionStatus, 'native');
+  assert.equal(calls.filter(c => c.operation === 'probe' && c.id === 'auto').length, 1,
+    'concurrent extension probes share one in-flight probe');
+  assert.equal(calls.filter(c => c.operation === 'probe' && c.id === 'userscript').length, 1,
+    'concurrent userscript probes share one in-flight probe');
+  releaseUserscript();
+  await Promise.all([refresh, refreshAgain]);
+  assert.equal(context.wasmAgentCompanions.userscriptStatus, 'unknown');
+  assert.equal(context.wasmAgentCompanions.extensionStatus, 'native');
 });
 
 test('loopback development permits an unknown companion without marking it native', async () => {

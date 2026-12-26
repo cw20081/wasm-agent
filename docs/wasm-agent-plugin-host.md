@@ -141,7 +141,7 @@ Component 清單的 `runtime.type` 改用 `component`，把 `interface.profile` 
 
 ### 工作區 Web 套件
 
-將既有檔案與 manifest 放入專用工作區目錄，再輸入 `/workspace/套件目錄/manifest.json`。單獨匯入 JSON 時，下載資源須使用絕對網址。可用 `workspaceAssets` 宣告路徑、URL 或小型 Base64 資源（每一筆都必須附 SHA-256，字串簡寫形式不再接受），並用 `workspaceResources` 將上游絕對網址映射至套件內檔案。宿主驗證安裝內容，重新掛載時比對完整性。解除安裝會清除程式下載的副本，並撤銷該插件的網路/剪貼簿授權、刪除密碼庫中的插件狀態、啟動設定與密碼授權，同 id 的後續插件不會繼承。工作區套件最多 512 MiB、4096 個檔案。較大的套件仍受瀏覽器記憶體、儲存空間和下載代理的個別限制。
+將既有檔案與 manifest 放入專用工作區目錄，再輸入 `/workspace/套件目錄/manifest.json`。單獨匯入 JSON 時，下載資源須使用絕對網址。可用 `workspaceAssets` 宣告路徑、URL 或小型 Base64 資源（每一筆都必須附 SHA-256，字串簡寫形式不再接受），並用 `workspaceResources` 將上游絕對網址映射至套件內檔案。宿主驗證安裝內容，重新掛載時比對完整性。解除安裝會清除程式下載的副本，並撤銷該插件的網路/剪貼簿授權、刪除密碼庫中的插件狀態、啟動設定與密碼授權，同 id 的後續插件不會繼承。工作區套件最多 2 GiB、4096 個檔案；釘選資產串流寫入 OPFS 並驗證 SHA-256，不整包進記憶體，配額不足會白話報錯。較大的套件仍受瀏覽器記憶體、儲存空間和下載代理的個別限制。
 
 Agent 可用 `wasm_ui_plugin__inspect` 掃描工作區套件的靜態相依，用 `wasm_ui_plugin__catalog` 查詢已安裝插件。靜態檢查無法證明執行期動態依賴可用。跨來源下載優先經可用的 extension／userscript broker。部署的 CSP 及 iframe 標頭見 [部署指南](deploy/README.md#csp-與外部連線)。
 

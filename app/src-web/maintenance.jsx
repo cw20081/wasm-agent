@@ -1,11 +1,12 @@
 import React,{useState} from 'react';
+import {InfoHeading} from './info-tip.jsx';
 import {Button,Group,Stack,Text,Modal} from '@mantine/core';
 import {checkVersion,clearApplication} from './maintenance.js';
 export function Maintenance({tr,stop,compact=false}){
  const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[reset,setReset]=useState(false);
  const run=async fn=>{setBusy(true);setMessage('');try{await fn();}catch(error){setMessage(tr(error.message||String(error)));}finally{setBusy(false);}};
  return <Stack gap="sm" className="application-maintenance">
- {!compact&&<><Text fw={600}>{tr('ui.maintenance.title')}</Text><Group><Button variant="default" disabled={busy} onClick={()=>run(async()=>{const result=await checkVersion();setMessage(tr(result.updated?'ui.maintenance.new_version':'ui.maintenance.latest',{current:result.current,latest:result.latest}));})}>{tr('ui.maintenance.check')}</Button><Button variant="default" disabled={busy} onClick={()=>run(()=>clearApplication({stop}))}>{tr('ui.maintenance.clear_cache')}</Button></Group><Text size="sm" c="dimmed">{tr('ui.maintenance.cache_help')}</Text></>}
+ {!compact&&<><InfoHeading text={tr('ui.maintenance.title')} hint={tr('ui.maintenance.cache_help')}/><Group><Button variant="default" disabled={busy} onClick={()=>run(async()=>{const result=await checkVersion();setMessage(tr(result.updated?'ui.maintenance.new_version':'ui.maintenance.latest',{current:result.current,latest:result.latest}));})}>{tr('ui.maintenance.check')}</Button><Button variant="default" disabled={busy} onClick={()=>run(()=>clearApplication({stop}))}>{tr('ui.maintenance.clear_cache')}</Button></Group></>}
  {compact
    ? <details><summary>{tr('ui.maintenance.advanced')}</summary><Button color="red" variant="subtle" disabled={busy} onClick={()=>setReset(true)}>{tr('ui.maintenance.reset')}</Button></details>
    : <Button color="red" variant="subtle" disabled={busy} onClick={()=>setReset(true)}>{tr('ui.maintenance.reset')}</Button>}

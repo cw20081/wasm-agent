@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>反應速度挑戰</title>
+<style>
+  :root{color-scheme:dark;--bg:#10151d;--card:#1a222f;--line:#2b3648;--text:#e6edf6;--muted:#93a4bb;--accent:#ffce39}
+  *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif;padding:16px;max-width:640px;margin-inline:auto}
+  h1{font-size:20px;margin:0 0 2px}.sub{color:var(--muted);font-size:13px;margin:0 0 14px}
+  #pad{width:100%;min-height:240px;border:2px solid var(--line);border-radius:16px;background:var(--card);color:var(--text);
+       font-size:24px;font-weight:700;cursor:pointer;padding:24px;transition:background .12s}
+  #pad small{display:block;font-size:14px;font-weight:400;color:var(--muted);margin-top:8px}
+  #pad.wait{background:#7f1d1d}#pad.go{background:#166534}#pad.early{background:#713f12}
+  #pad:focus-visible,button:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:10px;margin:14px 0}
+  .stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+  .stat b{font-size:20px;display:block}.stat span{color:var(--muted);font-size:12px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:14px}
+  .card h2{font-size:14px;margin:0 0 8px;color:var(--muted)}
+  ol{margin:0;padding-left:22px}li{margin:2px 0}
+  button{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 12px;font:inherit;cursor:pointer}
+  textarea{width:100%;min-height:80px;background:#0b0f16;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px;font:12px ui-monospace,monospace}
+  .controls{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+  .note{color:var(--muted);font-size:12px;margin:6px 0 0}
+  @media (prefers-reduced-motion:reduce){#pad{transition:none}}
+</style>
+</head>
+<body>
+<h1>反應速度挑戰</h1>
+<p class="sub">等方塊變綠的瞬間立刻點下去（或按空白鍵）。共 5 回合，太早點算犯規，該回合記 1000ms。</p>
+
+<button type="button" id="pad">點我開始<small>準備好之後點一下，變綠再點一次</small></button>
+
+<section class="stats" aria-label="成績摘要">
+  <div class="stat"><b id="round">0 / 5</b><span>回合</span></div>
+  <div class="stat"><b id="last">—</b><span>上一回合</span></div>
+  <div class="stat"><b id="best">—</b><span>最佳</span></div>
+  <div class="stat"><b id="avg">—</b><span>平均</span></div>
+  <div class="stat"><b id="rating">—</b><span>評級</span></div>
+</section>
+
+<section class="card"><h2>每回合成績</h2><div id="chart"></div><ol id="history"></ol></section>
+
+<section class="card">
+  <h2>匯出 / 匯入成績</h2>
+  <textarea id="io" aria-label="成績 JSON" spellcheck="false"></textarea>
+  <div class="controls">
+    <button type="button" id="export">匯出到上方欄位</button>
+    <button type="button" id="copy">複製</button>
+    <button type="button" id="import">從上方欄位匯入</button>
+    <button type="button" id="reset">重新開始</button>
+  </div>
+  <p class="note" id="io-status">成績只存在記憶體，關閉預覽前請匯出保存。</p>
+</section>
+
+<script type="application/json" id="app-data">
+{"roundsTotal":5,"falseStartMs":1000,"scores":[]}
+</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const cfg=JSON.parse($('app-data').textContent);
+let scores=Array.isArray(cfg.scores)?cfg.scores.slice():[];
+let phase='idle'; // idle | waiting | go | done
+let timer=0,shownAt=0;
+const pad=$('pad');
+
+const rating=avg=>avg===null?'—':avg<200?'閃電':avg<250?'敏捷':avg<320?'不錯':avg<420?'普通':'慢慢來';
+function render(){
+  const best=scores.length?Math.min(...scores):null;
+  const avg=scores.length?Math.round(scores.reduce((a,b)=>a+b,0)/scores.length):null;
+  $('round').textContent=Math.min(scores.length,cfg.roundsTotal)+' / '+cfg.roundsTotal;
+  $('last').textContent=scores.length?scores[scores.length-1]+' ms':'—';
+  $('best').textContent=best===null?'—':best+' ms';
+  $('avg').textContent=avg===null?'—':avg+' ms';
+  $('rating').textContent=rating(avg);
+  $('history').innerHTML=scores.map(s=>'<li>'+s+' ms'+(s>=cfg.falseStartMs?'（犯規）':'')+'</li>').join('');
+  // Inline SVG sparkline of round times (lower is better).
+  if(scores.length){
+    const w=560,h=90,max=Math.max(...scores,400);
+    const pts=scores.map((s,i)=>[scores.length===1?w/2:i*(w-40)/(scores.length-1)+20,h-10-(s/max)*(h-30)]);
+    $('chart').innerHTML='<svg viewBox="0 0 '+w+' '+h+'" width="100%" role="img" aria-label="反應時間折線圖">'
+      +'<polyline fill="none" stroke="#ffce39" stroke-width="2.5" points="'+pts.map(p=>p.join(',')).join(' ')+'"/>'
+      +pts.map((p,i)=>'<circle cx="'+p[0]+'" cy="'+p[1]+'" r="4" fill="#3b82f6"/><text x="'+p[0]+'" y="'+(p[1]-10)+'" fill="#93a4bb" font-size="11" text-anchor="middle">'+scores[i]+'</text>').join('')
+      +'</svg>';
+  }else $('chart').innerHTML='';
+}
+function setPad(cls,main,sub){pad.className=cls;pad.innerHTML=main+'<small>'+sub+'</small>';}
+function arm(){
+  phase='waiting';
+  setPad('wait','等綠色…','不要太早點！');
+  timer=setTimeout(()=>{phase='go';shownAt=performance.now();setPad('go','點！','就是現在');},
+    900+Math.random()*2600);
+}
+function finishRound(ms,early){
+  scores.push(ms);render();
+  if(scores.length>=cfg.roundsTotal){
+    phase='done';
+    const avg=Math.round(scores.reduce((a,b)=>a+b,0)/scores.length);
+    setPad('','完成！平均 '+avg+' ms · '+rating(avg),'點我再玩一輪（會清除本輪成績）');
+  }else{
+    phase='idle';
+    setPad(early?'early':'',early?'太早了！記 '+ms+' ms':ms+' ms','點我進入下一回合（'+(scores.length+1)+' / '+cfg.roundsTotal+'）');
+  }
+}
+function press(){
+  if(phase==='idle')arm();
+  else if(phase==='waiting'){clearTimeout(timer);finishRound(cfg.falseStartMs,true);}
+  else if(phase==='go')finishRound(Math.max(1,Math.round(performance.now()-shownAt)),false);
+  else if(phase==='done'){scores=[];render();arm();}
+}
+pad.addEventListener('click',press);
+document.addEventListener('keydown',e=>{
+  if(e.code==='Space'&&!e.repeat&&document.activeElement===pad){e.preventDefault();press();}
+});
+$('reset').addEventListener('click',()=>{
+  clearTimeout(timer);scores=[];phase='idle';render();
+  setPad('','點我開始','準備好之後點一下，變綠再點一次');
+});
+$('export').addEventListener('click',()=>{
+  $('io').value=JSON.stringify({roundsTotal:cfg.roundsTotal,falseStartMs:cfg.falseStartMs,scores},null,2);
+  $('io-status').textContent='已匯出，可複製保存。';
+});
+$('copy').addEventListener('click',async()=>{
+  if(!$('io').value)$('export').click();
+  try{await navigator.clipboard.writeText($('io').value);$('io-status').textContent='已複製到剪貼簿。';}
+  catch{$('io').select();document.execCommand('copy');$('io-status').textContent='已選取，請按 Ctrl/Cmd+C 複製。';}
+});
+$('import').addEventListener('click',()=>{
+  try{
+    const data=JSON.parse($('io').value);
+    if(!data||!Array.isArray(data.scores)||data.scores.some(s=>!(Number(s)>0)))throw new Error('格式需為 {"scores":[毫秒,...]}');
+    clearTimeout(timer);scores=data.scores.map(s=>Math.round(Number(s))).slice(0,cfg.roundsTotal);
+    phase=scores.length>=cfg.roundsTotal?'done':'idle';render();
+    setPad('',scores.length>=cfg.roundsTotal?'已匯入完整成績':'已匯入 '+scores.length+' 回合','點我繼續');
+    $('io-status').textContent='匯入成功。';
+  }catch(e){$('io-status').textContent='匯入失敗：'+e.message;}
+});
+render();
+</script>
+</body>
+</html>

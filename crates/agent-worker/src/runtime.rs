@@ -23,6 +23,10 @@ struct Remote {
     peer: Rc<Peer>,
     browser_turn: Rc<RefCell<Option<BrowserTurnState>>>,
     mcp_names: Rc<RefCell<Vec<String>>>,
+    /// Live `run_javascript` runs whose sandbox may call back into
+    /// tool dispatch (`_wasm_agent/js_tool`), keyed by run id.
+    js_runs: Rc<RefCell<std::collections::HashMap<String, Arc<dyn agent::JsToolCaller>>>>,
+    js_seq: Rc<Cell<u64>>,
 }
 impl Remote {
     async fn call(&self, method: &str, p: Value) -> Result<Value, String> {
@@ -47,11 +51,26 @@ impl agent::RemoteDelegate for Remote {
 }
 #[async_trait(?Send)]
 impl agent::JavaScript for Remote {
-    async fn run(&self, code: &str, input: &Value) -> Result<String, String> {
+    async fn run(
+        &self,
+        code: &str,
+        input: &Value,
+        tools: Option<Arc<dyn agent::JsToolCaller>>,
+    ) -> Result<String, String> {
+        let seq = self.js_seq.get() + 1;
+        self.js_seq.set(seq);
+        let run_id = format!("js-run-{seq}");
+        if let Some(tools) = tools {
+            self.js_runs.borrow_mut().insert(run_id.clone(), tools);
+        }
         let result = self
-            .call("_wasm_agent/javascript", json!({"code":code,"input":input}))
-            .await?;
-        result
+            .call(
+                "_wasm_agent/javascript",
+                json!({"code":code,"input":input,"runId":run_id}),
+            )
+            .await;
+        self.js_runs.borrow_mut().remove(&run_id);
+        result?
             .as_str()
             .map(str::to_owned)
             .ok_or_else(|| "Invalid JavaScript response".into())
@@ -767,7 +786,11 @@ impl Runtime {
                 ),
                 _ => false,
             };
-        let _gate = if settings_read {
+        // A JS sandbox tool callback arrives while the prompt that
+        // started the run still holds the gate; it must not queue
+        // behind itself.
+        let js_tool = method == "_wasm_agent/js_tool";
+        let _gate = if settings_read || js_tool {
             None
         } else {
             Some(
@@ -805,6 +828,22 @@ impl Runtime {
         }
         if method == "session/prompt" {
             return self.prompt(p).await;
+        }
+        if js_tool {
+            let run_id = text(&p, "runId")?;
+            let name = text(&p, "name")?;
+            let caller = self
+                .remote
+                .js_runs
+                .borrow()
+                .get(&run_id)
+                .cloned()
+                .ok_or_else(|| err("JavaScript run is no longer active"))?;
+            let value = caller
+                .call_tool(&name, p["arguments"].clone())
+                .await
+                .map_err(err)?;
+            return Ok(json!({"result": value}));
         }
         if self.busy.get() && !settings_read {
             return Err(err("session is busy"));
@@ -907,6 +946,40 @@ impl Runtime {
                 Ok(json!({}))
             }
             "_wasm_agent/settings/reviews" => Ok(json!(self.current()?.review_history().await.map_err(err)?)),
+            "_wasm_agent/settings/optimize" => {
+                let action = p["action"].as_str().unwrap_or("list");
+                match action {
+                    "review" => {
+                        let report = self.optimize_review().await.map_err(err)?;
+                        Ok(json!({"report": agent::optimize::report_text(&report),
+                            "drafts": report.drafts}))
+                    }
+                    "enable" => {
+                        let slug = text(&p, "slug")?;
+                        let path = agent::optimize::enable(self.fs().as_ref(), &slug)
+                            .await
+                            .map_err(err)?;
+                        Ok(json!({"enabled": path}))
+                    }
+                    "disable" => {
+                        let slug = text(&p, "slug")?;
+                        let disabled = agent::optimize::disable(self.fs().as_ref(), &slug)
+                            .await
+                            .map_err(err)?;
+                        Ok(json!({"disabled": disabled}))
+                    }
+                    _ => {
+                        let fs = self.fs();
+                        let drafts = agent::optimize::list_drafts(fs.as_ref())
+                            .await
+                            .map_err(err)?;
+                        let pins = agent::optimize::enabled_pins(fs.as_ref())
+                            .await
+                            .map_err(err)?;
+                        Ok(agent::optimize::drafts_json(&drafts, &pins))
+                    }
+                }
+            }
             "_wasm_agent/settings/commands" => {
                 let mut commands = agent::command::BUILTINS
                     .iter()
@@ -1010,6 +1083,135 @@ impl Runtime {
         }
         result
     }
+    /// Episodes from the current session plus recent past sessions
+    /// (read-only opens; nothing is written to those sessions).
+    async fn collect_episodes(&self) -> Vec<agent::optimize::Episode> {
+        let mut episodes = Vec::new();
+        let current = self.agent.borrow().clone();
+        if let Some(agent) = &current {
+            episodes.extend(agent.episodes());
+        }
+        let current_id = current.as_ref().map(|a| a.id().to_owned());
+        let ids: Vec<String> = self
+            .index
+            .borrow()
+            .sessions
+            .iter()
+            .take(50)
+            .map(|meta| meta.id.clone())
+            .filter(|id| Some(id) != current_id.as_ref())
+            .collect();
+        for id in ids {
+            let backend = Arc::new(Backend {
+                remote: self.remote.clone(),
+                config: self.config.clone(),
+            });
+            let (agent, _warn) = Agent::open(
+                backend,
+                Arc::new(self.remote.clone()),
+                Arc::new(self.remote.clone()),
+                Arc::new(RemoteFs {
+                    remote: self.remote.clone(),
+                    generation: self.generation.get(),
+                    session: id.clone(),
+                }),
+                &self.config.borrow().model.clone(),
+                &id,
+            )
+            .await;
+            episodes.extend(agent.episodes());
+        }
+        episodes
+    }
+    async fn optimize_review(&self) -> Result<agent::optimize::ReviewReport, String> {
+        let episodes = self.collect_episodes().await;
+        agent::optimize::review(self.fs().as_ref(), episodes).await
+    }
+    async fn optimize_command(&self, rest: &str) -> Result<String, String> {
+        let fs = self.fs();
+        let mut words = rest.split_whitespace();
+        match words.next() {
+            None | Some("review") => {
+                let report = self.optimize_review().await?;
+                Ok(agent::optimize::report_text(&report))
+            }
+            Some("list") => {
+                let drafts = agent::optimize::list_drafts(fs.as_ref()).await?;
+                let pins = agent::optimize::enabled_pins(fs.as_ref()).await?;
+                if drafts.is_empty() && pins.is_empty() {
+                    return Ok("目前沒有待審草稿，也沒有已啟用的自動優化 recipe。輸入 /optimize 可立即復盤。".into());
+                }
+                let mut lines = Vec::new();
+                for draft in &drafts {
+                    lines.push(format!(
+                        "待審 {}：成功 {}/{} 次、綁定工具 {}、證據意圖：{}。啟用：/optimize enable {}",
+                        draft.slug,
+                        draft.successes,
+                        draft.episodes,
+                        draft.bound_tools.join(", "),
+                        draft.intents.join("；"),
+                        draft.slug
+                    ));
+                }
+                for slug in pins.keys() {
+                    lines.push(format!(
+                        "已啟用 {slug}：一般對話相關時自動遵照（高信心自動執行程式化步驟），也可 /recipe .goose/recipes/{slug}.yaml 手動跑；停用：/optimize disable {slug}"
+                    ));
+                }
+                Ok(lines.join("\n"))
+            }
+            Some("enable") => {
+                let slug = words
+                    .next()
+                    .ok_or("用法：/optimize enable 草稿名（先用 /optimize list 看待審草稿）")?;
+                let path = agent::optimize::enable(fs.as_ref(), slug).await?;
+                Ok(format!(
+                    "已啟用自動優化 recipe：{path}（雜湊已釘選）。之後一般對話相關時自動遵照此規則，高信心自動執行程式化步驟，不必打 /recipe；每次工具呼叫仍走一般授權派發。"
+                ))
+            }
+            Some("disable") => {
+                let slug = words
+                    .next()
+                    .ok_or("用法：/optimize disable 規則名（先用 /optimize list 看已啟用）")?;
+                if agent::optimize::disable(fs.as_ref(), slug).await? {
+                    Ok(format!(
+                        "已停用規則 {slug}：一般對話不再自動遵照，recipe 檔案保留但不生效。"
+                    ))
+                } else {
+                    Err(format!("找不到已啟用規則：{slug}"))
+                }
+            }
+            Some(other) => Err(format!(
+                "未知 /optimize 參數 {other}；用法：/optimize、/optimize list、/optimize enable 草稿名、/optimize disable 規則名"
+            )),
+        }
+    }
+    /// Post-turn hook: record a cheap observation mark for the turn that
+    /// just finished; when the same tool sequence crosses the threshold,
+    /// run one deterministic review (no model call) so a pending draft
+    /// appears for human approval. Failures are swallowed: optimisation
+    /// must never break or delay the conversation beyond file I/O.
+    async fn observe_turn(&self, agent: &Rc<Agent>) {
+        let Some(episode) = agent.episodes().into_iter().last() else {
+            return;
+        };
+        if episode.steps.is_empty() {
+            return;
+        }
+        let mark = agent::optimize::Observation {
+            session: agent.id().to_owned(),
+            tools: episode.steps.iter().map(|s| s.tool.clone()).collect(),
+            success: episode.success,
+            corrected: episode.corrected,
+            at_ms: js_sys::Date::now() as u64,
+        };
+        if let Ok(repeats) =
+            agent::optimize::record_observation(self.fs().as_ref(), mark).await
+            && repeats >= agent::optimize::MIN_EPISODES
+        {
+            let _ = self.optimize_review().await;
+        }
+    }
     async fn prompt(&self, p: Value) -> Result<Value, RpcError> {
         let req: acp::PromptRequest =
             serde_json::from_value(p.clone()).map_err(|e| RpcError::invalid(e.to_string()))?;
@@ -1057,6 +1259,10 @@ impl Runtime {
         let result = self
             .run_input(&agent, &input, p["_meta"]["wasm_agent"]["handoff"].as_str(),p["preferenceScope"].as_str())
             .await;
+        if result.is_ok() && !input.trim_start().starts_with('/') {
+            // Cheap auto-optimise mark; never blocks or fails the reply.
+            self.observe_turn(&agent).await;
+        }
         drop(browser_turn);
         self.load_index().await;
         let mut idx = self.index.borrow().clone();
@@ -1099,6 +1305,16 @@ impl Runtime {
                     .into_iter()
                     .find(|entry| entry.command.eq_ignore_ascii_case(name))
                     .ok_or_else(|| err(parse_error))?;
+                if let Some(script) = agent::recipes::prepare_script_shortcut(
+                    self.fs().as_ref(),
+                    &shortcut.recipe_path,
+                    value.trim(),
+                )
+                .await
+                .map_err(err)?
+                {
+                    return Ok(run_recipe_script(agent, self.fs().as_ref(), input, &shortcut.recipe_path, &script).await);
+                }
                 prepared = agent::recipes::prepare_shortcut(
                     self.fs().as_ref(),
                     &shortcut.recipe_path,
@@ -1341,10 +1557,25 @@ impl Runtime {
                 }
                 Command::Recipe(rest) => {
                     let (path, args) = agent::recipes::command_args(rest).map_err(err)?;
+                    if let Some(script) =
+                        agent::recipes::prepare_script(self.fs().as_ref(), &path, args)
+                            .await
+                            .map_err(err)?
+                    {
+                        return Ok(run_recipe_script(agent, self.fs().as_ref(), input, &path, &script).await);
+                    }
                     prepared = agent::recipes::prepare(self.fs().as_ref(), &path, args)
                         .await
                         .map_err(err)?;
                     (prepared.as_str(), false)
+                }
+                Command::Optimize(rest) => {
+                    let reply = self.optimize_command(rest).await.map_err(err)?;
+                    agent
+                        .record_local_turn(input, &reply)
+                        .await
+                        .map_err(err)?;
+                    return Ok(reply);
                 }
                 Command::Export => {
                     let data = agent.export_encrypted().await.map_err(err)?;
@@ -1437,6 +1668,67 @@ impl Runtime {
         })
     }
 }
+/// Execute a recipe's JavaScript block directly (no model turn). Tool
+/// calls inside the code go through the ordinary approval policy. The
+/// command and its outcome are recorded as a real conversation turn so
+/// the result stays in the transcript (and after reload) instead of a
+/// transient composer popover that reads as "back to the input box".
+/// First meaningful line of an error, without wasm/JS stack frames:
+/// failure causes shown to the user must be plain language, not a
+/// multi-screen stack trace.
+fn plain_error(error: &str) -> String {
+    let line = error
+        .lines()
+        .map(str::trim)
+        .find(|line| {
+            !line.is_empty()
+                && !line.contains("wasm-function")
+                && !line.contains("@http")
+                && !line.starts_with("at ")
+        })
+        .unwrap_or("未知錯誤");
+    let line = line
+        .split(" (")
+        .next()
+        .unwrap_or(line)
+        .trim_end_matches([':', ' ']);
+    let mut out: String = line.chars().take(400).collect();
+    if line.chars().count() > 400 {
+        out.push('…');
+    }
+    out
+}
+async fn run_recipe_script(
+    agent: &Rc<Agent>,
+    fs: &dyn Fs,
+    input: &str,
+    path: &str,
+    script: &agent::recipes::RecipeScript,
+) -> String {
+    let outcome = match agent::optimize::verify_pin(fs, path).await {
+        Err(e) => Err(e),
+        Ok(()) => agent.run_javascript(&script.code, &script.input).await,
+    };
+    let reply = match outcome {
+        Ok(result) => {
+            let pretty = serde_json::from_str::<Value>(&result)
+                .ok()
+                .and_then(|v| serde_json::to_string_pretty(&v).ok())
+                .unwrap_or(result);
+            format!(
+                "Recipe 執行完成：{path}\n\n結果：\n```json\n{pretty}\n```"
+            )
+        }
+        Err(e) => format!(
+            "Recipe 執行失敗，沒有完成：{path}\n\n原因：{}\n\n已完成的工具操作不會自動回復。輸入框按 ↑ 可叫回剛才的指令，修正後重送。",
+            plain_error(&e)
+        ),
+    };
+    if let Err(e) = agent.record_local_turn(input, &reply).await {
+        return format!("{reply}\n\n（警告：結果寫入對話紀錄失敗：{e}）");
+    }
+    reply
+}
 struct Busy<'a>(&'a Cell<bool>);
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
@@ -1485,6 +1777,8 @@ pub fn start() -> Result<(), JsValue> {
             peer: peer.clone(),
             browser_turn: Default::default(),
             mcp_names: Default::default(),
+            js_runs: Default::default(),
+            js_seq: Default::default(),
         },
         peer: peer.clone(),
         config: cfg,

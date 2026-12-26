@@ -1,5 +1,7 @@
 import React,{useEffect,useLayoutEffect,useState} from 'react';
-import {Button,FileButton,Group,Progress,Stack,Switch,Text,Textarea,TextInput} from '@mantine/core';
+import {Button,FileButton,Group,Paper,Progress,Stack,Switch,Text,Textarea,TextInput} from '@mantine/core';
+import {InfoHeading,InfoLabel,InfoTip} from './info-tip.jsx';
+import {PluginSchemeSettings} from './scheme-settings.jsx';
 import {bindPluginVault,changePackage,installPackage,installPackageSource,isSupportedPlugin,packages,pluginCapabilities,secretReferences,watchPackages,updateWorkspaceManifest,setPackageSandbox} from './tool-registry.js';
 import {clipboardGranted,networkGrants,revokeClipboardGrant,revokeNetworkGrant} from './plugin-network.js';
 const runtimeLabels={core:'ui.tools.core',wasi:'ui.tools.wasi',component:'ui.tools.component'};
@@ -48,8 +50,7 @@ export function ToolPackages({tr,rows,client,onLaunchChange,runningIds=[],onForc
     finally{setBusy(false);setProgress(null);}
   };
   return <Stack gap="sm">
-    <Text size="sm">{tr('ui.tools.description')}</Text>
-    <Text size="sm">{tr('ui.tools.examples_title')}</Text>
+    <InfoHeading text={tr('ui.tools.examples_title')} hint={tr('ui.tools.description')}/>
     <Group gap="xs">
       {[['ui.tools.example_photocraft','https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/photocraft/manifest.json'],
         ['ui.tools.example_deckcraft','https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/deckcraft/manifest.json'],
@@ -68,7 +69,7 @@ export function ToolPackages({tr,rows,client,onLaunchChange,runningIds=[],onForc
       {progress.loaded>0&&<Text size="xs">{(progress.loaded/1048576).toFixed(1)} MiB{progress.total>0 ? ` / ${(progress.total/1048576).toFixed(1)} MiB` : ''}</Text>}
       <Progress value={progress.total>0 ? Math.min(100,100*progress.loaded/progress.total) : 100} animated={!(progress.total>0)} />
     </Stack>}
-    {rows.map(row=><Stack key={row.id} gap="xs">
+    {rows.map(row=><Paper key={row.id} withBorder radius="md" p="sm" data-plugin-block={row.id}><Stack gap="xs">
       <Group gap="xs">
         <Text fw={600}>{row.builtin?tr(row.name):row.name}</Text>
         <Text size="xs" c="dimmed">{row.version}</Text>
@@ -83,7 +84,7 @@ export function ToolPackages({tr,rows,client,onLaunchChange,runningIds=[],onForc
         <CapabilitySummary row={row} tr={tr}/>
         {client&&<SecretGrants row={row} client={client} tr={tr}/>}
         <Group gap="xs">
-          <Switch label={tr('ui.tools.enabled')} disabled={busy||!isSupportedPlugin(row)} checked={row.enabled&&isSupportedPlugin(row)} onChange={event=>{
+          <Switch style={{flexShrink:0}} label={tr('ui.tools.enabled')} disabled={busy||!isSupportedPlugin(row)} checked={row.enabled&&isSupportedPlugin(row)} onChange={event=>{
             const checked=event.currentTarget.checked;
             perform(()=>changePackage(row.id,checked));
           }}/>
@@ -126,15 +127,18 @@ export function ToolPackages({tr,rows,client,onLaunchChange,runningIds=[],onForc
           }}>{tr('ui.tools.remove')}</Button>
         </Group>
         {row.workspaceManifest&&<Stack gap={2}>
-          <Switch label={tr('ui.tools.sandbox')} checked={row.sandbox!==false} disabled={busy}
-            onChange={event=>{const enabled=event.currentTarget.checked;perform(()=>setPackageSandbox(row.id,enabled));}}/>
-          <Text size="xs" c="dimmed">{tr(row.sandbox!==false?'ui.tools.sandbox_on_help':'ui.tools.sandbox_off_help')}</Text>
+          <Group gap={4} wrap="nowrap">
+            <Switch style={{flexShrink:0}} label={tr('ui.tools.sandbox')} checked={row.sandbox!==false} disabled={busy}
+              onChange={event=>{const enabled=event.currentTarget.checked;perform(()=>setPackageSandbox(row.id,enabled));}}/>
+            <InfoTip text={tr(row.sandbox!==false?'ui.tools.sandbox_on_help':'ui.tools.sandbox_off_help')} label={tr('ui.tools.sandbox')}/>
+          </Group>
         </Stack>}
         {row.workspaceManifest&&<NetworkGrants id={row.id} tr={tr}/>}
+        {row.workspaceManifest&&row.headless&&<PluginSchemeSettings key={'schemes-'+row.id} tr={tr} pkg={row}/>}
         {row.workspaceLaunchDefaults&&client&&<LaunchSettings key={row.revision} pkg={row} client={client}
           tr={tr} busy={busy} perform={perform} onSaved={()=>onLaunchChange?.(row.id)}/>}
       </>}
-    </Stack>)}
+    </Stack></Paper>)}
     {notice&&<Text role="alert">{tr(notice)}</Text>}
   </Stack>;
 }
@@ -146,7 +150,7 @@ function LaunchSettings({pkg,client,tr,busy,perform,onSaved}) {
   },null,2)));
   if(draft===null)return <Button variant="default" disabled={busy} onClick={load}>{tr('ui.tools.launch_settings')}</Button>;
   return <Stack gap="xs">
-    <Textarea label={tr('ui.tools.launch_settings')} description={tr('ui.tools.launch_settings_help')}
+    <Textarea label={<InfoLabel text={tr('ui.tools.launch_settings')} hint={tr('ui.tools.launch_settings_help')}/>}
       value={draft} onChange={event=>setDraft(event.currentTarget.value)} autosize minRows={4} maxRows={16}
       spellCheck={false} styles={{input:{fontFamily:'monospace'}}}/>
     <Group gap="xs">
@@ -193,6 +197,6 @@ function SecretGrants({row,client,tr}) {
 function NetworkGrants({id,tr}) {
   const [grants,setGrants]=useState(()=>networkGrants(id));
   useEffect(()=>{const update=()=>setGrants(networkGrants(id));addEventListener('wasm-agent-network-grants',update);return()=>removeEventListener('wasm-agent-network-grants',update);},[id]);
-  return <Stack gap={2}><Text size="xs" c="dimmed">{tr('ui.tools.network_help')}</Text>{grants.map(origin=><Group key={origin} gap="xs"><Text size="xs">{origin}</Text><Button size="compact-xs" variant="subtle" onClick={()=>revokeNetworkGrant(id,origin)}>{tr('ui.tools.network_revoke')}</Button></Group>)}
+  return <Stack gap={2}><InfoHeading text={tr('ui.tools.network_grants')} hint={tr('ui.tools.network_help')}/>{grants.map(origin=><Group key={origin} gap="xs"><Text size="xs">{origin}</Text><Button size="compact-xs" variant="subtle" onClick={()=>revokeNetworkGrant(id,origin)}>{tr('ui.tools.network_revoke')}</Button></Group>)}
     {clipboardGranted(id)&&<Group gap="xs"><Text size="xs">{tr('ui.tools.clipboard_grant')}</Text><Button size="compact-xs" variant="subtle" onClick={()=>revokeClipboardGrant(id)}>{tr('ui.tools.network_revoke')}</Button></Group>}</Stack>;
 }

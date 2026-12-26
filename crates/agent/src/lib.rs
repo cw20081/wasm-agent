@@ -22,6 +22,7 @@ pub mod hints;
 mod index;
 mod log;
 pub mod mcp;
+pub mod optimize;
 mod provider;
 mod system_one;
 mod task_plan;
@@ -49,6 +50,7 @@ pub use provider::BrokerProvider;
 pub use session::{Agent, Turn, TurnCancelled};
 pub use tools::{
     ApprovalRequest, Approver, AuditSink, BrowserOriginGrants, Decision, FileTools, JavaScript,
+    JsToolCaller,
     OriginPurpose, RemoteDelegate, ToolGate, UiTool, UiTools, annotation_needs_approval,
     needs_approval,
 };

@@ -149,6 +149,23 @@ impl Operation<Session, Effect> for Instructions {
                 "For a request to evaluate or install a WASM artifact, project, or URL as a plugin, first call load_skill with name wasm-plugin.".into(),
             ));
             parts.push((
+                "mini-app-skill".into(),
+                "For a request to make a personal mini app, dashboard, tracker, calculator, or small game the user can open and use immediately, first call load_skill with name mini-app."
+                    .into(),
+            ));
+            parts.push((
+                "personal-billing-audit-skill".into(),
+                "For auditing workspace invoices, receipts, orders, or refunds (who still owes the user, what is unpaid, which refunds never arrived, duplicate charges), first call load_skill with name personal-billing-audit.".into(),
+            ));
+            parts.push((
+                "price-compare-loop-skill".into(),
+                "For comparing a product's live price across several merchant websites in browser tabs, first call load_skill with name price-compare-loop.".into(),
+            ));
+            parts.push((
+                "n8n-migration-skill".into(),
+                "For a user coming from n8n, an n8n workflow export, or how a workflow/node/trigger translates, first call load_skill with name n8n-migration.".into(),
+            ));
+            parts.push((
                 "canvas-plugin-skill".into(),
                 "For a canvas task in an installed WASM Plugin, first call load_skill with name canvas-plugin.".into(),
             ));
@@ -404,6 +421,7 @@ impl Agent {
         };
         let conversation = event::replay(&events);
         let tools = Arc::new(FileTools::new(workspace.clone()));
+        tools.bind_self();
         tools.set_audit(log.clone());
         tools.set_services(services.clone());
         if let Some(javascript) = execution.javascript.lock().unwrap().clone() {
@@ -581,6 +599,46 @@ impl Agent {
     pub fn clear_javascript(&self) {
         *self.delegations.execution.javascript.lock().unwrap() = None;
         self.tools.clear_javascript();
+    }
+    /// Run a recipe's JavaScript block directly through the
+    /// `run_javascript` tool (approval, sandbox, `tools.*` callback),
+    /// without a model turn.
+    pub async fn run_javascript(
+        &self,
+        code: &str,
+        input: &serde_json::Value,
+    ) -> Result<String, String> {
+        let mut args = serde_json::Map::new();
+        args.insert("code".into(), serde_json::Value::String(code.into()));
+        args.insert("input".into(), input.clone());
+        let (is_error, text) = self
+            .tools
+            .call_tool_value("recipe-script", "run_javascript", args)
+            .await;
+        if is_error { Err(text) } else { Ok(text) }
+    }
+    /// Record a local (no model turn) execution as a real conversation
+    /// turn: the user's command and the outcome stay in the transcript
+    /// and survive reload, instead of living in a transient composer
+    /// popover that the next keystroke erases.
+    pub async fn record_local_turn(&self, user: &str, assistant: &str) -> Result<()> {
+        if let Some(why) = self.blocked.lock().unwrap().clone() {
+            return Err(anyhow!(why));
+        }
+        self.runtime()
+            .commit(vec![
+                Event::Append {
+                    message: Message::user().with_text(user),
+                },
+                Event::Append {
+                    message: Message::assistant().with_text(assistant),
+                },
+            ])
+            .await
+    }
+    /// Episodes mined from this session's history for auto-optimise review.
+    pub fn episodes(&self) -> Vec<crate::optimize::Episode> {
+        crate::optimize::extract_episodes(&self.id, &self.conversation_messages())
     }
     pub fn set_javascript(&self, javascript: Arc<dyn crate::JavaScript>) {
         *self.delegations.execution.javascript.lock().unwrap() = Some(javascript.clone());
@@ -1190,6 +1248,86 @@ impl Agent {
             .commit(vec![user.to_event()?, context.to_event()?])
             .await?;
 
+        // Standing enabled rules apply to ordinary conversation: relevant
+        // rules constrain dispatch this turn, and a clear strong match
+        // auto-runs its programmatic steps before the model turn — the
+        // user does not need to remember /recipe. Conflicting strong
+        // matches never auto-run; the model sees both summaries and asks.
+        struct RuleScope<'a>(&'a FileTools);
+        impl Drop for RuleScope<'_> {
+            fn drop(&mut self) {
+                self.0.set_active_rules(Vec::new());
+                self.0.set_rule_note(None);
+            }
+        }
+        let _rule_scope = RuleScope(&self.tools);
+        if !plan && self.tools.mode() != crate::GooseMode::Chat && !text.trim_start().starts_with('/')
+        {
+            let fs = self.workspace_fs();
+            match crate::optimize::load_enabled_rules(fs.as_ref()).await {
+                Err(e) => {
+                    // Corrupt registry: rules are off this turn, visibly,
+                    // never silently (constraints would otherwise vanish).
+                    self.tools.set_rule_note(Some(format!(
+                        "已定義規則載入失敗（{e}），本回合未套用任何規則、未自動執行。請檢查 .goose/optimize/enabled.json 後再試，並告知使用者。"
+                    )));
+                }
+                Ok(rules) => {
+                // Dispatch constraints cover more rules than the context
+                // summary cap, so a 4th relevant rule still protects inputs.
+                let relevant = crate::optimize::constraint_rules(&rules, text, 20);
+                self.tools.set_active_rules(
+                    relevant.iter().map(|(rule, _)| (*rule).clone()).collect(),
+                );
+                let strong: Vec<_> = relevant
+                    .iter()
+                    .filter(|(_, score)| *score >= crate::optimize::STRONG_SCORE)
+                    .collect();
+                let conflict = strong.len() >= 2 && strong[0].1 - strong[1].1 < 3;
+                let mut note: Option<String> = None;
+                if conflict {
+                    note = Some(format!(
+                        "已定義規則衝突：{} 與 {} 都高度符合本次請求，系統未自動執行任何一條。請先向使用者確認要用哪一條，不要自行挑選。",
+                        strong[0].0.slug, strong[1].0.slug
+                    ));
+                } else if let Some((rule, score)) = strong.first() {
+                    if let Some(block) = rule.auto_run_block(text) {
+                        note = Some(format!(
+                            "已定義規則 {} 相關（相關性 {score}）但{block}。請依規則摘要回覆，不要自行執行其步驟。",
+                            rule.slug
+                        ));
+                    } else if rule.has_script && self.tools.has_javascript() {
+                        match crate::recipes::prepare_script(fs.as_ref(), &rule.path, "").await {
+                            Ok(Some(script)) => {
+                                let outcome = self.run_javascript(&script.code, &script.input).await;
+                                note = Some(match outcome {
+                                    Ok(result) => format!(
+                                        "已定義規則 {} 高度符合本次請求（相關性 {score}），系統已自動執行其程式化步驟（每次工具呼叫仍走一般授權派發）。結果：{result}\n請依此結果回覆使用者，不要重做相同步驟。",
+                                        rule.slug
+                                    ),
+                                    Err(e) => format!(
+                                        "已定義規則 {} 高度符合本次請求（相關性 {score}），系統自動執行其程式化步驟但未完成：{e}\n前段步驟可能已生效；先檢查輸出檔現況再決定，不要整段重跑、不要重試被拒絕的呼叫；向使用者說明並依規則約束處理。",
+                                        rule.slug
+                                    ),
+                                });
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                note = Some(format!(
+                                    "已定義規則 {} 相關但無法自動執行（{e}）。請依規則摘要處理，缺參數先向使用者確認。",
+                                    rule.slug
+                                ));
+                            }
+                        }
+                    }
+                }
+                if let Some(note) = note {
+                    self.tools.set_rule_note(Some(note));
+                }
+                }
+            }
+        }
+
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut router = crate::system_one::TurnProvider::new(
             self.provider.clone(), self.provider.backend(), text, &turn_id, !plan, self.tools.clone(), tx.clone(),
@@ -1750,8 +1888,8 @@ mod tests {
         )
         .await;
         a.send("initial constraints").await.unwrap();
-        a.send(&"history".repeat(1000)).await.unwrap();
-        a.send(&"next".repeat(2000)).await.unwrap();
+        a.send(&"history".repeat(3000)).await.unwrap();
+        a.send(&"next".repeat(6000)).await.unwrap();
         assert_eq!(
             *backend.calls.lock().unwrap(),
             4,
@@ -1761,7 +1899,7 @@ mod tests {
         assert!(
             messages
                 .iter()
-                .any(|m| m.is_agent_visible() && m.as_concat_text() == "next".repeat(2000))
+                .any(|m| m.is_agent_visible() && m.as_concat_text() == "next".repeat(6000))
         );
         assert_eq!(a.transcript().len(), 6);
     }
@@ -1907,7 +2045,7 @@ mod tests {
         let recipe = crate::recipes::prepare(workspace.as_ref(), "recipes/weather.yaml", "").await.unwrap();
         let first = agent.send(&recipe).await.unwrap().assistant;
         assert!(first.contains("weather result"), "reply={first:?}, recipe={recipe:?}, requests={:?}, conversation={:?}", backend.requests.lock().unwrap(), agent.conversation_messages());
-        assert!(agent.send("Show file info for /workspace/report.md").await.unwrap().assistant.contains("utf8_bytes"));
+        assert!(agent.send("Show file info for /workspace/report.md").await.unwrap().assistant.contains("bytes"));
         assert!(agent.send("List the workspace").await.unwrap().assistant.contains("report.md"));
         assert!(full.seen.lock().unwrap().is_empty(), "successful fast path must make zero System 2 requests");
         assert_eq!(backend.requests.lock().unwrap()[0]["state"], recipe);

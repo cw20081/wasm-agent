@@ -1,0 +1,13 @@
+id,kind,status,counterparty,amount,currency,due_date,order_id,merchant,note
+INV-2026-001,receivable,unpaid,Example Client A,18000,TWD,2026-12-10,,,"overdue receivable"
+INV-2026-002,receivable,unpaid,Example Client B,12000,TWD,2026-12-15,,,"overdue receivable"
+INV-2026-003,receivable,unpaid,Example Client C,12000,TWD,2027-01-05,,,"not yet due receivable"
+INV-2026-004,receivable,paid,Example Client D,8000,TWD,2026-12-01,,,"already paid, excluded from open list"
+BILL-2026-001,payable,unpaid,Example Supplier A,4500,TWD,2026-12-18,,,"overdue payable"
+BILL-2026-002,payable,unpaid,Example Supplier B,2000,TWD,2026-12-31,,,"not yet due payable"
+REF-2026-001,refund_pending,pending,Example Store A,1500,TWD,2026-12-12,ORD-8001,Example Store A,"overdue pending refund (promised date passed)"
+REF-2026-002,refund_pending,pending,Example Store B,600,TWD,2026-12-29,ORD-8002,Example Store B,"not yet due pending refund"
+CHG-2026-001,charge,settled,Example Store C,999,TWD,2026-12-20,ORD-9001,Example Store C,"legitimate charge"
+CHG-2026-002,charge,settled,Example Store C,999,TWD,2026-12-20,ORD-9001,Example Store C,"duplicate of CHG-2026-001: same order, merchant, amount"
+CHG-2026-003,charge,settled,Example Store D,1200,TWD,2026-12-19,ORD-9002,Example Store D,"control: same amount as CHG-2026-004, different order"
+CHG-2026-004,charge,settled,Example Store D,1200,TWD,2026-12-21,ORD-9003,Example Store D,"control: same amount as CHG-2026-003, different order, not a duplicate"

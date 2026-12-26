@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { cloudHead } from '../app/src-web/cloud-head.mjs';
 import { s3Store, synchronize, newKey } from '../app/src-web/sync-store.mjs';
 const { AwsClient } = createRequire(import.meta.url)('../app/node_modules/aws4fetch');
 const endpoint = 'http://127.0.0.1:19849',
@@ -58,6 +59,51 @@ try {
   assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
   assert.match(results.find((r) => r.status === 'rejected').reason.message, /Concurrent/);
   console.log('PASS real MinIO stale ETag and idempotent retry');
+  const sessionKey = newKey();
+  const sessionStore = () => s3Store({ ...original, prefix: 'exclusive' });
+  const contenders = await Promise.all(
+    Array.from({ length: 8 }, () => cloudHead(sessionStore(), sessionKey)),
+  );
+  const acquire = (head) => head.open(crypto.randomUUID(), { acquire: true });
+  for (let i = 0; i < 20; i++) {
+    const attempts = await Promise.allSettled(contenders.map(acquire));
+    const holders = attempts.filter((r) => r.status === 'fulfilled');
+    assert.equal(holders.length, 1);
+    for (const r of attempts)
+      if (r.status === 'rejected') assert.match(r.reason.message, /Concurrent|in use/);
+    const holder = holders[0].value;
+    await holder.check();
+    await holder.release();
+  }
+  console.log('PASS MinIO exclusive ownership, 8 contenders and 20 handoffs');
+
+  // Lose both the committed response and the read-back, then use fresh
+  // clients with only the owner ID that the Vault persisted before PUT.
+  const stable = sessionStore();
+  let disconnected = false;
+  const unreliable = await cloudHead(async (...args) => {
+    if (disconnected) throw Error('offline');
+    const value = await stable(...args);
+    if (args[1]) {
+      disconnected = true;
+      throw Error('lost response');
+    }
+    return value;
+  }, sessionKey);
+  const id = crypto.randomUUID();
+  await assert.rejects(unreliable.open(id, { acquire: true }), /offline/);
+  await assert.rejects(acquire(contenders[0]), /in use/);
+  disconnected = false;
+  const resumed = await unreliable.open(id);
+  await assert.rejects(resumed.release(), /offline/);
+  const nextHolder = await acquire(contenders[1]);
+  await assert.rejects(contenders[0].open(id), /changed/);
+  disconnected = false;
+  await assert.rejects(resumed.release(), /Concurrent/);
+  await nextHolder.check();
+  await nextHolder.release();
+  console.log('PASS MinIO ambiguous acquisition and release followed by stale retry');
+
   const first = s3Store({ ...original, prefix: 'private' }),
     key = newKey(),
     next = newKey();

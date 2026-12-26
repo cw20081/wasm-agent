@@ -6,6 +6,7 @@
 // authorization, browser forwarding with custodian-side origin
 // re-validation and sub-ticket creation.
 import './browser-page.js';
+import {protectBrowserTab, unprotectBrowserTab} from './popup-block.js';
 const api = globalThis.browser ?? globalThis.chrome;
 
 // Browser targets owned by background tickets, keyed by ticketId. The
@@ -38,6 +39,7 @@ async function sendToTab(tabId, owner, op, request, allowedOrigins, revokedOrigi
       continue;
     }
     const origin = new URL(tab.url).origin;
+    await protectBrowserTab(tabId, tab.url);
     const gateError = originGateError(origin, revokedOrigins, grantsSynced);
     if (gateError) throw gateError;
     if (!allowedOrigins?.includes(origin)) throw Error(`BG_NETWORK_AUTHORIZATION_REQUIRED: ${origin} (background browser redirect)`);
@@ -86,7 +88,7 @@ export async function custodianBrowserCall(request) {
     }
     const {browserRiskPolicy} = await api.storage.local.get('browserRiskPolicy');
     const risk=globalThis.wasmAgentBrowserNavigationRisk(url, browserRiskPolicy);
-    if (risk) throw Error('BROWSER_CONFIRMATION_REQUIRED');
+    if (risk) throw Error('BG_NEEDS_ATTENTION browser risk filter matched (' + risk + '); user review required in the foreground, action not executed');
     if (op === 'inspect_open') return {risk};
     const incognito=windowOptions?.private===true;
     const focused=windowOptions?.foreground===true;
@@ -96,21 +98,38 @@ export async function custodianBrowserCall(request) {
     let tabId = targets.get(ticketId);
     const existing = tabId ? await api.tabs.get(tabId).catch(() => null) : null;
     if (existing) {
-      await api.tabs.update(tabId, {url: url.href});
+      await protectBrowserTab(tabId, url.href);
+      try {
+        await api.tabs.update(tabId, {url: url.href});
+      } catch (error) {
+        targets.delete(ticketId);
+        await unprotectBrowserTab(tabId).catch(() => {});
+        await api.tabs.remove(tabId).catch(() => {});
+        throw error;
+      }
       if (focused) await api.windows.update(existing.windowId,{focused:true});
     } else {
       // Popup window (like the foreground companion) so the page has a
       // real layout viewport while the app tab stays in front; an
       // inactive tab reports obscured nodes and cannot be clicked.
+      // Created blank, popup-sealed, then navigated.
       let tab = null;
       try {
         const win = await api.windows.create(
-          {url: url.href, type: 'popup', width: 900, height: 720, focused, incognito});
+          {url: 'about:blank', type: 'popup', width: 900, height: 720, focused, incognito});
         tab = win?.tabs?.[0] ?? null;
       } catch { /* fall through to a plain tab */ }
       if (!tab && incognito) throw Error('PRIVATE_WINDOW_UNAVAILABLE');
-      if (!tab) tab = await api.tabs.create({url: url.href, active: focused});
+      if (!tab) tab = await api.tabs.create({url: 'about:blank', active: focused});
       tabId = tab.id;
+      try {
+        await protectBrowserTab(tabId, url.href);
+        await api.tabs.update(tabId, {url: url.href});
+      } catch (error) {
+        await unprotectBrowserTab(tabId).catch(() => {});
+        await api.tabs.remove(tabId).catch(() => {});
+        throw error;
+      }
       targets.set(ticketId, tabId);
     }
     return sendToTab(tabId, owner, 'snapshot', null, allowedOrigins, revokedOrigins, grantsSynced);
@@ -122,7 +141,7 @@ export async function custodianBrowserCall(request) {
     // Tools layer wraps as {request:{version,binding,action}}; the
     // content script expects that inner object as message.request.
     const inspection = await sendToTab(tabId, owner, 'inspect', request.request, allowedOrigins, revokedOrigins, grantsSynced);
-    if (inspection.risk) throw Error('BROWSER_CONFIRMATION_REQUIRED');
+    if (inspection.risk) throw Error('BG_NEEDS_ATTENTION browser risk filter matched (' + inspection.risk + '); user review required in the foreground, action not executed');
     // Click/submit destination on a revoked origin: refuse before the
     // action executes (the content script's scopedOrigins check is the
     // second layer; this names the revocation).
@@ -143,6 +162,7 @@ export async function custodianBrowserCall(request) {
   }
   if (op === 'end') {
     targets.delete(ticketId);
+    await unprotectBrowserTab(tabId).catch(() => {});
     // Close the popup/tab the background job opened; it must not linger
     // over the user's windows after the run finishes.
     if (!browserControl?.paused) await api.tabs.remove(tabId).catch(() => {});

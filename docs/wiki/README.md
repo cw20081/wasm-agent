@@ -21,8 +21,8 @@ companion（extension 或 userscript）。
 | --- | --- | --- |
 | App（workspace） | 0.1.0 | `Cargo.toml` `[workspace.package]` |
 | Goose GDK | 0.1.0-alpha.13（crates.io 釘選，`goose-context-management` 本機 WASM patch） | `Cargo.toml` |
-| Extension companion | 0.7.14 | `extension/manifest.json` |
-| Userscript companion | 1.5.9 | `userscript/wasm-agent.user.js` `@version` |
+| Extension companion | 0.7.16 | `extension/manifest.json` |
+| Userscript companion | 1.5.10 | `userscript/wasm-agent.user.js` `@version` |
 | PhotoCraft 範例插件 | 0.24.6 | `examples/photocraft/manifest.json` |
 | DeckCraft 範例插件 | 0.20.0 | `examples/deckcraft/manifest.json` |
 | unkernel 範例插件 | 0.3.5 / 0.3.7 / 0.3.8-derp（依 manifest） | `examples/unkernel-workspace/manifest*.json` |
@@ -45,6 +45,7 @@ release 的資產。
 - [架構](architecture.md) — 元件、資料流、執行環境（前景／背景／插件）
 - [安全模型](security.md) — 信任邊界、Vault 加密、核准卡、companion 驗證、網路授權、MITM
 - [背景執行](background.md) — ticket、custodian、tier A/B/C、背景插件支援與拒絕清單
+- [Recipe 與程式化步驟](recipes.md) — prompt recipe、JavaScript 區塊直接執行、tools.* 授權
 - [Plugin 標準](plugins.md) — 格式、manifest、安裝形狀、範例、craft adapter
 - [Companion 對照](companions.md) — extension 與 userscript 的能力對照與平台限制
 - [部署與資產](deployment.md) — release 資產、靜態部署標頭、Pages、release 流程

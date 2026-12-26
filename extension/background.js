@@ -4,6 +4,7 @@ import {issuer, resource, redirect, scope, encode, random} from './auth.js';
 import {allowedAppOrigin, DEFAULT_APP_ORIGINS} from './origins.js';
 import './browser-page.js';
 import {backgroundJob,backgroundJobsAvailable} from './background-jobs.js';
+import {protectBrowserTab, unprotectBrowserTab} from './popup-block.js';
 import {companionIdentity, companionFiles} from './companion-identity.js';
 
 const api = globalThis.browser ?? globalThis.chrome;
@@ -193,16 +194,19 @@ async function browser(origin, source, appOrigins, payload, signal) {
   if (browserControl?.paused && op !== 'end') throw Error('BROWSER_CONTROL_PAUSED');
   if (op === 'end') {
     await clearTarget(key, pinned);
-    if (pinned?.owned) {
+    if (pinned) {
       const entries = await api.storage.session.get(null);
       const stillInUse = Object.entries(entries).some(([name, value]) =>
         name.startsWith(targetPrefix) && value?.tabId === pinned.tabId);
       if (!stillInUse) {
-        for (const [name, value] of Object.entries(entries)) {
-          if (name.startsWith(sessionPrefix) && value?.tabId === pinned.tabId)
-            await api.storage.session.remove(name);
+        await unprotectBrowserTab(pinned.tabId).catch(() => {});
+        if (pinned.owned) {
+          for (const [name, value] of Object.entries(entries)) {
+            if (name.startsWith(sessionPrefix) && value?.tabId === pinned.tabId)
+              await api.storage.session.remove(name);
+          }
+          if (!browserControl?.paused) await api.tabs.remove(pinned.tabId).catch(() => {});
         }
-        if (!browserControl?.paused) await api.tabs.remove(pinned.tabId).catch(() => {});
       }
     }
     return null;
@@ -227,28 +231,52 @@ async function browser(origin, source, appOrigins, payload, signal) {
     if (remembered) {
       const previous = await api.tabs.get(remembered.tabId).catch(() => null);
       if (previous && remembered.incognito === incognito) {
-        // Reusing a target must not activate a background tab. Omitting active
-        // also preserves the selected tab in an already open popup window.
-        tab = await api.tabs.update(previous.id, {url:url.href, ...(focused ? {active:true} : {})});
+        // Seal popups before navigating, so a popup fired during page
+        // load is already blocked. Reusing a target must not activate a
+        // background tab; omitting active also preserves the selected
+        // tab in an already open popup window.
+        await protectBrowserTab(previous.id, url.href);
+        try {
+          tab = await api.tabs.update(previous.id, {url:url.href, ...(focused ? {active:true} : {})});
+        } catch (error) {
+          // Navigation failed: do not leave a tab we do not control sealed.
+          if (pinned?.tabId !== previous.id)
+            await unprotectBrowserTab(previous.id).catch(() => {});
+          throw error;
+        }
         if (focused) await api.windows.update(previous.windowId, {focused:true});
       }
     }
     if (!tab) {
+      // Create blank first, seal, then navigate: protecting after the
+      // real URL loads would leave a load-time popup window.
       try {
-        const win = await api.windows.create({url:url.href, type:'popup', width:900, height:720, incognito, focused});
+        const win = await api.windows.create({url:'about:blank', type:'popup', width:900, height:720, incognito, focused});
         tab = win?.tabs?.[0];
       } catch (error) {
         // A normal tab cannot preserve a requested private browsing context.
         if (incognito && !source.incognito) throw error;
       }
       if (!tab && (!incognito || source.incognito)) {
-        tab = await api.tabs.create({url:url.href, active:focused, ...(incognito ? {windowId:source.windowId} : {})});
+        tab = await api.tabs.create({url:'about:blank', active:focused, ...(incognito ? {windowId:source.windowId} : {})});
       }
       if (!tab) throw Error('PRIVATE_WINDOW_UNAVAILABLE');
+      if (!Number.isInteger(tab.id)) throw Error('TARGET_UNAVAILABLE');
+      try {
+        await protectBrowserTab(tab.id, url.href);
+        tab = await api.tabs.update(tab.id, {url:url.href, ...(focused ? {active:true} : {})});
+      } catch (error) {
+        await unprotectBrowserTab(tab.id).catch(() => {});
+        await api.tabs.remove(tab.id).catch(() => {});
+        throw error;
+      }
     }
     if (!Number.isInteger(tab.id)) throw Error('TARGET_UNAVAILABLE');
     const target = {tabId:tab.id, incognito, owned:true};
-    if (pinned) await clearTarget(key, pinned);
+    if (pinned) {
+      await clearTarget(key, pinned);
+      if (pinned.tabId !== tab.id) await unprotectBrowserTab(pinned.tabId).catch(() => {});
+    }
     await api.storage.session.set({[key]:target, [sessionKey]:target});
     return {version:1, tab_id:tab.id, url:url.origin + url.pathname};
   }
@@ -267,6 +295,8 @@ async function browser(origin, source, appOrigins, payload, signal) {
   if (!target) throw Error('NO_RECENT_WEB_TAB');
   if (signal.aborted) throw Error('BROWSER_CANCELLED');
   if (!pinned) await api.storage.session.set({[key]:target});
+  const currentTab = await api.tabs.get(target.tabId).catch(() => null);
+  if (currentTab?.url) await protectBrowserTab(target.tabId, currentTab.url);
   return sendBrowser(target, key, op, payload.request, signal, origin, appOrigins);
 }
 

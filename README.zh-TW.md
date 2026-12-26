@@ -149,8 +149,8 @@ flowchart TB
   Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose 迴圈 (GDK 0.1.0-alpha.13)"]
   Client --> Vault[("Vault：加密<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI 插件<br/>Worker / sandbox iframe"]
-  Client <-->|"origin allowlist"| Ext["Extension 0.7.14<br/>代理 / 網頁控制 / tier A 背景"]
-  Client <-->|"GM 信箱"| US["Userscript 1.5.9<br/>代理 / 網頁控制 / guest-http"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.16<br/>代理 / 網頁控制 / tier A 背景"]
+  Client <-->|"GM 信箱"| US["Userscript 1.5.10<br/>代理 / 網頁控制 / guest-http"]
   Client --> Provider["模型 / MCP / ACP<br/>直連，受 CORS 約束"]
   Ext --> Provider
   US --> Provider
@@ -185,7 +185,7 @@ flowchart TB
   **代我核准**、**自動允許**。**代我核准**會用目前模型另開請求，根據本輪需求和操作參數審查一般新檔與單次純提醒。每輪最多六次額外呼叫，可能產生費用。不確定時轉人工。自動允許仍會詢問陌生網域、記憶變更、排程異動及插件安裝或更新。已授權網域上的高風險瀏覽操作、MCP 和已安裝插件工具仍可能直接執行。陌生卡提供**「僅本次允許
   （不記住）」**與**「允許並記住此網域」**，只有後者寫入持久
   授權；瀏覽與 agent 連線是兩份分開的清單、各自同意（要完全切斷
-  一個網域，兩份都要在設定 → 網路權限分別撤銷）。撤銷亦會擋下已
+  一個網域，兩份都要在設定 → 應用程式 → 網路權限分別撤銷）。撤銷亦會擋下已
   排程背景工作存取該網域，重新授權後恢復；撤銷的背景同步若無法
   確認，設定頁會明示、不假裝成功。自動允許仍有提示注入風險。非自動允許時，「本次對話
   一律允許」適用一般本機工具與已安裝插件自有工具（以 plugin 目前

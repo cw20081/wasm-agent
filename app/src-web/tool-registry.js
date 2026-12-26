@@ -7,6 +7,7 @@ import {checkExchangeName,listWorkspaceExchangePaths,projectCacheFile,projectCac
 import {fetchPlugin,maxPluginBytes} from './plugin-fetch.js';
 import {downloadWorkspacePlugin,isWorkspaceDownload,isWorkspaceManifest,mountWorkspacePlugin,pluginFrameBlobUrl,readWorkspacePlugin,removeWorkspaceDownload,workspaceFrameUrl} from './workspace-plugin.js';
 import {clearPluginGrants} from './plugin-network.js';
+import {clearProxyGrants,clearProxySelection,clearPluginSchemeSettings,pluginSchemeSettings,setProxyPackagesProvider} from './proxy-scheme.js';
 
 const key = 'wasm-agent-ui-tools-v1';
 const prefix = 'wasm_ui_';
@@ -32,8 +33,8 @@ const event = 'wasm-agent-tool-registry';
 let vaultClient;
 const removedKey='wasm-agent-plugin-removed-v1';
 const translate=(key,args,fallback)=>globalThis.wasmAgentTranslate?.(key,args) || fallback;
-// Auto mode （自動允許）: no approval prompts at all except stranger
-// domains. The host learns the current local-backend mode from the app
+// Auto mode （自動允許）: no approval prompts except stranger origins
+// and risk-word matches. The host learns the current local-backend mode from the app
 // shell (html-app.jsx sets wasmAgentAutoAllow); secret/sandbox consent
 // dialogs are suppressed then, and only then.
 const autoAllow=()=>globalThis.wasmAgentAutoAllow===true;
@@ -87,7 +88,7 @@ export function bindPluginVault(client){
 // of swallowing them; callers surface them to the user/agent.
 function clearPluginData(id,{deferVaultErrors=false}={}){
   const errors=[];
-  try {clearPluginGrants(id);}
+  try {clearPluginGrants(id);clearProxyGrants(id);clearProxySelection(id);clearPluginSchemeSettings(id);}
   catch(error){errors.push(error);}
   try {
     if(vaultClient?.removePluginData){vaultClient.removePluginData(id);dropRemoved(id);}
@@ -135,6 +136,7 @@ const capabilityLabels={guestNetwork:'guest network (brokered HTTP/DNS for the g
   fileExchange:'file exchange with the workspace',headless:'headless background mounting',
   vaultStorage:'encrypted per-plugin storage',secretRefs:'named secret references',
   canvasUi:'agent canvas snapshot/click/drag/scroll on the plugin interface'};
+const capabilityLabel=cap=>capabilityLabels[cap];
 function grantedSecrets(id){
   try {
     if(!vaultClient?.pluginSecretGrants)return null;
@@ -163,7 +165,7 @@ function confirmSecretGrant(entry,current){
     translate('ui.tools.secret_request',{plugin:entry.name},
       `Plugin ${entry.name} (${entry.id}) requests access to these secrets from your credential vault:`),
     ...fresh.map(name=>'  !secret.'+name+(missing.includes(name)?' (not in vault yet)':'')),
-    ...(capabilities.length?['Declared capabilities: '+capabilities.map(cap=>capabilityLabels[cap]).join('; ')]:[]),
+    ...(capabilities.length?['Declared capabilities: '+capabilities.map(capabilityLabel).join('; ')]:[]),
     'OK: grant these secrets to this plugin. Cancel: install/update without secret access.',
   ];
   if(!vaultClient?.grantPluginSecrets)
@@ -341,6 +343,11 @@ function manifest(value, source, allowLegacy = false, workspaceManifest = null) 
   const workspaceNativeNetwork=value?.workspaceNativeNetwork;
   for(const flag of [workspaceGuestNetwork,workspaceNativeNetwork])
     if(flag!==undefined && (flag!==true || !workspaceManifest || bridge!=='javascript')) throw invalid();
+  // Internal scheme bindings are not declared or suggested by the
+  // manifest: the user defines them in an independent per-plugin setting
+  // (not the launch JSON), and the broker matches non-http(s) requests
+  // against those settings. Any legacy internalSchemes/proxySchemes field
+  // in an old manifest is ignored, never seeded.
   const workspaceFileExchange=value?.workspaceFileExchange;
   if(workspaceFileExchange!==undefined && (workspaceFileExchange!==true || !workspaceManifest || bridge!=='javascript')) throw invalid();
   if (value?.headless !== undefined &&
@@ -434,6 +441,10 @@ export function packages() {
   } catch { return [editorPackage]; }
 }
 
+// Proxy routing reads the live registry through this provider (avoids an
+// import cycle with proxy-scheme.js).
+setProxyPackagesProvider(()=>packages().filter(row=>isEnabledPlugin(row)));
+
 export function watchPackages(listener) {
   const refresh = () => listener(packages());
   addEventListener(event,refresh);
@@ -474,6 +485,11 @@ async function validateView(entry,revision,signal,payload) {
   const candidate={...entry,revision};
   let connection;
   let blobUrl=null;
+  // The validation frame is torn down afterwards; its mount channels
+  // (network/proxy ports) must unregister with it, or a stale proxy frame
+  // registration would swallow later routed requests.
+  const mountAbort=new AbortController();
+  const mountSignal=AbortSignal.any([signal,mountAbort.signal]);
   try {
     await new Promise((resolve,reject)=>{
       let settled=false;
@@ -499,9 +515,15 @@ async function validateView(entry,revision,signal,payload) {
         connection.navigation();
         if(payload && !mounting) {
           mounting=true;
-          mountWorkspacePlugin(frame,{...payload,validation:true},signal,entry.workspaceStorage==='vault' ? {
+          mountWorkspacePlugin(frame,{...payload,validation:true},mountSignal,entry.workspaceStorage==='vault' ? {
             state:entry.workspaceStorageDefaults || {},save:()=>{},signal,
-          } : undefined,entry.workspaceLaunchDefaults).then(()=>{mounted=true;finishReady();},finish);
+          } : undefined,entry.workspaceLaunchDefaults,
+          pluginSchemeSettings(entry,{seed:false}).length?{pkg:{...entry,revision,workspaceNativeNetwork:false,workspaceGuestNetwork:false},signal:mountSignal}:undefined)
+            .then(result=>{
+              if(pluginSchemeSettings(entry,{seed:false}).length && !result?.proxyHandler)
+                throw Error('Plugin settings bind an internal scheme but the plugin did not register an HTTP request handler (wasmAgentProxy.onFetch)');
+              mounted=true;finishReady();
+            },finish);
         }
       });
       if(payload) {
@@ -512,7 +534,7 @@ async function validateView(entry,revision,signal,payload) {
       document.body.append(frame);
       if(signal.aborted)abort();
     });
-  } finally { connection?.close(); frame.remove(); if(blobUrl)URL.revokeObjectURL(blobUrl); }
+  } finally { mountAbort.abort(); connection?.close(); frame.remove(); if(blobUrl)URL.revokeObjectURL(blobUrl); }
 }
 
 export async function installPackage({url,file,binary,resolveBinary,workspaceManifest,update,signal,onProgress}) {
@@ -537,11 +559,22 @@ export async function installPackage({url,file,binary,resolveBinary,workspaceMan
   if (binary && !entry.runtime) throw invalid();
   const revision = crypto.randomUUID();
   const artifact = entry.runtime ? revision : undefined;
+  // Installing over an installed id replaces the package (e.g. switching
+  // a local-llm model variant: same id, different manifest). That is a
+  // code swap for a trusted id, so it always cards -- even under Auto,
+  // instead of failing as a duplicate or
+  // silently overwriting. Declining keeps the installed package.
+  let replaceConfirmed = false;
   function checkRegistry() {
     const rows = packages();
     const current = rows.find(row=>row.id===entry.id);
     if (update && (!current || entry.id !== update || (source && source !== current.source))) throw invalid();
-    if (!update && current) throw Error('ui.tools.duplicate');
+    if (!update && current && !replaceConfirmed) {
+      if (!confirm(translate('ui.tools.replace_confirm', {plugin: entry.name, id: entry.id},
+        `Plugin ${entry.name} (${entry.id}) is already installed. OK: replace it with this package (settings and grants are kept; secret changes still card separately). Cancel: keep the installed package.`)))
+        throw Error('ui.tools.duplicate');
+      replaceConfirmed = true;
+    }
     if (!current && rows.length >= 9) throw Error('ui.tools.limit');
     return {rows,current};
   }
@@ -724,7 +757,7 @@ export function compatibility(pkg, operation, {background=false, revision, grant
   if(![...pkg.tools,...(pkg.canvas?canvasTools:[])].some(tool=>tool.name===operation))return result('unsupported','operation');
   if(background){
     const restriction=pkg.builtin?'builtin':pkg.workspaceGuestNetwork?'guest-network':
-      pkg.workspaceNativeNetwork?'native-network':pkg.workspaceFileExchange?'file-exchange':
+      pkg.workspaceNativeNetwork?'native-network':pluginSchemeSettings(pkg).length?'proxy-scheme':pkg.workspaceFileExchange?'file-exchange':
       pkg.workspaceManifest && pkg.sandbox===false?'sandbox-off':null;
     if(restriction)return result('foreground_only',restriction);
     if(pkg.runtime || pkg.workspaceManifest){
@@ -733,7 +766,7 @@ export function compatibility(pkg, operation, {background=false, revision, grant
     }
   }
   if([...manifestSecretRefs(pkg)].some(name=>!grants.includes(name)))return result('requires_consent','secret');
-  if(pkg.workspaceGuestNetwork || pkg.workspaceNativeNetwork)return result('requires_consent','destination');
+  if(pkg.workspaceGuestNetwork || pkg.workspaceNativeNetwork || pluginSchemeSettings(pkg).length)return result('requires_consent','destination');
   return result('available',null);
 }
 function describeOperation(pkg,tool){
@@ -741,7 +774,7 @@ function describeOperation(pkg,tool){
   return {operation:tool.name,foreground:compatibility(pkg,tool.name,{grants}),
     background:compatibility(pkg,tool.name,{background:true,grants}),
     fileDirections:pkg.workspaceFileExchange?['to_plugin','to_workspace']:[],
-    destinations:pkg.workspaceGuestNetwork||pkg.workspaceNativeNetwork?'runtime_consent':[],
+    destinations:pkg.workspaceGuestNetwork||pkg.workspaceNativeNetwork||pluginSchemeSettings(pkg).length?'runtime_consent':[],
     outputBytes:resultLimit,cancellation:'host_abort',sideEffects:'unknown'};
 }
 function requireCompatible(pkg,tool,options){
@@ -836,7 +869,7 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
     if (!checkValue(management.input_schema, request.arguments)) throw invalid();
     if (signal.aborted) throw Error('ui.tools.cancelled');
     if(management.name.endsWith('__catalog')) return JSON.stringify({
-      installed:packages().map(pkg=>({id:pkg.id,name:pkg.name,version:pkg.version,enabled:isEnabledPlugin(pkg)})),
+      installed:packages().map(pkg=>({id:pkg.id,name:pkg.name,version:pkg.version,enabled:isEnabledPlugin(pkg),internalSchemes:pluginSchemeSettings(pkg)})),
     });
     if (['wasm_ui_plugin__save_project_cache','wasm_ui_plugin__restore_project_cache'].includes(management.name)) {
       const {id,project,paths,directory}=request.arguments;
@@ -998,7 +1031,7 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
         capabilities:pluginCapabilities(pkg).capabilities,
         secretReferences:pluginCapabilities(pkg).secrets,
         sandbox:pkg.workspaceManifest?pkg.sandbox!==false:undefined,
-        limits:pkg.limits,fileExchange:pkg.workspaceFileExchange,tools:[...pkg.tools,...(pkg.canvas?canvasTools:[])],
+        limits:pkg.limits,fileExchange:pkg.workspaceFileExchange,internalSchemes:pluginSchemeSettings(pkg),tools:[...pkg.tools,...(pkg.canvas?canvasTools:[])],
       });
       await changePackage(pkg.id,management.name.endsWith('__uninstall')?null:false);
       return JSON.stringify({id:pkg.id,enabled:false});

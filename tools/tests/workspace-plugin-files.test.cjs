@@ -6,7 +6,7 @@ function file(size){return {kind:'file',getFile:async()=>({size})};}
 function dir(entries){return {kind:'directory',async getDirectoryHandle(name){if(entries[name]?.kind!=='directory')throw Error('missing');return entries[name];},async getFileHandle(name){if(entries[name]?.kind!=='file')throw Error('missing');return entries[name];},async *entries(){yield* Object.entries(entries);}};}
 function setup(root){
   const source=fs.readFileSync('app/src-web/plugin-inspect.js','utf8').replace(/^import .*;\n/gm,'').replace(/export /g,'');
-  const sandbox={maxBytes:512*1024*1024,inspectWebGraph:async()=>({entries:[]}),navigator:{storage:{getDirectory:async()=>dir({'wasm-agent':dir({workspace:root})})}},indexedDB:{open(){const req={};queueMicrotask(()=>{req.result={transaction(){return {objectStore(){return {get(){const get={};queueMicrotask(()=>get.onsuccess());return get;}}}}},close(){}};req.onsuccess();});return req;}},queueMicrotask,URL,TextDecoder,Uint8Array,WebAssembly,crypto:globalThis.crypto};
+  const sandbox={maxBytes:512*1024*1024,maxWorkspaceBytes:2*1024*1024*1024,inspectWebGraph:async()=>({entries:[]}),navigator:{storage:{getDirectory:async()=>dir({'wasm-agent':dir({workspace:root})})}},indexedDB:{open(){const req={};queueMicrotask(()=>{req.result={transaction(){return {objectStore(){return {get(){const get={};queueMicrotask(()=>get.onsuccess());return get;}}}}},close(){}};req.onsuccess();});return req;}},queueMicrotask,URL,TextDecoder,Uint8Array,WebAssembly,crypto:globalThis.crypto};
   vm.createContext(sandbox);vm.runInContext(source+'\nglobalThis.list=workspacePackageFiles;globalThis.get=workspaceFile;globalThis.inspect=inspectPlugin;',sandbox);return sandbox;
 }
 test('enumerates only the selected package, sorted with unchanged relative paths',async()=>{
@@ -20,9 +20,11 @@ test('enumerates only the selected package, sorted with unchanged relative paths
  await assert.rejects(()=>s.list('/workspace/pkg/..'),/Invalid workspace path/);
  await assert.rejects(()=>s.get('pkg/index.html'),/Invalid workspace path/);
 });
-test('allows distro assets above 128 MiB and rejects packages above 512 MiB',async()=>{
+test('allows model assets above 512 MiB and rejects packages above 2 GiB',async()=>{
  const miB=1024*1024;
- const s=setup(dir({valid:dir({'distro.erofs':file(133*miB)}),oversize:dir({'large.wasm':file(512*miB+1)})}));
+ const s=setup(dir({valid:dir({'distro.erofs':file(133*miB)}),oversize:dir({'large.wasm':file(2048*miB+1)})}));
  assert.equal((await s.list('/workspace/valid'))[0].file.size,133*miB);
- await assert.rejects(()=>s.list('/workspace/oversize'),/512 MiB/);
+ const model=setup(dir({pkg:dir({'model.gguf':file(986*miB)})}));
+ assert.equal((await model.list('/workspace/pkg'))[0].file.size,986*miB);
+ await assert.rejects(()=>s.list('/workspace/oversize'),/2 GiB/);
 });

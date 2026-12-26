@@ -169,8 +169,8 @@ flowchart TB
   Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose loop (GDK 0.1.0-alpha.13)"]
   Client --> Vault[("Vault: encrypted<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI plugins<br/>Worker / sandbox iframe"]
-  Client <-->|"origin allowlist"| Ext["Extension 0.7.14<br/>proxy / page control / tier-A background"]
-  Client <-->|"GM mailbox"| US["Userscript 1.5.9<br/>proxy / page control / guest-http"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.16<br/>proxy / page control / tier-A background"]
+  Client <-->|"GM mailbox"| US["Userscript 1.5.10<br/>proxy / page control / guest-http"]
   Client --> Provider["Model providers / MCP / ACP<br/>direct, CORS-bound"]
   Ext --> Provider
   US --> Provider
@@ -214,7 +214,7 @@ flowchart TB
   remember)"** and **"allow and remember this domain"**; only the
   latter writes a persistent grant, and browsing vs agent-network are
   separate lists with separate consents (revoke each list separately
-  in Settings → Network permissions to cut a domain off fully).
+  in Settings → App → Network permissions to cut a domain off fully).
   Revocation also blocks already-scheduled background tickets from
   that domain until it is authorized again; if the background sync of
   a revocation cannot be confirmed, settings says so instead of

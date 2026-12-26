@@ -8,7 +8,7 @@
 
 在更新後的 wasm-agent 開啟「設定 → 擴充功能 → WASM Plugin」，貼上 [GitHub Raw 的 manifest 網址](https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/tailscale/manifest.json)，按「安裝」。宿主會從同一 GitHub 目錄下載右側面板、WebSocket 程式和包含 WASM 與 Go runtime 的 `tailscale-bridge.tgz`，並核對 SHA-256。若從同一個網址裝過舊版，可直接按「更新」。
 
-安裝後在插件的「啟動設定」填入控制面、驗證方式與 DERP origin，再開啟右側面板。下方有自架 Headscale 的設定範例。
+安裝後在插件的「啟動設定」填入控制面、驗證方式與 DERP origin，再開啟右側面板。下方有自架 Headscale 的設定範例。要讓 agent 經 tailnet 連節點服務，在該 plugin 區塊的「內部協定 scheme」新增綁定（例如 `tail -> https`，獨立設定，不在啟動 JSON 裡），之後 `tail://節點/...` 就會由 broker 換成 https 交給此 plugin。
 
 ## 本機開發安裝
 

@@ -1,0 +1,134 @@
+# Recipe 與程式化步驟
+
+Recipe 是 `.goose/recipes/*.yaml`：`title`、`description`、`instructions`、
+`prompt`、`parameters`。沒有 JavaScript 區塊時，它是給模型的步驟說明，
+分支由模型看真資料決定；排程（`manage_schedule`）跑的也是這種。
+
+## JavaScript 區塊：直接執行，不經模型
+
+`instructions` 或 `prompt` 裡放一個 ` ```javascript ` 區塊，前景呼叫
+（`/recipe` 指令或 workspace shortcut）就直接用 `run_javascript` 執行，
+不開模型回合，結果回在對話裡。參數以 JSON 物件傳入 `input`；
+程式用 `tools.<name>(args)` 呼叫真工具，條件片段後執行工具就是普通
+`if` / `for`：
+
+```yaml
+title: Invoice check
+description: Overdue invoices become a reminder draft
+prompt: |-
+  ```javascript
+  const raw = await tools.read_file({ path: input.input_file });
+  const invoices = JSON.parse(String(raw).replace(/^\s*\d+\t/gm, ''));
+  const overdue = invoices.filter(i => i.status === 'overdue');
+  if (overdue.length === 0) return { status: 'all-clear', overdue: 0 };
+  await tools.write_file({ path: input.output_file, content: '...' });
+  return { status: 'drafted', overdue: overdue.length };
+  ```
+parameters:
+  - key: input_file
+    input_type: string
+    requirement: optional
+    default: invoices.json
+    description: Input file
+```
+
+完整範例：`.goose/recipes/invoice-check.yaml`。
+
+形狀規則：
+
+- 只能有一個 JavaScript 區塊；多個、未關閉、空區塊直接報錯，不猜。
+- 區塊可以是函數本體（用 `return` 回值），也可以是整個函數表達式/
+  IIFE（`async () => { ... }`、`async function () { ... }()`、
+  `(async () => { ... })()`）；未呼叫的函數會被呼叫，其回值就是結果，
+  不會靜默成功卻什麼都沒做。fence 大小寫與 info string 不敏感。
+- `read_file` 回傳帶行號的文字（與模型看到的相同）；要解析 JSON
+  先去掉行號，如範例。工具結果是 JSON 文字時，`tools.*` 回傳解析後
+  的值；否則回傳文字。
+- 參數不做文字代入進程式碼，一律走 `input`，避免參數內容變成程式碼。
+
+## 授權與上限
+
+`tools.*` 每次呼叫都回到一般工具派發：核准卡、陌生網域卡、
+browser controller 過濾詞審核（只在 browser controller，不審
+response body、不審 proxy 目的地）、審計紀錄，跟模型呼叫同一條路。
+使用者拒絕的呼叫在同一次執行內不准重試（直接回錯誤，不再跳卡）。
+
+沙盒本身仍無網路、檔案系統、imports；I/O 只能經 `tools.*`。
+`run_javascript` 不能呼叫自己。每次執行上限：程式碼 64 KiB、
+`input` 64 KiB、工具呼叫 64 次、單次工具參數 64 KiB、輸出
+65,536 位元組；計算閒置 10 秒逾時（等工具/核准卡不計），整體
+180 秒上限。取消（停止回合或關閉開關）會中止沙盒；已執行的工具
+不回滾——這不是交易。
+
+`run_javascript` 預設關閉（設定 → 擴充功能）；關閉時含 JavaScript
+區塊的 recipe 明確報錯，不會退化成模型照文字猜步驟。背景排程沒有
+`run_javascript`，含 JavaScript 區塊的 recipe 在建立排程時就被拒絕，
+明講前景限定。
+
+模型在一般對話裡呼叫 `run_javascript` 時，程式同樣能用
+`tools.*`；差別只在程式是模型當場寫的，還是 recipe 裡先寫好的。
+
+執行收尾：指令與結果（成功或失敗原因）會寫入對話歷史，留在對話區、
+重載後仍在，模型之後也看得到；不是輸入框上方的暫存提示。失敗時
+原因以白話寫在對話裡，輸入框按 ↑ 可叫回指令修正重送。
+
+邊界：工具回傳的圖片不進 JS（只傳文字/JSON）；已執行的工具不回滾。
+
+## 自動優化建立：從過去對話產生待審草稿
+
+對話回合結束後只做便宜標記（工具序列、成功/被修正，不含參數與
+結果）；同一工具序列累積到門檻，或手動輸入 `/optimize`，就復盤
+過去 session：切 episode（使用者意圖 + 工具呼叫步驟 + 結果），
+以確定性相似度歸類：意圖詞彙（含中英同義詞正規化，例如帳單到期與
+發票逾期、CV 與履歷）相容、工具序列大致同序、且共用核心異動工具，
+才合併成同一流程；多一次探索性讀取、記帳步驟、換副檔名或換說法都
+是變體。工具形狀相同但意圖不同的工作（例如發票逾期與客戶摘要、
+依 JD 改履歷與依 JD 出面試題）不合併；意圖只弱相符時還需要共用
+路徑成分（例如同一目錄或同一測試檔），避免只因共用一個詞就誤合併。連續讀
+不同檔案是不同步驟，不會被摺疊掉。同一流程成功至少
+3 次、且成功率至少三分之二，才產生 recipe 草稿到
+`.goose/optimize/drafts/`（YAML + JavaScript 區塊 + 證據 JSON）；
+未達門檻只留觀察，不產一堆草稿。
+
+草稿待審才生效：設定 → 流程配方 → 自動優化待審區攤開證據
+（次數、session、來源意圖、綁定工具、約束、雜湊），或
+`/optimize list`；核准啟用（按鈕或 `/optimize enable <草稿名>`）
+才複製到 `.goose/recipes/` 並釘選 SHA-256，之後內容被改會拒絕
+執行。產生的程式只能呼叫挖掘到的綁定工具（檔案類工具），每次
+呼叫仍走一般授權派發；約束只能縮小權限，不能放大。
+
+防線：步驟證據只來自使用者訊息與已派發的工具呼叫，工具回傳/
+網頁內容永遠不解析成步驟；憑證樣式的值不寫入草稿、證據或標記，
+改成必填參數。參數預設值取觀察到的最常見值；每次都不同的值（例如
+報告內容、每月檔名）不釘死舊值，改成必填參數。啟用前應在待審區
+確認；資料流（例如把讀到的內容加工後寫出）不會自動推斷，草稿
+是可審核的骨架，不是保證等價的重寫。
+
+## 已啟用規則在一般對話自動生效
+
+啟用後不必記得打 `/recipe`。每回合依使用者訊息與規則來源意圖、
+檔案名的確定性相關性判斷（產生的標題/說明樣板文字不算）：
+
+- 無關對話：不載入任何規則摘要，零額外 token。
+- 相關（分數 ≥ 3）：最多 3 條規則摘要進 context（每條 ≤ 280 字，
+  合計估算 ≤ 約 450 token），模型先遵照已定義流程，不另創做法。
+- 高信心（分數 ≥ 6 且無衝突）：系統在模型回合前自動執行 recipe 的
+  JavaScript 程式化步驟，結果交模型回覆；每次工具呼叫仍走一般
+  授權派發（核准卡、陌生網域、browser controller 過濾詞審核）。
+  兩條規則同時高信心且分數接近時不自動執行，模型先向使用者確認。
+  明確否定（不要/停用）、詢問規則或狀態（是什麼/寫好了嗎）、或指定了
+  與規則預設不同的檔案時，即使詞彙高度符合也不自動執行，改由模型
+  依摘要回覆。自動執行中途失敗時，前段步驟可能已生效，系統會提示
+  先檢查輸出再決定，不整段重跑。
+- 派發口強制約束（只能縮小權限）：相關回合刪除/覆寫規則輸入檔
+  （含 `export_document` 與 `/workspace/...`、`./` 等路徑別名）直接
+  拒絕不跳卡；寫到流程外目的地，即使 Auto 也跳審核卡。無關回合
+  不套用約束。約束涵蓋的相關規則比摘要上限多，第 4 條以後仍保護
+  其輸入檔。
+- 過期/停用：內容被改（雜湊不符）或 recipe 檔被刪/改名，規則自動
+  失效不載入；`enabled.json` 損壞時本回合不套用規則並在對話中明講，
+  不靜默失效；`/optimize disable <規則名>` 或設定頁停用後不再自動遵照，
+  檔案保留但不生效。
+
+邊界：相關性是確定性詞彙比對，不是語意理解；換完全不同的說法可能
+只進摘要不自動執行，或完全不觸發。此時仍可手動 `/recipe`。

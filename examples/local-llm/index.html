@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Local LLM (wllama)</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 1em; line-height: 1.5; }
+  button { margin: .2em .2em .2em 0; padding: .35em .9em; }
+  #chat-output, #decision-output { white-space: pre-wrap; border: 1px solid #8884;
+    border-radius: .4em; padding: .6em; min-height: 3em; }
+  #error { color: #c00; white-space: pre-wrap; }
+  input[type=text] { width: 90%; padding: .35em; }
+</style>
+<h2>Local LLM（wllama）</h2>
+<p>承載 <code>llm://</code>：provider 填 <code>llm://local/v1</code>，
+System 1 填 <code>llm://local/systemone</code>。模型在安裝時下載並以
+SHA-256 驗證，快取在瀏覽器儲存（OPFS），重啟不重下載。</p>
+<h3>模型選擇</h3>
+<div id="model-list">讀取中…</div>
+<p id="status">狀態：idle</p>
+<p id="error" role="alert"></p>
+<button id="load">載入模型</button>
+<h3>串流聊天測試</h3>
+<input type="text" id="chat-input" value="用一句話介紹你自己">
+<button id="chat-send">送出</button>
+<button id="chat-cancel">取消生成</button>
+<div id="chat-output"></div>
+<h3>System 1 決策測試</h3>
+<button id="decision-test">跑決策測試（包裹顏色＋水果）</button>
+<div id="decision-output"></div>
+<script type="module" src="app.js"></script>

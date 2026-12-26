@@ -1,8 +1,9 @@
 import {fetchBytes,workspacePackageFiles,workspaceRoot} from './plugin-inspect.js';
-import {maxPluginBytes} from './plugin-fetch.js';
+import {fetchPlugin,maxWorkspaceBytes} from './plugin-fetch.js';
 import {extractArchive} from './plugin-archive.js';
 import {authorizePluginOrigin,pluginNetworkFetch} from './plugin-network.js';
 import {guestNetHandler} from './plugin-guest-net.js';
+import {registerProxyFrame,pluginSchemeSettings} from './proxy-scheme.js';
 
 const downloadFolder='wasm-plugin-downloads';
 const bridgeDir='__wasm_agent_bridge__';
@@ -11,6 +12,35 @@ export const isWorkspaceDownload = path => downloadPath.test(path);
 async function digest(bytes) {
   const hash=await crypto.subtle.digest('SHA-256',bytes);
   return Array.from(new Uint8Array(hash),value=>value.toString(16).padStart(2,'0')).join('');
+}
+
+// Stream a download straight into an OPFS writable so a large pinned asset
+// (a GGUF model, say) is never buffered whole in memory. Enforces the byte
+// bound while streaming; the caller hash-verifies the written file.
+export async function streamResponseToWritable(response,writable,{signal,maxBytes,onProgress}={}) {
+  const declared=Number(response.headers?.get?.('content-length'));
+  if(Number.isFinite(declared) && declared>maxBytes) throw Error('Package exceeds 2 GiB');
+  const reader=response.body?.getReader();
+  if(!reader) throw Error('Response body unavailable');
+  let size=0;
+  try {
+    for(;;) {
+      signal?.throwIfAborted();
+      const {value,done}=await reader.read();
+      if(done) break;
+      size+=value.length;
+      if(size>maxBytes) throw Error('Package exceeds 2 GiB');
+      await writable.write(value);
+      onProgress?.(size,Number.isFinite(declared)&&declared>0?declared:undefined);
+    }
+    await writable.close();
+  } catch(error) {
+    await writable.abort().catch(()=>{});
+    throw error;
+  } finally {
+    await reader.cancel().catch(()=>{});
+  }
+  return size;
 }
 
 export async function removeWorkspaceDownload(manifest) {
@@ -87,7 +117,7 @@ export async function downloadWorkspacePlugin(value,source,signal,onProgress) {
         if(selected && !selected.includes(path))continue;
         if(!/^(?:[\w.-]+\/)*[\w.-]+$/.test(path) || path==='manifest.json' || path.split('/').some(part=>part==='.' || part==='..') || seen.has(path))throw Error('Invalid or duplicate archive path: '+path);
         found.add(path);seen.add(path);total+=bytes.length;
-        if(total>maxPluginBytes || seen.size>4095)throw Error('Package exceeds limits');
+        if(total>maxWorkspaceBytes || seen.size>4095)throw Error('Package exceeds limits');
         await write(path,bytes);
       }
       if(selected && selected.some(path=>!found.has(path)))throw Error('Archive is missing a selected file');
@@ -96,20 +126,50 @@ export async function downloadWorkspacePlugin(value,source,signal,onProgress) {
     for(const {path,url,sha256,inline} of paths) {
       signal.throwIfAborted();
       onProgress?.({phase:inline===undefined?'download':'prepare',name:path,completed,count});
-      let bytes;
       try {
-        bytes=inline===undefined ? await fetchBytes(url.href,signal,(loaded,total)=>onProgress?.({phase:'download',name:path,completed,count,loaded,total})) : Uint8Array.from(atob(inline),c=>c.charCodeAt(0));
+        if(inline!==undefined) {
+          const bytes=Uint8Array.from(atob(inline),c=>c.charCodeAt(0));
+          total+=bytes.length;
+          if(total>maxWorkspaceBytes) throw Error('Package exceeds 2 GiB');
+          const actual=await digest(bytes);
+          if(actual!==sha256) throw Error(`Workspace asset SHA-256 mismatch: ${path} (expected ${sha256}, received ${actual}, source inline)`);
+          await write(path,bytes);
+        } else {
+          // Stream to OPFS: a pinned model asset can be ~1 GiB, which must
+          // not be buffered whole (the old fetchBytes path also capped it
+          // at the 512 MiB in-memory artifact bound).
+          const response=await fetchPlugin(url.href,{signal,
+            onProgress:(loaded,totalBytes)=>onProgress?.({phase:'download',name:path,completed,count,loaded,total:totalBytes})});
+          if(!response.ok) throw Error(`HTTP ${response.status}`);
+          const finalUrl=new URL(response.url||url.href);
+          if(!['http:','https:'].includes(finalUrl.protocol) || (url.protocol==='https:' && finalUrl.protocol!=='https:'))
+            throw Error('Unsafe download redirect');
+          const parts=path.split('/');
+          let target=dir;
+          for(const part of parts.slice(0,-1)) target=await target.getDirectoryHandle(part,{create:true});
+          const file=await target.getFileHandle(parts.at(-1),{create:true});
+          let size;
+          try {
+            size=await streamResponseToWritable(response,await file.createWritable(),{
+              signal,maxBytes:maxWorkspaceBytes-total,
+              onProgress:(loaded,totalBytes)=>onProgress?.({phase:'download',name:path,completed,count,loaded,total:totalBytes})});
+          } catch(error) {
+            if(error?.name==='QuotaExceededError')
+              throw Error(`Storage quota exceeded while saving ${path}: the browser storage for this site is too small for this plugin package. Free space or pick a smaller package.`);
+            throw error;
+          }
+          total+=size;
+          onProgress?.({phase:'verify',name:path,completed,count,loaded:size,total:size});
+          const actual=await digest(await (await file.getFile()).arrayBuffer());
+          if(actual!==sha256) throw Error(`Workspace asset SHA-256 mismatch: ${path} (expected ${sha256}, received ${actual}, source ${url.href})`);
+        }
       } catch(error) {
-        if(signal.aborted) throw error;
+        if(signal.aborted || /^Workspace asset SHA-256 mismatch|^Package exceeds|^Storage quota/.test(error?.message||'')) throw error;
         const status=Number.isInteger(error?.status) ? `HTTP ${error.status}` : String(error?.message || error)
           .replace(/https?:\/\/[^\s]+/gi,'[url]').replace(/[\r\n\u0000-\u001f]/g,' ').slice(0,200);
         console.error('[WASM Plugin] resource download failed:',{resource:path,origin:url?.origin ?? 'inline',reason:status});
         throw Error(`Plugin resource download failed: ${path} (origin ${url?.origin ?? 'inline'}; ${status})`);
       }
-      total+=bytes.length;
-      if(total>maxPluginBytes) throw Error('Package exceeds 512 MiB');
-      { const actual=await digest(bytes); if(actual!==sha256) throw Error(`Workspace asset SHA-256 mismatch: ${path} (expected ${sha256}, received ${actual}, source ${url?.href ?? 'inline'})`); }
-      await write(path,bytes);
       completed++;
     }
     await write('manifest.json',new TextEncoder().encode(JSON.stringify(value)));
@@ -202,6 +262,14 @@ export async function mountWorkspacePlugin(frame,payload,signal,storage,launchCo
     const stateChannel=storage ? new MessageChannel() : null;
     const networkChannel=network ? new MessageChannel() : null;
     const guestNetChannel=network?.pkg.workspaceGuestNetwork ? new MessageChannel() : null;
+    // The scheme binding lives in the plugin settings; the broker matched
+    // it and rewrites to http(s) before handing requests to this frame.
+    const proxyChannel=network?.pkg && pluginSchemeSettings(network.pkg).length ? new MessageChannel() : null;
+    let unregisterProxy=null;
+    if(proxyChannel){
+      unregisterProxy=registerProxyFrame(network.pkg,proxyChannel.port1);
+      network.signal.addEventListener('abort',()=>unregisterProxy?.(),{once:true});
+    }
     const guestNet=guestNetChannel && guestNetHandler(network.pkg,(message,transfer)=>{
       guestNetChannel.port1.postMessage(message,transfer || []);
     });
@@ -230,15 +298,15 @@ export async function mountWorkspacePlugin(frame,payload,signal,storage,launchCo
       (storage.signal || signal).addEventListener('abort',()=>stateChannel.port1.close(),{once:true});
     }
     const abort=()=>finish(signal.reason);
-    const finish=error=>{
+    const finish=(error,result)=>{
       channel.port1.close();
       signal.removeEventListener('abort',abort);
       if(error){closeGuestNet();reject(error);}
-      else resolve();
+      else resolve(result);
     };
     signal.addEventListener('abort',abort,{once:true});
-    channel.port1.onmessage=({data})=>finish(data?.ok ? null : Error(data?.error || 'Workspace plugin could not start'));
-    try {frame.contentWindow.postMessage({type:'wasm-agent-workspace-mount',...payload,launchConfig,...(storage?{storageState:storage.state}:{}),hasStorage:!!stateChannel,hasNetwork:!!networkChannel,hasGuestNet:!!guestNetChannel,socketOrigins,allowRtc:!!network?.pkg.workspaceNativeNetwork},'*',[channel.port2,...(stateChannel?[stateChannel.port2]:[]),...(networkChannel?[networkChannel.port2]:[]),...(guestNetChannel?[guestNetChannel.port2]:[])]);}
-    catch(error){channel.port2.close();stateChannel?.port1.close();stateChannel?.port2.close();networkChannel?.port1.close();networkChannel?.port2.close();guestNetChannel?.port2.close();finish(error);}
+    channel.port1.onmessage=({data})=>finish(data?.ok ? null : Error(data?.error || 'Workspace plugin could not start'),data);
+    try {frame.contentWindow.postMessage({type:'wasm-agent-workspace-mount',...payload,launchConfig,...(storage?{storageState:storage.state}:{}),hasStorage:!!stateChannel,hasNetwork:!!networkChannel,hasGuestNet:!!guestNetChannel,hasProxy:!!proxyChannel,socketOrigins,allowRtc:!!network?.pkg.workspaceNativeNetwork},'*',[channel.port2,...(stateChannel?[stateChannel.port2]:[]),...(networkChannel?[networkChannel.port2]:[]),...(guestNetChannel?[guestNetChannel.port2]:[]),...(proxyChannel?[proxyChannel.port2]:[])]);}
+    catch(error){channel.port2.close();stateChannel?.port1.close();stateChannel?.port2.close();networkChannel?.port1.close();networkChannel?.port2.close();guestNetChannel?.port2.close();proxyChannel?.port2.close();unregisterProxy?.();finish(error);}
   });
 }

@@ -86,6 +86,69 @@ pub async fn authorize_network_method(url: &str, method: &str) -> Result<(), Bro
     Ok(())
 }
 
+/// Custom-scheme URLs (e.g. tail://) are carried by a registered
+/// connection-proxy plugin; the JS host layer rewrites the scheme and
+/// hands the plain HTTP request to that plugin. Reserved schemes keep
+/// their existing handling and are never proxy-routed.
+pub fn is_proxy_scheme_url(url: &str) -> bool {
+    let Some((scheme, _)) = url.split_once("://") else { return false };
+    let scheme = scheme.to_ascii_lowercase();
+    !scheme.is_empty()
+        && scheme.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        && !matches!(
+            scheme.as_str(),
+            "http" | "https" | "ws" | "wss" | "file" | "data" | "blob" | "javascript"
+                | "about" | "chrome" | "chrome-extension" | "moz-extension" | "view-source"
+                | "ftp" | "mailto" | "tel" | "ssh" | "git"
+        )
+}
+
+/// Route one request through the JS proxy-scheme layer. The destination
+/// authorization card (scheme+host+plugin, credential warning) happens
+/// there; redirects are not followed for provider/MCP traffic, matching
+/// the direct path's redirect: Error policy.
+async fn proxy_fetch(
+    url: &str,
+    method: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    abort: &AbortController,
+) -> Result<Response, BrokerError> {
+    use base64::Engine;
+    let global = js_sys::global();
+    let function: Function = Reflect::get(&global, &"wasmAgentProxyFetch".into())?
+        .dyn_into()
+        .map_err(|_| BrokerError::Web("Proxy scheme routing unavailable".into()))?;
+    let request = js_sys::Object::new();
+    Reflect::set(&request, &"url".into(), &url.into())?;
+    Reflect::set(&request, &"method".into(), &method.into())?;
+    let pairs = js_sys::Array::new();
+    for (name, value) in headers {
+        let pair = js_sys::Array::new();
+        pair.push(&name.as_str().into());
+        pair.push(&value.as_str().into());
+        pairs.push(&pair);
+    }
+    Reflect::set(&request, &"headers".into(), &pairs)?;
+    if !body.is_empty() {
+        Reflect::set(
+            &request,
+            &"bodyB64".into(),
+            &base64::engine::general_purpose::STANDARD.encode(body).into(),
+        )?;
+    }
+    Reflect::set(&request, &"followRedirects".into(), &false.into())?;
+    let promise: Promise = function
+        .call2(&global, &request, &abort.signal())?
+        .dyn_into()?;
+    let response: Response = timed(JsFuture::from(promise), Duration::from_secs(180), "連線")
+        .await??
+        .dyn_into()
+        .map_err(|_| BrokerError::Web("proxy fetch did not return a Response".into()))?;
+    Ok(response)
+}
+
 fn global_fetch(request: &Request) -> Result<Promise, BrokerError> {
     let global = js_sys::global();
     let fetch: Function = Reflect::get(&global, &"fetch".into())?.dyn_into()?;
@@ -102,16 +165,22 @@ pub(crate) async fn send_method(
 ) -> Result<(u16, Vec<u8>), BrokerError> {
     let abort = AbortController::new()?;
     let _guard = AbortOnDrop(Some(abort.clone()));
-    authorize_network_method(&req.url, method).await?;
-    let request = build(req, Some(&abort), method)?;
-    let response: Response = timed(
-        JsFuture::from(global_fetch(&request)?),
-        Duration::from_secs(30),
-        "連線",
-    )
-    .await??
-    .dyn_into()
-    .map_err(|_| BrokerError::Web("fetch did not return a Response".into()))?;
+    let response: Response = if is_proxy_scheme_url(&req.url) {
+        let headers: Vec<(String, String)> =
+            req.headers.iter().map(|h| (h.name.to_string(), h.value.clone())).collect();
+        proxy_fetch(&req.url, method, &headers, &req.body, &abort).await?
+    } else {
+        authorize_network_method(&req.url, method).await?;
+        let request = build(req, Some(&abort), method)?;
+        timed(
+            JsFuture::from(global_fetch(&request)?),
+            Duration::from_secs(30),
+            "連線",
+        )
+        .await??
+        .dyn_into()
+        .map_err(|_| BrokerError::Web("fetch did not return a Response".into()))?
+    };
 
     let status = response.status();
     let buf = timed(
@@ -130,6 +199,7 @@ pub struct ByteStream {
     abort: AbortController,
     plan_monitor: Option<llm::sse::PlanMonitor>,
     bridge_cancel: Option<Function>,
+    idle_budget: Duration,
     pub(crate) key_budget: Option<crate::budget::KeyBudget>,
 }
 
@@ -143,7 +213,7 @@ impl ByteStream {
             .call0(&self.reader)?
             .dyn_into()
             .map_err(|_| BrokerError::Web("read() did not return a Promise".into()))?;
-        let step = timed(JsFuture::from(promise), Duration::from_secs(60), "串流等待").await??;
+        let step = timed(JsFuture::from(promise), self.idle_budget, "串流等待").await??;
         if Reflect::get(&step, &JsValue::from_str("done"))?
             .as_bool()
             .unwrap_or(true)
@@ -180,24 +250,30 @@ pub async fn open_stream(
 ) -> Result<Result<ByteStream, (u16, Vec<u8>, Option<u64>)>, BrokerError> {
     let abort = AbortController::new()?;
     let mut guard = AbortOnDrop(Some(abort.clone()));
-    authorize_network_method(&req.url, "POST").await?;
-    let request = build(req, Some(&abort), "POST")?;
-    // Local CPU inference can prefill a long prompt before emitting headers.
-    // Keep cancellation immediate and leave remote connection limits unchanged.
-    let local = url::Url::parse(&req.url).ok().is_some_and(|url| match url.host() {
-        Some(url::Host::Domain("localhost")) => true,
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        _ => false,
-    });
-    let response: Response = timed(
-        JsFuture::from(global_fetch(&request)?),
-        Duration::from_secs(if local { 180 } else { 30 }),
-        "連線",
-    )
-    .await??
-    .dyn_into()
-    .map_err(|_| BrokerError::Web("fetch did not return a Response".into()))?;
+    let response: Response = if is_proxy_scheme_url(&req.url) {
+        let headers: Vec<(String, String)> =
+            req.headers.iter().map(|h| (h.name.to_string(), h.value.clone())).collect();
+        proxy_fetch(&req.url, "POST", &headers, &req.body, &abort).await?
+    } else {
+        authorize_network_method(&req.url, "POST").await?;
+        let request = build(req, Some(&abort), "POST")?;
+        // Local CPU inference can prefill a long prompt before emitting
+        // headers; remote connection limits stay unchanged.
+        let local = url::Url::parse(&req.url).ok().is_some_and(|url| match url.host() {
+            Some(url::Host::Domain("localhost")) => true,
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            _ => false,
+        });
+        timed(
+            JsFuture::from(global_fetch(&request)?),
+            Duration::from_secs(if local { 180 } else { 30 }),
+            "連線",
+        )
+        .await??
+        .dyn_into()
+        .map_err(|_| BrokerError::Web("fetch did not return a Response".into()))?
+    };
     let status = response.status();
     if !(200..300).contains(&status) {
         let buf = timed(
@@ -230,6 +306,13 @@ pub async fn open_stream(
         abort,
         plan_monitor: None,
         bridge_cancel: None,
+        // Internal-scheme providers are local plugins that may cold-load
+        // a model before the first token; remote streams keep 60s idle.
+        idle_budget: if is_proxy_scheme_url(&req.url) {
+            Duration::from_secs(300)
+        } else {
+            Duration::from_secs(60)
+        },
         key_budget: crate::budget::KeyBudget::from_headers(&response.headers()),
     }))
 }
@@ -243,6 +326,7 @@ impl ByteStream {
             plan_monitor: None,
             key_budget: None,
             bridge_cancel: Some(Reflect::get(&value, &"cancel".into())?.dyn_into()?),
+            idle_budget: Duration::from_secs(60),
         })
     }
     pub(crate) fn require_plan_completion(mut self) -> Self {
@@ -257,6 +341,34 @@ pub async fn rpc_fetch(
     request: &web_sys::Request,
     signal: &web_sys::AbortSignal,
 ) -> Result<Response, BrokerError> {
+    if is_proxy_scheme_url(&request.url()) {
+        if signal.aborted() {
+            return Err(BrokerError::Cancelled);
+        }
+        let abort = AbortController::new()?;
+        let on_abort = {
+            let abort = abort.clone();
+            wasm_bindgen::closure::Closure::once_into_js(move || abort.abort())
+        };
+        signal.add_event_listener_with_callback("abort", on_abort.unchecked_ref())?;
+        let mut headers = Vec::new();
+        let iterator = js_sys::try_iter(&request.headers())?
+            .ok_or_else(|| BrokerError::Web("request headers are not iterable".into()))?;
+        for pair in iterator {
+            let pair = js_sys::Array::from(&pair?);
+            headers.push((
+                pair.get(0).as_string().unwrap_or_default(),
+                pair.get(1).as_string().unwrap_or_default(),
+            ));
+        }
+        let body = if request.method() == "GET" || request.method() == "HEAD" {
+            Vec::new()
+        } else {
+            let buf = JsFuture::from(request.clone()?.array_buffer()?).await?;
+            Uint8Array::new(&buf).to_vec()
+        };
+        return proxy_fetch(&request.url(), &request.method(), &headers, &body, &abort).await;
+    }
     authorize_network_method(&request.url(), &request.method()).await?;
     if signal.aborted() {
         return Err(BrokerError::Cancelled);

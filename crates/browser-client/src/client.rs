@@ -29,6 +29,7 @@ extern "C" {
     fn run_javascript(
         source: &str,
         signal: &web_sys::AbortSignal,
+        on_tool: &JsValue,
     ) -> Result<js_sys::Promise, JsValue>;
 }
 fn error(e: impl std::fmt::Display) -> RpcError {
@@ -46,6 +47,8 @@ pub enum WorkspaceHandle {
 }
 type EventListener = Rc<dyn Fn(Value)>;
 struct Host {
+    /// Back-channel to the agent worker, for JS sandbox tool calls.
+    peer: RefCell<Option<Rc<Peer>>>,
     session_client: RefCell<std::rc::Weak<SessionClient>>,
     broker: RefCell<Option<Arc<Broker>>>,
     workspace: RefCell<WorkspaceHandle>,
@@ -285,7 +288,7 @@ impl Host {
                     || (javascript
                         && (p["code"]
                             .as_str()
-                            .is_none_or(|code| code.is_empty() || code.len() > 16384)
+                            .is_none_or(|code| code.is_empty() || code.len() > 65536)
                             || p["input"].to_string().len() > 65536))
                     || (!javascript && p.to_string().len() > 84 * 1024)
                 {
@@ -293,8 +296,32 @@ impl Host {
                 }
                 let controller = web_sys::AbortController::new()
                     .map_err(|_| error("AbortController unavailable"))?;
+                // Sandbox `tools.<name>(args)` calls back through
+                // here into the agent worker's tool dispatch.
+                let peer = self.peer.borrow().clone();
+                let run_id = p["runId"].as_str().unwrap_or_default().to_owned();
+                let on_tool = Closure::wrap(Box::new(
+                    move |name: String, args: String| -> js_sys::Promise {
+                        let peer = peer.clone();
+                        let run_id = run_id.clone();
+                        wasm_bindgen_futures::future_to_promise(async move {
+                            let peer = peer
+                                .ok_or_else(|| JsValue::from_str("agent worker unavailable"))?;
+                            let arguments: Value =
+                                serde_json::from_str(&args).unwrap_or_else(|_| json!({}));
+                            peer.request(
+                                "_wasm_agent/js_tool",
+                                json!({"runId": run_id, "name": name, "arguments": arguments}),
+                            )
+                            .await
+                            .map(|v| JsValue::from_str(&v["result"].to_string()))
+                            .map_err(|e| JsValue::from_str(&e.to_string()))
+                        })
+                    },
+                )
+                    as Box<dyn FnMut(String, String) -> js_sys::Promise>);
                 let promise = if javascript {
-                    run_javascript(&p.to_string(), &controller.signal())
+                    run_javascript(&p.to_string(), &controller.signal(), on_tool.as_ref())
                 } else {
                     let workspace_folder = match &*self.workspace.borrow() {
                         WorkspaceHandle::Sandbox => JsValue::NULL,
@@ -312,6 +339,7 @@ impl Host {
                 )
                 .await;
                 self.reads.borrow_mut().remove(&key);
+                drop(on_tool);
                 match result {
                     Ok(Ok(value)) => {
                         let text = value
@@ -722,6 +750,7 @@ impl RuntimeClient {
             target.add_event_listener_with_callback("error", failure.as_ref().unchecked_ref())?;
         }
         let host = Rc::new(Host {
+            peer: RefCell::new(Some(peer.clone())),
             broker: RefCell::new(Some(broker)),
             session_client: RefCell::new(std::rc::Weak::new()),
             workspace: RefCell::new(WorkspaceHandle::Sandbox),
@@ -1809,6 +1838,15 @@ async fn background_ticket(
             serde_json::from_str::<Value>(bundle["provider"].as_str().unwrap_or_default())
         {
             if let Some(base) = tuple[0]["base_url"].as_str() {
+                // A connection-proxy scheme needs the plugin frame mounted
+                // in the app tab; the background custodian cannot carry it.
+                // Refuse at schedule time with the reason instead of
+                // signing a ticket that can only fail later.
+                if broker::is_proxy_scheme_url(base) {
+                    return Err(error(
+                        "BG_NEEDS_ATTENTION: provider endpoint uses a connection-proxy scheme, which is foreground-only (app tab open); background schedules cannot use it",
+                    ));
+                }
                 if let Some((scheme, rest)) = base.split_once("://") {
                     let authority = rest.split('/').next().unwrap_or_default();
                     if !authority.is_empty() && !authority.contains('@') {

@@ -58,7 +58,7 @@ export function s3Store({
     secretAccessKey,
     sessionToken,
   });
-  return async (name, body, etag) => {
+  return async function store(name, body, etag) {
     if (!objectName.test(name)) throw Error('Invalid object');
     const headers = body
       ? {
@@ -91,15 +91,9 @@ export function s3Store({
       if (body && [409, 412].includes(response.status)) {
         // A lost success response is indistinguishable from a race until read
         // back. Accept only an exact match of the authenticated ciphertext.
-        const check = await signer.sign(target, {
-          method: 'GET',
-          redirect: 'error',
-          credentials: 'omit',
-          cache: 'no-store',
-        });
-        const current = await fetch(check, { signal: AbortSignal.timeout(30000) });
-        if (current.ok && (await digest(await current.arrayBuffer())) === (await digest(body)))
-          return;
+        // A reset during reconciliation is just as retryable as an initial GET.
+        const current = await store(name);
+        if (current && (await digest(current.data)) === (await digest(body))) return;
         throw Error('Concurrent update. Sync again.');
       }
       if (!response.ok) throw Error('S3 HTTP ' + response.status);
@@ -155,6 +149,17 @@ export function reconcile(local, base, remote) {
   return { result, conflicts };
 }
 
+export async function validateCheckpoint(index, data, previous) {
+  if (!Number.isSafeInteger(index.revision) || index.revision < 0 || !Array.isArray(index.files))
+    throw Error('Invalid index');
+  if (
+    previous &&
+    (index.revision < previous.revision ||
+      (index.revision === previous.revision && previous.hash !== (await digest(data))))
+  )
+    throw Error('Storage rollback detected');
+}
+
 // Only the encrypted head is mutable. Immutable object IDs hash ciphertext,
 // never a path or plaintext. Local history is used as a three-way merge base.
 export async function synchronize(store, secret, local, previous, validate, rotateTo, previousKey) {
@@ -188,14 +193,7 @@ export async function synchronize(store, secret, local, previous, validate, rota
     head && !head.empty
       ? JSON.parse(decode(await open('head', head.data)))
       : { revision: 0, files: [], deleted: [] };
-  if (!Number.isSafeInteger(index.revision) || index.revision < 0 || !Array.isArray(index.files))
-    throw Error('Invalid index');
-  if (
-    previous &&
-    (index.revision < previous.revision ||
-      (index.revision === previous.revision && previous.hash !== (await digest(head.data))))
-  )
-    throw Error('Storage rollback detected');
+  await validateCheckpoint(index, head?.data, previous);
   async function read(files, readKey = key) {
     const map = new Map();
     for (const [path, id] of files) {

@@ -194,8 +194,9 @@ impl WorkspaceCall<'_> {
         if entry.is_dir {
             Ok(json!({"path":path,"type":"directory","read_only":self.fs.read_only()}).to_string())
         } else {
-            let text = self.fs.read(&path).await?.ok_or("no such file")?;
-            Ok(json!({"path":path,"type":"file","utf8_bytes":text.len(),"lines":text.lines().count(),"read_only":self.fs.read_only()}).to_string())
+            let bytes = self.fs.read_bytes(&path).await?.ok_or("no such file")?;
+            let lines = std::str::from_utf8(&bytes).ok().map(|t| t.lines().count());
+            Ok(json!({"path":path,"type":"file","bytes":bytes.len(),"lines":lines,"read_only":self.fs.read_only()}).to_string())
         }
     }
 

@@ -23,6 +23,10 @@ pub trait Fs: MaybeSend + MaybeSync {
     }
     /// `Ok(None)` = no such file.
     async fn read(&self, path: &str) -> Result<Option<String>, String>;
+    /// Raw bytes; binary files must not be measured through lossy UTF-8.
+    async fn read_bytes(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.read(path).await?.map(String::into_bytes))
+    }
     /// Skip oversized files before decoding or transferring them where supported.
     async fn read_for_search(&self, path: &str, limit: usize) -> Result<Option<String>, String> {
         Ok(self.read(path).await?.filter(|text| text.len() <= limit))
@@ -51,6 +55,9 @@ impl Fs for ReadOnlyFs {
     async fn read(&self, path: &str) -> Result<Option<String>, String> {
         self.0.read(path).await
     }
+    async fn read_bytes(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        self.0.read_bytes(path).await
+    }
     async fn list(&self, path: &str) -> Result<Vec<Entry>, String> {
         self.0.list(path).await
     }
@@ -72,10 +79,20 @@ pub fn clean_path(raw: &str) -> Result<String, String> {
     if raw.contains('\\') || raw.contains('\0') {
         return Err(format!("invalid path: {raw:?}"));
     }
-    let raw = raw
+    let raw = match raw
         .strip_prefix("/workspace/")
         .or_else(|| (raw == "/workspace").then_some(""))
-        .unwrap_or(raw);
+    {
+        Some(rest) => rest,
+        // Silently rewriting /abs/path into the workspace hides the
+        // model's mistake; only /workspace is an absolute alias.
+        None if raw.starts_with('/') => {
+            return Err(format!(
+                "absolute paths are not allowed (use a workspace-relative path): {raw:?}"
+            ));
+        }
+        None => raw,
+    };
     let mut parts = Vec::new();
     for part in raw.split('/') {
         match part {
@@ -123,6 +140,17 @@ impl Fs for MemFs {
             .unwrap()
             .get(path)
             .map(|b| String::from_utf8_lossy(b).into_owned()))
+    }
+    async fn read_bytes(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        if let Some(b) = self.bytes.lock().unwrap().get(path) {
+            return Ok(Some(b.clone()));
+        }
+        Ok(self
+            .files
+            .lock()
+            .unwrap()
+            .get(path)
+            .map(|t| t.clone().into_bytes()))
     }
     async fn write(&self, path: &str, content: &str) -> Result<(), String> {
         self.bytes.lock().unwrap().remove(path);
@@ -193,6 +221,11 @@ impl Fs for OpfsFs {
             .await
             .map_err(|e| e.to_string())
     }
+    async fn read_bytes(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        broker::opfs::get_bytes(&format!("{WORKSPACE}{path}"), usize::MAX)
+            .await
+            .map_err(|e| e.to_string())
+    }
     async fn write(&self, path: &str, content: &str) -> Result<(), String> {
         broker::opfs::put(&format!("{WORKSPACE}{path}"), content)
             .await
@@ -237,6 +270,12 @@ impl Fs for FsaFs {
     async fn read(&self, path: &str) -> Result<Option<String>, String> {
         self.0.get(path).await.map_err(|e| e.to_string())
     }
+    async fn read_bytes(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        self.0
+            .get_bytes(path, usize::MAX)
+            .await
+            .map_err(|e| e.to_string())
+    }
     async fn write(&self, path: &str, content: &str) -> Result<(), String> {
         self.0.put(path, content).await.map_err(|e| e.to_string())
     }
@@ -267,7 +306,9 @@ mod tests {
 
     #[test]
     fn clean_path_normalises_and_rejects_escapes() {
-        assert_eq!(clean_path("/a//b/./c").unwrap(), "a/b/c");
+        assert_eq!(clean_path("a//b/./c").unwrap(), "a/b/c");
+        assert!(clean_path("/a/b").is_err());
+        assert!(clean_path("/abs/escape.txt").is_err());
         assert_eq!(clean_path("").unwrap(), "");
         assert_eq!(clean_path("/workspace").unwrap(), "");
         assert_eq!(clean_path("/workspace/check_specs.sh").unwrap(), "check_specs.sh");
@@ -390,6 +431,12 @@ impl Fs for ScopedFs {
             return Ok(None);
         }
         self.inner.read(path).await
+    }
+    async fn read_bytes(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        if !path_in_prefixes(path, &self.read_prefixes) {
+            return Ok(None);
+        }
+        self.inner.read_bytes(path).await
     }
     async fn write(&self, path: &str, content: &str) -> Result<(), String> {
         if !path_in_prefixes(path, &self.write_prefixes) {

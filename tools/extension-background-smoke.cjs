@@ -11,12 +11,61 @@ const legacy=process.env.TEST_LEGACY_EXTENSION==='1';
 const firefox=process.env.FIREFOX_EXECUTABLE;
 const signedXpi=process.env.TEST_XPI_PATH || 'extension/web-ext-artifacts/abcb2baa45e84410a44f-0.5.2.xpi';
 const assets=new Map([
- ...['chatgpt-plan.js','proxy-client.js','pwa.js','oauth-identity.js','network-policy.js'].map(f=>[f,'app/js/'+f]),
+ ...['chatgpt-plan.js','companion-manifest.js','proxy-client.js','pwa.js','oauth-identity.js','network-policy.js'].map(f=>[f,'app/js/'+f]),
  ...['background.js','job-queue.js','icon-192.png','network-policy.js'].map(f=>['pwa/'+f,'app/pwa/'+f]),
  ...['agent_runtime.js','agent_runtime_bg.wasm','locales/en.json','locales/zh-Hant.json'].map(f=>['runtime/'+f,'app/runtime/'+f]),
 ]);
 const prefix='/local/wasm-agent/';
 let requests=0;
+
+// A mounted app offers a reload instead of interrupting an unlock in progress.
+// Exercise that button when present and verify the new document is controlled.
+function readyAfterInstall(release) {
+ if (!navigator.serviceWorker.controller || typeof globalThis.wasmAgentProbeCompanions !== 'function') return false;
+ if (!release || performance.getEntriesByType('navigation')[0]?.type === 'reload') return true;
+ document.querySelector('.pwa-update-notice button')?.click();
+ return false;
+}
+
+// Page-side: create a tier-A background job the way the unlocked broker
+// does — a signed ticket plus a provision bundle for the custodian. The
+// pre-ticket shape ({job:{provider,task}}) is refused with
+// BG_TICKET_INVALID, and provider snapshots are forbidden outright.
+const createBackgroundJob=async ({app,action,task,scheduleId,due})=>{
+ const canonical=value=>{
+  if(value===null||typeof value!=='object')return JSON.stringify(value);
+  if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';
+  return '{'+Object.keys(value).sort()
+   .map(key=>JSON.stringify(key)+':'+canonical(value[key])).join(',')+'}';
+ };
+ const b64=bytes=>btoa(String.fromCharCode(...new Uint8Array(bytes)));
+ let macKey=localStorage.getItem('bg-smoke-mac-key');
+ if(!macKey){
+  macKey=b64(crypto.getRandomValues(new Uint8Array(32)));
+  localStorage.setItem('bg-smoke-mac-key',macKey);
+ }
+ const providerBase=app.replace('127.0.0.1','localhost')+'v1';
+ const provider=JSON.stringify([{kind:'openai',base_url:providerBase,model:'test',
+  requires_auth:true,extension_proxy:true,extension_id:'auto'},'background-test-key']);
+ const ticket={v:2,ticketId:crypto.randomUUID(),issuedBy:'app',parentTicketId:null,
+  providerRef:{profileId:'p1',credentialEpoch:'epoch1'},secret:true,tier:'A',
+  scope:{tools:[],writePaths:[],readPaths:[],origins:[new URL(providerBase).origin],
+   browserOrigins:[],browserActions:[],plugins:[],memory:'none'},
+  budget:{maxTurns:64,maxWallMs:1800000,maxRuns:32,perRunDeadlineMs:60000},
+  expiresAt:Date.now()+7*86400000,revokeEpoch:0};
+ const key=await crypto.subtle.importKey('raw',
+  Uint8Array.from(atob(macKey),c=>c.charCodeAt(0)),
+  {name:'HMAC',hash:'SHA-256'},false,['sign']);
+ ticket.mac=b64(await crypto.subtle.sign('HMAC',key,
+  new TextEncoder().encode(canonical(ticket))));
+ const request={action,ticket,
+  provision:{macKey,credentials:[{providerRef:ticket.providerRef,provider,
+   secret:true,extensionId:'auto'}]},
+  payload:{task,readWorkspace:false}};
+ if(scheduleId)request.schedule={id:scheduleId};
+ if(due)request.due=due;
+ return JSON.parse(await wasmAgentBackgroundRequest(JSON.stringify(request)));
+};
 
 (async()=>{
  const serviceWorker=await serviceWorkerFixture({version:'proxy-smoke',assets:['./index.html',...Array.from(assets.keys(),key=>'./'+key)]});
@@ -53,7 +102,7 @@ let requests=0;
   }
   if(url.pathname==='/controlled')return res.end('<!doctype html><title>Controller fixture</title><button>Test</button>');
   res.setHeader('Content-Type','text/html');
-  res.end('<!doctype html><meta charset=utf-8><body><script src="network-policy.js"></script><script src="chatgpt-plan.js"></script><script src="proxy-client.js"></script><script src="pwa.js"></script></body>');
+  res.end('<!doctype html><meta charset=utf-8><body><script src="network-policy.js"></script><script src="chatgpt-plan.js"></script><script src="companion-manifest.js"></script><script src="proxy-client.js"></script><script src="pwa.js"></script></body>');
  });
  let context,legacyDir,gecko;
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -68,12 +117,18 @@ let requests=0;
     execFileSync('zip',['-q','-r',xpi,'.','-x','tests/*','web-ext-artifacts/*'],{cwd:path.resolve('extension')});
    }
    gecko=await require('./firefox-addon-driver.cjs').launchFirefox(process.env.GECKODRIVER || 'geckodriver',firefox,xpi);
+   // The bridge only answers authorized app origins (defaults are the two
+   // :8080 loopback origins); seed this run's random-port origin the way a
+   // user would in the extension options.
+   // Only the app origin itself: the controlled fixture lives on the
+   // localhost alias and must stay a non-app origin or browser-open
+   // refuses it.
+   if(!legacy)await gecko.authorizeOrigins('wasm-agent@local',[origin]);
    await gecko.begin(app);
    if(process.env.BACKGROUND_DIST){
     let ready=false;
     for(let i=0;!ready && i<100;i++){
-     ready=await gecko.evaluate(()=>typeof globalThis.wasmAgentProbeCompanions==='function' && navigator.serviceWorker.controller &&
-      performance.getEntriesByType('navigation')[0]?.type==='reload').catch(()=>false);
+     ready=await gecko.evaluate(readyAfterInstall,true).catch(()=>false);
      if(!ready)await new Promise(r=>setTimeout(r,100));
     }
     assert(ready,'the first-load Service Worker reload must settle');
@@ -82,8 +137,9 @@ let requests=0;
    if(!capabilities.extension) console.error(await gecko.evaluate(async()=>{
     try{return await wasmAgentPlan('auto','probe','{}');}catch(error){return [error.message,error.code];}
    }));
-   assert.equal(capabilities.extension,true);
+   assert.equal(capabilities.extension,true,JSON.stringify(capabilities));
    assert.equal(capabilities.extensionBrowser,true);
+   if(!legacy)assert.equal(capabilities.extensionStatus,'native',JSON.stringify(capabilities));
    const controlled=await gecko.evaluate(async ({url,legacy})=>{
     const turn=crypto.randomUUID().replaceAll('-','');
     const call=async(op,request={})=>JSON.parse(await wasmAgentPlan('auto','browser',JSON.stringify({op,turn,session:'gecko-test',request})));
@@ -95,14 +151,13 @@ let requests=0;
    assert(Number.isInteger(controlled.target.tab_id));
    assert.match(JSON.stringify(controlled.snapshot),/Controller fixture|Test/);
    if(!legacy){
-    const job=await gecko.evaluate(async ({app})=>{
+    await gecko.evaluate(async ({app})=>{
      for(let i=0;!navigator.serviceWorker.controller && i<150;i++)await new Promise(r=>setTimeout(r,100));
-     const call=(action,params={})=>wasmAgentBackgroundRequest(JSON.stringify({action,...params})).then(JSON.parse);
      await wasmAgentNetworkPolicy.add(app.replace('127.0.0.1','localhost'));
-     await call('policy',{enabled:true});
-     const provider=JSON.stringify([{kind:'openai',base_url:app.replace('127.0.0.1','localhost')+'v1',model:'test',requires_auth:true,extension_proxy:true,extension_id:'auto'},'background-test-key']);
-     return call('hold',{job:{provider,task:'background-test gecko',read_workspace:false}});
+     await wasmAgentBackgroundRequest(JSON.stringify({action:'policy',enabled:true}));
     },{app});
+    const job=await gecko.evaluate(createBackgroundJob,
+     {app,action:'hold',task:'background-test gecko'});
     assert.equal(requests,0);
     await gecko.closeTab();
     for(let i=0;!requests && i<200;i++)await new Promise(r=>setTimeout(r,250));
@@ -119,12 +174,10 @@ let requests=0;
      return result;
     },job.id);
     assert.equal(requestsWhileClosed,1,JSON.stringify(result));
-    assert.deepEqual(result,{text:'proxy background completed'});
-    await gecko.evaluate(async ({app})=>{
-     const provider=JSON.stringify([{kind:'openai',base_url:app.replace('127.0.0.1','localhost')+'v1',model:'test',requires_auth:true,extension_proxy:true,extension_id:'auto'},'background-test-key']);
-     await wasmAgentBackgroundRequest(JSON.stringify({action:'schedule-create',schedule:{id:'firefox-alarm'},
-      job:{provider,task:'background-test scheduled in Firefox',due:Date.now()+33000}}));
-    },{app});
+    assert.equal(result.text,'proxy background completed');
+    await gecko.evaluate(createBackgroundJob,{app,action:'schedule-create',
+     scheduleId:'firefox-alarm',task:'background-test scheduled in Firefox',
+     due:Date.now()+33000});
     await gecko.closeTab();
     for(let i=0;requests<2 && i<260;i++)await new Promise(r=>setTimeout(r,250));
     assert.equal(requests,2,'Firefox alarm runs a due schedule with the app closed');
@@ -136,19 +189,22 @@ let requests=0;
    legacyDir=fs.mkdtempSync(path.join(os.tmpdir(),'wasm-agent-old-'));
    execFileSync('unzip',['-q',signedXpi,'-x','META-INF/*','-d',legacyDir]);
   }
-  const extensionDir=legacyDir || path.resolve('extension');
+  const extensionDir=legacyDir || process.env.EXTENSION_DIR || path.resolve('extension');
   const {chromium}=require(process.env.PLAYWRIGHT_PACKAGE||'playwright');
-  context=await chromium.launchPersistentContext('',{headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE,args:[
+  context=await chromium.launchPersistentContext('',{ignoreDefaultArgs:['--disable-extensions'],headless:process.env.HEADLESS!=='0',executablePath:process.env.CHROMIUM_EXECUTABLE,args:[
    '--no-sandbox','--disable-extensions-except='+extensionDir,'--load-extension='+extensionDir,
   ]});
   context.on('page',p=>p.on('pageerror',e=>console.error('Page error:',e.message)));
   await context.grantPermissions(['notifications'],{origin});
   const extension=context.serviceWorkers().find(w=>w.url().startsWith('chrome-extension:'))||
    await context.waitForEvent('serviceworker',{predicate:w=>w.url().startsWith('chrome-extension:')});
+  extension.on('console',message=>console.log('[extension]',message.text()));
+  // Seed this run's random-port origin into the bridge allowlist (the
+  // defaults are only the two :8080 loopback origins).
+  if(!legacy)await extension.evaluate(origins=>chrome.storage.local.set({appOrigins:origins}),[origin]);
   let page=await context.newPage();
   await page.goto(app);
-  await page.waitForFunction(release=>!!navigator.serviceWorker.controller &&
-   (!release || performance.getEntriesByType('navigation')[0]?.type==='reload'),!!process.env.BACKGROUND_DIST);
+  await page.waitForFunction(readyAfterInstall, !!process.env.BACKGROUND_DIST);
   const capabilities=await page.evaluate(()=>wasmAgentProbeCompanions());
   if (!capabilities.extension) console.error(await page.evaluate(async()=>{
    const results=[];
@@ -158,7 +214,11 @@ let requests=0;
    }
    return results;
   }));
-  assert.deepEqual(capabilities,{extension:true,extensionBrowser:true,userscript:false,userscriptBrowser:false});
+  assert.equal(capabilities.extension,true,JSON.stringify(capabilities));
+  assert.equal(capabilities.extensionBrowser,true);
+  assert.equal(capabilities.userscript,false);
+  assert.equal(capabilities.userscriptBrowser,false);
+  if(!legacy)assert.equal(capabilities.extensionStatus,'native',JSON.stringify(capabilities));
   if(legacy){
    const result=await page.evaluate(async url=>{
     const turn=crypto.randomUUID().replaceAll('-','');
@@ -177,8 +237,10 @@ let requests=0;
   const call=(action,params={})=>page.evaluate(async p=>JSON.parse(await wasmAgentBackgroundRequest(JSON.stringify(p))),{action,...params});
   await page.evaluate(app=>wasmAgentNetworkPolicy.add(app.replace('127.0.0.1','localhost')),app);
   await call('policy',{enabled:true,notifications:true,locale:'en'});
-  const provider=JSON.stringify([{kind:'openai',base_url:app.replace('127.0.0.1','localhost')+'v1',model:'test',requires_auth:true,extension_proxy:true,extension_id:'auto'},'background-test-key']);
-  const job=await call('hold',{job:{provider,task:'background-test',read_workspace:false}});
+  const holdStarted=Date.now();
+  const job=await page.evaluate(createBackgroundJob,
+   {app,action:'hold',task:'background-test'});
+  console.log('hold create ms',Date.now()-holdStarted);
   assert.deepEqual(context.pages(),[page],'handoff did not open a helper');
   assert.equal(requests,0,'the held job waits until App closes');
   await page.close();
@@ -199,27 +261,61 @@ let requests=0;
   assert.equal((await call('read',{id:job.id})).text,'proxy background completed');
   await call('policy',{notifications:false});
   await extension.evaluate(async()=>{for(const id of Object.keys(await chrome.notifications.getAll()))await chrome.notifications.clear(id);});
-  await call('schedule-create',{schedule:{id:'notifications-off'},job:{provider,task:'background-test second',read_workspace:false,due:Date.now()+1000}});
+  const scheduleStarted=Date.now();
+  await page.evaluate(createBackgroundJob,{app,action:'schedule-create',
+   scheduleId:'notifications-off',task:'background-test second',due:Date.now()+10000});
+  const scheduleCreateMs=Date.now()-scheduleStarted;
+  console.log('schedule create ms',scheduleCreateMs);
+  // Regression: the first gated operation after reopening must not wait
+  // for the absent userscript's probe timeout cycle (~16s).
+  assert(scheduleCreateMs<8000,'schedule create stalled '+scheduleCreateMs+'ms');
+  const standby = paused=>page.evaluate(async data=>{
+   const send=action=>wasmAgentBackgroundExtension.request({action,data},{maintenance:true});
+   await send('prepare');
+   try { await send('cloud-pause'); } finally { await send('resume'); }
+  },paused);
+  await standby(true);
+  await page.waitForTimeout(11000);
+  await page.evaluate(()=>wasmAgentBackgroundExtension.request({action:'wake'}));
+  assert.equal(requests,1,'a due extension job cannot run while the cloud session is on standby');
+  await standby(false);
+  await call('wake');
   let second;
-  for(let i=0;i<160;i++){
+  for(let i=0;i<320;i++){
    second=(await call('list')).find(row=>row.scheduleId==='notifications-off'&&row.state==='completed');
    if(second)break;
    await new Promise(r=>setTimeout(r,250));
   }
   assert.equal((await call('read',{id:second.id})).text,'proxy background completed');
   assert.deepEqual(await extension.evaluate(()=>chrome.notifications.getAll()),{});
+  assert.equal(requests,2);
+  console.log('PASS cloud standby blocks due extension jobs until resumed');
   const stored=await extension.evaluate(async scope=>{
-   const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('wasm-agent-job:'+scope,1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
-   return new Promise(resolve=>{const r=db.transaction('jobs').objectStore('jobs').getAll();r.onsuccess=()=>{
-    const row=r.result.find(row=>row.state==='completed');
-    resolve({json:JSON.stringify(r.result),sealed:!!row.result.cipher,key:row.key.extractable});db.close();
-   };});
+   const readAll=async(name,store)=>{
+    const db=await new Promise((resolve,reject)=>{const r=indexedDB.open(name);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+    try {
+     return await new Promise(resolve=>{const r=db.transaction(store).objectStore(store).getAll();
+      r.onsuccess=()=>resolve(r.result);});
+    } finally { db.close(); }
+   };
+   const jobs=await readAll('wasm-agent-job:'+scope,'jobs');
+   const custodian=await readAll('wasm-agent-job:custodian:'+scope,'custodian')
+    .catch(()=>[]);
+   const row=jobs.find(row=>row.state==='completed');
+   return {json:JSON.stringify(jobs),custodianJson:JSON.stringify(custodian),
+    payloadSealed:!!row.payload?.cipher,wrappedKey:!!row.wrappedKey?.cipher,
+    resultRef:!!row.resultRef};
   },app);
-  assert(!stored.json.includes('background-test-key'));
-  assert(stored.sealed);
-  assert.equal(stored.key,false);
+  assert(!stored.json.includes('background-test-key'),'plaintext key in jobs DB');
+  assert(!stored.custodianJson.includes('background-test-key'),'plaintext key in custodian DB');
+  // Completed rows clear the sealed payload; the wrapped per-job key and
+  // sealed result reference remain.
+  assert(!stored.payloadSealed && stored.wrappedKey && stored.resultRef,
+   JSON.stringify({payloadSealed:stored.payloadSealed,
+    wrappedKey:stored.wrappedKey,resultRef:stored.resultRef}));
   const due=Date.now()+33000;
-  await call('schedule-create',{schedule:{id:'static-alarm'},job:{provider,task:'background-test scheduled',due}});
+  await page.evaluate(createBackgroundJob,{app,action:'schedule-create',
+   scheduleId:'static-alarm',task:'background-test scheduled',due});
   await page.close();
   assert.equal(context.pages().length,0);
   for(let i=0;requests<3 && i<240;i++)await new Promise(r=>setTimeout(r,250));

@@ -29,7 +29,8 @@ ALLOWED_PARAM_KEYS = {"key", "input_type", "requirement", "description",
 SCOPE = {"price-compare", "restaurant-booking", "goals-tracker",
          "travel-search", "shopping-search", "mail-calendar", "file-output",
          "reminders", "memory", "automation", "delegation", "translate",
-         "places-map", "data-analysis", "meeting-notes"}
+         "places-map", "data-analysis", "meeting-notes", "mini-app",
+         "personal-billing-audit", "price-compare-loop"}
 # Backticked words that are field names, JSON keys, parameter names or
 # skill names — not tool references.
 NON_TOOLS = {"goals", "json", "md", "csv", "yaml", "content", "description",
@@ -43,7 +44,12 @@ NON_TOOLS = {"goals", "json", "md", "csv", "yaml", "content", "description",
              "input_file", "output_file", "rows", "label", "value", "total",
              "sheets", "slides", "sections", "chart", "headers", "bullets",
              "paragraphs", "heading", "labels", "series", "values", "glossary",
-             "translate", "places-map", "data-analysis", "meeting-notes"}
+             "translate", "places-map", "data-analysis", "meeting-notes", "mini-app",
+             "needs_attention", "origins", "submit",
+             # personal-billing-audit record fields and enum values
+             "amount", "as_of", "charge", "counterparty", "due_date",
+             "kind", "merchant", "order_id", "paid", "payable", "pending",
+             "receivable", "refund_pending", "settled", "status", "unpaid"}
 
 skill_dirs = sorted(p for p in (ROOT / "skills").iterdir() if p.is_dir())
 notes.append(f"{len(skill_dirs)} skill dirs")
@@ -77,6 +83,8 @@ for d in skill_dirs:
         if tok in tool_names:
             continue
         if tok.startswith("wasm_ui_"):
+            if tok == "wasm_ui_bgcalc__add":
+                continue  # worked example of scope.tools naming, not a dependency
             if d.name in SCOPE:
                 errors.append(f"{d.name}: references plugin tool `{tok}`")
             continue
@@ -124,10 +132,19 @@ for name in sorted(set(re.findall(r'skills/([a-z-]+)/SKILL\.md', skills_rs))):
         errors.append(f"skills.rs registers {name} but file missing")
     else:
         notes.append(f"built-in registered: {name}")
-# No dangling references to removed example plugins in skills.
+# No dangling references to removed example plugins in skills. An
+# "examples/<path>" mention is only legitimate as the skill's own
+# supporting file (loadable as "<skill>/examples/<path>"), so it must
+# exist inside the skill dir; a reference to the repo-level examples/
+# plugins (or a missing file) is still an error.
 for d in skill_dirs:
     t = (d / "SKILL.md").read_text()
-    if "examples/" in t or "wasm_ui_price_compare" in t or \
+    for ref in re.findall(r"examples/[A-Za-z0-9_./-]+", t):
+        ref = ref.rstrip(".")
+        if not (d / ref).is_file():
+            errors.append(f"{d.name}: references {ref} which is not a "
+                          f"supporting file in the skill dir")
+    if "wasm_ui_price_compare" in t or \
        "wasm_ui_restaurant_booking" in t or "wasm_ui_goals_tracker" in t:
         errors.append(f"{d.name}: still references removed JS plugin")
 

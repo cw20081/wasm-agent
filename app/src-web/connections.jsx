@@ -1,3 +1,4 @@
+import { linked, sessionStatus } from './cloud-session.js';
 import React, { useEffect, useState, useRef } from 'react';
 import {
   connections,
@@ -13,9 +14,10 @@ import { bytes, newKey, s3Store, requestEnrollment, approveEnrollment } from './
 import { driveStore, createDriveIndex } from './drive.mjs';
 import { syncLocal } from './sync-local.js';
 
-export function Connections({ client, running, locale }) {
+export function Connections({ client, running, locale, onCloud }) {
   const t = (en, zh) => (locale === 'en' ? en : zh);
   const manager = connections(client);
+  const cloud = linked() && sessionStatus(client);
   const [config, set] = useState({ region: 'auto', prefix: 'wasm-agent' });
   const [message, notice] = useState(''),
     [pending, wait] = useState(false);
@@ -63,25 +65,27 @@ export function Connections({ client, running, locale }) {
       </label>
     );
   }
-  async function drive() {
+  async function drive(exclusive = false) {
     const saved = manager.get('drive');
     const id = headId || saved?.id,
       token = driveToken || saved?.token;
     const same = id === saved?.id;
     const syncKey = driveKey || (same && saved?.syncKey);
     if (!syncKey) throw Error('Missing sync key');
-    const { checkpoint, conflicts, references } = await syncLocal(client, driveStore(token, id), {
+    const options = {
       syncKey,
       archive: packet?.archive,
       references: same ? saved?.references : [],
       checkpoint: same ? saved?.checkpoint : undefined,
       previousKey: same ? saved?.syncKey : undefined,
-    });
+    };
+    if (exclusive) return onCloud({kind:'drive', config:{id, token, ...options}});
+    const { checkpoint, conflicts, references } = await syncLocal(client, driveStore(token, id), options);
     manager.save('drive', { id, token, syncKey, checkpoint, references });
     alert(t('Synced. Conflicts: ', '同步完成，衝突數量為 ') + conflicts.length);
     location.reload();
   }
-  async function sync(rotate = false) {
+  async function sync(rotate = false, exclusive = false) {
     const saved = manager.get('s3');
     let input = saved;
     if (!rotate && config.endpoint) input = config;
@@ -104,15 +108,15 @@ export function Connections({ client, running, locale }) {
       );
     const same = saved && ['endpoint', 'bucket', 'prefix'].every((k) => saved[k] === input[k]);
     const connection = { ...input, checkpoint: same ? saved.checkpoint : undefined };
+    const options = {
+      ...connection,
+      previousKey: same ? saved.syncKey : undefined,
+      references: same ? saved.references : [],
+      archive: packet?.archive,
+    };
+    if (exclusive) return onCloud({kind:'s3',config:options});
     const { checkpoint, conflicts, references } = await syncLocal(
-      client,
-      s3Store(connection),
-      {
-        ...connection,
-        previousKey: same ? saved.syncKey : undefined,
-        references: same ? saved.references : [],
-        archive: packet?.archive,
-      },
+      client, s3Store(connection), options,
       rotate ? config.syncKey : undefined,
     );
     manager.save('s3', {
@@ -130,6 +134,11 @@ export function Connections({ client, running, locale }) {
   return (
     <section className="settings-block" id="connections">
       <h3>{t('Connections and sync', '連線與同步')}</h3>
+      {cloud && <>
+        <p>{cloud.kind.toUpperCase()} · {t('Exclusive session · Conflicts: ','獨佔工作階段 · 同步衝突數量 ')}{cloud.conflicts}</p>
+        <button type="button" id="cloud-release" disabled={pending} onClick={()=>run(()=>onCloud())}>
+        {t('Finish current work, sync and release', '等待工作完成，同步並釋放雲端工作階段')}
+      </button></>}
       <fieldset disabled={running || pending}>
         <details>
           <summary>GitHub</summary>
@@ -284,7 +293,7 @@ export function Connections({ client, running, locale }) {
             ),
           )}
         </details>
-        <details id="drive-sync">
+        {!cloud && <details id="drive-sync">
           <summary>Google Drive · appDataFolder (experimental)</summary>
           <p>
             {t(
@@ -352,7 +361,7 @@ export function Connections({ client, running, locale }) {
           >
             {t('Copy key', '複製鑰匙')}
           </button>
-          <button type="button" onClick={() => run(drive)}>
+          <button type="button" onClick={() => run(() => drive())}>
             {t('Sync and reload', '同步並重開')}
           </button>
           <button
@@ -369,7 +378,10 @@ export function Connections({ client, running, locale }) {
           >
             {t('Forget locally', '移除本機連線')}
           </button>
-        </details>
+          <button type="button" id="cloud-drive" onClick={()=>run(()=>drive(true))}>
+            {t('Open exclusive cloud session', '開啟獨佔雲端工作階段')}
+          </button>
+        </details>}
         <details id="drive-files">
           <summary>Google Drive · drive.file</summary>
           <p>
@@ -421,7 +433,7 @@ export function Connections({ client, running, locale }) {
             {t('Forget locally', '移除本機連線')}
           </button>
         </details>
-        <details id="s3-sync">
+        {!cloud && <details id="s3-sync">
           <summary>S3 / R2 / MinIO</summary>
           <p>
             {t(
@@ -529,7 +541,10 @@ export function Connections({ client, running, locale }) {
           >
             {t('Forget locally', '移除本機連線')}
           </button>
-        </details>
+          <button type="button" id="cloud-s3" onClick={()=>run(()=>sync(false,true))}>
+            {t('Open exclusive cloud session', '開啟獨佔雲端工作階段')}
+          </button>
+        </details>}
       </fieldset>
       {code && (
         <p>

@@ -22,6 +22,36 @@ const TRANSLATE: &str = include_str!("../../../skills/translate/SKILL.md");
 const PLACES_MAP: &str = include_str!("../../../skills/places-map/SKILL.md");
 const DATA_ANALYSIS: &str = include_str!("../../../skills/data-analysis/SKILL.md");
 const MEETING_NOTES: &str = include_str!("../../../skills/meeting-notes/SKILL.md");
+const MINI_APP: &str = include_str!("../../../skills/mini-app/SKILL.md");
+const MINI_APP_DASHBOARD: &str = include_str!("../../../skills/mini-app/apps/dashboard.html");
+const MINI_APP_GAME: &str = include_str!("../../../skills/mini-app/apps/reaction-game.html");
+const MINI_APP_CARE: &str = include_str!("../../../skills/mini-app/apps/big-button-care.html");
+const PERSONAL_BILLING_AUDIT: &str =
+    include_str!("../../../skills/personal-billing-audit/SKILL.md");
+const BILLING_SAMPLE_JSON: &str =
+    include_str!("../../../skills/personal-billing-audit/examples/sample-billing.json");
+const BILLING_SAMPLE_CSV: &str =
+    include_str!("../../../skills/personal-billing-audit/examples/sample-billing.csv");
+const PRICE_COMPARE_LOOP: &str = include_str!("../../../skills/price-compare-loop/SKILL.md");
+const N8N_MIGRATION: &str = include_str!("../../../skills/n8n-migration/SKILL.md");
+
+/// Supporting files shipped with a built-in skill, loadable as
+/// `load_skill` name "<skill>/<file>" exactly like workspace skills.
+const BUILT_IN_FILES: &[(&str, &str, &str)] = &[
+    ("mini-app", "apps/dashboard.html", MINI_APP_DASHBOARD),
+    ("mini-app", "apps/reaction-game.html", MINI_APP_GAME),
+    ("mini-app", "apps/big-button-care.html", MINI_APP_CARE),
+    (
+        "personal-billing-audit",
+        "examples/sample-billing.json",
+        BILLING_SAMPLE_JSON,
+    ),
+    (
+        "personal-billing-audit",
+        "examples/sample-billing.csv",
+        BILLING_SAMPLE_CSV,
+    ),
+];
 
 /// Skills compiled into the agent. Workspace skills with these names are
 /// shadowed so load_skill always resolves to the built-in text.
@@ -45,6 +75,10 @@ const BUILT_INS: &[(&str, &str)] = &[
     ("places-map", PLACES_MAP),
     ("data-analysis", DATA_ANALYSIS),
     ("meeting-notes", MEETING_NOTES),
+    ("mini-app", MINI_APP),
+    ("personal-billing-audit", PERSONAL_BILLING_AUDIT),
+    ("price-compare-loop", PRICE_COMPARE_LOOP),
+    ("n8n-migration", N8N_MIGRATION),
 ];
 
 #[derive(Default, Deserialize)]
@@ -126,6 +160,16 @@ pub async fn load(fs: &dyn Fs, request: &str, args: Option<&str>) -> Result<Stri
         .map_or((None, name), |(p, n)| (Some(p), n));
     if !valid_name(short) || plugin.is_some_and(|p| !valid_name(p)) {
         return Err("skill 名稱無效".into());
+    }
+    if let Some(file) = file {
+        if is_built_in(name) {
+            // Exact-match only: no path traversal into other built-ins.
+            return BUILT_IN_FILES
+                .iter()
+                .find(|(n, f, _)| *n == name && *f == file)
+                .map(|(_, _, text)| format!("Supporting file from built-in/{name}/{file}:\n\n{text}"))
+                .ok_or_else(|| format!("找不到 built-in/{name}/{file}"));
+        }
     }
     let built_in = if file.is_none() {
         BUILT_INS.iter().find(|(n, _)| *n == name)
@@ -229,13 +273,55 @@ mod tests {
         assert!(load(&fs, "../secret", None).await.is_err());
         assert_eq!(
             catalog(&fs).await.unwrap(),
-            "browser-tab, price-compare, restaurant-booking, goals-tracker, travel-search, shopping-search, mail-calendar, file-output, reminders, memory, automation, delegation, canvas-plugin, goose-settings, wasm-plugin, translate, places-map, data-analysis, meeting-notes, check"
+            "browser-tab, price-compare, restaurant-booking, goals-tracker, travel-search, shopping-search, mail-calendar, file-output, reminders, memory, automation, delegation, canvas-plugin, goose-settings, wasm-plugin, translate, places-map, data-analysis, meeting-notes, mini-app, personal-billing-audit, price-compare-loop, n8n-migration, check"
         );
         assert!(
             load(&fs, "browser-tab", None)
                 .await
                 .unwrap()
                 .contains("browser_snapshot")
+        );
+        assert!(
+            load(&fs, "mini-app", None)
+                .await
+                .unwrap()
+                .contains("apps/<slug>.html")
+        );
+        assert!(
+            load(&fs, "mini-app/apps/dashboard.html", None)
+                .await
+                .unwrap()
+                .contains("app-data")
+        );
+        assert!(load(&fs, "mini-app/apps/nope.html", None).await.is_err());
+        assert!(load(&fs, "mini-app/../secret", None).await.is_err());
+        assert!(
+            load(&fs, "mini-app/apps/big-button-care.html", None)
+                .await
+                .unwrap()
+                .contains("吃藥喝水大按鈕")
+        );
+        assert!(
+            load(&fs, "personal-billing-audit", None)
+                .await
+                .unwrap()
+                .contains("翻舊帳")
+        );
+        assert!(
+            load(
+                &fs,
+                "personal-billing-audit/examples/sample-billing.json",
+                None
+            )
+            .await
+            .unwrap()
+            .contains("as_of")
+        );
+        assert!(
+            load(&fs, "price-compare-loop", None)
+                .await
+                .unwrap()
+                .contains("review card")
         );
         fs.write(".goose/skills/check/reference.md", "support")
             .await

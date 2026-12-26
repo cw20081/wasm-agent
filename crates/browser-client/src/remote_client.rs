@@ -264,7 +264,8 @@ impl RuntimeClient {
                     let headers = broker.mcp_headers(&server)?.into_iter()
                         .map(|(name, value)| agent_wire::acp::HttpHeader::new(name, value.as_str()))
                         .collect::<Vec<_>>();
-                    if !headers.is_empty() && !self.remote_endpoint.starts_with("https://") {
+                    if !headers.is_empty() && !self.remote_endpoint.starts_with("https://")
+                        && !broker::is_proxy_scheme_url(&self.remote_endpoint) {
                         return Err(BrokerError::Agent("Authenticated remote MCP requires HTTPS for ACP".into()));
                     }
                     mcp_servers.push(agent_wire::acp::McpServer::Http(

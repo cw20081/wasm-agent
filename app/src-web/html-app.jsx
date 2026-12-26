@@ -1,5 +1,7 @@
+import { changeSession, linked, verifySession } from './cloud-session.js';
+import { CloudGate } from './cloud-gate.jsx';
 import {flushSync} from 'react-dom';
-import {matchingDelegates, delegateAddress} from './acp-mention.mjs';
+import {matchingDelegates, recipientPrefix, delegateAddress} from './acp-mention.mjs';
 import {NetworkSettings} from './network-settings.jsx';
 import {Maintenance} from './maintenance.jsx';
 import {Connections} from './connections.jsx';
@@ -13,6 +15,7 @@ import {bindPluginVault,bindToolHost,editorPackage,isEnabledPlugin,watchPackages
 import {disconnectTool,awaitToolPort} from './tool-rpc.js';
 import {forgetBinaryState,invokeBinary} from './plugin-binary.js';
 import {SystemOneSettings} from './system-one.jsx';
+import {bindProxyMounter} from './proxy-scheme.js';
 import {useCompanions,CompanionSettings} from './companions.jsx';
 import React, {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {HtmlView} from './html-view.js';
@@ -23,6 +26,7 @@ import {WorkspaceSettings} from './workspace-settings.jsx';
 import {ProviderDialog} from './provider-dialog.jsx';
 import {Sessions, Transcript, Activity, Permission, TaskPlan} from './conversation.jsx';
 import {recognitionCtor, startRecognition, speak, stopSpeaking, synthesisSupported} from './voice.js';
+import {InfoHeading,InfoTip} from './info-tip.jsx';
 
 const defaults={openai:'https://api.openai.com/v1',anthropic:'https://api.anthropic.com',chatgptplan:'https://api.openai.com/v1',google:'https://generativelanguage.googleapis.com/v1beta',openrouter:'https://openrouter.ai/api/v1',responses:'https://api.openai.com/v1',cloudflaredecision:'https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1'};
 const initial={client:null,busy:false,snapshot:null,prefs:{locale:'zh-Hant',light:false,idle_minutes:15},status:'ui.locked.4bd7d013',prompt:'',stream:'',sidebar:false,dialog:'',provider:{},providerAction:'setup',providerOriginal:{},acp:{servers:[],selected:''},model:'',appliedModel:'',effort:'',catalog:[],modelQuery:'',profiles:null,passkeys:[],backupPending:false,workspaceName:'ui.sandbox.05fdf304',recovery:'',recoveryDescription:'',pending:[],optimistic:{},forceLocal:false};
@@ -40,6 +44,47 @@ function ReviewHistory({request,tr,busy}) {
     {error && <p role="alert">{error}</p>}
     {rows?.length===0 && <p>{tr('ui.reviewer.empty')}</p>}
     {rows?.map((row,i)=><p key={i}>{new Date(row.at).toLocaleString()} · {row.tool} · {tr('ui.reviewer.'+row.source)}</p>)}
+  </div>;
+}
+
+function OptimizePanel({request,tr,busy}) {
+  const [data,setData]=useState(null);
+  const [error,setError]=useState('');
+  const [notice,setNotice]=useState('');
+  const call=async params=>{
+    try{const result=await request('_wasm_agent/settings/optimize',params);setError('');return result;}
+    catch(e){setError(e.message);return null;}
+  };
+  const load=async()=>{const result=await call({action:'list'});if(result)setData(result);};
+  const review=async()=>{const result=await call({action:'review'});if(result){setNotice(result.report||'');await load();}};
+  const enable=async slug=>{
+    const result=await call({action:'enable',slug});
+    if(result){setNotice(result.enabled||'');await load();}
+  };
+  const disable=async slug=>{
+    const result=await call({action:'disable',slug});
+    if(result){setNotice(slug);await load();}
+  };
+  return <div>
+    <InfoHeading text={tr('ui.optimize.title')} hint={tr('ui.optimize.hint')} size="md"/>
+    <Button variant="default" disabled={busy} onClick={review}>{tr('ui.optimize.review')}</Button>{' '}
+    <Button variant="default" disabled={busy} onClick={load}>{tr('ui.optimize.refresh')}</Button>
+    {error && <p role="alert">{error}</p>}
+    {notice && <pre>{notice}</pre>}
+    {data && data.drafts.length===0 && <p>{tr('ui.optimize.empty')}</p>}
+    {data?.drafts.map(draft=><div key={draft.slug} className="settings-block">
+      <p><strong>{draft.slug}</strong> · {tr('ui.optimize.successes',{ok:draft.successes,total:draft.episodes})}</p>
+      <details><summary>{tr('ui.optimize.evidence')}</summary>
+        <p>{tr('ui.optimize.bound_tools')}：{draft.bound_tools.join(', ')}</p>
+        <p>{tr('ui.optimize.signature')}：{draft.signature}</p>
+        <p>{tr('ui.optimize.intents')}：{draft.intents.join('；')}</p>
+        <p>{tr('ui.optimize.constraint')}：{draft.constraint}</p>
+        <p>SHA-256：{draft.sha256}</p>
+      </details>
+      <Button variant="default" disabled={busy} onClick={()=>enable(draft.slug)}>{tr('ui.optimize.enable')}</Button>
+    </div>)}
+    {data?.enabled.map(slug=><p key={slug}>{tr('ui.optimize.enabled')}：{slug}{' '}
+      <Button variant="default" disabled={busy} onClick={()=>disable(slug)}>{tr('ui.optimize.disable')}</Button></p>)}
   </div>;
 }
 
@@ -63,6 +108,10 @@ export function HtmlApp({AcpClient, i18n}) {
   };
   const tools=usePackages(),enabledTools=tools.filter(row=>isEnabledPlugin(row)&&row.view);
   const [headlessRevisions,setHeadlessRevisions]=useState([]);
+  // Connection-proxy plugins mount headless on first routed request.
+  useEffect(()=>bindProxyMounter(pkg=>{
+    setHeadlessRevisions(current=>current.includes(pkg.revision)?current:[...current,pkg.revision]);
+  }),[]);
   const [launchGenerations,setLaunchGenerations]=useState({});
   const restartPlugin=id=>setLaunchGenerations(current=>({...current,[id]:(current[id]??0)+1}));
   const [selectedId,setSelectedTool]=useState(editorPackage.id);
@@ -160,12 +209,12 @@ export function HtmlApp({AcpClient, i18n}) {
   const [search,setSearch]=useState({open:false,query:'',results:[],searched:false,busy:false,error:''});
   const modelCombo=useCombobox();
   const update=useCallback(change=>{const next={...ref.current,...(typeof change==='function'?change(ref.current):change)};ref.current=next;setData(next);},[]);
-  const report=useCallback(e=>{const raw=String(e?.message||e);const mapped={'API key is empty or contains characters not allowed in an HTTP header':'ui.provider.error_empty_key','model name is empty':'ui.provider.error_empty_model','profile name is empty':'ui.provider.error_empty_name'}[raw]||raw;update({status:mapped,error:mapped});},[update]);
+  const report=useCallback(e=>{const raw=String(e?.message||e);const mapped={'API key is empty or contains characters not allowed in an HTTP header':'ui.provider.error_empty_key','model name is empty':'ui.provider.error_empty_model','profile name is empty':'ui.provider.error_empty_name','invalid recovery key':'ui.error.invalid_recovery_key'}[raw]||raw;update({status:mapped,error:mapped});},[update]);
   const run=useCallback(fn=>Promise.resolve().then(fn).catch(report),[report]);
   const state=useCallback(()=>JSON.parse(ref.current.client.state()),[]);
   const refresh=useCallback(()=>{if(!ref.current.client)return;const snapshot=state();update({snapshot,status:snapshot.warning||tr('ui.unlocked_state.368ce5a9',{state:tr(snapshot.running?'ui.running.60850418':'ui.ready.68ddad7f')})});},[state,update,tr]);
   const request=useCallback((method,params={})=>ref.current.client.request(method,JSON.stringify(params)),[]);
-  const scoped=async fn=>{if(ref.current.busy)return;update({busy:true});try{await fn();}finally{if(ref.current.client)update({busy:!!state().running});else update({busy:false});}};
+  const scoped=async fn=>{if(ref.current.busy||ref.current.cloudClosing)return;update({busy:true});try{await fn();}finally{if(ref.current.client)update({busy:!!state().running});else update({busy:false});}};
   const [jobToOpen,setJobToOpen]=useState(()=>new URLSearchParams(location.hash.slice(1)).get('background'));
   const openBackground=useCallback(async (id,original=false)=>{
     await request('_wasm_agent/background/open',{
@@ -180,7 +229,7 @@ export function HtmlApp({AcpClient, i18n}) {
     const client=data.client;
     let cancelled=false, syncing=false;
     const sync=async()=>{
-      if(cancelled||syncing||ref.current.client!==client||ref.current.busy||ref.current.snapshot?.running)return;
+      if(cancelled||syncing||ref.current.cloudClosing||ref.current.client!==client||ref.current.busy||ref.current.snapshot?.running)return;
       syncing=true;
       try {
         const result=JSON.parse(await client.request('_wasm_agent/background/sync',JSON.stringify({title:tr('ui.background.session_title'),fallback:tr('ui.background.run_failed'),toolFailure:tr('BG_TOOL_CALLS_UNEXECUTED')})));
@@ -232,13 +281,71 @@ export function HtmlApp({AcpClient, i18n}) {
     if(holding&&!confirm(tr('ui.background.lock_warning',{count:holding})))return;
     await lock();
   };
-  const unlock=passkey=>run(()=>scoped(async()=>{let key=recoveryInput.current?.value||'';if(recoveryInput.current)recoveryInput.current.value='';update({status:tr('ui.unlocking_and_starting_agent.85a19f7b')});const c=passkey?await(ref.current.forceLocal?AcpClient.unlockPasskeyLocal():AcpClient.unlockPasskey()):await(ref.current.forceLocal?AcpClient.unlockRecoveryLocal(key):AcpClient.unlockRecovery(key));key='';c.subscribe(onEvent);let prefs=JSON.parse(c.preferences());if(explicitLocale.current){prefs.locale=ref.current.prefs.locale;c.savePreferences(JSON.stringify(prefs));}explicitLocale.current=false;i18n.setLocale(prefs.locale);const acp=JSON.parse(await c.request(acpSettings,'{}')),config=JSON.parse(c.publicConfig());update({client:c,prefs,acp,model:config.model,appliedModel:config.model,effort:config.reasoning_effort||''});refresh();security();update({workspaceName:await c.restoreWorkspace(false)});activity.current=Date.now();requestAnimationFrame(()=>document.getElementById('prompt')?.focus());}));
-  const send=()=>run(async()=>{const x=ref.current,text=x.prompt.startsWith('@"')?x.prompt:x.prompt.trim();if(!x.client||x.busy)return;const c=x.client,id=state().active;
+  async function checkCloud(client) {
+    try {
+      await verifySession(client);
+      return true;
+    } catch (error) {
+      update({client:null, snapshot:null, dialog:'', cloudGate:{client,error:error.message},busy:false});
+      return false;
+    }
+  }
+  useEffect(()=>{
+    const client=data.client;
+    if(!client || !linked())return;
+    let checking=false;
+    const idle=()=>ref.current.client===client && !ref.current.busy && !ref.current.cloudClosing && !ref.current.pending.length && !state().running;
+    const check=async()=>{
+      if(checking || document.hidden || !idle())return;
+      checking=true;
+      try{await verifySession(client);}
+      catch(error){
+        if(idle())update({client:null,snapshot:null,dialog:'',cloudGate:{client,error:error.message}});
+      }finally{checking=false;}
+    };
+    document.addEventListener('visibilitychange',check);
+    window.addEventListener('pageshow',check);
+    return ()=>{
+      document.removeEventListener('visibilitychange',check);
+      window.removeEventListener('pageshow',check);
+    };
+  },[data.client,state,update]);
+  function queueCloud(initial) {
+    if(ref.current.cloudClosing)return;
+    if(editorDirty.current) throw Error('Save or discard editor changes first.');
+    if(initial && !confirm(data.prefs.locale==='en'
+      ? 'Convert this index to exclusive sessions? All devices must use this mode. Release from settings before switching devices.'
+      : '將索引轉為獨佔模式？所有裝置都必須使用此模式。切換裝置前請到設定釋放工作階段。'))return;
+    update({cloudClosing:{initial,release:!initial},dialog:''});
+  }
+  useEffect(()=>{
+    const {client,cloudClosing}=ref.current;
+    if(!client || !cloudClosing || ref.current.busy || ref.current.pending.length || state().running)return;
+    closeToolPanel();
+    update({client:null,snapshot:null,cloudClosing:null,cloudGate:{client,pending:true}});
+    changeSession(client,cloudClosing).then(()=>location.reload()).catch(error=>
+      update({cloudGate:{client,error:error.message}}));
+  },[data.cloudClosing,data.busy,data.snapshot,data.pending,closeToolPanel,state,update]);
+  const unlock=passkey=>run(()=>scoped(async()=>{let key=recoveryInput.current?.value||'';if(recoveryInput.current)recoveryInput.current.value='';update({status:tr('ui.unlocking_and_starting_agent.85a19f7b')});const c=passkey?await(ref.current.forceLocal?AcpClient.unlockPasskeyLocal():AcpClient.unlockPasskey()):await(ref.current.forceLocal?AcpClient.unlockRecoveryLocal(key):AcpClient.unlockRecovery(key));key='';if(!await checkCloud(c))return;c.subscribe(onEvent);let prefs=JSON.parse(c.preferences());if(explicitLocale.current){prefs.locale=ref.current.prefs.locale;c.savePreferences(JSON.stringify(prefs));}explicitLocale.current=false;i18n.setLocale(prefs.locale);const acp=JSON.parse(await c.request(acpSettings,'{}')),config=JSON.parse(c.publicConfig());update({client:c,prefs,acp,error:'',model:config.model,appliedModel:config.model,effort:config.reasoning_effort||''});refresh();security();update({workspaceName:await c.restoreWorkspace(false)});activity.current=Date.now();requestAnimationFrame(()=>document.getElementById('prompt')?.focus());}));
+  const send=()=>run(async()=>{const x=ref.current,text=x.prompt.startsWith('@"')?x.prompt:x.prompt.trim();if(!x.client||x.busy||x.cloudClosing)return;const c=x.client,id=state().active;
     if(text==='/help'||text==='/?'){setCommandReply('');update({prompt:'/',status:''});return;}
     const files=attachments[id]||[];
-    if (!text && !files.length) return;setCommandReply('');scroll.current.follow=true;history.current=history.current.at(-1)===text?history.current:[...history.current.slice(-99),text];historyIndex.current=-1;draft.current='';update({busy:true,prompt:'',stream:'',optimistic:{...x.optimistic,[id]:{text,base:(x.snapshot?.transcript||[]).length}}});try{const blocks=[];for(const file of files){if(file.block){blocks.push(file.block);continue;}const bytes=new Uint8Array(await file.file.arrayBuffer());if(x.snapshot?.backend==='goose'){if(file.file.type.startsWith('image/')||bytes.length<=128*1024)blocks.push(JSON.parse(c.remoteAttachment(id,file.name,file.file.type,bytes)));else {const path=await c.uploadRemote(id,'uploads/'+file.name,bytes);blocks.push({type:'text',text:path});}}else {const path=await c.uploadFile(file.name,bytes);blocks.push({type:'text',text:'/workspace/'+path});}}const result=JSON.parse(await c.request('session/prompt',JSON.stringify({sessionId:id,prompt:[...(text?[{type:'text',text}]:[]),...blocks],_meta:{wasm_agent:{attachments:files.length>0}}})));if(ref.current.client!==c)return;
+    if (!text && !files.length) return;
+    if(linked()){
+      update({busy:true});
+      if(!await checkCloud(c)||ref.current.client!==c)return;
+      if(ref.current.cloudClosing){update({busy:false});return;}
+    }
+    setCommandReply('');scroll.current.follow=true;history.current=history.current.at(-1)===text?history.current:[...history.current.slice(-99),text];historyIndex.current=-1;draft.current='';update({busy:true,prompt:'',stream:'',optimistic:{...x.optimistic,[id]:{text,base:(x.snapshot?.transcript||[]).length}}});try{const blocks=[];for(const file of files){if(file.block){blocks.push(file.block);continue;}const bytes=new Uint8Array(await file.file.arrayBuffer());if(x.snapshot?.backend==='goose'){if(file.file.type.startsWith('image/')||bytes.length<=128*1024)blocks.push(JSON.parse(c.remoteAttachment(id,file.name,file.file.type,bytes)));else {const path=await c.uploadRemote(id,'uploads/'+file.name,bytes);blocks.push({type:'text',text:path});}}else {const path=await c.uploadFile(file.name,bytes);blocks.push({type:'text',text:'/workspace/'+path});}}const result=JSON.parse(await c.request('session/prompt',JSON.stringify({sessionId:id,prompt:[...(text?[{type:'text',text}]:[]),...blocks],_meta:{wasm_agent:{attachments:files.length>0}}})));if(ref.current.client!==c)return;
     if(files.length)setAttachments(all=>{const next={...all};delete next[id];return next;});
-    if(state().active!==id)return;refresh();if(text.startsWith('/')&&result._meta?.wasm_agent?.reply)setCommandReply(result._meta.wasm_agent.reply);update({stream:''});}catch(e){if(ref.current.client===c){if(state().active===id)update({prompt:text});report(e);}}finally{if(ref.current.client===c)update(x=>{const optimistic={...x.optimistic};delete optimistic[id];return {optimistic,pending:x.pending.filter(p=>p.params.sessionId!==id),busy:!!state().running};});}});
+    if(state().active!==id)return;refresh();
+    // Replies recorded as conversation turns (recipe runs, /optimize)
+    // already live in the transcript; only ephemeral command replies
+    // (mode/model/...) use the composer popover.
+    const reply=result._meta?.wasm_agent?.reply;
+    const recorded=reply&&(state().transcript||[]).some(([user,body])=>!user&&body===reply);
+    if(text.startsWith('/')&&reply&&!recorded)setCommandReply(reply);
+    update({stream:''});}catch(e){if(ref.current.client===c){if(state().active===id)update({prompt:text});report(e);}}finally{if(ref.current.client===c)update(x=>{const optimistic={...x.optimistic};delete optimistic[id];return {optimistic,pending:x.pending.filter(p=>p.params.sessionId!==id),busy:!!state().running};});}});
   const providerOpen=(action,id)=>{const c=ref.current.client,original=c&&action==='edit'?JSON.parse(c.publicConfig(id)):{},kind=original.decision_api==='cloudflare'?'cloudflaredecision':original.kind||'openai',p=c?JSON.parse(c.profiles()):null;update({providerAction:action,providerId:id,providerOriginal:original,provider:{name:action==='edit'?p.entries.find(x=>x.id===(id||p.active))?.name||'Default':'Default',kind,url:original.base_url||defaults[kind],model:original.model||'auto',secret:'',transport:original.userscript_proxy?'userscript':original.extension_proxy?'extension':'direct',login:original.device_login?'device':'callback',max:original.max_tokens||1024,context:original.context_limit??'',budget:original.thinking_budget??'',auth:original.requires_auth!==false,cache:!!original.disable_prompt_cache,thinking:!!original.preserve_thinking,catalog:''},dialog:'provider-dialog'});};
   const saveProvider=()=>run(async()=>{const x=ref.current,p=x.provider;
     if(!p.name?.trim())throw Error('ui.provider.error_empty_name');
@@ -251,7 +358,7 @@ export function HtmlApp({AcpClient, i18n}) {
     const config={...x.providerOriginal,kind:p.kind==='cloudflaredecision'?'openai':p.kind,decision_api:p.kind==='cloudflaredecision'?'cloudflare':null,base_url:p.url.trim(),model:p.model.trim(),max_tokens:Number(p.max),context_limit:p.context===''||p.context==null?null:Number(p.context),thinking_budget:p.budget===''?null:Number(p.budget),requires_auth:p.auth,disable_prompt_cache:p.cache,preserve_thinking:p.thinking,extension_proxy:p.transport!=='direct',userscript_proxy:p.transport==='userscript',device_login:p.login==='device'};let secret=p.secret;update({provider:{...p,secret:''}});if(p.kind==='chatgptplan'&&!secret&&(x.providerAction!=='edit'||p.transport==='userscript'))secret='auto';if(x.providerAction==='setup'){const result=JSON.parse(await AcpClient.setupVault(JSON.stringify(config),secret,p.name.trim(),!!p.keyOnly));secret='';update({dialog:'recovery-dialog',recovery:result.recovery,recoveryDescription:'ui.recovery.setup_description',status:p.keyOnly?'ui.vault.created':result.passkeyEnabled?'ui.vault_created_save_the_recovery_key.b80860f3':'ui.passkey_prf_is_unavailable_save_the.00206795'});}else{x.client.saveProvider(p.name.trim(),JSON.stringify(config),secret,x.providerAction==='create',x.providerId);secret='';update({dialog:''});await noteProviderChange();if(x.providerId&&x.providerId!==x.profiles.active){profiles();update(state=>({dialog:'settings',providerRevision:(state.providerRevision||0)+1}));}else{await lock();}}});
   useEffect(()=>{document.documentElement.dataset.clientReady='true';return()=>{delete document.documentElement.dataset.clientReady;};},[]);
   // Host consent dialogs (secret/sandbox/clipboard) consult this: Auto
-  // mode （自動允許） suppresses every non-domain approval prompt. Remote
+  // mode （自動允許） suppresses ordinary approval prompts (stranger origins and risk-word matches still card). Remote
   // Goose backend modes are the server's, so they never set it.
   useEffect(()=>{globalThis.wasmAgentAutoAllow=data.snapshot?.backend!=='goose'&&data.snapshot?.mode==='auto';},[data.snapshot?.backend,data.snapshot?.mode]);
   useEffect(()=>{const refresh=()=>setOnline(navigator.onLine);window.addEventListener('online',refresh);window.addEventListener('offline',refresh);return()=>{window.removeEventListener('online',refresh);window.removeEventListener('offline',refresh);};},[]);
@@ -326,7 +433,7 @@ export function HtmlApp({AcpClient, i18n}) {
   const active=data.client&&data.snapshot, s=data.snapshot||{}, locked=!data.client, busy=data.busy;
   const mentions = s.backend === 'local' && !busy ? matchingDelegates(data.prompt, data.acp.servers) : [];
   const chooseDelegate = server => {
-    const address = delegateAddress(server.name);
+    const address = recipientPrefix(data.prompt) + delegateAddress(server.name);
     flushSync(() => update({prompt: address, dialog: ''}));
     const input = document.getElementById('prompt');
     input?.focus();
@@ -412,7 +519,7 @@ export function HtmlApp({AcpClient, i18n}) {
       onChange:event=>{setCommandReply('');setField('prompt',event.target.value);},
       onKeyDown:handlePromptKey,
     },
-    'send':{disabled:locked||busy,onClick:send},'cancel':{disabled:locked||!busy,onClick:()=>data.client?.cancel()},'lock':{disabled:locked,onClick:()=>run(manualLock)},
+    'send':{disabled:locked||busy||!!data.cloudClosing,onClick:send},'cancel':{disabled:locked||!busy,onClick:()=>data.client?.cancel()},'lock':{disabled:locked,onClick:()=>run(manualLock)},
     'new-session':{disabled:locked||busy,onClick:()=>{update({sidebar:false});doSession('session/new',{backend:'local',cwd:'/workspace',mcpServers:[]});}},'new-server-session':{disabled:locked||busy||!s.remote_connected,onClick:()=>{update({sidebar:false});doSession('session/new',{backend:'goose'});}},
     'mode':{disabled:locked||busy,value:s.mode||'smart',children:snapshotMode.map(m=><option value={m.id} key={m.id}>{tr(m.name)}</option>),onChange:e=>doSession('session/set_mode',{sessionId:s.active,modeId:e.target.value})},
     'effort':{disabled:s.backend==='goose'||busy,value:data.effort,onChange:e=>{const value=e.target.value;update({effort:value});if(ref.current.model.trim())applyModel(ref.current.model,value);}},
@@ -512,8 +619,7 @@ export function HtmlApp({AcpClient, i18n}) {
             <p>{tr('ui.javascript.warning')}</p>
           </section>
           <section className="settings-block">
-            <h3>{tr('ui.browser_controller.163d0907')}</h3>
-            <p>{tr('ui.browser_controller.rules')}</p>
+            <InfoHeading text={tr('ui.browser_controller.163d0907')} hint={tr('ui.browser_controller.rules')} size="md"/>
             <label htmlFor="browser-controller-transport">{tr('ui.browser_control_companion.07e55989')}</label>
             <select id="browser-controller-transport" value={availableCompanions[(browserOptions.transport||'extension')+'Browser']?(browserOptions.transport||'extension'):''} onChange={e=>saveBrowserOption('transport',e.currentTarget.value)}>
               <option value="" disabled>{tr('ui.proxy.unavailable')}</option>
@@ -521,17 +627,16 @@ export function HtmlApp({AcpClient, i18n}) {
               {availableCompanions.userscriptBrowser&&<option value="userscript">Userscript</option>}
             </select>
             {availableCompanions[(browserOptions.transport||'extension')+'Browser']&&<>
-              <p>{tr('ui.browser_control_window.54872644')}</p>
+              <InfoTip text={tr('ui.browser_control_window.54872644')}/>
               <Switch label={tr('ui.use_private_window.6dbb88e3')} checked={!!browserOptions.private} onChange={e=>saveBrowserOption('private',e.currentTarget.checked)}/>
               <Switch label={tr('ui.open_in_foreground.a8890e99')} checked={!!browserOptions.foreground} onChange={e=>saveBrowserOption('foreground',e.currentTarget.checked)}/>
-              <p>{browserOptions.transport==='userscript'?tr('browser.userscript.window_capabilities'):tr('ui.private_windows_require_permission_for_the.89ac65c3')}</p>
-              <p>{tr('ui.the_browser_control_companion_is_configured.982a3ffa')}</p>
+              <InfoTip text={(browserOptions.transport==='userscript'?tr('browser.userscript.window_capabilities'):tr('ui.private_windows_require_permission_for_the.89ac65c3'))+' '+tr('ui.the_browser_control_companion_is_configured.982a3ffa')}/>
             </>}
           </section>
           <CompanionSettings tr={tr}/>
           <section className="settings-block"><h3>{tr('ui.tools.title')}</h3><ToolPackages tr={tr} rows={tools} client={data.client} onLaunchChange={restartPlugin} runningIds={runningPluginIds} onForceClose={forceClosePlugin}/></section>
         </Tabs.Panel>
-        <Tabs.Panel value="recipes">{workspace('recipes')}</Tabs.Panel>
+        <Tabs.Panel value="recipes">{workspace('recipes')}<section className="settings-block">{s.backend==='local' && <OptimizePanel request={settingsRequest} tr={tr} busy={busy}/>}</section></Tabs.Panel>
         <Tabs.Panel value="keyboard"><section className="settings-block"><dl>
           <dt><kbd>Enter</kbd></dt><dd>{tr('ui.send.c5636489')}</dd>
           <dt><kbd>Shift</kbd> + <kbd>Enter</kbd></dt><dd>{tr('ui.settings.newline')}</dd>
@@ -539,7 +644,7 @@ export function HtmlApp({AcpClient, i18n}) {
         </dl></section></Tabs.Panel>
         <Tabs.Panel value="auth">
           {field('settings-auth')}
-          {data.client&&data.backupPending&&<section className="settings-block"><h3>{tr('ui.backup.decouple_title')}</h3><p>{tr('ui.backup.decouple_help')}</p><Button disabled={busy} onClick={()=>run(()=>scoped(async()=>{if(!confirm(tr('ui.backup.decouple_confirm')))return;const recovery=await data.client.decoupleBackup();security();update({recovery,recoveryDescription:'ui.backup.decouple_done',dialog:'recovery-dialog'});} ))}>{tr('ui.backup.decouple_button')}</Button></section>}
+          {data.client&&data.backupPending&&<section className="settings-block"><InfoHeading text={tr('ui.backup.decouple_title')} hint={tr('ui.backup.decouple_help')} size="md"/><Button disabled={busy} onClick={()=>run(()=>scoped(async()=>{if(!confirm(tr('ui.backup.decouple_confirm')))return;const recovery=await data.client.decoupleBackup();security();update({recovery,recoveryDescription:'ui.backup.decouple_done',dialog:'recovery-dialog'});} ))}>{tr('ui.backup.decouple_button')}</Button></section>}
           {field('settings-idle')}
           {data.client&&<section className="settings-block"><h3>{tr('ui.secrets.title')}</h3><CredentialStore client={data.client} tr={tr}/></section>}
         </Tabs.Panel>
@@ -547,10 +652,10 @@ export function HtmlApp({AcpClient, i18n}) {
           <NetworkSettings tr={tr} packages={tools}/>
           {language('language-settings')}{field('settings-appearance')}
           <section className="settings-block"><h3>{tr('ui.storage.title')}</h3>
-            <StorageUsage client={data.client} tr={tr} locale={data.prefs.locale}/><small>{tr('ui.storage.scope')}</small>
+            <StorageUsage client={data.client} tr={tr} locale={data.prefs.locale}/><InfoTip text={tr('ui.storage.scope')}/>
             <div><Backup tr={tr} client={data.client} AcpClient={AcpClient} running={busy||s.running}/></div>
           </section>
-          {data.client&&<Connections client={data.client} locale={data.prefs.locale} running={busy||s.running}/>}
+          {data.client&&<Connections onCloud={queueCloud} client={data.client} locale={data.prefs.locale} running={busy||s.running}/>}
           <Maintenance tr={tr} stop={stopForMaintenance}/>
         </Tabs.Panel>
         {field('settings-notice')}
@@ -632,7 +737,8 @@ export function HtmlApp({AcpClient, i18n}) {
     if(Object.hasOwn(props,'checked'))props.defaultChecked=undefined;
     return React.cloneElement(node,props,children);
   }
-  return <MantineProvider forceColorScheme={data.prefs.light?'light':'dark'}>{decorate(HtmlView())}
+  if(data.cloudGate)return <CloudGate gate={data.cloudGate} prefs={data.prefs}/>;
+  return <MantineProvider forceColorScheme={data.prefs.light?'light':'dark'}>{data.cloudClosing&&<div id="cloud-draining" role="status" style={{position:'fixed',top:0,zIndex:9999}}>{data.prefs.locale==='en'?'Waiting for current task…':'等待目前工作完成…'}</div>}{decorate(HtmlView())}
     {!online&&<div className="offline-notice" role="status">{tr('ui.the_browser_is_offline_features_requiring.625349ef')}</div>}
     {data.error&&!locked&&<div className="ui-error" role="alert">{tr(data.error)}<button aria-label={tr('ui.off.c7fdddf7')} onClick={()=>update({error:''})}><Icon name="close"/></button></div>}
     <Modal opened={search.open} onClose={()=>setSearch(x=>({...x,open:false}))} title={tr('ui.search_local_sessions.4053fbbb')} closeButtonProps={{'aria-label':tr('ui.off.c7fdddf7')}}>

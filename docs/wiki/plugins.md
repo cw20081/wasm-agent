@@ -42,6 +42,56 @@ GitHub release 上傳步驟。開發工具（adapter 原始碼、build script、
 含 `terminal.html` 與 `guest-tls/` 原始碼，tailscale 目錄含 `bridge/`
 建置原始碼與面板檔案。這些範例可安裝，但新範例應採用上述標準形狀。
 
+## 內部協定 scheme（plugin 設定綁定）
+
+沒有專門的「proxy plugin」類別，scheme 綁定也不由 plugin 程式碼處理：
+**綁定由使用者定義在每個 plugin 的獨立設定裡**（設定 → 擴充功能，
+每個 plugin 一個區塊；獨立儲存，不在 plugin 的啟動 JSON 裡，
+使用者可見、可改名、可刪除）。Broker 看到非 http(s) 的請求時，比對
+所有 plugin 設定裡的綁定，找到符合的 plugin，把協定換成設定裡的目標
+（預設 `http`，也可 `https`），再把一般 HTTP 請求交給那個 plugin。
+Plugin 只收到 http(s) 請求、處理內容，完全不知道也不解析內部協定名稱；
+在設定裡把 `llm` 改名成 `model`，路由立刻跟著變，plugin 不用改。
+
+Manifest 不宣告、也不建議 scheme。安裝後由使用者在該 plugin 的區塊
+新增綁定（例如把 Tailscale 綁成 `tail -> https`、Local LLM 綁成
+`llm -> http`）；沒定義就沒有綁定，設定是唯一依據，plugin 更新
+不會覆寫使用者改過的綁定。
+
+Plugin（workspace + javascript bridge + `headless:true`）在 frame 內註冊
+一個 HTTP handler，收到 broker 改寫後的請求、回傳 `Response`（可串流，
+host 以 pull 背壓逐塊讀取，取消會傳到 handler 的 `signal`）：
+
+```js
+wasmAgentProxy.onFetch(async ({method, url, headers, body, signal}) => {
+  // url 已是 https://nas.internal/api；怎麼連過去是 plugin 的事
+  return myTunnelFetch(url, {method, headers, body, signal});
+});
+```
+
+之後綁定的 scheme 就能用在 provider Base URL、MCP endpoint、其他
+plugin 的 `fetch('tail://...')` 與 guest 的 HTTP 請求——全部消費者都能走。
+規則：
+
+- `http/https/ws/wss/file/data/blob/javascript` 等保留 scheme 不能綁定，
+  正常流量不會被劫持；目標協定只能是 `http` 或 `https`。
+- 同 scheme 被兩個 plugin 設定綁定時由使用者選承載者
+  （設定 → 應用程式 → 網路權限可切換），不默默搶。
+- 目的地授權以 scheme+host+承載 plugin+method 為單位：陌生目的地跳卡、
+  記住、可撤銷；換承載 plugin 要重問。帶憑證（API key／授權標頭）的
+  請求另有 scope，卡上明講憑證會經過 plugin。
+- 沒有任何設定綁定的 scheme 明確報錯，**絕不降級成 https 直連**
+  （內部主機名不會洩漏到公開 DNS）。Redirect 由 broker 跟隨並逐跳重新
+  比對設定與授權；Location 寫成目標協定形狀時映射回內部 scheme，
+  不變成公開直連。Provider／MCP 流量不跟隨 redirect，與直連路徑一致。
+- Plugin 不能把綁定給自己的 scheme 路由給自己（防遞迴）。
+- 背景（分頁關閉）不能用：handler 需要 plugin frame 掛在 app 分頁，
+  排程時明確回 foreground-only，不假裝能跑。
+
+範例用法：安裝後在 Tailscale Bridge 區塊新增 `tail -> https`（節點
+服務需提供 TLS）、在 Local LLM 區塊新增 `llm -> http`。名稱自訂，
+改名路由就跟著變。
+
 ## 安全與生命週期
 
 - 每個插件獨立 Instance／Memory／Worker 或 opaque iframe；imports
@@ -54,9 +104,10 @@ GitHub release 上傳步驟。開發工具（adapter 原始碼、build script、
 - 更新重驗新內容、介面與權限後才切換；卸載撤銷呼叫與 UI、清除下載副本、
   網路／剪貼簿授權、密碼庫中的插件狀態與密碼授權，同 id 後續插件不繼承。
 - 資源上限依 runtime 而異（逾時終止 Worker 等）；瀏覽器無通用硬性
-  CPU／RAM quota。工作區套件上限 512 MiB／4096 檔；跨來源 artifact 下載
-  host 上限 512 MiB，companion artifact 路由上限 128 MiB（userscript 整包
-  進記憶體，大套件請同源提供或用 extension）。
+  CPU／RAM quota。工作區套件上限 2 GiB／4096 檔（釘選資產串流寫入
+  OPFS 並驗證 SHA-256，不整包進記憶體；配額不足白話報錯）；跨來源
+  artifact 下載 host 上限 512 MiB，companion artifact 路由上限
+  128 MiB（userscript 整包進記憶體，大套件請直連下載或用 extension）。
 - 背景執行支援與拒絕清單見[背景執行](background.md)。
 
 ## 範例
@@ -67,6 +118,7 @@ GitHub release 上傳步驟。開發工具（adapter 原始碼、build script、
 | [DeckCraft](../../examples/deckcraft/README.md) 0.20.0 | 簡報編輯器原介面 + agent 工具，同一文件 | 同上 |
 | [unkernel terminal](../../examples/unkernel-workspace/README.md) | 瀏覽器內 Linux VM（Alpine／Debian／base shell） | 五份清單支援長命令，Guest HTTP 與兩種 Tailscale 另有 GUI，見[安全模型](security.md#guest-httpsmitm) |
 | [Tailscale Bridge](../../examples/tailscale/README.md) | 瀏覽器內 Tailscale 節點（DERP 中繼） | HTTP／TCP／WebSocket 工具 + 內網網頁面板；插件 ID 保留 `tailscale_webrtc` 是相容性考量，不代表用 WebRTC |
+| [Local LLM](../../examples/local-llm/README.md) | wasm 本機 LLM（wllama）承載 `llm://`，provider/System 1/其他 plugin 全走代理 scheme | 前景限定；模型為釘選資產，安裝時串流下載 + SHA 驗證，OPFS 快取；三份 manifest 變體選模型 |
 | [Canvas Math](../../examples/wasm-canvas-tool/README.md) | 最小 canvas 工具範例 | manifest + view 形狀參考（非標準可安裝形狀，見其 README） |
 
 PhotoCraft／DeckCraft 的共同模式是 **craft adapter**：上游 app 在 wasm 內

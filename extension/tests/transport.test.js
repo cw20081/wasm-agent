@@ -32,6 +32,11 @@ test('Chrome and Firefox manifest share module implementation and content bridge
   assert.equal(manifest.background.type, 'module');
   assert.equal(manifest.browser_specific_settings.gecko.id, 'wasm-agent@local');
   assert.deepEqual(manifest.content_scripts[0].js, ['content.js', 'browser-page.js', 'browser-target.js']);
+  // Popup guard is injected into controlled tabs only, never declared
+  // for every page.
+  assert.equal(manifest.content_scripts.length, 1);
+  assert.equal(manifest.permissions.includes('scripting'), true);
+  assert.equal(manifest.permissions.includes('declarativeNetRequest'), false);
   assert.equal(manifest.permissions.includes('storage'), true);
 });
 

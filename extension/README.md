@@ -1,7 +1,7 @@
 # wasm-agent companion extension
 
 Chrome／Edge（121+）及 Firefox（140+）共用的 MV3 extension，現行版本
-**0.7.14**。它為 wasm-agent 提供 provider HTTP 代理（繞過 CORS）、ChatGPT
+**0.7.16**。它為 wasm-agent 提供 provider HTTP 代理（繞過 CORS）、ChatGPT
 訂閱登入、瀏覽器分頁控制、插件資源下載（`artifact` 路由）、guest HTTP，
 以及關閉 app 分頁後仍可執行的背景工作（custodian 與 ticket 見
 [背景工作規格](../docs/background-tickets.md)）。執行環境由套件自帶；
@@ -11,6 +11,24 @@ WASM 資產。
 ## 暫停與恢復網頁控制
 
 點擴充套件圖示，在「網頁控制」按「暫停控制」。這會阻擋此擴充套件所有前景與背景工作的新開頁、快照與動作。設定保存在本機。按「恢復控制」後必須重新讀取頁面，舊操作不能重送。已經送出的動作無法撤回，暫停不會停止模型、HTTP、其他插件或 Userscript。工作可能已中斷，請檢查結果後再決定是否繼續。
+
+## Popup 封鎖
+
+Agent 控制中的分頁不得開啟 popup／新分頁：agent 不控制該頁，popup
+網址可把資料送到陌生網域而不經授權卡。封鎖只作用在受控分頁本身：
+主世界守衛只注入受控分頁，攔 `window.open` 與連結／表單的新視窗
+target（已知目的地的連結／表單改回原頁執行），受控分頁開出的子分頁
+會被關閉。使用者自己開的分頁（包含同網站的其他分頁）不受影響，
+agent 放手後受控分頁立即恢復可開新視窗，不需重新整理。原頁導轉與
+重新導向不受影響，落地 origin 照既有規則閘門。
+
+## 版本流程
+
+**只要改了 extension 任何出貨檔案，就必須 bump `manifest.json`
+版本**（AMO 拒絕同版重傳，舊版使用者也不會收到更新），並重新產生
+companion pins（`python3 tools/build-companion-manifest.py`，需在
+`extension/runtime/` 存在時執行）後跑 extension 測試。改 userscript
+出貨檔案同理 bump `@version` 並重建 bundle。
 
 ## Provider 設定
 
@@ -27,7 +45,7 @@ Release 附未簽章的 `wasm-agent-companion-<version>.xpi`（供暫時載入�
 簽章版判 native；見
 [部署文件](../docs/deploy/README.md#companion-原生驗證與-release-流程)）。
 AMO 拒絕同一版本重複簽章，重新簽章必須先更新版本；不要把舊版套件改名
-冒充新版。無法安裝 extension 時，可改用 userscript（現行 1.5.9，前景
+冒充新版。無法安裝 extension 時，可改用 userscript（現行 1.5.10，前景
 功能大致對齊但非全部，見 [userscript README](../userscript/README.md)
 與 [Wiki：Companion 對照](../docs/wiki/companions.md)）。
 

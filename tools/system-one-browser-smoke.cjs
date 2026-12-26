@@ -252,6 +252,9 @@ async function main() {
         const port = event.ports[0];
         port.onmessage = async ({data}) => {
           if (data.type === 'probe') return port.postMessage({type:'result', value:{http:true,browser:false}});
+          // This fixture has no background custodian. Complete unsupported RPCs
+          // immediately so they cannot stall foreground settings requests.
+          if (data.type === 'background-job') return port.postMessage({error:'BG_UNAVAILABLE'});
           if (data.type !== 'http') return;
           try {
             const p = data.payload;
@@ -264,12 +267,18 @@ async function main() {
       });
     });
     await page.goto(base);
+    // Profile changes first render the locked view, then reload after
+    // the broker closes. Enter the key only in the new document.
+    const reloadAfter = trigger => Promise.all([
+      page.waitForEvent('domcontentloaded'), trigger(),
+    ]);
     const unlock = async () => {
       await page.locator('#key').fill(fixture.recovery);
       await page.locator('#recovery').click();
       await page.locator('#prompt').waitFor({timeout:15000});
     };
     await unlock();
+    if (process.argv.includes('--recipes')) return await require('./recipe-browser-cases.cjs')(page, unlock);
     await page.evaluate(async () => {
       let root = await navigator.storage.getDirectory();
       for (const part of ['wasm-agent','workspace']) root = await root.getDirectoryHandle(part,{create:true});
@@ -290,11 +299,11 @@ async function main() {
     await page.locator('#provider-url').fill(decisionBase);
     await page.locator('#provider-model').fill('any-model-name');
     await page.locator('#provider-secret').fill(fakeToken);
-    await page.locator('#provider-form button[type=submit]').click();
+    await reloadAfter(() => page.locator('#provider-form button[type=submit]').click());
     await unlock();
     await page.locator('#settings-toggle').click();
     await page.getByRole('tab',{name:/Models|模型/}).click();
-    await page.locator('#settings-models').getByRole('button',{name:/^Use$|^使用$/}).first().click();
+    await reloadAfter(() => page.locator('#settings-models').getByRole('button',{name:/^Use$|^使用$/}).first().click());
     await unlock();
     await page.locator('#settings-toggle').click();
     await page.getByRole('tab',{name:/Models|模型/}).click();
@@ -379,7 +388,7 @@ async function main() {
     await page.getByRole('tab',{name:/^Extensions$|^擴充功能$/}).click();
     const mcp = page.locator('details.settings-block').filter({has:page.locator('summary').filter({hasText:/^MCP$/})});
     await page.locator('summary').filter({hasText:/^MCP$/}).click();
-    const mcpInput = page.getByLabel('Streamable HTTP (JSON)');
+    const mcpInput = page.getByRole('textbox',{name:'Streamable HTTP (JSON)'});
     await mcpInput.fill(JSON.stringify([{type:'http',name:'haas',url:base+'fixture-mcp',headers:[]}]));
     await mcp.getByRole('button',{name:/^Save$|^儲存$/}).click();
     await mcp.getByRole('status').filter({hasText:/Saved|已儲存/}).waitFor();
@@ -460,7 +469,7 @@ async function main() {
     await page.locator('#provider-url').fill('https://api.cloudflare.com/client/v4/accounts/example/ai/v1');
     await page.locator('#provider-secret').fill(fakeToken);
     await page.locator('#provider-transport').selectOption('extension');
-    await page.locator('#provider-form button[type=submit]').click();
+    await reloadAfter(() => page.locator('#provider-form button[type=submit]').click());
     await unlock();
     await page.locator('#settings-toggle').click();
     await page.getByRole('tab',{name:/Models|模型/}).click();

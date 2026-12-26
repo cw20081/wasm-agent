@@ -40,6 +40,7 @@ use vault::{RecoveryKey, Sealed, Vault, VaultFile};
 use zeroize::Zeroizing;
 
 pub use error::BrokerError;
+pub use fetch::is_proxy_scheme_url;
 #[cfg(target_arch = "wasm32")]
 pub use fetch::rpc_fetch;
 pub use fetch::{authorize_browser_origin, authorize_network, ByteStream};

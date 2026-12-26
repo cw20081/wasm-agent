@@ -201,7 +201,7 @@ function createUserscriptBrowser(isApp, isTarget) {
     if (signal.aborted) return;
     let resnapshotAfter = 0, navigation;
     const page = globalThis.createWasmAgentBrowserPage({
-      crossOrigin:true, validateNavigation:validateUrl, describeNavigation:true, riskPolicy:{enabled:browserRiskEnabled},
+      crossOrigin:true, validateNavigation:validateUrl, describeNavigation:true, blockPopups:true, riskPolicy:{enabled:browserRiskEnabled},
       handoff: url => {
         if (navigation?.destination !== url.href) throw Error('TARGET_URL_CHANGED');
         if (navigation.routed) resnapshotAfter = Date.now() + 900;

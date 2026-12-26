@@ -1,0 +1,32 @@
+title: Autoresearch improvement loop
+description: Karpathy-style autonomous loop — one editable artifact, one metric, fixed budget per experiment, keep improvements, discard regressions, log every run.
+instructions: |-
+  The metric is computed by run_javascript or another deterministic tool, never estimated by reasoning (enable run_javascript first in Settings > Extensions if it is off). Only the named artifact may change; evaluation code and data are read-only. A crashed experiment is logged as crash with the error tail, not silently skipped. Stop conditions are explicit: experiment budget, time budget, or the user interrupting — never ask whether to continue inside the budget.
+prompt: |-
+  Run an autoresearch loop on: {{ artifact }}
+  Metric to optimize: {{ metric }}
+  Experiment budget: {{ experiments }}
+  Output directory: {{ output_dir }}
+
+  1. Write program.md in {{ output_dir }}/ stating the goal, the one editable artifact, what is read-only, the metric, the per-experiment budget, and the keep/discard rule. Establish the baseline metric first and log it.
+  2. Loop for the experiment budget: propose one change, apply it, run the fixed-budget evaluation, read the metric, keep the change only if the metric improved, otherwise revert it. Append every experiment to results.tsv (experiment, metric, keep/discard/crash, one-line description).
+  3. After the loop, write a dashboard.html mini-app summarizing best metric, kept count and the experiment log, export summary.docx with export_document, read results.tsv back, and report baseline vs best, kept/discarded/crashed counts, and exact file paths.
+parameters:
+  - key: artifact
+    input_type: string
+    requirement: required
+    description: The one file or configuration the loop may modify
+  - key: metric
+    input_type: string
+    requirement: required
+    description: Single metric to minimize or maximize, and how it is measured
+  - key: experiments
+    input_type: number
+    requirement: optional
+    default: '20'
+    description: Maximum number of experiments in the loop
+  - key: output_dir
+    input_type: string
+    requirement: optional
+    default: autoresearch
+    description: Workspace directory for program, log, dashboard and summary
