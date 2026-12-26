@@ -1,7 +1,7 @@
 import { changeSession, linked, verifySession } from './cloud-session.js';
 import { CloudGate } from './cloud-gate.jsx';
 import {flushSync} from 'react-dom';
-import {matchingDelegates, delegateAddress} from './acp-mention.mjs';
+import {matchingDelegates, recipientPrefix, delegateAddress} from './acp-mention.mjs';
 import {NetworkSettings} from './network-settings.jsx';
 import {Maintenance} from './maintenance.jsx';
 import {Connections} from './connections.jsx';
@@ -433,7 +433,7 @@ export function HtmlApp({AcpClient, i18n}) {
   const active=data.client&&data.snapshot, s=data.snapshot||{}, locked=!data.client, busy=data.busy;
   const mentions = s.backend === 'local' && !busy ? matchingDelegates(data.prompt, data.acp.servers) : [];
   const chooseDelegate = server => {
-    const address = delegateAddress(server.name);
+    const address = recipientPrefix(data.prompt) + delegateAddress(server.name);
     flushSync(() => update({prompt: address, dialog: ''}));
     const input = document.getElementById('prompt');
     input?.focus();

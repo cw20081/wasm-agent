@@ -119,6 +119,10 @@ const server = http.createServer(async (req,res) => {
     delegations.push([serverName,params.sessionId,params.prompt]);
     res.setHeader('Content-Type','text/event-stream');
     const sse = frame=>res.write('data: '+JSON.stringify({jsonrpc:'2.0',...frame})+'\n\n');
+    if (serverName==='two' && params.prompt[0].text.includes('PARTIAL_FAILURE')) {
+      sse({id,error:{code:-32603,message:'agent unavailable'}});
+      return res.end();
+    }
     sse({method:'session/update',params:{sessionId:params.sessionId,update:{
       sessionUpdate:'agent_message_chunk',content:{type:'text',text:'DELEGATED_'+serverName},
     }}});
@@ -353,6 +357,32 @@ const server = http.createServer(async (req,res) => {
       assert(!input.includes('PRIVATE_FILE_BODY'));
       console.log('PASS native Goose ACP received verbatim context and artifact reference');
     }
+    await page.fill('#prompt','@"Delegation ACP" @Thi');
+    await page.locator('.slash-options[aria-label="ACP"]').getByText('Third').click();
+    assert.equal(await page.inputValue('#prompt'),'@"Delegation ACP" @"Third" ');
+    const beforeInvalid = delegations.length;
+    await page.fill('#prompt','@Third @Missing audit');
+    await page.click('#send');
+    await page.locator('.ui-error').getByText('Unknown ACP server: Missing',{exact:true}).first().waitFor();
+    assert.equal(delegations.length,beforeInvalid);
+    for(const task of ['Audit handoff.txt','Compare evidence']){
+      const count=delegations.length, calls=providerRequests.length;
+      await page.fill('#prompt','@"Delegation ACP" @Third @Third '+task);
+      await page.click('#send');
+      await page.waitForSelector('#send:enabled');
+      assert.deepEqual(delegations.slice(count).map(row=>row[0]),['two','three']);
+      assert.equal(providerRequests.length,calls+1);
+      const contexts=delegations.slice(count).map(row=>row[2][0].text);
+      assert.equal(contexts[0],contexts[1]);
+      assert.equal(JSON.parse(contexts[0].split('\n')[1]).task,task);
+    }
+    const beforePartial=delegations.length;
+    await page.fill('#prompt','@"Delegation ACP" @Third PARTIAL_FAILURE');
+    await page.click('#send');
+    await page.waitForSelector('#send:enabled');
+    assert.deepEqual(delegations.slice(beforePartial).map(row=>row[0]),['two','three']);
+    assert.match(await page.innerText('#history'),/ACP · Delegation ACP · Error:[\s\S]*DELEGATED_three/);
+    console.log('PASS repeated multi-ACP dispatch, validation, deduplication and partial failure');
     const previous=delegations.length;
     const attempts=providerRequests.length;
     await page.fill('#prompt','@Third REJECT_SUMMARY');

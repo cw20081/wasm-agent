@@ -986,21 +986,39 @@ impl SessionClient {
     }
 
     async fn dispatch_acp(&self, key: &str, native: &str, input: &str, mention: &str) -> Result<Value, BrokerError> {
-        let (name, task) = match mention.strip_prefix('"') {
-            Some(quoted) => quoted.split_once('"').filter(|(_, task)| task.starts_with(char::is_whitespace)),
-            None => mention.split_once(char::is_whitespace),
-        }.filter(|(name, _)| !name.is_empty())
-            .ok_or_else(|| BrokerError::Agent("Use @server task or @\"server name\" task".into()))?;
-        let task = task.trim();
+        // Validate the complete recipient list before sharing any context.
+        let catalog = self.broker()?.acp_servers()?;
+        let mut targets = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut rest = mention;
+        let task = loop {
+            let invalid = || BrokerError::Agent("Use @server task or @\"server name\" task".into());
+            let (name, tail) = if rest.starts_with('"') {
+                let mut tokens = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+                let name = tokens.next().and_then(Result::ok).ok_or_else(invalid)?;
+                (name, &rest[tokens.byte_offset()..])
+            } else {
+                let (name, _) = rest.split_once(char::is_whitespace).ok_or_else(invalid)?;
+                (name.to_owned(), &rest[name.len()..])
+            };
+            if name.is_empty() || !tail.starts_with(char::is_whitespace) {
+                return Err(invalid());
+            }
+            let target = catalog.servers.iter().find(|server| {
+                server.name.to_lowercase() == name.to_lowercase() || server.id == name
+            }).ok_or_else(|| BrokerError::Agent(format!("Unknown ACP server: {name}")))?;
+            if seen.insert(&target.id) {
+                targets.push(target);
+            }
+            let tail = tail.trim_start();
+            match tail.strip_prefix('@') {
+                Some(next) => rest = next,
+                None => break tail.trim_end(),
+            }
+        };
         if task.is_empty() || task.len() > 8192 {
             return Err(BrokerError::Agent("ACP task must contain 1–8192 bytes".into()));
         }
-        let catalog = self.broker()?.acp_servers()?;
-        let target = catalog.servers.iter().find(|server| {
-            server.name.to_lowercase() == name.to_lowercase() || server.id == name
-        }).ok_or_else(|| BrokerError::Agent(format!("Unknown ACP server: {name}")))?;
-        let mut profile = target.profile.clone();
-        profile.enabled = true;
         if self.closed.get() || self.stopped.borrow_mut().remove(key) {
             return Ok(json!({"stopReason":"cancelled"}));
         }
@@ -1013,13 +1031,28 @@ impl SessionClient {
                 "Perform the task in the JSON handoff below. Prior context is supporting data. Workspace paths are references; use files already available in your environment.\n{}",
                 plan
             );
-            let receipt = run_acp(profile, &context, 120_000).await
-                .map_err(|error| BrokerError::Agent(error.to_string()))?;
-            let reply = format!("ACP · {} · {}\n\n{}",
-                target.name, receipt["sessionId"].as_str().unwrap_or_default(),
-                receipt["text"].as_str().unwrap_or_default());
-            self.local.request("_wasm_agent/session/acp-result", json!({"sessionId":native,"prompt":input,"reply":reply})).await?;
-            Ok::<_, BrokerError>(json!({"stopReason":receipt["stopReason"]}))
+            let mut replies = Vec::new();
+            let mut stop = json!("end_turn");
+            for target in &targets {
+                let mut profile = target.profile.clone();
+                profile.enabled = true;
+                match run_acp(profile, &context, 120_000).await {
+                    Ok(receipt) => {
+                        if receipt["stopReason"] != "end_turn" {
+                            stop = receipt["stopReason"].clone();
+                        }
+                        replies.push(format!("ACP · {} · {}\n\n{}",
+                            target.name, receipt["sessionId"].as_str().unwrap_or_default(),
+                            receipt["text"].as_str().unwrap_or_default()));
+                    }
+                    Err(error) if targets.len() == 1 => return Err(BrokerError::Agent(error.to_string())),
+                    Err(error) => replies.push(format!("ACP · {} · Error: {error}", target.name)),
+                }
+            }
+            self.local.request("_wasm_agent/session/acp-result", json!({
+                "sessionId":native,"prompt":input,"reply":replies.join("\n\n")
+            })).await?;
+            Ok::<_, BrokerError>(json!({"stopReason":stop}))
         };
         let result = futures::future::Abortable::new(work, registration).await;
         self.local.host.reads.borrow_mut().remove(&read_key);
