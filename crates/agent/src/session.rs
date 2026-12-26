@@ -1033,7 +1033,7 @@ impl Agent {
                 Ok(rules) => {
                 // Dispatch constraints cover more rules than the context
                 // summary cap, so a 4th relevant rule still protects inputs.
-                let relevant = crate::optimize::relevant_rules_capped(&rules, text, 20);
+                let relevant = crate::optimize::constraint_rules(&rules, text, 20);
                 self.tools.set_active_rules(
                     relevant.iter().map(|(rule, _)| (*rule).clone()).collect(),
                 );
