@@ -2093,8 +2093,8 @@ impl FileTools {
             ),
             tool(
                 "list_skills",
-                "List available workspace and built-in skills.",
-                json!({}),
+                "List skills. With query, search skill descriptions, workspace recipes and plugin tools. Use load_skill for skills, goose_settings_read for recipe source, or the matching tool.",
+                json!({"query":{"type":"string"}}),
                 &[],
             ),
             tool(
@@ -2468,6 +2468,16 @@ impl FileTools {
                     return Err(result["content"].to_string());
                 }
                 Ok(result.to_string())
+            }
+            "list_skills" if args.contains_key("query") => {
+                let query = need("query")?;
+                let catalog = crate::capabilities::catalog(fs.as_ref()).await?;
+                let host = self.ui_tools.lock().unwrap().clone();
+                let tools = match host {
+                    Some(host) => host.list().await.unwrap_or_default(),
+                    None => Vec::new(),
+                };
+                crate::capabilities::search(catalog, tools, query)
             }
             "list_skills" => crate::skills::catalog(fs.as_ref()).await,
             "load_skill" => crate::skills::load(fs.as_ref(), need("name")?, s("arguments")).await,

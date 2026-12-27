@@ -1,3 +1,4 @@
+import {CapabilityDialog} from './capability-dialog.jsx';
 import {DocumentDialog} from './document-dialog.jsx';
 import { changeSession, linked, verifySession } from './cloud-session.js';
 import { CloudGate } from './cloud-gate.jsx';
@@ -501,6 +502,20 @@ export function HtmlApp({AcpClient, i18n}) {
     else pendingActivity.push(detail);
   }
   const notice=['ui.locked.4bd7d013',tr('ui.unlocked_state.368ce5a9',{state:tr('ui.ready.68ddad7f')}),tr('ui.unlocked_state.368ce5a9',{state:tr('ui.running.60850418')})].includes(data.status)?'':tr(data.status);
+  const canBrowse=s.backend==='local'&&!!s.active&&!busy&&!data.cloudClosing;
+  useEffect(()=>{
+    if(!canBrowse||data.dialog)return;
+    const shortcut=e=>{
+      if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&!e.shiftKey&&!e.altKey&&!e.isComposing){
+        e.preventDefault();
+        update({dialog:'capabilities'});
+      }
+    };
+    window.addEventListener('keydown',shortcut);
+    return ()=>window.removeEventListener('keydown',shortcut);
+  },[canBrowse,data.dialog,update]);
+  const capabilitiesButton=<button type="button" className="open-capabilities" disabled={!canBrowse}
+    onClick={()=>update({dialog:'capabilities'})}><span aria-hidden="true">✦ </span>{tr('ui.cap.title')} <kbd>{/Mac|iPhone|iPad/.test(navigator.platform)?'⌘':'Ctrl'} K</kbd></button>;
   const documentsButton = <button type="button" className="open-documents" disabled={busy||!!data.cloudClosing}
     onClick={()=>update({dialog:'documents'})}>{tr('ui.docs.title')}</button>;
   const controls={
@@ -554,6 +569,7 @@ export function HtmlApp({AcpClient, i18n}) {
   const dropFiles=e=>{e.currentTarget.classList.remove('file-drag');if(!e.dataTransfer?.types.includes('Files'))return;e.preventDefault();const items=[...e.dataTransfer.items].filter(item=>item.kind==='file').map(item=>({entry:item.webkitGetAsEntry?.(),file:item.getAsFile()}));const files=items.filter(item=>!item.entry?.isDirectory).map(item=>item.file).filter(Boolean);if(files.length)stageFiles(files);const dirs=items.filter(item=>item.entry?.isDirectory);if(dirs.length)run(async()=>{const x=ref.current;if(x.snapshot?.backend==='goose')throw Error(tr('ui.choose_upload_folder_to_remote_workspace.81b8384c'));for(const {entry} of dirs){const root=await x.client.uploadRoot(entry.name);const walk=async(dir,prefix)=>{const reader=dir.createReader();for(;;){const children=await new Promise((resolve,reject)=>reader.readEntries(resolve,reject));if(!children.length)break;for(const child of children){const path=prefix+'/'+child.name;if(child.isDirectory)await walk(child,path);else{const file=await new Promise((resolve,reject)=>child.file(resolve,reject));await x.client.uploadDirectory(path,new Uint8Array(await file.arrayBuffer()));}}}};await walk(entry,root);if(ref.current.client===x.client&&ref.current.snapshot?.active===x.snapshot.active)appendPath('/workspace/uploads/'+root);}});};
 
   function decorate(node){
+    if(s.backend==='local'&&node==='ui.describe_a_task_inspect_files_or.a21502b8')return tr('ui.describe_a_task_inspect_files_or_delegate_work_changes_.a21502b8');
     if(typeof node==='string'){const trimmed=node.trim();return trimmed?node.replace(trimmed,tr(trimmed)):node;}
     if(!React.isValidElement(node))return node;
     if(node.type==='header')return null;
@@ -564,7 +580,7 @@ export function HtmlApp({AcpClient, i18n}) {
     if(node.type==='option'&&['none','minimal','low','medium','high','xhigh'].includes(node.props.children)){props.value=node.props.children;props.children=tr({none:'ui.none.da5930e5',minimal:'ui.minimal.8b5f2a61',low:'ui.low.aa9e366f',medium:'ui.medium.a567bdaa',high:'ui.high.b1c27820',xhigh:'ui.extra_high.8672864e'}[node.props.children]);}
     for(const attr of ['aria-label','placeholder','title'])if(typeof node.props[attr]==='string')props[attr]=tr(node.props[attr]);
     let children=Object.hasOwn(props,'children')?props.children:React.Children.map(node.props.children,decorate);
-    if(node.props.id==='empty-state'&&s.backend==='local')children=<>{children}{documentsButton}</>;
+    if(node.props.id==='empty-state'&&s.backend==='local')children=<>{children}<div className="cap-actions">{capabilitiesButton}{documentsButton}</div></>;
     if(node.props.id==='auth'){
       // Anti-phishing: show the exact origin, put Passkey (origin-bound)
       // first, and demote recovery-key entry to a warned secondary section.
@@ -698,7 +714,7 @@ export function HtmlApp({AcpClient, i18n}) {
           <input type="file" hidden multiple webkitdirectory={kind==='directory'?'':undefined}
             onChange={e=>{remoteFiles([...e.currentTarget.files],kind);e.currentTarget.value='';}}/>
         </label>)}
-      </>:<>{documentsButton}{pick(['upload','upload-directory'])}</>}</Popover.Dropdown></Popover><Popover position="top-start" withArrow shadow="md" onChange={opened=>{if(opened){update({modelQuery:''});loadModels();}else modelCombo.closeDropdown();}}><Popover.Target><Button variant="subtle" className="model-menu-trigger" size="xs" rightSection={<Icon name="chevron"/>}>{data.model||tr('ui.model.c98e118e')}</Button></Popover.Target><Popover.Dropdown className="composer-framework-popover"><Combobox store={modelCombo} withinPortal={false} onDropdownOpen={()=>{if(!ref.current.catalog.length)loadModels();}} onOptionSubmit={value=>{modelCombo.closeDropdown();update({model:value});applyModel(value,ref.current.effort);}}><Combobox.Target><TextInput id="model" label={tr('ui.model.c98e118e')} value={data.model} disabled={locked||busy} autoComplete="off" rightSection={data.catalogLoading?<Loader size="xs"/>:<Combobox.Chevron/>} onFocus={()=>modelCombo.openDropdown()} onClick={()=>modelCombo.openDropdown()} onChange={e=>{update({model:e.currentTarget.value,modelQuery:e.currentTarget.value});modelCombo.openDropdown();}} onKeyDown={e=>{if(e.key==='Enter'&&(!modelCombo.dropdownOpened||modelCombo.getSelectedOptionIndex()<0)){e.preventDefault();modelCombo.closeDropdown();applyModel(ref.current.model,ref.current.effort);}}}/></Combobox.Target><Combobox.Dropdown><Combobox.Options>{data.catalog.filter(m=>!data.modelQuery||m.name.toLowerCase().includes(data.modelQuery.toLowerCase())||m.id.toLowerCase().includes(data.modelQuery.toLowerCase())).map(m=><Combobox.Option value={m.id} key={m.id}>{m.name}</Combobox.Option>)}{!data.catalog.length&&<Combobox.Empty>{data.catalogLoading?tr('ui.loading.1145661d'):data.catalogError||tr('ui.no_models_available.354792fa')}</Combobox.Empty>}</Combobox.Options></Combobox.Dropdown></Combobox>{pick(['effort'])}</Popover.Dropdown></Popover><div className="composer-spacer"/><VoiceButtons tr={tr} locale={data.prefs.locale} disabled={locked} listening={listening} speaking={speaking} onToggleListen={()=>{if(listening){recognition.current?.stop();setListening(false);return;}const handle=startRecognition({lang:data.prefs.locale==='en'?'en-US':'zh-TW',onText:text=>update(x=>({prompt:x.prompt?x.prompt+' '+text:text})),onError:()=>setListening(false),onEnd:()=>setListening(false)});if(handle){recognition.current=handle;setListening(true);}}} onToggleSpeak={()=>{if(speaking){stopSpeaking();setSpeaking(false);return;}const last=[...(s.transcript||[])].reverse().find(([user])=>!user)?.[1]||data.stream;if(speak(last,{lang:data.prefs.locale==='en'?'en-US':'zh-TW',onEnd:()=>setSpeaking(false)}))setSpeaking(true);}}/>{pick(['mode','cancel','send'])}</>;
+      </>:<>{capabilitiesButton}{documentsButton}{pick(['upload','upload-directory'])}</>}</Popover.Dropdown></Popover><Popover position="top-start" withArrow shadow="md" onChange={opened=>{if(opened){update({modelQuery:''});loadModels();}else modelCombo.closeDropdown();}}><Popover.Target><Button variant="subtle" className="model-menu-trigger" size="xs" rightSection={<Icon name="chevron"/>}>{data.model||tr('ui.model.c98e118e')}</Button></Popover.Target><Popover.Dropdown className="composer-framework-popover"><Combobox store={modelCombo} withinPortal={false} onDropdownOpen={()=>{if(!ref.current.catalog.length)loadModels();}} onOptionSubmit={value=>{modelCombo.closeDropdown();update({model:value});applyModel(value,ref.current.effort);}}><Combobox.Target><TextInput id="model" label={tr('ui.model.c98e118e')} value={data.model} disabled={locked||busy} autoComplete="off" rightSection={data.catalogLoading?<Loader size="xs"/>:<Combobox.Chevron/>} onFocus={()=>modelCombo.openDropdown()} onClick={()=>modelCombo.openDropdown()} onChange={e=>{update({model:e.currentTarget.value,modelQuery:e.currentTarget.value});modelCombo.openDropdown();}} onKeyDown={e=>{if(e.key==='Enter'&&(!modelCombo.dropdownOpened||modelCombo.getSelectedOptionIndex()<0)){e.preventDefault();modelCombo.closeDropdown();applyModel(ref.current.model,ref.current.effort);}}}/></Combobox.Target><Combobox.Dropdown><Combobox.Options>{data.catalog.filter(m=>!data.modelQuery||m.name.toLowerCase().includes(data.modelQuery.toLowerCase())||m.id.toLowerCase().includes(data.modelQuery.toLowerCase())).map(m=><Combobox.Option value={m.id} key={m.id}>{m.name}</Combobox.Option>)}{!data.catalog.length&&<Combobox.Empty>{data.catalogLoading?tr('ui.loading.1145661d'):data.catalogError||tr('ui.no_models_available.354792fa')}</Combobox.Empty>}</Combobox.Options></Combobox.Dropdown></Combobox>{pick(['effort'])}</Popover.Dropdown></Popover><div className="composer-spacer"/><VoiceButtons tr={tr} locale={data.prefs.locale} disabled={locked} listening={listening} speaking={speaking} onToggleListen={()=>{if(listening){recognition.current?.stop();setListening(false);return;}const handle=startRecognition({lang:data.prefs.locale==='en'?'en-US':'zh-TW',onText:text=>update(x=>({prompt:x.prompt?x.prompt+' '+text:text})),onError:()=>setListening(false),onEnd:()=>setListening(false)});if(handle){recognition.current=handle;setListening(true);}}} onToggleSpeak={()=>{if(speaking){stopSpeaking();setSpeaking(false);return;}const last=[...(s.transcript||[])].reverse().find(([user])=>!user)?.[1]||data.stream;if(speak(last,{lang:data.prefs.locale==='en'?'en-US':'zh-TW',onEnd:()=>setSpeaking(false)}))setSpeaking(true);}}/>{pick(['mode','cancel','send'])}</>;
     }
     if(node.props.className==='composer'){
       const queued=attachments[s.active]||[];
@@ -744,6 +760,20 @@ export function HtmlApp({AcpClient, i18n}) {
   }
   if(data.cloudGate)return <CloudGate gate={data.cloudGate} prefs={data.prefs}/>;
   return <MantineProvider forceColorScheme={data.prefs.light?'light':'dark'}>{data.cloudClosing&&<div id="cloud-draining" role="status" style={{position:'fixed',top:0,zIndex:9999}}>{data.prefs.locale==='en'?'Waiting for current task…':'等待目前工作完成…'}</div>}{decorate(HtmlView())}
+    {data.dialog==='capabilities'&&data.client&&s.backend==='local'&&<CapabilityDialog key={s.active}
+      tr={tr} request={settingsRequest} plugins={tools} draft={data.prompt}
+      submit={attachments[s.active]?.length ? null : command=>{
+        if(!canBrowse||ref.current.snapshot?.active!==s.active)return;
+        update({prompt:command,dialog:''});
+        send();
+      }}
+      chat={s.mode==='chat'} close={()=>update({dialog:''})} insert={insertCommand}
+      launch={id=>{
+        if(id!==selectedTool.id&&!discardEditor())return;
+        selectTool(id);
+        setEditorOpen(true);
+        update({dialog:''});
+      }}/>}
     {data.dialog==='documents'&&data.client&&<DocumentDialog client={data.client} tr={tr}
       bases={JSON.parse(AcpClient.documentBases())} close={()=>update({dialog:''})}
       ask={async (...args)=>{

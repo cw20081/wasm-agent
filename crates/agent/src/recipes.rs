@@ -138,6 +138,34 @@ fn wrap_iife(code: &str) -> String {
     format!("return await ({expression})();")
 }
 
+pub(crate) fn metadata(path: &str, text: &str) -> Result<serde_json::Value, String> {
+    let recipe: RecipeDto = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
+    let script = extract_script(recipe.prompt.as_deref().unwrap_or_default())?
+        .1
+        .is_some()
+        || extract_script(recipe.instructions.as_deref().unwrap_or_default())?
+            .1
+            .is_some();
+    Ok(
+        serde_json::json!({"kind":"recipe","name":recipe.title,"description":recipe.description,
+        "path":path,"parameters":recipe.parameters.unwrap_or_default(),"script":script}),
+    )
+}
+
+pub(crate) async fn preview(
+    fs: &dyn Fs,
+    path: &str,
+    values: &str,
+) -> Result<serde_json::Value, String> {
+    let (prompt, script) = prepare_with(fs, path, values, None).await?;
+    if let Some(script) = script {
+        crate::optimize::verify_pin(fs, path).await?;
+        Ok(serde_json::json!({"code":script.code,"input":script.input}))
+    } else {
+        Ok(serde_json::json!({"prompt":prompt}))
+    }
+}
+
 async fn prepare_with(
     fs: &dyn Fs,
     path: &str,
