@@ -1,3 +1,4 @@
+import {CampaignDialog} from './campaign-dialog.jsx';
 import {SavedApps} from './app-preview.jsx';
 import {appStream} from './preview.mjs';
 import {commandInfo} from './review.mjs';
@@ -629,6 +630,7 @@ export function HtmlApp({AcpClient, i18n}) {
         {React.cloneElement(documentsButton, {}, <><span aria-hidden="true">▤ </span>{documentsButton.props.children}<small>{tr('ui.review.docHint')}</small></>)}
       </div>
       <button className="shelf-open" onClick={()=>update({dialog:'shelf'})}>{tr('ui.shelf.title')}</button>
+      <button className="team-start" onClick={()=>update({dialog:'team'})} disabled={busy||!!data.cloudClosing}>{tr('ui.team.title')}</button>
       <button className="report-start" onClick={()=>update({dialog:'report'})} disabled={busy||!!data.cloudClosing}>{tr('ui.report.title')}</button>
       <button className="app-start" onClick={()=>appDraft()} disabled={!canBrowse}>＋ {tr('ui.cap.skill.mini_app')}</button>
     </>;
@@ -826,6 +828,7 @@ export function HtmlApp({AcpClient, i18n}) {
         setEditorOpen(true);
         update({dialog:''});
       }}/>}
+    {data.dialog==='team'&&active&&s.backend==='local'&&<CampaignDialog key={s.active} client={data.client} tr={tr} close={()=>update({dialog:''})} ask={isolatedAsk('campaignStep')}/>}
     {data.dialog==='report'&&active&&s.backend==='local'&&<ReportDialog key={s.active} client={data.client} tr={tr} close={()=>update({dialog:''})} ask={isolatedAsk('designReport')}/>}
     {data.dialog==='documents'&&data.client&&<DocumentDialog client={data.client} tr={tr}
       bases={JSON.parse(AcpClient.documentBases())} close={()=>update({dialog:''})}

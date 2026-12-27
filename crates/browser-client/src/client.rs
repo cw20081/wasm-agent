@@ -1453,6 +1453,17 @@ impl AcpClient {
         self.ui_broker()?.design_report(base, model, prompt).await
             .map_err(|_| JsValue::from_str("ui.docs.failed"))
     }
+    #[wasm_bindgen(js_name=campaignStep)]
+    pub async fn campaign_step(
+        &self,
+        base: String,
+        model: String,
+        prompt: String,
+    ) -> Result<String, JsValue> {
+        self.ui_broker()?.campaign_step(base, model, prompt).await
+            .map_err(|_| JsValue::from_str("ui.docs.failed"))
+    }
+
     #[wasm_bindgen(js_name=modelCatalog)]
     pub async fn model_catalog(&self) -> Result<String, JsValue> {
         Ok(json!(self.ui_broker()?.model_catalog().await.map_err(js_error)?).to_string())

@@ -484,7 +484,7 @@ html[data-ui="html"] .workflow-draft button {color:var(--mint);padding:.5rem}
 .workflow-result :is(td,dd,dt,code) {overflow-wrap:anywhere}
 .workflow-result summary {cursor:pointer;margin-top:.8rem}
 
-html[data-ui="html"] #empty-state :is(.app-start,.shelf-open,.report-start) {pointer-events:auto;color:var(--mint);margin-top:.85rem}
+html[data-ui="html"] #empty-state :is(.app-start,.shelf-open,.report-start,.team-start) {pointer-events:auto;color:var(--mint);margin-top:.85rem}
 .app-card {display:flex;gap:.85rem;align-items:center;flex-wrap:wrap;background:var(--panel);padding:1rem;border-radius:1rem;border:1px solid var(--line);margin:.8rem 0}
 .app-card>span {background:var(--wash);color:var(--mint);border-radius:.7rem;padding:.6rem;font:bold 1.15rem monospace}
 .app-card>div {flex:1 1 10rem;min-width:0;overflow-wrap:anywhere}
