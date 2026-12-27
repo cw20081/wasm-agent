@@ -484,7 +484,7 @@ html[data-ui="html"] .workflow-draft button {color:var(--mint);padding:.5rem}
 .workflow-result :is(td,dd,dt,code) {overflow-wrap:anywhere}
 .workflow-result summary {cursor:pointer;margin-top:.8rem}
 
-html[data-ui="html"] #empty-state .app-start {pointer-events:auto;color:var(--mint);margin-top:.85rem}
+html[data-ui="html"] #empty-state :is(.app-start,.shelf-open) {pointer-events:auto;color:var(--mint);margin-top:.85rem}
 .app-card {display:flex;gap:.85rem;align-items:center;flex-wrap:wrap;background:var(--panel);padding:1rem;border-radius:1rem;border:1px solid var(--line);margin:.8rem 0}
 .app-card>span {background:var(--wash);color:var(--mint);border-radius:.7rem;padding:.6rem;font:bold 1.15rem monospace}
 .app-card>div {flex:1 1 10rem;min-width:0;overflow-wrap:anywhere}
@@ -507,3 +507,21 @@ html[data-ui="html"] .app-window::backdrop {background:#080d13ba;backdrop-filter
  html[data-ui="html"] .app-actions button {font-size:.82rem;padding:.45rem}
  .app-window small {padding-bottom:max(.65rem,env(safe-area-inset-bottom))}
 }
+html[data-ui="html"] .app-sheet[open] {
+  width:min(94vw,34rem); max-height:90dvh; padding:1.25rem;
+  border:1px solid var(--line); border-radius:1.25rem;
+  background:var(--panel); color:var(--text);overflow:auto;
+}
+html[data-ui="html"] .app-sheet::backdrop {background:#080d1399;backdrop-filter:blur(5px)}
+.app-sheet .app-head {padding:0 0 .7rem;font-size:1.15rem}
+.app-sheet input:not([type=checkbox]) {display:block;width:100%;padding:.8rem;margin:.45rem 0;border:1px solid var(--line);border-radius:.7rem;background:var(--bg);color:var(--text)}
+.app-sheet small {display:block;color:var(--dim);line-height:1.6}
+.app-sheet pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:28dvh;overflow:auto}
+.save-version,.version-list {display:grid;gap:.75rem;min-width:0;grid-template-columns:minmax(0,1fr)}
+.version-list {margin-block:1rem;max-height:50dvh;overflow:auto}
+.version-list>div {display:flex;align-items:center;gap:.4rem;border-radius:.9rem;background:var(--bg);padding:.5rem}
+html[data-ui="html"] .resume-version {display:grid;gap:.3rem;text-align:start;flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere;padding:.8rem}
+.resume-version span {color:var(--mint);font-size:.82rem}
+html[data-ui="html"] .app-window .app-save,html[data-ui="html"] .save-version button {background:var(--wash);color:var(--mint);padding:.65rem .85rem;border-radius:.7rem;font-weight:600}
+html[data-ui="html"] .remove-version {color:var(--dim);font-size:.8rem}
+@media(max-width:600px){.app-window .app-actions {max-height:24dvh;overflow:auto}.app-window .app-actions button {flex:1 1 auto}}

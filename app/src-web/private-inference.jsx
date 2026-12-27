@@ -49,11 +49,13 @@ export function InferenceServers({ p, bases, apply, tr }) {
 export function DiscoverModels({ p, apply, tr }) {
   const [models, setModels] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [warming, setWarming] = useState(false);
   const [failed, setFailed] = useState(false);
   const active = useRef(null);
   useEffect(() => {
     setModels([]);
     setLoading(false);
+    setWarming(false);
     setFailed(false);
     return () => {
       active.current?.abort();
@@ -63,7 +65,7 @@ export function DiscoverModels({ p, apply, tr }) {
   const discover = async () => {
     const controller = new AbortController();
     active.current = controller;
-    const timer = setTimeout(() => controller.abort(), 15000);
+    let timer = setTimeout(() => controller.abort(), 15000);
     setLoading(true);
     setFailed(false);
     setModels([]);
@@ -80,14 +82,31 @@ export function DiscoverModels({ p, apply, tr }) {
         )
       )
         throw Error();
-      await globalThis.wasmAgentAuthorizeNetwork(url.href, 'GET');
-      const response = await fetch(url, {
+      const options = {
         signal: controller.signal,
         credentials: 'omit',
         redirect: 'error',
         cache: 'no-store',
         headers: p.auth && p.secret?.trim() ? { Authorization: 'Bearer ' + p.secret.trim() } : {},
-      });
+      };
+      const request = async () => {
+        await globalThis.wasmAgentAuthorizeNetwork(url.href, 'GET');
+        return fetch(url, options);
+      };
+      let response = await request();
+      const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+      if (loopback && response.status === 503) {
+        clearTimeout(timer);
+        timer = setTimeout(() => controller.abort(), 90000);
+        while (response.status === 503) {
+          const body = await response.json();
+          if (body?.error?.message !== 'Loading model' || active.current !== controller) throw Error();
+          setWarming(true);
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          if (controller.signal.aborted) throw Error();
+          response = await request();
+        }
+      }
       if (!response.ok) throw Error();
       const { data } = await response.json();
       if (!Array.isArray(data)) throw Error();
@@ -107,7 +126,10 @@ export function DiscoverModels({ p, apply, tr }) {
       if (active.current === controller) setFailed(true);
     } finally {
       clearTimeout(timer);
-      if (active.current === controller) setLoading(false);
+      if (active.current === controller) {
+        setLoading(false);
+        setWarming(false);
+      }
     }
   };
   return (
@@ -130,8 +152,8 @@ export function DiscoverModels({ p, apply, tr }) {
           onChange={(e) => apply({ model: e.currentTarget.value })}
         />
       )}
-      <Text size="xs" role={failed ? 'alert' : undefined}>
-        {tr(failed ? 'ui.docs.lookup' : 'ui.docs.manual')}
+      <Text size="xs" role={failed ? 'alert' : 'status'}>
+        {tr(warming ? 'ui.docs.warming' : failed ? 'ui.docs.lookup' : 'ui.docs.manual')}
       </Text>
     </>
   );

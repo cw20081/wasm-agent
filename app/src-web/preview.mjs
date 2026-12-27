@@ -10,8 +10,8 @@
 export const PREVIEW_SANDBOX = 'allow-scripts';
 export const PREVIEW_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
-export function previewDocument(source) {
-  const meta = '<meta http-equiv="Content-Security-Policy" content="' + PREVIEW_CSP + '">';
+export function previewDocument(source, bootstrap = '') {
+  const meta = '<meta http-equiv="Content-Security-Policy" content="' + PREVIEW_CSP + '">' + bootstrap;
   const doctype = /^\s*<!doctype[^>]*>/i.exec(source);
   return doctype
     ? source.slice(0, doctype[0].length) + meta + source.slice(doctype[0].length)

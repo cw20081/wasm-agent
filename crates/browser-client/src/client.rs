@@ -2259,6 +2259,23 @@ impl AcpClient {
         }
     }
 
+    // Bind each record and part to a UI-only purpose. A metadata entry
+    // cannot substitute for app code or a connection credential.
+    #[wasm_bindgen(js_name = appSnapshot)]
+    pub fn app_snapshot(&self, id: String, metadata: bool, text: String, seal: bool) -> Result<String, JsValue> {
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(JsValue::from_str("ui.shelf.failed"));
+        }
+        let part = if metadata { "meta" } else { "body" };
+        let label = format!("app-shelf/v1/{id}/{part}");
+        let broker = self.ui_broker()?;
+        if seal {
+            broker.seal_blob(&label, text.as_bytes()).map_err(js_error)
+        } else {
+            String::from_utf8(broker.open_blob(&label, &text).map_err(js_error)?).map_err(js_error)
+        }
+    }
+
     // UI-only namespace outside the worker's storage_key capability.
     #[wasm_bindgen(js_name = sealConnection)]
     pub fn seal_connection(&self, value: String) -> Result<String, JsValue> {

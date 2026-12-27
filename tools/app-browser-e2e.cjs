@@ -65,7 +65,7 @@ module.exports = async function ({ browser, origin, ready, fix }) {
     () => say('已加入安全庫存滑桿，預設保留 20 件。\n\n`apps/stock.html`'),
     () =>
       say(
-        '完成。\n\n```html\n<!DOCTYPE html><html><title>Inline</title><button onclick="this.textContent=42">Test</button><script>fetch("https://forbidden.invalid/data").catch(()=>{});</script></html>\n```',
+        '完成。\n\n```html\n<!DOCTYPE html><html><title>Inline</title><button onclick="this.textContent=42;wasmAgentState.save({count:42})">Test</button><script>if(wasmAgentState.load())document.querySelector("button").textContent=wasmAgentState.load().count;fetch("https://forbidden.invalid/data").catch(()=>{});</script></html>\n```',
       ),
     () => say('找不到 `apps/missing.html`，請檢查路徑。'),
   ];
@@ -104,6 +104,18 @@ module.exports = async function ({ browser, origin, ready, fix }) {
   const frame = page.frameLocator('.app-window iframe');
   const open = async (i) => cards.nth(i).locator('button').click();
   const close = async () => page.click('.app-close');
+  const save = async (name) => {
+    await page.click('.app-save');
+    await page.fill('.save-version input[name=versionName]', name);
+    await page.locator('.save-version details').waitFor();
+    assert(!(await page.locator('.save-version pre').textContent()).includes('private-input'));
+    await page.click('.save-version button[type=submit]');
+    await page.locator('.app-window [role=status]').filter({ hasText: '已儲存' }).waitFor();
+  };
+  const resume = async (name) => {
+    await page.fill('.app-sheet input[type=search]', name);
+    await page.click('.resume-version');
+  };
   const approve = async () => page.click('#permissions button[data-kind=allow_once]');
   const value = async (q) => {
     await frame.locator('#quantity').waitFor();
@@ -138,6 +150,15 @@ module.exports = async function ({ browser, origin, ready, fix }) {
     assert.match(await page.innerText('.app-window pre'), /calculate/);
     await page.click('.app-actions button:first-child');
     await value(60);
+    await frame.locator('body').evaluate((body) => {
+      for (const type of ['password', 'text', 'hidden', 'email']) {
+        const input = document.createElement('input');
+        input.type = type;
+        input.value = 'private-input';
+        body.append(input);
+      }
+    });
+    await save('北倉 · 初版');
     await page.click('.app-revise');
     const draft = await page.inputValue('#prompt');
     assert(draft.includes(path));
@@ -149,6 +170,7 @@ module.exports = async function ({ browser, origin, ready, fix }) {
     await frame.locator('#reserve').press('End');
     await value(150);
     assert.equal(await frame.locator('#cost').innerText(), 'NT$ 3,750');
+    await save('北倉 · 旺季');
     await page.click('.app-restart');
     await frame.getByText('70 件', { exact: true }).waitFor();
     const download = page.waitForEvent('download');
@@ -162,6 +184,18 @@ module.exports = async function ({ browser, origin, ready, fix }) {
     );
     await page.reload();
     await unlock();
+    await page.click('#local-sessions .shelf-open');
+    await resume('初版');
+    await value(60);
+    assert.equal(await frame.locator('#reserve').count(), 0);
+    await close();
+    await resume('旺季');
+    await value(150);
+    assert.equal(await frame.locator('#cost').innerText(), 'NT$ 3,750');
+    await close();
+    await page.click('.sheet-close');
+    assert.equal(requests.length, 6);
+    console.log('PASS encrypted versions after reload, restored both scenarios without inference');
     await page.setViewportSize({ width: 390, height: 780 });
     await open(0);
     await value(70);
@@ -177,6 +211,7 @@ module.exports = async function ({ browser, origin, ready, fix }) {
     await frame.locator('button').click();
     assert.equal(await frame.locator('button').innerText(), '42');
     assert.deepEqual(external, []);
+    await save('計數器');
     await close();
     await page.fill('#prompt', '開啟不存在的檔案');
     await page.click('#send');
@@ -184,10 +219,32 @@ module.exports = async function ({ browser, origin, ready, fix }) {
     await page.locator('.app-window [role=alert]').waitFor();
     assert.equal(await page.locator('.app-window iframe').count(), 0);
     await close();
+    await page.reload();
+    await unlock();
+    await page.setViewportSize({ width: 1366, height: 850 });
+    await page.click('#local-sessions .shelf-open');
+    await resume('計數器');
+    assert.equal(await frame.locator('button').innerText(), '42');
+    await close();
+    await page.click('.remove-version');
+    await page.locator('.resume-version').waitFor({ state: 'detached' });
+    await page.fill('.app-sheet input[type=search]', '');
+    assert.equal(await page.locator('.resume-version').count(), 2);
+    const sealed = await page.evaluate(async () => {
+      let dir = await navigator.storage.getDirectory();
+      for (const part of ['wasm-agent', 'app-shelf']) dir = await dir.getDirectoryHandle(part);
+      const records = [];
+      for await (const file of dir.values()) records.push(await (await file.getFile()).text());
+      return records;
+    });
+    assert.equal(sealed.length, 2);
+    for (const record of sealed) assert(!/北倉|calculate|stock.html|private-input/.test(record));
+    console.log('PASS custom state, deletion, private input exclusion and encrypted storage');
     assert.equal(requests.length, 8);
     assert.deepEqual(errors, []);
     console.log('PASS persisted current version, mobile, inline execution, blocked fetch, missing file');
   } catch (e) {
+    if (process.env.APP_SCREENSHOT) await page.screenshot({ path: process.env.APP_SCREENSHOT });
     console.error('Requests', requests.length, errors, (await page.innerText('body')).slice(-700));
     throw e;
   } finally {

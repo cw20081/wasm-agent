@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>慢測試分析</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background-color: #0a2463;
+      color: #ffffff;
+      padding: 20px;
+    }
+    textarea {
+      width: 100%;
+      height: 150px;
+      margin-bottom: 10px;
+    }
+    input[type="number"] {
+      width: 60px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    th, td {
+      padding: 8px;
+      text-align: left;
+    }
+    th {
+      background-color: #1a4d99;
+    }
+  </style>
+</head>
+<body>
+  <h1>慢測試分析</h1>
+  <p>通過總數 <span id="total">0</span></p>
+  <textarea id="log" placeholder="貼上Node日誌"></textarea>
+  <p>紀錄: <input type="number" id="min" placeholder="門檻" value="0"></p>
+  <table>
+    <thead>
+      <tr>
+        <th>名稱</th>
+        <th>時間</th>
+      </tr>
+    </thead>
+    <tbody id="tableBody"></tbody>
+  </table>
+
+  <script>
+    const logEl = document.getElementById('log');
+    const minEl = document.getElementById('min');
+    const totalEl = document.getElementById('total');
+    const tableBody = document.getElementById('tableBody');
+
+    const state = window.wasmAgentState.load() || {};
+    logEl.value = state.log || '';
+    minEl.value = state.min || '0';
+    render();
+
+    function render() {
+      const log = logEl.value;
+      const min = Number(minEl.value);
+      const matches = Array.from(log.matchAll(/^✔ (.+) \(([\d.]+)ms\)$/gm));
+      totalEl.textContent = matches.length;
+      tableBody.innerHTML = '';
+
+      matches.sort((a, b) => Number(b[2]) - Number(a[2]));
+      matches.forEach(match => {
+        if (Number(match[2]) >= min) {
+          const row = document.createElement('tr');
+          row.innerHTML = `<td>${match[1]}</td><td>${match[2]}</td>`;
+          tableBody.appendChild(row);
+        }
+      });
+
+      window.wasmAgentState.save({ log: logEl.value, min: minEl.value });
+    }
+
+    document.oninput = render;
+    render();
+  </script>
+</body>
+</html>

@@ -1,3 +1,4 @@
+import {SavedApps} from './app-preview.jsx';
 import {appStream} from './preview.mjs';
 import {commandInfo} from './review.mjs';
 import {CapabilityDialog} from './capability-dialog.jsx';
@@ -617,7 +618,8 @@ export function HtmlApp({AcpClient, i18n}) {
         {React.cloneElement(capabilitiesButton, {}, <>{capabilitiesButton.props.children}<small>{tr('ui.review.capHint')}</small></>)}
         {React.cloneElement(documentsButton, {}, <><span aria-hidden="true">▤ </span>{documentsButton.props.children}<small>{tr('ui.review.docHint')}</small></>)}
       </div>
-      <button className="app-start" onClick={()=>appDraft()} disabled={!canBrowse}>＋ {tr('ui.cap.skill.mini_app')}</button>
+      <button className="shelf-open" onClick={()=>update({dialog:'shelf'})}>{tr('ui.shelf.title')}</button>
+      <button className="app-start"  onClick={()=>appDraft()} disabled={!canBrowse}>＋ {tr('ui.cap.skill.mini_app')}</button>
     </>;
     if(node.props.id==='auth'){
       // Anti-phishing: show the exact origin, put Passkey (origin-bound)
@@ -732,7 +734,7 @@ export function HtmlApp({AcpClient, i18n}) {
         {!s.remote_connected&&s.warning&&<p className="acp-connection-warning" role="status">{tr(s.warning)}</p>}
         {rows}</>;
     }
-    if(node.props.id==='local-sessions')children=<><Button variant="subtle" onClick={()=>setSearch(x=>({...x,open:true}))}>{tr('ui.search_local_sessions.4053fbbb')}</Button>{children}</>;
+    if(node.props.id==='local-sessions')children=<>{s.backend==='local'&&<Button className="shelf-open" variant="subtle" onClick={()=>update({dialog:'shelf',sidebar:false})}>{tr('ui.shelf.title')}</Button>}<Button variant="subtle" onClick={()=>setSearch(x=>({...x,open:true}))}>{tr('ui.search_local_sessions.4053fbbb')}</Button>{children}</>;
     if(node.props.id==='session-sidebar')children=<><div className="sidebar-heading"><strong className="sidebar-brand">WASM AGENT</strong><ActionIcon className="sidebar-collapse" aria-label={tr(sidebarCollapsed?'ui.sidebar.expand':'ui.sidebar.collapse')} title={tr(sidebarCollapsed?'ui.sidebar.expand':'ui.sidebar.collapse')} aria-expanded={!sidebarCollapsed} variant="subtle" onClick={()=>setSidebarCollapsed(value=>!value)}><Icon name="panel"/></ActionIcon></div><div className="sidebar-content">{children}</div><div className="sidebar-actions"><ActionIcon id="settings-toggle" aria-expanded={data.dialog==='settings'} aria-label={tr('ui.settings.0d8619aa')} title={tr('ui.settings.0d8619aa')} variant="subtle" onClick={()=>{profiles();update({dialog:'settings',sidebar:false});}}><Icon name="settings"/></ActionIcon><ActionIcon id="lock" aria-label={tr('ui.lock.f0dcdd26')} title={tr('ui.lock.f0dcdd26')} variant="subtle" onClick={()=>run(manualLock)}><Icon name="lock"/></ActionIcon></div></>;
     if(node.type==='main'){
       const nodes=React.Children.toArray(node.props.children);
@@ -798,6 +800,7 @@ export function HtmlApp({AcpClient, i18n}) {
   }
   if(data.cloudGate)return <CloudGate gate={data.cloudGate} prefs={data.prefs}/>;
   return <MantineProvider forceColorScheme={data.prefs.light?'light':'dark'}>{data.cloudClosing&&<div id="cloud-draining" role="status" style={{position:'fixed',top:0,zIndex:9999}}>{data.prefs.locale==='en'?'Waiting for current task…':'等待目前工作完成…'}</div>}{decorate(HtmlView())}
+    {data.dialog==='shelf'&&active&&<SavedApps key={s.active} client={data.client} tr={tr} close={()=>update({dialog:''})}/>}
     {data.dialog==='capabilities'&&data.client&&s.backend==='local'&&<CapabilityDialog key={s.active} searchTerms={i18n.searchTerms}
       tr={tr} request={settingsRequest} plugins={tools} draft={data.prompt}
       submit={attachments[s.active]?.length ? null : command=>{

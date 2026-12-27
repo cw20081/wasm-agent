@@ -6,13 +6,19 @@ const os = require('node:os');
 async function checkServerSelection(page) {
   for (const [name, port] of [['Ollama', 11434], ['LM Studio', 1234], ['llama.cpp', 8080], ['vLLM', 8000]]) {
     const url = 'http://127.0.0.1:' + port + '/v1';
-    await page.route(url + '/models', (r) => r.fulfill({ json: { data: [{ id: 'alpha' }, { id: 'beta' }] } }));
+    let attempts = 0;
+    await page.route(url + '/models', (r) => {
+      if (name === 'llama.cpp' && attempts++ === 0)
+        return r.fulfill({ status: 503, json: { error: { message: 'Loading model' } } });
+      return r.fulfill({ json: { data: [{ id: 'alpha' }, { id: 'beta' }] } });
+    });
     await page.selectOption('#inference-server', { label: name });
     assert.equal(await page.inputValue('#provider-url'), url);
     assert.equal(await page.inputValue('#provider-model'), '');
     assert.equal(await page.isChecked('#provider-auth'), false);
     await page.click('#inference-discover');
     await page.selectOption('#inference-models', 'beta');
+    if (name === 'llama.cpp') assert.equal(attempts, 2);
     assert.equal(await page.inputValue('#provider-model'), 'beta');
   }
   await page.check('#provider-auth');

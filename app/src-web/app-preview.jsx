@@ -1,3 +1,5 @@
+import { stateScript } from './app-shelf.mjs';
+import { SaveSheet, AppShelf } from './app-shelf.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { PREVIEW_SANDBOX, previewDocument } from './preview.mjs';
@@ -15,6 +17,14 @@ function download(source, filename) {
 
 function AppWindow({ app, title, tr, close, revise }) {
   const dialog = useRef(null);
+  const frame = useRef(null);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    if (!saved) return;
+    const timer = setTimeout(() => setSaved(false), 3500);
+    return () => clearTimeout(timer);
+  }, [saved]);
   const [code, setCode] = useState(false);
   const [version, setVersion] = useState(0);
   const [loaded, setLoaded] = useState(null);
@@ -54,6 +64,7 @@ function AppWindow({ app, title, tr, close, revise }) {
         <button
           className="app-restart"
           onClick={() => {
+            setSaved(false);
             setCode(false);
             setLoaded(null);
             setVersion((v) => v + 1);
@@ -67,19 +78,34 @@ function AppWindow({ app, title, tr, close, revise }) {
         >
           {tr('ui.editor.download')}
         </button>
-        <button className="app-revise" onClick={() => revise(app)}>
-          {tr('ui.app.revise')}
-        </button>
+        {app.client && (
+          <button
+            className="app-save"
+            disabled={!source}
+            onClick={() => {
+              setSaved(false);
+              setSaving(true);
+            }}
+          >
+            {tr('ui.shelf.save')}
+          </button>
+        )}
+        {revise && (
+          <button className="app-revise" onClick={() => revise(app)}>
+            {tr('ui.app.revise')}
+          </button>
+        )}
       </div>
       {source ? (
         <>
           <iframe
+            ref={frame}
             key={version}
             sandbox={PREVIEW_SANDBOX}
             referrerPolicy="no-referrer"
             title={title}
             hidden={code}
-            srcDoc={previewDocument(source)}
+            srcDoc={previewDocument(source, stateScript(app.state))}
           />
           {code && <pre tabIndex={0}>{source}</pre>}
         </>
@@ -88,7 +114,20 @@ function AppWindow({ app, title, tr, close, revise }) {
           {loaded?.error || tr(loaded ? 'ui.app.empty' : 'ui.cap.loading')}
         </p>
       )}
-      <small>{tr('ui.app.notice')}</small>
+      {saving && (
+        <SaveSheet
+          app={app}
+          source={source}
+          frame={frame}
+          title={title}
+          tr={tr}
+          close={(ok) => {
+            setSaving(false);
+            setSaved(ok);
+          }}
+        />
+      )}
+      <small role="status">{tr(saved ? 'ui.shelf.saved' : 'ui.app.notice')}</small>
     </dialog>,
     document.body,
   );
@@ -117,5 +156,16 @@ export function AppCard({ path, source, client, tr, revise }) {
         />
       )}
     </div>
+  );
+}
+
+export function SavedApps({ client, tr, close }) {
+  return (
+    <AppShelf
+      client={client}
+      tr={tr}
+      close={close}
+      renderApp={(app, dismiss) => <AppWindow app={app} title={app.title} tr={tr} close={dismiss} />}
+    />
   );
 }
