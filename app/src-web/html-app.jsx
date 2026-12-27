@@ -1,3 +1,4 @@
+import {commandInfo} from './review.mjs';
 import {CapabilityDialog} from './capability-dialog.jsx';
 import {DocumentDialog} from './document-dialog.jsx';
 import { changeSession, linked, verifySession } from './cloud-session.js';
@@ -338,7 +339,7 @@ export function HtmlApp({AcpClient, i18n}) {
       if(!await checkCloud(c)||ref.current.client!==c)return;
       if(ref.current.cloudClosing){update({busy:false});return;}
     }
-    setCommandReply('');scroll.current.follow=true;history.current=history.current.at(-1)===text?history.current:[...history.current.slice(-99),text];historyIndex.current=-1;draft.current='';update({busy:true,prompt:'',stream:'',optimistic:{...x.optimistic,[id]:{text,base:(x.snapshot?.transcript||[]).length}}});try{const blocks=[];for(const file of files){if(file.block){blocks.push(file.block);continue;}const bytes=new Uint8Array(await file.file.arrayBuffer());if(x.snapshot?.backend==='goose'){if(file.file.type.startsWith('image/')||bytes.length<=128*1024)blocks.push(JSON.parse(c.remoteAttachment(id,file.name,file.file.type,bytes)));else {const path=await c.uploadRemote(id,'uploads/'+file.name,bytes);blocks.push({type:'text',text:path});}}else {const path=await c.uploadFile(file.name,bytes);blocks.push({type:'text',text:'/workspace/'+path});}}const result=JSON.parse(await c.request('session/prompt',JSON.stringify({sessionId:id,prompt:[...(text?[{type:'text',text}]:[]),...blocks],_meta:{wasm_agent:{attachments:files.length>0}}})));if(ref.current.client!==c)return;
+    setCommandReply('');scroll.current.follow=true;history.current=history.current.at(-1)===text?history.current:[...history.current.slice(-99),text];historyIndex.current=-1;draft.current='';update({busy:true,prompt:'',compact:false,stream:'',optimistic:{...x.optimistic,[id]:{text,base:(x.snapshot?.transcript||[]).length}}});try{const blocks=[];for(const file of files){if(file.block){blocks.push(file.block);continue;}const bytes=new Uint8Array(await file.file.arrayBuffer());if(x.snapshot?.backend==='goose'){if(file.file.type.startsWith('image/')||bytes.length<=128*1024)blocks.push(JSON.parse(c.remoteAttachment(id,file.name,file.file.type,bytes)));else {const path=await c.uploadRemote(id,'uploads/'+file.name,bytes);blocks.push({type:'text',text:path});}}else {const path=await c.uploadFile(file.name,bytes);blocks.push({type:'text',text:'/workspace/'+path});}}const result=JSON.parse(await c.request('session/prompt',JSON.stringify({sessionId:id,prompt:[...(text?[{type:'text',text}]:[]),...blocks],_meta:{wasm_agent:{attachments:files.length>0}}})));if(ref.current.client!==c)return;
     if(files.length)setAttachments(all=>{const next={...all};delete next[id];return next;});
     if(state().active!==id)return;refresh();
     // Replies recorded as conversation turns (recipe runs, /optimize)
@@ -369,7 +370,13 @@ export function HtmlApp({AcpClient, i18n}) {
   useEffect(()=>{const escape=e=>{if(e.key==='Escape'&&ref.current.sidebar)update({sidebar:false});};document.addEventListener('keydown',escape);return()=>document.removeEventListener('keydown',escape);},[update]);
   // Default focus is Deny: a card appearing mid-typing must not turn a
   // reflexive Enter into an approval.
-  useEffect(()=>{if(data.pending.length)(document.querySelector('#permissions button[data-kind="reject_once"]')||document.querySelector('#permissions button:last-of-type'))?.focus();},[data.pending.length]);
+  useEffect(()=>{
+    if(!data.pending.length)return;
+    const card=document.getElementById('permissions');
+    const reject=card?.querySelector('button[data-kind="reject_once"],button[data-kind="reject_always"]');
+    (reject||card)?.focus({preventScroll:true});
+    card?.scrollIntoView({block:'nearest'});
+  },[data.pending[0]?.id]);
   useEffect(()=>{for(const [id,el] of Object.entries(dialogs.current)){if(!el)continue;if(id===data.dialog&&!el.open)el.showModal();else if(id!==data.dialog&&el.open)el.close();}},[data.dialog]);
   useEffect(()=>{const touch=()=>{activity.current=Date.now();};for(const type of ['keydown','pointerdown','input'])document.addEventListener(type,touch,{capture:true,passive:true});const timer=setInterval(()=>{const x=ref.current;if(x.client&&x.prefs.idle_minutes>0&&Date.now()-activity.current>=x.prefs.idle_minutes*60000)run(async()=>{editorDirty.current=false;await lock();});},1000);return()=>{clearInterval(timer);for(const type of ['keydown','pointerdown','input'])document.removeEventListener(type,touch,true);};},[run,lock]);
   useLayoutEffect(()=>{follow();},[data.snapshot?.transcript,data.snapshot?.running,data.stream,data.optimistic]);
@@ -430,7 +437,10 @@ export function HtmlApp({AcpClient, i18n}) {
       .catch(error=>{if(alive){setCommands([]);report(error);}});
     return ()=>{alive=false;};
   },[showCommands,data.client,data.busy,commandSession,remoteCommands,report,request]);
-  const insertCommand=prompt=>{update({prompt,dialog:''});requestAnimationFrame(()=>document.getElementById('prompt')?.focus());};
+  const insertCommand=(prompt,compact=false)=>{
+    update({prompt,dialog:'',compact:compact===true});
+    requestAnimationFrame(()=>document.querySelector('.workflow-draft button, #prompt:not([hidden])')?.focus());
+  };
   const commandOptions=slashQuery?commands.filter(command=>command.name.toLowerCase().startsWith(slashQuery)).slice(0,16):[];
   const active=data.client&&data.snapshot, s=data.snapshot||{}, locked=!data.client, busy=data.busy;
   const mentions = s.backend === 'local' && !busy ? matchingDelegates(data.prompt, data.acp.servers) : [];
@@ -528,13 +538,13 @@ export function HtmlApp({AcpClient, i18n}) {
     'remote-session-items':{children:<Sessions {...sessionProps} sessions={(s.sessions||[]).filter(x=>x.backend==='goose')}/>,onScroll:e=>{const el=e.currentTarget;if(!ref.current.client||scroll.current.loading||!state().sessions_has_more||state().sessions_loading||el.scrollHeight-el.scrollTop-el.clientHeight>80)return;scroll.current.loading=true;run(async()=>{try{await request('_wasm_agent/sessions/more',{});refresh();}finally{scroll.current.loading=false;}});}},
     'history':{children:<Transcript messages={showPending?[...transcript,[true,pendingMessage.text]]:transcript} activity={activityByMessage} routes={s.backend==='local'?s.transcript_systems:undefined} pendingActivity={pendingActivity} activityLabels={activityLabels} tr={tr} labels={{user:tr('ui.you.a0c77166'),assistant:tr('ui.agent.650a8d0f'),copy:tr('ui.copy_message.22a6fd0f'),copyCode:tr('ui.copy_code.7fd7e098')}} eventsFor={text=>JSON.parse(AcpClient.markdownEvents(text))} onCopy={copy}/>},
     'activity-items':{children:<Activity tr={tr} details={s.details||[]} labels={activityLabels}/>},
-    'permissions':{hidden:!data.pending.length,children:<Permission frame={data.pending[0]} labels={{allow_once:tr('ui.allow_once.14c936b6'),allow_always:tr('ui.always_allow_in_this_chat.34712163'),allow_always_plugin:tr('ui.always_allow_plugin_in_this_chat'),allow_once_only:tr('ui.allow_once_only'),allow_and_remember_domain:tr('ui.allow_and_remember_domain'),reject_once:tr('ui.deny.0f7e826a')}} onSelect={option=>run(()=>{const frame=ref.current.pending[0];ref.current.client.respond(JSON.stringify(frame.id),JSON.stringify({outcome:{outcome:'selected',optionId:option.optionId}}));update(x=>({pending:x.pending.slice(1)}));})}/>},
-    'stream':{children:data.stream},'status':{children:tr(data.status)},'backend-status':{children:(s.backend==='goose'?(acpServer?.name||'ACP'):'Local')+' · '+tr(s.backend==='goose'?'ui.history_is_stored_on_the_goose.ae946985':'ui.encrypted_local_storage.8efb3f85')},'storage-status':{hidden:true},
+    'permissions':{tabIndex:-1,hidden:!data.pending.length,children:<Permission tr={tr} frame={data.pending[0]} labels={{allow_once:tr('ui.allow_once.14c936b6'),allow_always:tr('ui.always_allow_in_this_chat.34712163'),allow_always_plugin:tr('ui.always_allow_plugin_in_this_chat'),allow_once_only:tr('ui.allow_once_only'),allow_and_remember_domain:tr('ui.allow_and_remember_domain'),reject_always:tr('ui.review.reject'),reject_once:tr('ui.deny.0f7e826a')}} onSelect={option=>run(()=>{const frame=ref.current.pending[0];ref.current.client.respond(JSON.stringify(frame.id),JSON.stringify({outcome:{outcome:'selected',optionId:option.optionId}}));update(x=>({pending:x.pending.slice(1)}));})}/>},
+    'stream':{children:data.stream},'status':{children:tr(data.status)},'backend-status':{children:(s.backend==='goose'?(acpServer?.name||'ACP'):tr('Local'))+' · '+tr(s.backend==='goose'?'ui.history_is_stored_on_the_goose.ae946985':'ui.encrypted_local_storage.8efb3f85')},'storage-status':{hidden:true},
     'key':{ref:recoveryInput},'force-local':{checked:data.forceLocal,onChange:e=>setField('forceLocal',e.target.checked)},'recovery':{disabled:busy,onClick:()=>unlock(false)},'passkey':{disabled:busy,onClick:()=>unlock(true)},'create-vault':{disabled:busy,onClick:()=>providerOpen('setup')},
     'prompt':{
       value:data.prompt,
       onPaste:handlePromptPaste,
-      onChange:event=>{setCommandReply('');setField('prompt',event.target.value);},
+      onChange:event=>{setCommandReply('');update({prompt:event.target.value,compact:false});},
       onKeyDown:handlePromptKey,
     },
     'send':{disabled:locked||busy||!!data.cloudClosing,onClick:send},'cancel':{disabled:locked||!busy,onClick:()=>data.client?.cancel()},'lock':{disabled:locked,onClick:()=>run(manualLock)},
@@ -577,10 +587,30 @@ export function HtmlApp({AcpClient, i18n}) {
     if(node.props.id==='provider-dialog')return <ProviderDialog bases={JSON.parse(AcpClient.documentBases())} edit={data.providerAction==='edit'}
       apply={patch=>update(x=>({providerOriginal:{},provider:{...x.provider,...patch}}))} setup={data.providerAction==='setup'} opened={data.dialog==='provider-dialog'} close={()=>update({dialog:ref.current.providerAction==='setup'?'':'settings',provider:{...ref.current.provider,secret:''}})} save={saveProvider} provider={data.provider} set={setProvider} setKind={kind=>update(x=>({provider:{...x.provider,...(x.provider.privateMode?{privateMode:false,secret:'',auth:true}:{}),kind,url:defaults[kind],context:'',model:kind==='chatgptplan'?'auto':kind==='cloudflaredecision'?'@cf/cloudflare/clef-2':''}}))} chooseCatalog={index=>{if(index===''){setProvider('catalog','');return;}const c=catalog[Number(index)].config;update(x=>({providerOriginal:c,provider:{...x.provider,catalog:index,kind:c.kind,url:c.base_url,model:c.model,context:c.context_limit??'',auth:c.requires_auth!==false}}));}} catalog={catalog} tr={tr} status={data.status}/>;
     const props={...controls[node.props.id]};
+    if(node.props.id==='prompt' && data.compact && s.backend==='local'){
+      const info=commandInfo(data.prompt,tr);
+      if(info?.values) return <React.Fragment key="workflow">
+        <div className="workflow-draft">
+          <span>{tr('ui.review.run')} · <bdi>{info.name}</bdi></span>
+          <button onClick={()=>insertCommand(data.prompt)}>{tr('ui.edit.34418049')}</button>
+          <button onClick={()=>insertCommand('')}>{tr('ui.remove.6135d415')}</button>
+        </div>
+        {React.cloneElement(node,{...props,hidden:true})}
+      </React.Fragment>;
+    }
     if(node.type==='option'&&['none','minimal','low','medium','high','xhigh'].includes(node.props.children)){props.value=node.props.children;props.children=tr({none:'ui.none.da5930e5',minimal:'ui.minimal.8b5f2a61',low:'ui.low.aa9e366f',medium:'ui.medium.a567bdaa',high:'ui.high.b1c27820',xhigh:'ui.extra_high.8672864e'}[node.props.children]);}
     for(const attr of ['aria-label','placeholder','title'])if(typeof node.props[attr]==='string')props[attr]=tr(node.props[attr]);
     let children=Object.hasOwn(props,'children')?props.children:React.Children.map(node.props.children,decorate);
-    if(node.props.id==='empty-state'&&s.backend==='local')children=<>{children}<div className="cap-actions">{capabilitiesButton}{documentsButton}</div></>;
+    if(node.props.id==='empty-state'&&s.backend==='local')children=<>
+      <svg className="welcome-mark" viewBox="0 0 48 48" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinejoin="round">
+        <path d="M24 3 44 14 24 25 4 14Z"/><path d="m4 24 20 11 20-11M4 34l20 11 20-11"/>
+      </svg>
+      {children}
+      <div className="cap-actions">
+        {React.cloneElement(capabilitiesButton, {}, <>{capabilitiesButton.props.children}<small>{tr('ui.review.capHint')}</small></>)}
+        {React.cloneElement(documentsButton, {}, <><span aria-hidden="true">▤ </span>{documentsButton.props.children}<small>{tr('ui.review.docHint')}</small></>)}
+      </div>
+    </>;
     if(node.props.id==='auth'){
       // Anti-phishing: show the exact origin, put Passkey (origin-bound)
       // first, and demote recovery-key entry to a warned secondary section.
@@ -760,14 +790,14 @@ export function HtmlApp({AcpClient, i18n}) {
   }
   if(data.cloudGate)return <CloudGate gate={data.cloudGate} prefs={data.prefs}/>;
   return <MantineProvider forceColorScheme={data.prefs.light?'light':'dark'}>{data.cloudClosing&&<div id="cloud-draining" role="status" style={{position:'fixed',top:0,zIndex:9999}}>{data.prefs.locale==='en'?'Waiting for current task…':'等待目前工作完成…'}</div>}{decorate(HtmlView())}
-    {data.dialog==='capabilities'&&data.client&&s.backend==='local'&&<CapabilityDialog key={s.active}
+    {data.dialog==='capabilities'&&data.client&&s.backend==='local'&&<CapabilityDialog key={s.active} searchTerms={i18n.searchTerms}
       tr={tr} request={settingsRequest} plugins={tools} draft={data.prompt}
       submit={attachments[s.active]?.length ? null : command=>{
         if(!canBrowse||ref.current.snapshot?.active!==s.active)return;
         update({prompt:command,dialog:''});
         send();
       }}
-      chat={s.mode==='chat'} close={()=>update({dialog:''})} insert={insertCommand}
+      chat={s.mode==='chat'} close={()=>update({dialog:''})} insert={text=>insertCommand(text,text.startsWith('/recipe '))}
       launch={id=>{
         if(id!==selectedTool.id&&!discardEditor())return;
         selectTool(id);

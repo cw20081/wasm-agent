@@ -402,3 +402,84 @@ html[data-ui="html"] #empty-state .open-capabilities {margin-top:1rem;background
 #capabilities .mantine-Button-root[data-variant="filled"],#capabilities :is(#cap-review,#cap-run,#cap-save) {background:var(--accent);color:var(--bg);border-radius:.6rem;}
 #capabilities .mantine-Button-root:disabled {opacity:.5;}
 #capabilities .mantine-Input-description {color:var(--dim);}
+
+/* Conversation surfaces share the same accent in the welcome, review and result states. */
+html[data-ui="html"] {
+  --mint:#77e0c3; --wash:#193632; --warning:#ffcc82;
+  --bg:#121618; --panel:#191e21; --line:#313a3e; --dim:#a7b5bb;
+}
+html[data-ui="html"][data-theme="light"] {
+  --mint:#006d59; --wash:#e2f5f0; --warning:#884700;
+  --bg:#fbfcfc; --panel:#f0f4f5; --line:#d4dfe1; --dim:#526269;
+}
+html[data-ui="html"] #empty-state {
+  position:relative; top:auto; left:auto; transform:none;
+  margin:clamp(1rem,15dvh,11rem) auto 1rem; width:min(92%,36rem);
+}
+.welcome-mark {width:2.65rem; color:var(--mint); margin-bottom:.85rem}
+html[data-ui="html"] #empty-state h1 {font-size:clamp(1.5rem,3vw,2rem);letter-spacing:-.025em}
+html[data-ui="html"] #empty-state p {line-height:1.65;font-size:.96rem}
+#empty-state .cap-actions {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin-top:1.5rem;gap:.85rem;align-items:stretch}
+html[data-ui="html"] #empty-state .cap-actions button {
+  display:block; pointer-events:auto; margin:0; padding:1.1rem; text-align:start; font-size:1rem;
+  color:var(--text); background:var(--panel); border:1px solid var(--line); border-radius:1rem;
+  white-space:normal; font-weight:600;
+}
+html[data-ui="html"] #empty-state .cap-actions button:is(:hover,:focus-visible):enabled {border-color:var(--mint);background:var(--wash)}
+#empty-state .cap-actions span {color:var(--mint);margin-inline-end:.3rem}
+#empty-state .cap-actions small {display:block;margin-top:.4rem;color:var(--dim);font-weight:400;line-height:1.45}
+#empty-state kbd {float:right;color:var(--dim);font-size:.72rem}
+html[data-ui="html"] .composer-dock .composer:focus-within {border-color:var(--mint)}
+html[data-ui="html"] #send:enabled {background:var(--mint); color:var(--bg)}
+html[data-ui="html"] #send:hover:enabled {filter:brightness(1.12)}
+html[data-ui="html"] #history article[data-user=true] {background:var(--wash);border-radius:1.15rem 1.15rem .3rem 1.15rem;padding:.85rem 1.1rem}
+html[data-ui="html"] #history article>strong {font-weight:600;letter-spacing:.03em}
+html[data-ui="html"] #history article[data-user=false]>strong, .workflow-result>strong,.command-card small {color:var(--mint)}
+.command-name {font-size:1.05rem;font-weight:600;overflow-wrap:anywhere}
+.command-card p {margin:.35rem 0;white-space:pre-wrap}
+.command-card details {margin-top:.55rem;font-size:.84rem}
+.command-card summary, .turn-activity summary {cursor:pointer;color:var(--dim);padding:.35rem 0}
+.command-card pre,.approval-card pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:32dvh;overflow:auto}
+.turn-activity[open],.workflow-result,.workflow-error {border:1px solid var(--line);background:var(--panel);border-radius:.9rem;padding:.85rem 1rem}
+.workflow-error {border-left:3px solid var(--warning)}
+.workflow-result pre {margin:.5rem 0}
+html[data-ui="html"] #permissions {
+  width:min(calc(100% - 2rem),780px); border:1px solid var(--line); background:var(--panel);
+  border-inline-start:3px solid var(--warning);border-radius:1rem; box-shadow:0 8px 26px #0001;
+}
+.approval-card {overflow-wrap:anywhere;line-height:1.55}
+.approval-tag {color:var(--warning);font-size:.86rem;font-weight:600;margin-bottom:.6rem}
+.approval-tag span {margin-right:.45rem}
+.approval-card small,.approval-card p {color:var(--dim);font-size:.87rem}
+#permissions h2 {margin:.15rem 0 .5rem;font-weight:600}
+.approval-card p {margin:.4rem 0}
+.approval-card summary {font-size:.9rem;cursor:pointer;padding:.5rem 0;color:var(--mint)}
+.approval-card pre,.approval-origin {padding:.8rem;border-radius:.65rem;background:var(--bg);margin:.5rem 0}
+.approval-origin bdi,.approval-origin strong {display:block}
+.approval-origin strong,.approval-card>strong {color:var(--warning);font-size:.9rem}
+.approval-buttons {display:flex;flex-wrap:wrap;gap:.5rem;border-top:1px solid var(--line);margin-top:.65rem;padding-top:.85rem}
+html[data-ui="html"] #permissions button {margin:0;border:1px solid var(--line);min-height:2.7rem;white-space:normal;overflow-wrap:anywhere}
+html[data-ui="html"] #permissions button[data-kind=allow_once] {background:var(--mint);color:var(--bg);font-weight:600}
+#permissions button[data-kind=reject_once] {margin-inline-start:auto}
+html[data-ui="html"] #permissions button:focus-visible {outline:2px solid var(--warning);outline-offset:2px}
+@media(max-width:600px){
+  #empty-state .cap-actions {grid-template-columns:1fr;gap:.6rem;margin-top:1rem}
+  html[data-ui="html"] #empty-state {margin-top:6dvh}
+  html[data-ui="html"] #empty-state .cap-actions button {padding:.85rem 1rem}
+  html[data-ui="html"] #permissions {padding:.8rem;width:calc(100% - 1rem)}
+  .approval-buttons button {flex:1 1 auto}
+  html[data-ui="html"] #history article[data-user=true] {max-width:96%}
+}
+@media(prefers-reduced-motion:reduce){
+  html[data-ui="html"] :is(button,select,.agent-running span) {transition:none;animation:none}
+}
+.workflow-draft {display:flex;gap:.4rem;align-items:center;padding:.5rem;background:var(--wash);border-radius:.9rem;margin:.35rem 0}
+.workflow-draft span {flex:1;min-width:0;overflow-wrap:anywhere}
+html[data-ui="html"] .workflow-draft button {color:var(--mint);padding:.5rem}
+.workflow-result dl {display:flex;flex-wrap:wrap;gap:.7rem}
+.workflow-result dl div {flex:1;min-width:7rem;padding:.65rem 1rem;border:1px solid var(--line);border-radius:.65rem}
+.workflow-result dt,.workflow-result caption,.workflow-result summary {font-size:.85rem;color:var(--dim);text-align:start}
+.workflow-result dd {margin:0;font-size:1.15rem;font-weight:600}
+.workflow-result :is(td,th) {padding:.5rem 1rem;text-align:start;white-space:pre-wrap;border-bottom:1px solid var(--line)}
+.workflow-result :is(td,dd,dt,code) {overflow-wrap:anywhere}
+.workflow-result summary {cursor:pointer;margin-top:.8rem}

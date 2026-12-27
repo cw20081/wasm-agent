@@ -198,6 +198,11 @@ module.exports = async function ({ browser, origin, ready, fix }) {
   }, fix.vault);
   try {
     await page.goto(origin);
+    const english = process.env.CAPABILITY_LOCALE === 'en';
+    if (english) {
+      await ready(page);
+      await select('#language-auth').selectOption('en');
+    }
     await unlock();
     await installMath(page);
     const draft = '整理採購會議，列出決議和負責人。';
@@ -237,15 +242,37 @@ module.exports = async function ({ browser, origin, ready, fix }) {
     await preview();
     assert((await select('#cap-preview').innerText()).includes(task));
     await click('#cap-insert');
+    assert(await select('.workflow-draft').isVisible());
+    assert(await select('#prompt').isHidden());
     assert.match(await select('#prompt').inputValue(), /^\/recipe .*129/);
     assert.equal(requests.length, 0);
     console.log('PASS create a recipe from the draft, typed parameters and invalidating stale previews');
     await click('#send');
+    const card = select('#permissions');
+    await card.locator('.approval-tag').waitFor();
+    assert.match(await card.innerText(), english ? /Approval required/ : /需要你的授權/);
+    assert(!(await card.innerText()).includes('129'));
+    if (english) {
+      await page.setViewportSize({width:390,height:780});
+      assert(await card.evaluate(el=>el.scrollWidth <= el.clientWidth));
+      assert.match(await card.innerText(), /Always allow/);
+    }
+    assert.equal(await page.evaluate(()=>document.activeElement.dataset.kind), 'reject_once');
+    await click('.approval-args summary');
+    assert.match(await card.innerText(), /"a": 129/);
+    await click('.approval-args summary');
     await select('#permissions')
       .filter({ hasText: add })
       .getByRole('button', { name: /Allow once|允許一次/ })
       .click();
+    if (english) await page.setViewportSize(viewport);
     await select('#history').getByText('本週庫存共 167 件。', { exact: true }).waitFor();
+    const command = select('#history .command-card').first();
+    await command.waitFor();
+    assert(!(await command.innerText()).includes('Source:'));
+    await command.locator('summary').click();
+    assert.match(await command.innerText(), /Source:|\/recipe/);
+    await command.locator('summary').click();
     assert(JSON.stringify(requests[0].messages).includes(task));
     const result = (i) => requests[i].messages.filter((m) => m.role === 'tool').at(-1).content;
     assert(JSON.stringify(result(1)).includes(add));
@@ -291,6 +318,12 @@ module.exports = async function ({ browser, origin, ready, fix }) {
     if (await allow.isVisible()) await allow.click();
     await audit.waitFor();
     const report = await audit.innerText();
+    assert.match(report, english ? /Workflow completed/ : /工作流程已完成/);
+    assert.match(await audit.locator('table').innerText(), /PO-409/);
+    assert(!report.includes('"orders"'));
+    await audit.locator('.workflow-result summary').click();
+    assert.match(await audit.innerText(), /"orders"/);
+    await audit.locator('.workflow-result summary').click();
     assert(
       report.includes('PO-409') && !report.includes('PO-408') && !report.includes('PO-410'),
       report,

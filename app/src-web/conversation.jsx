@@ -1,3 +1,4 @@
+import {chatTitle, commandInfo, localAction, resultGrid} from './review.mjs';
 import React from 'react';
 
 function Markdown({events, copyLabel, onCopy}) {
@@ -27,15 +28,55 @@ function Markdown({events, copyLabel, onCopy}) {
 }
 function Sessions({sessions, labels, onSelect, onRename, onDelete, remoteCanDelete}) {
   return sessions.map(s => <div className="session-row" key={s.id}>
-    <button data-title={s.title} data-backend={s.backend} aria-current={String(s.active)} onClick={() => onSelect(s)}>{s.untitled ? labels.newChat : s.title}</button>
+    <button data-title={s.title} data-backend={s.backend} aria-current={String(s.active)} onClick={() => onSelect(s)}>{s.untitled ? labels.newChat : chatTitle(s.title)}</button>
     <details className="session-menu"><summary aria-label={labels.options}><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg></summary><div>
       <button onClick={e => {e.currentTarget.closest('details').open=false; onRename(s);}}>{labels.rename}</button>
       {(s.backend !== 'goose' || remoteCanDelete) && <button onClick={e => {e.currentTarget.closest('details').open=false; onDelete(s);}}>{labels.delete}</button>}
     </div></details>
   </div>);
 }
+function WorkflowResult({path, code, markdown, tr}) {
+  const grid = resultGrid(code.slice(8, -4));
+  return <div className="workflow-result">
+    <strong>✓ {tr('ui.review.complete')}</strong> · {path.split('/').pop()}
+    {grid ? <>
+      <dl>{grid.fields.map(([key,value]) =>
+        <div key={key}><dt>{key}</dt><dd>{String(value)}</dd></div>)}</dl>
+      <table>
+        <caption>{grid.caption || tr('ui.review.result')}</caption>
+        <thead><tr>{grid.columns.map(key=><th scope="col" key={key}>{key}</th>)}</tr></thead>
+        <tbody>{grid.rows.map((row,i)=><tr key={i}>
+          {grid.columns.map(key=><td key={key}>{String(row[key])}</td>)}
+        </tr>)}</tbody>
+      </table>
+    </> : markdown(code)}
+    <details>
+      <summary>{tr('ui.review.inspect')}</summary>
+      <code>{path}</code>
+      {grid && markdown(code)}
+    </details>
+  </div>;
+}
+
+function MessageBody({user, text, tr, markdown}) {
+  const command = user && commandInfo(text, tr);
+  if (command) return <div className="command-card">
+    <small>{command.kind}</small>
+    <div className="command-name">{command.name.replace(/\.(json|ya?ml)$/, '')}</div>
+    {command.prompt && <p>{command.prompt}</p>}
+    <details><summary>{tr(command.values ? 'ui.review.raw' : 'ui.review.source')}</summary><pre>{text}</pre></details>
+  </div>;
+  const success = !user && /^Recipe 執行完成：([^\n]+)\n\n結果：\n(```json\n[\s\S]+\n```)$/.exec(text);
+  if (success) return <WorkflowResult path={success[1]} code={success[2]} markdown={markdown} tr={tr}/>;
+  const failure = !user && /^Recipe 執行失敗，沒有完成：([^\n]+)\n\n原因：([\s\S]+)\n\n已完成的工具操作不會自動回復。輸入框按 ↑ 可叫回剛才的指令，修正後重送。$/.exec(text);
+  if (failure) return <div role="alert" className="workflow-error">
+    <strong>{tr('ui.review.failure')}</strong> · {failure[1]}<p>{failure[2]}</p>{tr('ui.review.retry')}
+  </div>;
+  return markdown(text);
+}
+
 function Transcript({messages, labels, eventsFor, onCopy, activity, routes, pendingActivity, activityLabels, tr}) {
-  return <>{messages.map(([user,text], i) => <article data-message-index={i} data-user={String(user)} key={i}><strong>{user ? labels.user : labels.assistant}</strong>{!user&&<MessageActivity details={activity?.[i]||[]} route={routes?.[i]} labels={activityLabels} tr={tr}/>}<button onClick={() => onCopy(text)}>{labels.copy}</button><Markdown events={eventsFor(text)} copyLabel={labels.copyCode} onCopy={onCopy}/></article>)}
+  return <>{messages.map(([user,text], i) => <article data-message-index={i} data-user={String(user)} key={i}><strong>{user ? labels.user : labels.assistant}</strong>{!user&&<MessageActivity details={activity?.[i]||[]} route={routes?.[i]} labels={activityLabels} tr={tr}/>}<button onClick={() => onCopy(text)}>{labels.copy}</button><MessageBody user={user} text={text} tr={tr} markdown={body=><Markdown events={eventsFor(body)} copyLabel={labels.copyCode} onCopy={onCopy}/>}/></article>)}
     <MessageActivity details={pendingActivity||[]} labels={activityLabels} tr={tr}/></>;
 }
 function TaskPlan({plan, tr, onOpen, busy}) {
@@ -70,7 +111,14 @@ function MessageActivity({details, route, labels, tr}) {
     </div>
   </details>;
 }
-function Permission({frame, labels, onSelect}) {
+function inputLabel(action, tool) {
+  if (!action?.input || !tool?.startsWith('wasm_ui_') || !action.title.startsWith(tool + ' · ')) return null;
+  const [plugin, operation] = tool.slice('wasm_ui_'.length).split('__');
+  if (!plugin || !operation) return null;
+  return { plugin, operation, description: action.title.slice(tool.length + 3) };
+}
+
+function Permission({tr, frame, labels, onSelect}) {
   if (!frame) return null;
   // A remembered grant for an installed plugin covers all of that
   // plugin's tools in this chat; the runtime names the plugin in
@@ -83,7 +131,51 @@ function Permission({frame, labels, onSelect}) {
     : option.kind === 'allow_always' && frame.params.rememberPlugin && labels.allow_always_plugin
     ? labels.allow_always_plugin.replace('{}', frame.params.rememberPlugin)
     : labels[option.kind] || option.name;
-  return <><h2>{frame.params.backend === 'goose' ? 'ACP · ' : 'Local · '}{frame.params.toolCall.title}</h2>{frame.params.options.map(option => <button key={option.optionId} data-kind={option.kind} onClick={() => onSelect(option)}>{label(option)}</button>)}</>;
+  const {backend, toolCall, options, rememberPluginTools} = frame.params;
+  const remote = backend === 'goose';
+  const view = !remote && frame.params.presentation;
+  const action = view?.action;
+  const tool = toolCall.rawInput?.tool;
+  const t = key => tr('ui.review.' + key);
+  const title = action ? localAction(tool, action.title, tr) : toolCall.title;
+  const pluginTool = inputLabel(action, tool);
+  const tools = view?.revision && rememberPluginTools?.length ? rememberPluginTools : [];
+  let input = action?.input;
+  if (input) {
+    try { input = JSON.stringify(JSON.parse(input), null, 2); } catch { /* bounded preview */ }
+  }
+  return <div className="approval-card" key={String(frame.id)}>
+    <div className="approval-tag"><span aria-hidden="true">◇</span>{t('request')} · {remote ? 'ACP' : tr('Local')}</div>
+    {input && <small>{t(tool === 'mcp_call_tool' ? 'mcp' : 'plugin')}</small>}
+    {pluginTool ? <>
+      <h2><bdi>{pluginTool.plugin}</bdi> · <bdi>{pluginTool.operation}</bdi></h2>
+      <div dir="auto">{pluginTool.description}</div>
+    </> : <h2 dir="auto">{title}</h2>}
+    {view?.reviewFailed && <p>{t('manual')}</p>}
+    {view?.rule && <p>{view.rule}</p>}
+    {view?.origins?.map(({purpose, origin, private:isPrivate},i) =>
+      <div key={i} className="approval-origin">
+        <small>{t(purpose)}</small><bdi>{origin}</bdi>
+        {isPrivate && <strong>{t('private')}</strong>}
+      </div>)}
+    {!!view?.origins?.length && <p>{t('domain')} {tool==='manage_schedule' && t('schedule')}</p>}
+    {tools.length > 0 && <p>{t('scope')}</p>}
+    {input && action.clipped && <strong>{t('clipped')}</strong>}
+    {input && <details className="approval-args">
+      <summary>{t('args')}</summary>
+      {pluginTool && <code>{tool}</code>}
+      <pre>{input}</pre>
+    </details>}
+    {tools.length > 0 && <details>
+      <summary>{tr('ui.cap.tool')} ({tools.length})</summary>
+      <small>{t('version')} {view.revision}</small>
+      <ul>{tools.map(name=><li key={name}>{name}</li>)}</ul>
+    </details>}
+    <div className="approval-buttons">{options.map(option =>
+      <button type="button" key={option.optionId} data-kind={option.kind} onClick={() => onSelect(option)}>{label(option)}</button>
+    )}</div>
+  </div>;
+
 }
 
 export {Sessions, Transcript, Activity, MessageActivity, Permission, TaskPlan};

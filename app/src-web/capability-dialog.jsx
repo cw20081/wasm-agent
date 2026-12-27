@@ -330,7 +330,7 @@ function Catalog({ rows, query, filter, search, choose, tr }) {
   );
 }
 
-export function CapabilityDialog({ tr, request, plugins, draft, close, insert, submit, launch, chat }) {
+export function CapabilityDialog({ tr, searchTerms, request, plugins, draft, close, insert, submit, launch, chat }) {
   const [data, setData] = useState(null);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
@@ -359,7 +359,10 @@ export function CapabilityDialog({ tr, request, plugins, draft, close, insert, s
   const rows = (data?.rows || []).map((row) => ({
     ...row,
     title: row.builtin ? tr('ui.cap.skill.' + row.name.replaceAll('-', '_')) : row.name,
-    original: row.description,
+    original: row.builtin
+      ? row.description + ' ' + searchTerms('ui.cap.skill.' + row.name.replaceAll('-', '_'),
+          'ui.cap.help.' + row.name.replaceAll('-', '_'))
+      : row.description,
     description: row.builtin ? tr('ui.cap.help.' + row.name.replaceAll('-', '_')) : row.description,
     group: row.builtin ? tr('ui.cap.builtin') : row.script ? 'JavaScript' : tr('ui.cap.' + row.kind),
   }));

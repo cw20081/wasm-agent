@@ -107,6 +107,8 @@ pub struct ApprovalRequest {
     pub tool: String,
     /// One human-readable line, e.g. "寫入 notes.txt（12 位元組）".
     pub summary: String,
+    /// Display fields kept separate from the immutable audit summary.
+    pub presentation: Value,
     /// Tool arguments, for scope-checking approvers (background tickets).
     pub args: Value,
     /// Whether "allow always in this chat" would actually be remembered
@@ -750,6 +752,23 @@ pub fn annotation_needs_approval(mode: GooseMode, tool: &Tool) -> bool {
             .as_ref()
             .is_some_and(|a| a.read_only_hint == Some(true) && a.destructive_hint != Some(true)),
     }
+}
+
+// Never forward raw tool arguments (they can contain credentials or form values).
+// Only separate the exact bounded payload already included in the audit text.
+fn approval_action(tool: &str, args: &JsonObject, summary: &str) -> Value {
+    if tool == "mcp_call_tool" || tool.starts_with("wasm_ui_") {
+        let mut input = if tool == "mcp_call_tool" {
+            args.get("arguments").map(Value::to_string).unwrap_or_default()
+        } else {
+            Value::Object(args.clone()).to_string()
+        };
+        let clipped = truncate(&mut input, 2 * 1024);
+        if let Some(title) = summary.strip_suffix(&format!(" · {input}")) {
+            return json!({"title": title, "input": input, "clipped": clipped});
+        }
+    }
+    json!({"title": summary})
 }
 
 fn summarize(tool: &str, args: &JsonObject) -> String {
@@ -1600,6 +1619,7 @@ impl FileTools {
             crate::optimize::RuleVerdict::Ask(reason) => Some(reason.clone()),
             _ => None,
         };
+        let action_summary = summary.clone();
         if let Some(reason) = &rule_ask {
             summary.push_str(&format!("\n{reason}"));
         }
@@ -1723,6 +1743,7 @@ impl FileTools {
                 })
         };
         let reviewer=self.reviewer.lock().unwrap().clone();
+        let mut review_failed = false;
         let mut reviewed=None;
         if mode==GooseMode::SmartApprove && requires_approval && rule_ask.is_none() && !browser_gate && browser_risk.is_none()
             && let Some(reviewer)=reviewer && !sensitive_write(tool,args) {
@@ -1744,7 +1765,7 @@ impl FileTools {
                     self.record(Event::Usage{usage}).await?;
                     reviewed=crate::reviewer::verdict(&answer);
                 }
-                if reviewed.is_none(){summary=format!("代審無法確認，請自行核對 / Review required\n{summary}");}
+                if reviewed.is_none(){review_failed = true; summary=format!("代審無法確認，請自行核對 / Review required\n{summary}");}
             }
         }
         let (mut decision, mut source) = if mode == GooseMode::Chat {
@@ -1780,6 +1801,18 @@ impl FileTools {
                             request_id: request_id.into(),
                             tool: tool.to_owned(),
                             summary: summary.clone(),
+                            presentation: json!({
+                                "action": approval_action(tool, args, &action_summary),
+                                "rule": rule_ask,
+                                "reviewFailed": review_failed,
+                                "origins": strangers.iter().map(|target| json!({
+                                    "origin": target.origin,
+                                    "purpose": target.purpose.as_str(),
+                                    "private": is_private_origin(&target.origin)
+                                })).collect::<Vec<_>>(),
+                                "revision": plugin_grant.filter(|_| remember_key.is_some())
+                                    .map(|grant| grant.revision.chars().take(12).collect::<String>()),
+                            }),
                             args: Value::Object(args.clone()),
                             rememberable,
                             remember_plugin,
@@ -3666,6 +3699,18 @@ mod tests {
             "{}",
             asked[1].summary
         );
+    }
+
+    #[test]
+    fn approval_display_only_extracts_the_existing_bounded_payload() {
+        let args = json!({"a": 3});
+        let title = r#"wasm_ui_math__add · math · {"a":3}"#;
+        let view = approval_action("wasm_ui_math__add", args.as_object().unwrap(), title);
+        assert_eq!(view["title"], "wasm_ui_math__add · math");
+        assert_eq!(view["input"], args.to_string());
+        let secret = json!({"value": "private"});
+        let view = approval_action("browser_action", secret.as_object().unwrap(), "fill · field");
+        assert_eq!(view, json!({"title": "fill · field"}));
     }
 
     #[test]
