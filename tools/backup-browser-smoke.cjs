@@ -52,6 +52,10 @@ const snapshot=page=>page.evaluate(async()=>{
     return;
   }
   browser=await (process.env.KEY_ONLY_FIREFOX?firefox:chromium).launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox']});
+  if(process.env.APP_PREVIEW_E2E){
+    await require('./app-browser-e2e.cjs')({browser,origin:origin+scope,ready,fix});
+    return;
+  }
   if(process.env.CAPABILITY_E2E){
     await require('./capability-browser-e2e.cjs')({browser,origin:origin+scope,ready,fix});
     return;

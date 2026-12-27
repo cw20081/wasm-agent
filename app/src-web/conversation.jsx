@@ -1,7 +1,9 @@
+import {AppCard} from './app-preview.jsx';
+import {htmlDocument,appPaths} from './preview.mjs';
 import {chatTitle, commandInfo, localAction, resultGrid} from './review.mjs';
 import React from 'react';
 
-function Markdown({events, copyLabel, onCopy}) {
+function Markdown({events, copyLabel, onCopy, apps}) {
   const root = {children: []}, stack = [root];
   for (const [op, value] of events) {
     const parent = stack.at(-1);
@@ -22,6 +24,7 @@ function Markdown({events, copyLabel, onCopy}) {
     const element = React.createElement(item.tag, props, ...item.children.map(node));
     if (item.tag !== 'pre') return element;
     const text = item.children.map(function extract(x) { return typeof x === 'string' ? x : x.children.map(extract).join(''); }).join('');
+    if (apps && htmlDocument(text)) return <AppCard key={key} source={text} {...apps}/>;
     return <React.Fragment key={key}><button type="button" onClick={() => onCopy(text)}>{copyLabel}</button>{element}</React.Fragment>;
   }
   return <div>{root.children.map(node)}</div>;
@@ -75,8 +78,24 @@ function MessageBody({user, text, tr, markdown}) {
   return markdown(text);
 }
 
-function Transcript({messages, labels, eventsFor, onCopy, activity, routes, pendingActivity, activityLabels, tr}) {
-  return <>{messages.map(([user,text], i) => <article data-message-index={i} data-user={String(user)} key={i}><strong>{user ? labels.user : labels.assistant}</strong>{!user&&<MessageActivity details={activity?.[i]||[]} route={routes?.[i]} labels={activityLabels} tr={tr}/>}<button onClick={() => onCopy(text)}>{labels.copy}</button><MessageBody user={user} text={text} tr={tr} markdown={body=><Markdown events={eventsFor(body)} copyLabel={labels.copyCode} onCopy={onCopy}/>}/></article>)}
+function Transcript({messages, labels, eventsFor, onCopy, activity, routes, pendingActivity, activityLabels, tr, client, revise}) {
+  return <>{messages.map(([user,text], i) => {
+    const details = activity?.[i] || [];
+    const apps = !user && revise ? {tr, client, revise} : null;
+    const inline = apps && htmlDocument(text);
+    const events = inline ? [] : eventsFor(text);
+    const paths = apps && client ? appPaths(events, details) : [];
+    return <article data-message-index={i} data-user={String(user)} key={i}>
+      <strong>{user ? labels.user : labels.assistant}</strong>
+      {!user && <MessageActivity details={details} route={routes?.[i]} labels={activityLabels} tr={tr}/>}
+      <button onClick={() => onCopy(text)}>{labels.copy}</button>
+      {inline ? <AppCard source={text} {...apps}/> :
+        <MessageBody user={user} text={text} tr={tr} markdown={body=>
+          <Markdown apps={apps} events={body===text?events:eventsFor(body)} copyLabel={labels.copyCode} onCopy={onCopy}/>
+        }/>}
+      {paths.map(path=><AppCard key={path} path={path} {...apps}/>)}
+    </article>;
+  })}
     <MessageActivity details={pendingActivity||[]} labels={activityLabels} tr={tr}/></>;
 }
 function TaskPlan({plan, tr, onOpen, busy}) {

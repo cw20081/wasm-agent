@@ -1269,5 +1269,16 @@
   "ui.review.export": "Export document",
   "ui.review.issue": "Publish this GitHub issue?",
   "ui.review.drive": "List Google Drive files shared with the app?",
-  "ui.review.github": "Read this data from GitHub?"
+  "ui.review.github": "Read this data from GitHub?",
+  "ui.app.open": "Open app",
+  "ui.app.inline": "Interactive HTML in chat",
+  "ui.app.current": "Workspace · Opens the latest version",
+  "ui.app.restart": "Reload",
+  "ui.app.revise": "Ask for changes",
+  "ui.app.empty": "This file is empty.",
+  "ui.app.notice": "Sandbox preview · Reloading or closing resets the app. Downloaded HTML runs outside this sandbox.",
+  "ui.app.editFile": "Read and update {path} in the workspace, preserving the other features. Requested changes follow.",
+  "ui.app.editInline": "Return the complete updated standalone HTML for this app. Requested changes follow.",
+  "ui.app.start": "Build an interactive standalone web app. I need ",
+  "ui.app.building": "Building interactive app…"
 }

@@ -1269,5 +1269,16 @@
   "ui.review.export": "產生文件",
   "ui.review.issue": "要在 GitHub 發布以下議題嗎？",
   "ui.review.drive": "要列出已與此應用程式共用的 Google 雲端硬碟檔案嗎？",
-  "ui.review.github": "要從 GitHub 讀取以下資料嗎？"
+  "ui.review.github": "要從 GitHub 讀取以下資料嗎？",
+  "ui.app.open": "開啟應用",
+  "ui.app.inline": "對話中的互動網頁",
+  "ui.app.current": "工作區 · 開啟最新版本",
+  "ui.app.restart": "重新載入",
+  "ui.app.revise": "請助理修改",
+  "ui.app.empty": "此檔案沒有內容。",
+  "ui.app.notice": "沙箱預覽 · 重新載入或關閉會清除操作狀態。下載後在外部開啟不受此沙箱保護。",
+  "ui.app.editFile": "請先讀取並修改工作區的「{path}」，保留其他功能。修改需求如下。",
+  "ui.app.editInline": "請修改這個網頁，回傳完整的單檔 HTML。修改需求如下。",
+  "ui.app.start": "請建立一個可以直接操作的單檔網頁應用程式。我的需求是",
+  "ui.app.building": "正在建立互動網頁…"
 }

@@ -483,3 +483,27 @@ html[data-ui="html"] .workflow-draft button {color:var(--mint);padding:.5rem}
 .workflow-result :is(td,th) {padding:.5rem 1rem;text-align:start;white-space:pre-wrap;border-bottom:1px solid var(--line)}
 .workflow-result :is(td,dd,dt,code) {overflow-wrap:anywhere}
 .workflow-result summary {cursor:pointer;margin-top:.8rem}
+
+html[data-ui="html"] #empty-state .app-start {pointer-events:auto;color:var(--mint);margin-top:.85rem}
+.app-card {display:flex;gap:.85rem;align-items:center;flex-wrap:wrap;background:var(--panel);padding:1rem;border-radius:1rem;border:1px solid var(--line);margin:.8rem 0}
+.app-card>span {background:var(--wash);color:var(--mint);border-radius:.7rem;padding:.6rem;font:bold 1.15rem monospace}
+.app-card>div {flex:1 1 10rem;min-width:0;overflow-wrap:anywhere}
+.app-card small {display:block;color:var(--dim);margin-top:.25rem}
+html[data-ui="html"] #history article .app-card button,html[data-ui="html"] .app-window .app-revise {padding:.65rem .9rem;border-radius:.7rem;background:var(--mint);color:var(--bg);font-size:.92rem;font-weight:600}
+html[data-ui="html"] .app-window[open] {display:flex;flex-direction:column;padding:0;width:min(96vw,80rem);height:94dvh;max-width:none;max-height:none;overflow:hidden;background:var(--panel);border:1px solid var(--line);border-radius:1rem;color:var(--text)}
+html[data-ui="html"] .app-window::backdrop {background:#080d13ba;backdrop-filter:blur(4px)}
+.app-window iframe,.app-window pre {width:100%;flex:1;min-height:0;border:0;margin:0;background:white;color:#151719}
+.app-window pre {overflow:auto;padding:1rem;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text);background:var(--bg)}
+.app-window [hidden] {display:none}
+.app-head,.app-actions {display:flex;align-items:center;gap:.4rem;padding:.5rem .9rem}
+.app-head strong {flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.app-head button {font-size:1.4rem}
+.app-actions {border-block:1px solid var(--line);flex-wrap:wrap}
+.app-actions .app-revise {margin-inline-start:auto}
+.app-window small,.app-window p {padding:.65rem 1rem;color:var(--dim)}
+@media(max-width:600px) {
+ html[data-ui="html"] .app-window[open] {width:100%;height:100dvh;border:0;border-radius:0}
+ .app-actions {gap:.2rem;padding:.4rem}
+ html[data-ui="html"] .app-actions button {font-size:.82rem;padding:.45rem}
+ .app-window small {padding-bottom:max(.65rem,env(safe-area-inset-bottom))}
+}
