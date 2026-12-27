@@ -664,6 +664,10 @@ pub struct Evidence {
     pub bound_tools: Vec<String>,
     pub intents: Vec<String>,
     pub constraint: String,
+    /// Draft recipe text for the review UI; filled by list_drafts,
+    /// never trusted from the evidence file.
+    #[serde(default, skip_deserializing)]
+    pub content: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -740,6 +744,7 @@ pub async fn review(fs: &dyn Fs, episodes: Vec<Episode>) -> Result<ReviewReport,
             constraint:
                 "只能呼叫綁定工具；每次呼叫仍走一般授權派發（卡片、陌生網域、browser controller 過濾詞）；此約束只能縮小權限"
                     .into(),
+            content: yaml.clone(),
         };
         let existing_yaml = fs.read(&format!("{DRAFTS_DIR}/{slug}.yaml")).await?;
         let existing_evidence = fs
@@ -799,8 +804,12 @@ pub async fn list_drafts(fs: &dyn Fs) -> Result<Vec<Evidence>, String> {
             && let Some(text) = fs
                 .read(&format!("{DRAFTS_DIR}/{slug}.evidence.json"))
                 .await?
-            && let Ok(evidence) = serde_json::from_str::<Evidence>(&text)
+            && let Ok(mut evidence) = serde_json::from_str::<Evidence>(&text)
         {
+            evidence.content = fs
+                .read(&format!("{DRAFTS_DIR}/{slug}.yaml"))
+                .await?
+                .unwrap_or_default();
             out.push(evidence);
         }
     }
@@ -840,6 +849,22 @@ pub async fn enabled_pins(fs: &dyn Fs) -> Result<BTreeMap<String, String>, Strin
             hash.map(|h| (slug, h))
         })
         .collect())
+}
+
+/// Human rejection: delete the pending draft pair. Enabled recipes and
+/// the registry are untouched.
+pub async fn reject(fs: &dyn Fs, slug: &str) -> Result<(), String> {
+    if !valid_slug(slug) {
+        return Err("草稿名稱不合法".into());
+    }
+    let yaml = format!("{DRAFTS_DIR}/{slug}.yaml");
+    let evidence = format!("{DRAFTS_DIR}/{slug}.evidence.json");
+    if fs.read(&evidence).await?.is_none() && fs.read(&yaml).await?.is_none() {
+        return Err(format!("找不到待審草稿：{slug}"));
+    }
+    fs.delete(&yaml).await?;
+    fs.delete(&evidence).await?;
+    Ok(())
 }
 
 /// Human approval: verify the draft still matches its evidence hash

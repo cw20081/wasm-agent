@@ -49,6 +49,7 @@ function ReviewHistory({request,tr,busy}) {
 
 function OptimizePanel({request,tr,busy}) {
   const [data,setData]=useState(null);
+  useEffect(()=>{load();},[]);
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
   const call=async params=>{
@@ -59,11 +60,15 @@ function OptimizePanel({request,tr,busy}) {
   const review=async()=>{const result=await call({action:'review'});if(result){setNotice(result.report||'');await load();}};
   const enable=async slug=>{
     const result=await call({action:'enable',slug});
-    if(result){setNotice(result.enabled||'');await load();}
+    if(result){setNotice(tr('ui.optimize.enabled',{path:result.enabled||''}));await load();}
+  };
+  const reject=async slug=>{
+    const result=await call({action:'reject',slug});
+    if(result){setNotice(tr('ui.optimize.rejected',{slug}));await load();}
   };
   const disable=async slug=>{
     const result=await call({action:'disable',slug});
-    if(result){setNotice(slug);await load();}
+    if(result){setNotice(tr('ui.optimize.disabled',{slug}));await load();}
   };
   return <div>
     <InfoHeading text={tr('ui.optimize.title')} hint={tr('ui.optimize.hint')} size="md"/>
@@ -80,10 +85,12 @@ function OptimizePanel({request,tr,busy}) {
         <p>{tr('ui.optimize.intents')}：{draft.intents.join('；')}</p>
         <p>{tr('ui.optimize.constraint')}：{draft.constraint}</p>
         <p>SHA-256：{draft.sha256}</p>
+        {draft.content && <details><summary>{tr('ui.optimize.content')}</summary><pre>{draft.content}</pre></details>}
       </details>
-      <Button variant="default" disabled={busy} onClick={()=>enable(draft.slug)}>{tr('ui.optimize.enable')}</Button>
+      <Button variant="default" disabled={busy} onClick={()=>enable(draft.slug)}>{tr('ui.optimize.enable')}</Button>{' '}
+      <Button variant="subtle" color="red" disabled={busy} onClick={()=>{if(confirm(tr('ui.optimize.reject_confirm',{slug:draft.slug})))reject(draft.slug);}}>{tr('ui.optimize.reject')}</Button>
     </div>)}
-    {data?.enabled.map(slug=><p key={slug}>{tr('ui.optimize.enabled')}：{slug}{' '}
+    {data?.enabled.map(slug=><p key={slug}>{tr('ui.optimize.enabled',{path:'.goose/recipes/'+slug+'.yaml'})}{' '}
       <Button variant="default" disabled={busy} onClick={()=>disable(slug)}>{tr('ui.optimize.disable')}</Button></p>)}
   </div>;
 }
@@ -539,7 +546,7 @@ export function HtmlApp({AcpClient, i18n}) {
   controls.profiles={children:data.profiles?.entries.map(entry=><div key={entry.id}><span>{entry.name}{entry.id===data.profiles.active?' ✓':''}{entry.id===data.profiles.default?' ★':''}</span>{entry.id!==data.profiles.active&&<button onClick={()=>run(async()=>{data.client.selectProfile(entry.id,false);await noteProviderChange();await lock();})}>{tr('ui.use.cdfd0b34')}</button>}{entry.id!==data.profiles.default&&<button onClick={()=>run(async()=>{data.client.selectProfile(entry.id,true);await noteProviderChange();await lock();})}>{tr('ui.set_default.a02e4c13')}</button>}<button onClick={()=>providerOpen('edit',entry.id)}>{tr('ui.edit.34418049')}</button>{data.profiles.entries.length>1&&entry.id!==data.profiles.active&&<button onClick={()=>run(async()=>{if(confirm(tr('ui.confirm_deletion_of_profile_and_sign.7996f37c'))){await data.client.deleteProfile(entry.id);await noteProviderChange();profiles();}})}>{tr('ui.delete.3c8f5b36')}</button>}</div>)};
   controls.passkeys={children:data.passkeys.map(([credential,label])=><div key={credential}><span>Passkey · {label}…</span><button onClick={()=>run(()=>{if(!busy&&confirm(tr('ui.remove_this_passkey_s_access_to.25e041a6'))){data.client.removePasskey(credential);security();}})}>{tr('ui.remove.6135d415')}</button></div>)};
   const catalog=JSON.parse(AcpClient.providerCatalog());
-  for(const id of ['settings','activity','recovery-dialog'])controls[id]={ref:el=>{dialogs.current[id]=el;},onClose:()=>{if(ref.current.dialog===id)update({dialog:'',...(id==='recovery-dialog'?{recovery:''}:{})});}};
+  for(const id of ['settings','activity','recovery-dialog'])controls[id]={ref:el=>{dialogs.current[id]=el;},...(id==='recovery-dialog'?{onCancel:e=>e.preventDefault()}:{}),onClose:()=>{if(ref.current.dialog===id)update({dialog:'',...(id==='recovery-dialog'?{recovery:''}:{})});}};
   const dragEnter=e=>{if(!e.dataTransfer?.types.includes('Files')||!ref.current.client)return;e.preventDefault();e.currentTarget.classList.add('file-drag');};
   const dragLeave=e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.classList.remove('file-drag');};
   const dropFiles=e=>{e.currentTarget.classList.remove('file-drag');if(!e.dataTransfer?.types.includes('Files'))return;e.preventDefault();const items=[...e.dataTransfer.items].filter(item=>item.kind==='file').map(item=>({entry:item.webkitGetAsEntry?.(),file:item.getAsFile()}));const files=items.filter(item=>!item.entry?.isDirectory).map(item=>item.file).filter(Boolean);if(files.length)stageFiles(files);const dirs=items.filter(item=>item.entry?.isDirectory);if(dirs.length)run(async()=>{const x=ref.current;if(x.snapshot?.backend==='goose')throw Error(tr('ui.choose_upload_folder_to_remote_workspace.81b8384c'));for(const {entry} of dirs){const root=await x.client.uploadRoot(entry.name);const walk=async(dir,prefix)=>{const reader=dir.createReader();for(;;){const children=await new Promise((resolve,reject)=>reader.readEntries(resolve,reject));if(!children.length)break;for(const child of children){const path=prefix+'/'+child.name;if(child.isDirectory)await walk(child,path);else{const file=await new Promise((resolve,reject)=>child.file(resolve,reject));await x.client.uploadDirectory(path,new Uint8Array(await file.arrayBuffer()));}}}};await walk(entry,root);if(ref.current.client===x.client&&ref.current.snapshot?.active===x.snapshot.active)appendPath('/workspace/uploads/'+root);}});};
@@ -629,7 +636,7 @@ export function HtmlApp({AcpClient, i18n}) {
           <CompanionSettings tr={tr}/>
           <section className="settings-block"><h3>{tr('ui.tools.title')}</h3><ToolPackages tr={tr} rows={tools} client={data.client} onLaunchChange={restartPlugin} runningIds={runningPluginIds} onForceClose={forceClosePlugin}/></section>
         </Tabs.Panel>
-        <Tabs.Panel value="recipes">{workspace('recipes')}<section className="settings-block">{s.backend==='local' && <OptimizePanel request={settingsRequest} tr={tr} busy={busy}/>}</section></Tabs.Panel>
+        <Tabs.Panel value="recipes">{workspace('recipes')}{s.backend==='local' && <section className="settings-block"><OptimizePanel request={settingsRequest} tr={tr} busy={busy}/></section>}</Tabs.Panel>
         <Tabs.Panel value="keyboard"><section className="settings-block"><dl>
           <dt><kbd>Enter</kbd></dt><dd>{tr('ui.send.c5636489')}</dd>
           <dt><kbd>Shift</kbd> + <kbd>Enter</kbd></dt><dd>{tr('ui.settings.newline')}</dd>
@@ -651,7 +658,7 @@ export function HtmlApp({AcpClient, i18n}) {
             <div><Backup tr={tr} client={data.client} AcpClient={AcpClient} running={busy||s.running}/></div>
           </section>
           {data.client&&<Connections onCloud={queueCloud} client={data.client} locale={data.prefs.locale} running={busy||s.running}/>}
-          <Maintenance tr={tr} stop={stopForMaintenance}/>
+          <Maintenance tr={tr} stop={stopForMaintenance} disabled={busy||s.running}/>
         </Tabs.Panel>
         {field('settings-notice')}
       </Tabs>;

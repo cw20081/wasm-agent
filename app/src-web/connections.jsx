@@ -190,6 +190,7 @@ export function Connections({ client, running, locale, onCloud }) {
           >
             {t('ui.inline.github_app_enterprise_broker.130c8546')}
           </button>
+          <small>{t('ui.connections.github_app_hint')}</small>
           <label>
             owner/repo
             <input value={repo} onChange={(e) => repository(e.target.value)} />

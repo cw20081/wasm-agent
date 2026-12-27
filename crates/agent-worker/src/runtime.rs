@@ -976,6 +976,13 @@ impl Runtime {
                             .map_err(err)?;
                         Ok(json!({"enabled": path}))
                     }
+                    "reject" => {
+                        let slug = text(&p, "slug")?;
+                        agent::optimize::reject(self.fs().as_ref(), &slug)
+                            .await
+                            .map_err(err)?;
+                        Ok(json!({"rejected": slug}))
+                    }
                     "disable" => {
                         let slug = text(&p, "slug")?;
                         let disabled = agent::optimize::disable(self.fs().as_ref(), &slug)
