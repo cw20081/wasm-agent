@@ -12,12 +12,18 @@ function repairTask() {
     'Both baseline defects must reproduce',
   );
   console.log('Reproduced:', baseline.problem);
-  return 'Replace the two failing modules from the contract. Regression trace: '+baseline.problem+'\n';
+  return (
+    'Replace the two failing modules from the contract. Regression trace: ' +
+    baseline.problem +
+    '\n'
+  );
 }
 
 module.exports = async ({ browser, origin, ready }) => {
   const repair = process.env.DEV_REPAIR === '1';
-  const task = (repair ? repairTask() : '') + `TMP102 sensor interface, normal mode. Implement BOTH source files. Output only two fenced blocks, no testbench.
+  const task =
+    (repair ? repairTask() : '') +
+    `TMP102 sensor interface, normal mode. Implement BOTH source files. Output only two fenced blocks, no testbench.
 1. C11 #include <stdint.h> and int16_t decode(uint8_t msb, uint8_t lsb).
 Big endian word. Shift the combined unsigned word right by FOUR to discard the low nibble. Now the result is unsigned 0..4095. Convert to signed counts by subtracting 4096 if >=2048. Return counts directly. Do not use signed right shift.
 2. SystemVerilog module temp_rx(input logic clk, rst_n, valid, input logic [15:0] word_in, output logic signed [15:0] sample);
