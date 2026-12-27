@@ -36,7 +36,7 @@ export function AcpSettings({catalog, updateCatalog, disabled, tr, companions}) 
   return <Stack gap="sm">
     <InfoHeading text={tr('ui.acp.servers')} hint={tr('ui.acp.servers_description')}/>
     <Group align="end">
-      <Select label={tr('ui.acp.server')} comboboxProps={{withinPortal:false}} data={catalog.servers.map(server=>({value:server.id,label:server.name}))}
+      <Select label={tr('ui.acp.edit_server')} comboboxProps={{withinPortal:false}} data={catalog.servers.map(server=>({value:server.id,label:server.name}))}
         value={profile.id || null} onChange={edit} disabled={busy || !catalog.servers.length}/>
       <Button variant="default" disabled={busy} onClick={()=>edit(null)}>{tr('ui.acp.add_server')}</Button>
     </Group>

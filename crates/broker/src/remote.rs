@@ -122,33 +122,6 @@ impl Broker {
         storage::set(STORAGE_KEY, &file.to_json()?)
     }
 
-    pub fn background_hook_digest(&self) -> Result<Option<String>, BrokerError> {
-        let (file, _) = self.profile_file()?;
-        match file.blobs.get("background_hook_consent") {
-            Some(blob) => Ok(Some(serde_json::from_slice(
-                &self.vault.open("background_hook_consent", blob)?,
-            )?)),
-            None => Ok(None),
-        }
-    }
-
-    pub fn save_background_hook_digest(&self, digest: Option<&str>) -> Result<(), BrokerError> {
-        let (mut file, _) = self.profile_file()?;
-        match digest {
-            Some(digest) => {
-                file.blobs.insert(
-                    "background_hook_consent".into(),
-                    self.vault
-                        .seal("background_hook_consent", &serde_json::to_vec(digest)?)?,
-                );
-            }
-            None => {
-                file.blobs.remove("background_hook_consent");
-            }
-        }
-        storage::set(STORAGE_KEY, &file.to_json()?)
-    }
-
     pub fn remote_goose(&self) -> Result<RemoteGoose, BrokerError> {
         Ok(self.acp_servers()?.selected().map(|server| server.profile.clone()).unwrap_or_default())
     }
