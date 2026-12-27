@@ -15,6 +15,14 @@ test('CJK retrieval, line anchors and distinct private paragraphs', async () => 
   assert.deepEqual(rank(data.chunks, '缺席'), []);
 });
 
+test('mixed Han text and identifiers can be found independently without whitespace', async () => {
+  const { chunks } = await collect([doc('guide.md', 'VPN連線逾時請參閱SSO_42設定。')]);
+  for (const query of ['vpn', '連線逾時', 'SSO_42', '設定']) {
+    assert.deepEqual(rank(chunks, query), chunks, query);
+  }
+  assert.deepEqual(rank(chunks, 'SSO_43'), []);
+});
+
 test('folder selection excludes sensitive filenames, dependencies, binary data and invalid text', async () => {
   const files = [
     doc('.env.txt', 'x'),

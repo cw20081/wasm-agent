@@ -1,4 +1,53 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+
+async function checkServerSelection(page) {
+  for (const [name, port] of [['Ollama', 11434], ['LM Studio', 1234], ['llama.cpp', 8080], ['vLLM', 8000]]) {
+    const url = 'http://127.0.0.1:' + port + '/v1';
+    await page.route(url + '/models', (r) => r.fulfill({ json: { data: [{ id: 'alpha' }, { id: 'beta' }] } }));
+    await page.selectOption('#inference-server', { label: name });
+    assert.equal(await page.inputValue('#provider-url'), url);
+    assert.equal(await page.inputValue('#provider-model'), '');
+    assert.equal(await page.isChecked('#provider-auth'), false);
+    await page.click('#inference-discover');
+    await page.selectOption('#inference-models', 'beta');
+    assert.equal(await page.inputValue('#provider-model'), 'beta');
+  }
+  await page.check('#provider-auth');
+  await page.fill('#provider-secret', 'only-for-this-origin');
+  await page.fill('#provider-url', 'https://another.example.org/v1');
+  assert.equal(await page.inputValue('#provider-secret'), '');
+  assert.equal(await page.inputValue('#provider-model'), '');
+  assert.equal(await page.locator('#inference-models').count(), 0);
+  console.log('PASS four server presets, manual selection and credential reset on destination change');
+}
+
+async function checkFolder(page) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qa-folder-'));
+  try {
+    await fs.mkdir(path.join(dir, 'team'));
+    await fs.writeFile(path.join(dir, 'team', 'guide.md'), 'VPN連線逾時請聯繫值班人員。\n\n'.repeat(7));
+    await fs.writeFile(path.join(dir, 'credentials.json'), '{"VPN":"PRIVATE"}');
+    await page.setInputFiles('#doc-folder', dir);
+    await page.fill('#doc-question', 'VPN');
+    await page.click('#doc-search');
+    await page.waitForSelector('#excerpt-0');
+    assert.equal(await page.locator('.doc-results label').count(), 7);
+    assert.match(await page.innerText('#excerpt-0'), /team\/guide.md/);
+    for (let i = 0; i < 6; i++) await page.check('#excerpt-' + i + ' input');
+    assert(await page.isDisabled('#excerpt-6 input'));
+    await page.uncheck('#excerpt-0 input');
+    assert(await page.isEnabled('#excerpt-6 input'));
+    await page.fill('#doc-question', '新的問題');
+    assert.equal(await page.locator('#doc-send').count(), 0);
+    console.log('PASS nested folder, sensitive file exclusion, six-excerpt cap and review reset');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
 module.exports = async function ({ browser, origin, ready }) {
   const managed = process.env.DOCUMENT_E2E === 'managed';
   const real = process.env.DOCUMENT_REAL_BASE;
@@ -46,8 +95,10 @@ module.exports = async function ({ browser, origin, ready }) {
     await page.click('#private-inference');
     if (managed) {
       assert.equal(await page.inputValue('#provider-url'), base);
+      assert.equal(await page.isEditable('#provider-url'), false);
       await page.fill('#provider-secret', 'mock-enterprise-token');
     } else {
+      if (!real) await checkServerSelection(page);
       await page.selectOption('#inference-server', 'http://127.0.0.1:8080/v1');
       assert.equal(await page.isChecked('#provider-auth'), false);
       await page.fill('#provider-url', base);
@@ -68,6 +119,7 @@ module.exports = async function ({ browser, origin, ready }) {
       assert((await page.innerText('.doc-target')).includes(base));
     };
     await open();
+    if (!real) await checkFolder(page);
     const file = (name, body) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(body) });
     await page.setInputFiles('#doc-files', [
       file(
@@ -188,8 +240,8 @@ module.exports = async function ({ browser, origin, ready }) {
       await denied.click('#close-recovery');
       await denied.click('#empty-state .open-documents');
       await denied.locator('.doc-qa [role=note]').waitFor();
-      await denied.setInputFiles('#doc-files', file('sample.txt', '退貨期限為十四天。'));
-      await denied.fill('#doc-question', '退貨期限');
+      await denied.setInputFiles('#doc-files', file('sample.txt', 'VPN連線逾時應通知值班人員。'));
+      await denied.fill('#doc-question', '連線逾時');
       await denied.click('#doc-search');
       await denied.check('#excerpt-0 input');
       assert.equal(await denied.locator('#doc-send').count(), 0);

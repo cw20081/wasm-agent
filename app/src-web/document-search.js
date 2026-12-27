@@ -54,7 +54,8 @@ export async function collect(files) {
 
 function* terms(text) {
   const normalized = text.normalize('NFKC').toLowerCase();
-  for (const [word] of normalized.matchAll(/\p{Script=Han}+|[\p{L}\p{N}_]+/gu)) {
+  // Keep identifiers separate from adjacent Han text, e.g. "VPN連線逾時".
+  for (const [word] of normalized.matchAll(/\p{Script=Han}+|(?:(?!\p{Script=Han})[\p{L}\p{N}_])+/gu)) {
     if (!/^\p{Script=Han}/u.test(word) || word.length === 1) {
       yield word;
       continue;
