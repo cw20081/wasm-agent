@@ -4,6 +4,7 @@ const LIMIT = 65536;
 // The parent initiates a single read using a fresh, private reply port.
 function sandboxState(initial, limit) {
   let staged = initial?.custom;
+  let oversized = false;
   const controls = () =>
     [...document.querySelectorAll('input, select')].filter(
       (el) =>
@@ -18,7 +19,8 @@ function sandboxState(initial, limit) {
       load: () => (staged === undefined ? undefined : JSON.parse(staged)),
       save: (data) => {
         const encoded = JSON.stringify(data);
-        if (!encoded || new TextEncoder().encode(encoded).length > limit) throw new RangeError('64 KiB');
+        oversized = !encoded || new TextEncoder().encode(encoded).length > limit;
+        if (oversized) throw new RangeError('64 KiB');
         staged = encoded;
       },
     }),
@@ -58,7 +60,7 @@ function sandboxState(initial, limit) {
                 value: checked(el) ? el.checked : el.value,
               })),
             };
-      e.ports[0].postMessage(JSON.stringify(state));
+      e.ports[0].postMessage(oversized ? null : JSON.stringify(state));
       e.ports[0].close();
     },
     true,

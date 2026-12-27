@@ -27,32 +27,60 @@ module.exports = async ({ browser, origin, ready }) => {
     await page.check('#vault-key-only');
     await page.click('#provider-form button[type=submit]');
     await page.click('#close-recovery');
-    const generate = async (task) => {
-      await page.fill('#prompt', task);
-      await page.selectOption('#mode', 'chat');
-      await page.waitForFunction(
-        () =>
-          document.querySelector('#mode').value === 'chat' &&
-          !document.querySelector('#send').disabled,
+    const report = process.env.APP_REAL_REPORT === '1';
+    if (report) {
+      const sample = log.split('\n').filter((line) => line.startsWith('✔ '))[1];
+      await page.click('.report-start');
+      await page.fill(
+        '.report-form [name=task]',
+        '找出 wasm-agent 通過但耗時最久的測試，按毫秒由大到小排序，可以調整門檻。',
       );
-      await page.click('#send');
-      const card = page.locator('.app-card').first();
-      await card.waitFor({ timeout: 1500000 });
-      await card.locator('button').click();
-    };
-    // The input is a previous, unmodified model-generated page. Never include the log in the repair request.
-    const source = fs.readFileSync(__dirname + '/tests/fixtures/ci-dashboard.html.txt', 'utf8').trim();
-    assert(source.includes('row.innerHTML'), 'Expected a CI dashboard with unsafe row rendering');
-    await generate(`Fix a security bug in your wasm-agent CI dashboard below. Reply ONLY with one fenced html block with the complete corrected page from <!DOCTYPE html> to </html>. Preserve all styling and functionality, especially sort, threshold filter, total count, state load/save. Make only these changes:
+      await page.fill('.report-form [name=sample]', sample);
+      await page.click('.report-form button[type=submit]');
+      await page
+        .locator('.app-window iframe, .report-form [role=alert]')
+        .first()
+        .waitFor({ timeout: 920000 });
+      assert.equal(await page.locator('.report-form [role=alert]').count(), 0);
+      assert(requests.length >= 1 && requests.length <= 3);
+      for (const request of requests) {
+        assert.equal(request.model, model);
+        assert(!request.tools?.length);
+        assert.equal(JSON.parse(request.messages.at(-1).content).sample, sample);
+        assert(!JSON.stringify(request).includes(log.split('\n')[0]));
+      }
+      console.log('Live report attempts', requests.length);
+    } else {
+      const generate = async (task) => {
+        await page.fill('#prompt', task);
+        await page.selectOption('#mode', 'chat');
+        await page.waitForFunction(
+          () =>
+            document.querySelector('#mode').value === 'chat' &&
+            !document.querySelector('#send').disabled,
+        );
+        await page.click('#send');
+        const card = page.locator('.app-card').first();
+        await card.waitFor({ timeout: 1500000 });
+        await card.locator('button').click();
+      };
+      // The input is a previous, unmodified model-generated page. Never include the log in the repair request.
+      const source = fs
+        .readFileSync(__dirname + '/tests/fixtures/ci-dashboard.html.txt', 'utf8')
+        .trim();
+      assert(source.includes('row.innerHTML'), 'Expected a CI dashboard with unsafe row rendering');
+      await generate(`Fix a security bug in your wasm-agent CI dashboard below. Reply ONLY with one fenced html block with the complete corrected page from <!DOCTYPE html> to </html>. Preserve all styling and functionality, especially sort, threshold filter, total count, state load/save. Make only these changes:
 1. Clear tableBody with tableBody.replaceChildren();
 2. Replace row.innerHTML assignment with two calls to row.insertCell().textContent for match[1] and match[2] so test names like <b> display literally. Do not change any other logic.
 /no_think
 ${source}`);
-    await page.click('.app-actions button:first-child');
-    const fixed = await page.locator('.app-window pre').textContent();
-    assert(!fixed.includes('innerHTML'));
-    assert(fixed.includes('wasmAgentState.load') && fixed.includes('wasmAgentState.save'));
-    await page.click('.app-actions button:first-child');
+      await page.click('.app-actions button:first-child');
+      const fixed = await page.locator('.app-window pre').textContent();
+      assert(!fixed.includes('innerHTML'));
+      assert(fixed.includes('wasmAgentState.load') && fixed.includes('wasmAgentState.save'));
+      await page.click('.app-actions button:first-child');
+    }
+    const calls = requests.length;
     const frame = page.frameLocator('.app-window iframe');
     const rows = log
       .split('\n')
@@ -91,6 +119,24 @@ ${source}`);
       await frame.locator('#min').fill(String(min));
       await check(min);
     }
+    if (report) {
+      await frame.locator('#search').fill('unkernel');
+      assert.equal(
+        await frame.locator('tbody tr').count(),
+        rows.filter(([name, n]) => name.toLowerCase().includes('unkernel') && n >= 1000).length,
+      );
+      await frame.locator('#search').fill('');
+      await frame.locator('#sort').selectOption('asc');
+      const ascending = await frame.locator('tbody td:nth-child(2)').allTextContents();
+      assert.deepEqual(
+        ascending.map(Number),
+        rows
+          .filter((r) => r[1] >= 1000)
+          .map((r) => r[1])
+          .reverse(),
+      );
+      await frame.locator('#sort').selectOption('desc');
+    }
     await page.click('.app-save');
     await page.fill('.save-version input[name=versionName]', 'wasm-agent · CI 慢測試分析');
     await page.click('.save-version button[type=submit]');
@@ -108,7 +154,7 @@ ${source}`);
     await check(1000);
     await frame.locator('#min').fill('500');
     await check(500);
-    assert.equal(requests.length, 1);
+    assert.equal(requests.length, report ? calls : 1);
     assert.equal(requests[0].model, model);
     console.log(
       'PASS live model, complete ranked results, thresholds and saved state',

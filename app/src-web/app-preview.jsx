@@ -15,7 +15,7 @@ function download(source, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
-function AppWindow({ app, title, tr, close, revise }) {
+export function AppWindow({ app, title, tr, close, revise }) {
   const dialog = useRef(null);
   const frame = useRef(null);
   const [saving, setSaving] = useState(false);

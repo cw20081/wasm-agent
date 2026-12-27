@@ -2,6 +2,7 @@ import {SavedApps} from './app-preview.jsx';
 import {appStream} from './preview.mjs';
 import {commandInfo} from './review.mjs';
 import {CapabilityDialog} from './capability-dialog.jsx';
+import {ReportDialog} from './report-dialog.jsx';
 import {DocumentDialog} from './document-dialog.jsx';
 import { changeSession, linked, verifySession } from './cloud-session.js';
 import { CloudGate } from './cloud-gate.jsx';
@@ -526,6 +527,15 @@ export function HtmlApp({AcpClient, i18n}) {
     window.addEventListener('keydown',shortcut);
     return ()=>window.removeEventListener('keydown',shortcut);
   },[canBrowse,data.dialog,update]);
+  const isolatedAsk=method=>async (...args)=>{
+        const c=data.client;
+        if(ref.current.busy||ref.current.cloudClosing)throw Error();
+        update({busy:true});
+        try{
+          if(linked()&&!await checkCloud(c)||ref.current.client!==c)throw Error();
+          return await c[method](...args);
+        }finally{if(ref.current.client===c)update({busy:!!state().running});}
+      };
   const appDraft=({path,source}={})=>{
     if(data.prompt.trim()&&!confirm(tr('ui.cap.replace')))return false;
     const hint=path?tr('ui.app.editFile',{path}):source?tr('ui.app.editInline'):tr('ui.app.start');
@@ -619,7 +629,8 @@ export function HtmlApp({AcpClient, i18n}) {
         {React.cloneElement(documentsButton, {}, <><span aria-hidden="true">▤ </span>{documentsButton.props.children}<small>{tr('ui.review.docHint')}</small></>)}
       </div>
       <button className="shelf-open" onClick={()=>update({dialog:'shelf'})}>{tr('ui.shelf.title')}</button>
-      <button className="app-start"  onClick={()=>appDraft()} disabled={!canBrowse}>＋ {tr('ui.cap.skill.mini_app')}</button>
+      <button className="report-start" onClick={()=>update({dialog:'report'})} disabled={busy||!!data.cloudClosing}>{tr('ui.report.title')}</button>
+      <button className="app-start" onClick={()=>appDraft()} disabled={!canBrowse}>＋ {tr('ui.cap.skill.mini_app')}</button>
     </>;
     if(node.props.id==='auth'){
       // Anti-phishing: show the exact origin, put Passkey (origin-bound)
@@ -815,17 +826,10 @@ export function HtmlApp({AcpClient, i18n}) {
         setEditorOpen(true);
         update({dialog:''});
       }}/>}
+    {data.dialog==='report'&&active&&s.backend==='local'&&<ReportDialog key={s.active} client={data.client} tr={tr} close={()=>update({dialog:''})} ask={isolatedAsk('designReport')}/>}
     {data.dialog==='documents'&&data.client&&<DocumentDialog client={data.client} tr={tr}
       bases={JSON.parse(AcpClient.documentBases())} close={()=>update({dialog:''})}
-      ask={async (...args)=>{
-        const c=data.client;
-        if(ref.current.busy||ref.current.cloudClosing)throw Error();
-        update({busy:true});
-        try{
-          if(linked()&&!await checkCloud(c)||ref.current.client!==c)throw Error();
-          return await c.askDocuments(...args);
-        }finally{if(ref.current.client===c)update({busy:!!state().running});}
-      }}
+      ask={isolatedAsk('askDocuments')}
       append={answer=>insertCommand([data.prompt,tr('ui.docs.answer')+'\n'+answer].filter(Boolean).join('\n\n'))}/>}
     {!online&&<div className="offline-notice" role="status">{tr('ui.the_browser_is_offline_features_requiring.625349ef')}</div>}
     {data.error&&!locked&&<div className="ui-error" role="alert">{tr(data.error)}<button aria-label={tr('ui.off.c7fdddf7')} onClick={()=>update({error:''})}><Icon name="close"/></button></div>}
