@@ -38,7 +38,8 @@ plugin 頁面列出全部選項、體積與下載時間估計，選了非內建�
 | `manifest-qwen2.5-1.5b.json` | Qwen2.5-1.5B-Instruct Q4_K_M | 940 MiB | 約 2.6～13.1 分鐘 | 一般聊天模型；System 1 模擬、非原生 |
 | `manifest-decision.json` | Laya Q8_0（decision） | 429 MiB | 約 72 秒～6.0 分鐘 | 原生 `createSystemOne`，不能聊天 |
 
-`n_ctx` 明寫 4096（wllama 預設 1024，任何真 agent prompt 都會爆）；
+`n_ctx` 明寫（SmolLM2/Laya 4096、Qwen2.5-1.5B 16384；wllama 預設 1024，
+任何真 agent prompt 都會爆，agent 系統提示加工具定義即超過 4096）；
 `n_parallel=1` 讓 chat/decision 在同一 context 序列化；decision 模型
 另外 `n_batch=n_ubatch=n_ctx`，整段 prompt 一個 batch 讀完。
 儲存配額不足時安裝直接白話報錯（需要多少、清空間或換小模型），

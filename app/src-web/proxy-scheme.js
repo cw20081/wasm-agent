@@ -316,9 +316,17 @@ async function proxyRequestOnce(claim, {method, targetUrl, headers, body}, signa
     },
     cancel() { frame.port.postMessage({id, op: 'cancel'}); frame.waiting.delete(id); pullResolve?.(); finish(); },
   }, {highWaterMark: 0});
+  const armTimer = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      frame.port.postMessage({id, op: 'cancel'});
+      if (frame.waiting.delete(id))
+        waiting.reject(proxyError(`Proxy request via ${claim.pkg.name} timed out`, 'timeout'));
+    }, 1800000);
+  };
   const waiting = {
-    onHead: head => headResolve(head),
-    onChunk: chunk => { try { controller.enqueue(chunk); } catch {} pullResolve?.(); pullResolve = null; },
+    onHead: head => { armTimer(); headResolve(head); },
+    onChunk: chunk => { armTimer(); try { controller.enqueue(chunk); } catch {} pullResolve?.(); pullResolve = null; },
     resolve: () => {
       settled = true; finish();
       try { controller.close(); } catch {}
@@ -333,11 +341,9 @@ async function proxyRequestOnce(claim, {method, targetUrl, headers, body}, signa
   };
   frame.waiting.set(id, waiting);
   signal?.addEventListener('abort', abort, {once: true});
-  timer = setTimeout(() => {
-    frame.port.postMessage({id, op: 'cancel'});
-    if (frame.waiting.delete(id))
-      waiting.reject(proxyError(`Proxy request via ${claim.pkg.name} timed out`, 'timeout'));
-  }, 180000);
+  // Idle timeout, not total: a local model prefill can take minutes
+  // before the first token, but a live stream keeps resetting it.
+  armTimer();
   try {
     frame.port.postMessage({id, op: 'fetch', request: {
       method, url: targetUrl, headers,

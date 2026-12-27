@@ -307,9 +307,11 @@ pub async fn open_stream(
         plan_monitor: None,
         bridge_cancel: None,
         // Internal-scheme providers are local plugins that may cold-load
-        // a model before the first token; remote streams keep 60s idle.
+        // a model and prefill a full agent prompt on CPU before the first
+        // token (measured over 300s for a 1.5B model); remote streams
+        // keep 60s idle.
         idle_budget: if is_proxy_scheme_url(&req.url) {
-            Duration::from_secs(300)
+            Duration::from_secs(1800)
         } else {
             Duration::from_secs(60)
         },

@@ -35,7 +35,7 @@ export const MODELS = [
     url: 'https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf',
     sha256: '1adf0b11065d8ad2e8123ea110d1ec956dab4ab038eab665614adba04b6c3370',
     bytes: 986048768,
-    nCtx: 4096,
+    nCtx: 16384,
     manifest: 'manifest-qwen2.5-1.5b.json',
   },
   {
@@ -165,8 +165,10 @@ async function ensureEngine(onPhase) {
       await wllama.loadModel([blob], {
         n_ctx: model.nCtx,
         n_parallel: 1,
+        n_threads: Math.max(1, Math.min(8, navigator.hardwareConcurrency || 2)),
         ...(model.kind === 'decision'
-          ? { n_batch: model.nCtx, n_ubatch: model.nCtx } : {}),
+          ? { n_batch: model.nCtx, n_ubatch: model.nCtx }
+          : { n_batch: 2048, n_ubatch: 2048 }),
       });
       state = 'ready';
       return wllama;
