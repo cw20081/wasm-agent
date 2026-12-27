@@ -2503,11 +2503,11 @@ impl FileTools {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
     async fn tools(&self, _session: &S) -> Result<Vec<Tool>> {
-        self.refresh_mcp().await;
-        // Chat mode: the model is not even told that tools exist.
+        // Chat mode does not require MCP discovery.
         Ok(if self.mode() == GooseMode::Chat {
             Vec::new()
         } else {
+            self.refresh_mcp().await;
             let available = self
                 .delegations
                 .lock()

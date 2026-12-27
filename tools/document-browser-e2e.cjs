@@ -25,6 +25,13 @@ module.exports = async function ({ browser, origin, ready }) {
     });
     await page.route(base + '/models', (r) => r.fulfill({ json: { data: [{ id: model }] } }));
     await page.route(base + '/chat/completions', (r) => {
+      if (r.request().postDataJSON().stream) {
+        const event = { choices: [{ delta: { content: 'PINEAPPLE' }, finish_reason: 'stop' }] };
+        return r.fulfill({
+          contentType: 'text/event-stream',
+          body: 'data: ' + JSON.stringify(event) + '\n\ndata: [DONE]\n\n',
+        });
+      }
       if (mode === 'redirect')
         return r.fulfill({ status: 307, headers: { location: 'https://blocked.example.org/steal' } });
       if (mode === 'offline') return r.abort();
@@ -138,15 +145,33 @@ module.exports = async function ({ browser, origin, ready }) {
     assert.equal(await page.locator('#history article').count(), 0);
     console.log('PASS explicit draft and clean collection after reload');
     await page.keyboard.press('Escape');
-    if (real) {
+    // A sub-billion parameter model is also tested through regular chat with
+    // tools explicitly off. Run full tool-schema inference with a capable backend.
+    const fullAgent = !real || process.env.DOCUMENT_FULL_AGENT === '1';
+    if (!fullAgent) {
       await page.fill('#prompt', 'Reply with PINEAPPLE only.');
-      await page.click('#send');
-      await page.locator('#history article[data-user=false]').last().waitFor({ timeout: 320000 });
-      console.log('agent reply', (await page.innerText('#history')).slice(-140));
-      assert(!calls.at(-1).postData().includes('LANTERN'));
-      assert(calls.at(-1).postDataJSON().stream);
-      assert.match(await page.locator('#history article[data-user=false]').last().innerText(), /pineapple/i);
+      await page.selectOption('#mode', 'chat');
+      await page.waitForFunction(
+        () => document.getElementById('mode').value === 'chat' && !document.getElementById('send').disabled,
+      );
     }
+    await page.fill('#prompt', 'Reply with PINEAPPLE only.');
+    await page.click('#send');
+    const response = page.locator('#history article[data-user=false]').last();
+    await response.waitFor({ timeout: real ? 320000 : 30000 });
+    const turn = calls.at(-1).postDataJSON();
+    assert(!/LANTERN|PROJECT OPAL|PRIVATE_SALARY/.test(calls.at(-1).postData()));
+    assert(turn.stream);
+    if (fullAgent) assert(turn.tools.length > 0);
+    else {
+      assert(!turn.tools?.length);
+      assert(!JSON.stringify(turn.messages).includes('load_skill'));
+    }
+    assert.match(await response.innerText(), /pineapple/i);
+    console.log('PASS regular streaming response without document leakage', {
+      fullAgent,
+      tools: turn.tools?.length || 0,
+    });
     if (!real) {
       const denied = await browser.newPage({ viewport: { width: 390, height: 780 } });
       await denied.goto(origin);
