@@ -29,6 +29,7 @@ mod system_one;
 mod task_plan;
 pub use task_plan::TaskPlan;
 pub mod recipes;
+pub mod routing;
 pub mod services;
 mod reviewer;
 mod session;

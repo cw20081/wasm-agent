@@ -132,3 +132,43 @@ response body、不審 proxy 目的地）、審計紀錄，跟模型呼叫同一
 
 邊界：相關性是確定性詞彙比對，不是語意理解；換完全不同的說法可能
 只進摘要不自動執行，或完全不觸發。此時仍可手動 `/recipe`。
+
+## settings：指定 provider 與模型
+
+Recipe 可用 Goose 形狀的 `settings` 指定這一回合用哪個 provider 與
+模型（跨 provider 混用）：
+
+```yaml
+settings:
+  goose_provider: anthropic
+  goose_model: claude-sonnet-4-5
+  temperature: 0.2
+  max_turns: 7
+```
+
+- `goose_provider` 先比對已儲存 profile 的名稱，再比對 provider 種類
+  （`anthropic`、`openai`、`gemini` 等）。找不到或同時符合多個
+  profile 時直接報錯並點名，絕不默默改用目前 provider；請先新增該
+  provider profile，或在 recipe 寫 profile 名稱消除歧義。
+- 只寫 `goose_model` 表示同 provider 換模型。
+- `temperature`（0–2）與 `max_turns`（1–200，模型呼叫次數上限）只
+  套用這一回合，不改儲存的預設值。
+- 優先順序：recipe `settings` > 任務類型路由 > 目前 provider。
+- 含 JavaScript 區塊的 recipe 不開模型回合，`settings` 只做格式
+  驗證，不影響執行。
+- 訂閱登入（ChatGPT plan）profile 只能在它本身是目前 provider 時
+  使用；路由到非目前的訂閱 profile 會報錯，不會改用其他 provider。
+
+## 任務類型模型路由
+
+設定 → 模型 →「依任務類型選模型（跨 provider）」可分別為高階任務
+（研究、分析、程式、長文）、低階任務（短問答、整理、摘要）、純
+文字（一般對話）、影音附件（圖片、音訊、影片檔案）指定已儲存的
+profile 與模型，並可設一個 fallback。分類是確定性規則：有附件歸
+影音；規劃、研究、分析、程式等關鍵字或長文歸高階；短問答與整理、
+摘要、翻譯歸低階；其餘歸純文字。未指定或停用時用目前 provider。
+
+Fallback 只在主要模型失敗且尚未執行任何工具時切換一次（工具副作用
+不回滾，所以工具跑過就不重試），並在畫面明講已切換。切換只影響該
+回合，不改預設 provider；回合開始時畫面會顯示本次使用的 profile、
+模型與任務類型。

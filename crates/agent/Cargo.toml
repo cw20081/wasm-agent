@@ -15,6 +15,7 @@ globset = "0.4"
 goose-provider-types.workspace = true
 goose-context-management.workspace = true
 llm = { path = "../llm" }
+ui-i18n = { path = "../ui-i18n" }
 broker = { path = "../broker" }
 agent-wire = { path = "../agent-wire" }
 anyhow = "1"

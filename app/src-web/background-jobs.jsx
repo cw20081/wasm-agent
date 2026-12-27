@@ -89,11 +89,11 @@ export function BackgroundJobs({request,tr,openSession}) {
         })}/>)}
     </Group>}
     {rows.map(row=><Group key={row.id} justify="space-between">
-      <Text size="sm">{row.scheduleId && <>{row.scheduleId} · </>}{row.reminder && row.delivery ? tr('ui.follow.'+(row.acknowledged?'done':row.delivery)) : tr(stateLabels[row.state] || row.state)} · {new Date(row.due ?? row.created).toLocaleString()}
+      <Text size="sm">{row.scheduleId && <>{row.scheduleId} · </>}{row.reminder && row.delivery ? tr('ui.follow.'+(row.acknowledged?'done':row.delivery)) : tr(stateLabels[row.state] || row.state)} · {new Date(row.due ?? row.created).toLocaleString(document.documentElement.lang)}
         {row.tier && <> · {tr({A:'ui.background.tier_a',B:'ui.background.tier_b',C:'ui.background.tier_c'}[row.tier] || ('tier '+row.tier))}</>}
         {row.error && <> · {row.error}</>}
         {row.next && <> · {tr('ui.follow.'+row.next)}</>}
-        {row.renewalDue && <> · {tr('ui.background.renewal_due',{date:new Date(row.expiresAt).toLocaleDateString()})}</>}
+        {row.renewalDue && <> · {tr('ui.background.renewal_due',{date:new Date(row.expiresAt).toLocaleDateString(document.documentElement.lang)})}</>}
       </Text>
       <Group gap="xs">
         {row.reminder && row.state==='scheduled' && !row.repeatMs && <Button disabled={busy} onClick={()=>act(row,'snooze')}>{tr('ui.follow.snooze')}</Button>}

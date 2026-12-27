@@ -1,6 +1,6 @@
 import React from 'react';
 
-function Markdown({events, copyLabel, onCopy}) {
+function Markdown({events, copyLabel, onCopy, tr}) {
   const root = {children: []}, stack = [root];
   for (const [op, value] of events) {
     const parent = stack.at(-1);
@@ -21,7 +21,14 @@ function Markdown({events, copyLabel, onCopy}) {
     const element = React.createElement(item.tag, props, ...item.children.map(node));
     if (item.tag !== 'pre') return element;
     const text = item.children.map(function extract(x) { return typeof x === 'string' ? x : x.children.map(extract).join(''); }).join('');
-    return <React.Fragment key={key}><button type="button" onClick={() => onCopy(text)}>{copyLabel}</button>{element}</React.Fragment>;
+    const copy = <button type="button" onClick={() => onCopy(text)}>{copyLabel}</button>;
+    const lines = text.split('\n').length;
+    // Long code/JSON collapses by default: a novice sees a plain
+    // one-line explanation, the raw block is one tap away.
+    if (tr && (lines > 12 || text.length > 800)) {
+      return <details key={key} className="collapsed-block"><summary>{tr('ui.collapse.lines', {count: lines})}</summary>{copy}{element}</details>;
+    }
+    return <React.Fragment key={key}>{copy}{element}</React.Fragment>;
   }
   return <div>{root.children.map(node)}</div>;
 }
@@ -35,7 +42,7 @@ function Sessions({sessions, labels, onSelect, onRename, onDelete, remoteCanDele
   </div>);
 }
 function Transcript({messages, labels, eventsFor, onCopy, activity, routes, pendingActivity, activityLabels, tr}) {
-  return <>{messages.map(([user,text], i) => <article data-message-index={i} data-user={String(user)} key={i}><strong>{user ? labels.user : labels.assistant}</strong>{!user&&<MessageActivity details={activity?.[i]||[]} route={routes?.[i]} labels={activityLabels} tr={tr}/>}<button onClick={() => onCopy(text)}>{labels.copy}</button><Markdown events={eventsFor(text)} copyLabel={labels.copyCode} onCopy={onCopy}/></article>)}
+  return <>{messages.map(([user,text], i) => <article data-message-index={i} data-user={String(user)} key={i}><strong>{user ? labels.user : labels.assistant}</strong>{!user&&<MessageActivity details={activity?.[i]||[]} route={routes?.[i]} labels={activityLabels} tr={tr}/>}<button onClick={() => onCopy(text)}>{labels.copy}</button><Markdown events={eventsFor(text)} copyLabel={labels.copyCode} onCopy={onCopy} tr={tr}/></article>)}
     <MessageActivity details={pendingActivity||[]} labels={activityLabels} tr={tr}/></>;
 }
 function TaskPlan({plan, tr, onOpen, busy}) {
@@ -58,7 +65,16 @@ function TaskPlan({plan, tr, onOpen, busy}) {
   </details>;
 }
 function Activity({details, labels, tr}) {
-  return details.map(d => <details data-id={d.id} key={d.id}><summary>{d.kind === 'thought' ? labels.thought : d.kind === 'route' ? tr(d.title) : d.title} · {d.kind === 'route' ? tr(d.status) : labels[d.status] || labels.running}</summary><pre>{d.kind === 'tool' && d.input !== null ? labels.input+'\n'+d.input+(d.output !== null ? '\n\n'+labels.output+'\n'+d.output : '') : d.body}</pre></details>);
+  return details.map(d => {
+    const plain = d.kind === 'tool' ? tr('ui.tool.' + d.title) : null;
+    const title = d.kind === 'thought' ? labels.thought
+      : d.kind === 'route' ? tr(d.title)
+      : plain && plain !== 'ui.tool.' + d.title ? plain : d.title;
+    const raw = d.kind === 'tool' && d.input !== null
+      ? d.title + '\n\n' + labels.input + '\n' + d.input + (d.output !== null ? '\n\n' + labels.output + '\n' + d.output : '')
+      : d.body;
+    return <details data-id={d.id} key={d.id}><summary>{title} · {d.kind === 'route' ? tr(d.status) : labels[d.status] || labels.running}</summary><pre>{raw}</pre></details>;
+  });
 }
 function MessageActivity({details, route, labels, tr}) {
   if (!details.length && !route) return null;
@@ -83,7 +99,17 @@ function Permission({frame, labels, onSelect}) {
     : option.kind === 'allow_always' && frame.params.rememberPlugin && labels.allow_always_plugin
     ? labels.allow_always_plugin.replace('{}', frame.params.rememberPlugin)
     : labels[option.kind] || option.name;
-  return <><h2>{frame.params.backend === 'goose' ? 'ACP · ' : 'Local · '}{frame.params.toolCall.title}</h2>{frame.params.options.map(option => <button key={option.optionId} data-kind={option.kind} onClick={() => onSelect(option)}>{label(option)}</button>)}</>;
+  // Plain explanation first; previews and scope detail collapse so a
+  // novice is not faced with a wall of paths and JSON.
+  const full = String(frame.params.toolCall.title || '');
+  const [first, ...rest] = full.split('\n');
+  const detail = rest.join('\n').trim();
+  return <>
+    <h2>{frame.params.backend === 'goose' ? 'ACP · ' : (labels.local || 'Local') + ' · '}{first}</h2>
+    {labels.plainExplain && <p className="permission-plain">{labels.plainExplain}</p>}
+    {detail && <details className="permission-detail"><summary>{labels.detailToggle}</summary><pre>{detail}</pre></details>}
+    {frame.params.options.map(option => <button key={option.optionId} data-kind={option.kind} onClick={() => onSelect(option)}>{label(option)}</button>)}
+  </>;
 }
 
 export {Sessions, Transcript, Activity, MessageActivity, Permission, TaskPlan};

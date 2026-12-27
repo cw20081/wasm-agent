@@ -487,6 +487,7 @@ impl SessionClient {
                 return self.broker()?.test_system_one(profile, params["model"].as_str().unwrap_or_default()).await;
             }
             "_wasm_agent/settings/system-one" => return self.broker()?.configure_system_one(&params),
+            "_wasm_agent/settings/model-routes" => return self.broker()?.configure_model_routes(&params),
             "_wasm_agent/settings/acp-servers" => return self.manage_acp_servers(params).await,
             "_wasm_agent/settings/local-read-only" => {
                 return self.local.request("_wasm_agent/read_only", params).await;

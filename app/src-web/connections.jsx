@@ -15,7 +15,7 @@ import { driveStore, createDriveIndex } from './drive.mjs';
 import { syncLocal } from './sync-local.js';
 
 export function Connections({ client, running, locale, onCloud }) {
-  const t = (en, zh) => (locale === 'en' ? en : zh);
+  const t = key => globalThis.wasmAgentTranslate?.(key) ?? key;
   const manager = connections(client);
   const cloud = linked() && sessionStatus(client);
   const [config, set] = useState({ region: 'auto', prefix: 'wasm-agent' });
@@ -82,7 +82,7 @@ export function Connections({ client, running, locale, onCloud }) {
     if (exclusive) return onCloud({kind:'drive', config:{id, token, ...options}});
     const { checkpoint, conflicts, references } = await syncLocal(client, driveStore(token, id), options);
     manager.save('drive', { id, token, syncKey, checkpoint, references });
-    alert(t('Synced. Conflicts: ', '同步完成，衝突數量為 ') + conflicts.length);
+    alert(t('ui.inline.synced_conflicts.0c216765') + conflicts.length);
     location.reload();
   }
   async function sync(rotate = false, exclusive = false) {
@@ -91,20 +91,17 @@ export function Connections({ client, running, locale, onCloud }) {
     if (!rotate && config.endpoint) input = config;
     else if (!rotate && saved && config.syncKey) input = { ...saved, syncKey: config.syncKey };
     if (rotate && (!saved || !config.syncKey || config.syncKey === saved.syncKey))
-      throw Error(t('Generate and save a fresh sync key first', '請先產生並另存一組新的同步鑰匙'));
+      throw Error(t('ui.inline.generate_and_save_a_fresh_sync_key_first.d683684e'));
     if (
       rotate &&
       !confirm(
-        t(
-          'Have you revoked the old storage credentials and saved the new sync key?',
-          '是否已撤銷舊裝置的儲存憑證並另存新同步鑰匙？',
-        ),
+        t('ui.inline.have_you_revoked_the_old_storage_credent.060a4a19'),
       )
     )
       return;
     if (!input?.syncKey)
       throw Error(
-        t('Configure storage and save your sync key first', '請先設定儲存位置並保存同步鑰匙'),
+        t('ui.inline.configure_storage_and_save_your_sync_key.a62034c7'),
       );
     const same = saved && ['endpoint', 'bucket', 'prefix'].every((k) => saved[k] === input[k]);
     const connection = { ...input, checkpoint: same ? saved.checkpoint : undefined };
@@ -126,18 +123,18 @@ export function Connections({ client, running, locale, onCloud }) {
       references,
     });
     alert(
-      t('Synced. Reload to apply changes. Conflicts: ', '同步完成，重新載入套用變更。衝突數量為 ') +
+      t('ui.inline.synced_reload_to_apply_changes_conflicts.90393cbe') +
         conflicts.length,
     );
     location.reload();
   }
   return (
     <section className="settings-block" id="connections">
-      <h3>{t('Connections and sync', '連線與同步')}</h3>
+      <h3>{t('ui.inline.connections_and_sync.243b3fe3')}</h3>
       {cloud && <>
-        <p>{cloud.kind.toUpperCase()} · {t('Exclusive session · Conflicts: ','獨佔工作階段 · 同步衝突數量 ')}{cloud.conflicts}</p>
+        <p>{cloud.kind.toUpperCase()} · {t('ui.inline.exclusive_session_conflicts.71daca39')}{cloud.conflicts}</p>
         <button type="button" id="cloud-release" disabled={pending} onClick={()=>run(()=>onCloud())}>
-        {t('Finish current work, sync and release', '等待工作完成，同步並釋放雲端工作階段')}
+        {t('ui.inline.finish_current_work_sync_and_release.687cf3ed')}
       </button></>}
       <fieldset disabled={running || pending}>
         <details>
@@ -180,7 +177,7 @@ export function Connections({ client, running, locale, onCloud }) {
               })
             }
           >
-            {t('Save in Vault', '存入 Vault')}
+            {t('ui.inline.save_in_vault.159fe79c')}
           </button>
           <button
             type="button"
@@ -191,7 +188,7 @@ export function Connections({ client, running, locale, onCloud }) {
               })
             }
           >
-            {t('GitHub App · enterprise broker', 'GitHub App · 企業授權服務')}
+            {t('ui.inline.github_app_enterprise_broker.130c8546')}
           </button>
           <label>
             owner/repo
@@ -212,7 +209,7 @@ export function Connections({ client, running, locale, onCloud }) {
               )
             }
           >
-            {t('Read', '讀取')}
+            {t('ui.inline.read.44be222c')}
           </button>
           <button
             type="button"
@@ -223,16 +220,13 @@ export function Connections({ client, running, locale, onCloud }) {
               })
             }
           >
-            {t('Forget locally', '移除本機連線')}
+            {t('ui.inline.forget_locally.3350ecae')}
           </button>
         </details>
         <details id="sync-references">
-          <summary>{t('Provider transfer and plugin sources', '模型連線移轉與插件來源')}</summary>
+          <summary>{t('ui.inline.provider_transfer_and_plugin_sources.c7ddcd12')}</summary>
           <p>
-            {t(
-              'Optional. Encrypt the current API profile for the next sync. Keep the transfer code separate. Import adds an inactive profile.',
-              '選用。將目前 API 設定與憑證加密，加入下次同步。請分開保存移轉碼。匯入後需手動切換設定。',
-            )}
+            {t('ui.inline.optional_encrypt_the_current_api_profile.05224577')}
           </p>
           <button
             id="sync-export-profile"
@@ -240,13 +234,13 @@ export function Connections({ client, running, locale, onCloud }) {
             disabled={!!packet}
             onClick={() => run(() => prepare(JSON.parse(client.providerArchive())))}
           >
-            {t('Include active provider once', '本次加入使用中的模型連線')}
+            {t('ui.inline.include_active_provider_once.190b12fc')}
           </button>
           {packet && (
             <>
               <input id="sync-transfer-code" readOnly value={packet.code} />
               <button type="button" onClick={() => prepare(null)}>
-                {t('Cancel', '取消')}
+                {t('ui.inline.cancel.998b9c48')}
               </button>
             </>
           )}
@@ -266,7 +260,7 @@ export function Connections({ client, running, locale, onCloud }) {
               )
             }
           >
-            {t('View received items', '檢視已接收項目')}
+            {t('ui.inline.view_received_items.60a6ff2e')}
           </button>
           {refs.map(({ key, value }) =>
             key.includes('/providers/') ? (
@@ -276,7 +270,7 @@ export function Connections({ client, running, locale, onCloud }) {
                 className="sync-import-profile"
                 onClick={() =>
                   run(() => {
-                    const code = prompt(t('Provider transfer code', '模型連線移轉碼'));
+                    const code = prompt(t('ui.inline.provider_transfer_code.acd3fdb3'));
                     if (code) {
                       client.importProviderArchive(value, code.trim());
                       notice('Provider ✓');
@@ -284,7 +278,7 @@ export function Connections({ client, running, locale, onCloud }) {
                   })
                 }
               >
-                {t('Import', '匯入')} {key}
+                {t('ui.inline.import.3d368016')} {key}
               </button>
             ) : (
               <p key={key}>
@@ -296,10 +290,7 @@ export function Connections({ client, running, locale, onCloud }) {
         {!cloud && <details id="drive-sync">
           <summary>Google Drive · appDataFolder (experimental)</summary>
           <p>
-            {t(
-              'Use a drive.appdata access token. Create the index only on the first device. Save its ID and sync key separately. A strong ETag is required.',
-              '使用 drive.appdata 權杖。僅在首部裝置建立索引，另存索引 ID 及同步鑰匙。需要服務端提供強 ETag。',
-            )}
+            {t('ui.inline.use_a_drive_appdata_access_token_create_.05c1b96b')}
           </p>
           <label>
             Public OAuth Client ID
@@ -340,10 +331,10 @@ export function Connections({ client, running, locale, onCloud }) {
             type="button"
             onClick={() => run(async () => selectIndex(await createDriveIndex(driveToken)))}
           >
-            {t('Create index', '建立索引')}
+            {t('ui.inline.create_index.5f768ac4')}
           </button>
           <label>
-            {t('Sync key', '同步鑰匙')}
+            {t('ui.inline.sync_key.634fcae4')}
             <input
               type="password"
               autoComplete="off"
@@ -352,17 +343,17 @@ export function Connections({ client, running, locale, onCloud }) {
             />
           </label>
           <button type="button" onClick={() => setDriveKey(newKey())}>
-            {t('Generate key', '產生鑰匙')}
+            {t('ui.inline.generate_key.ef97ef4c')}
           </button>
           <button
             type="button"
             disabled={!driveKey}
             onClick={() => run(() => navigator.clipboard.writeText(driveKey))}
           >
-            {t('Copy key', '複製鑰匙')}
+            {t('ui.inline.copy_key.cc527ad2')}
           </button>
           <button type="button" onClick={() => run(() => drive())}>
-            {t('Sync and reload', '同步並重開')}
+            {t('ui.inline.sync_and_reload.e534300d')}
           </button>
           <button
             type="button"
@@ -376,19 +367,16 @@ export function Connections({ client, running, locale, onCloud }) {
               })
             }
           >
-            {t('Forget locally', '移除本機連線')}
+            {t('ui.inline.forget_locally.3350ecae')}
           </button>
           <button type="button" id="cloud-drive" onClick={()=>run(()=>drive(true))}>
-            {t('Open exclusive cloud session', '開啟獨佔雲端工作階段')}
+            {t('ui.inline.open_exclusive_cloud_session.03c8408e')}
           </button>
         </details>}
         <details id="drive-files">
           <summary>Google Drive · drive.file</summary>
           <p>
-            {t(
-              'Separate permission to list files opened with this app. Does not grant access to sync data.',
-              '單獨授權列出此應用程式開啟的檔案，不授予同步資料存取權。',
-            )}
+            {t('ui.inline.separate_permission_to_list_files_opened.4fa7d90d')}
           </p>
           <label>
             Drive Client ID
@@ -409,7 +397,7 @@ export function Connections({ client, running, locale, onCloud }) {
               })
             }
           >
-            {t('Authorize drive.file', '授權 drive.file')}
+            {t('ui.inline.authorize_drive_file.d2af15f6')}
           </button>
           <button
             type="button"
@@ -419,7 +407,7 @@ export function Connections({ client, running, locale, onCloud }) {
               )
             }
           >
-            {t('List files', '列出檔案')}
+            {t('ui.inline.list_files.fbc3d83c')}
           </button>
           <button
             type="button"
@@ -430,16 +418,13 @@ export function Connections({ client, running, locale, onCloud }) {
               })
             }
           >
-            {t('Forget locally', '移除本機連線')}
+            {t('ui.inline.forget_locally.3350ecae')}
           </button>
         </details>
         {!cloud && <details id="s3-sync">
           <summary>S3 / R2 / MinIO</summary>
           <p>
-            {t(
-              'Sync all sandbox files, chats, theme and language. Use a private prefix. Save the sync key separately before the first sync. Leave endpoint blank to reuse the saved connection.',
-              '同步全部沙盒檔案、對話、主題與語言。請使用私人前綴，首次同步前另存同步鑰匙。端點留空可沿用已儲存的連線。',
-            )}
+            {t('ui.inline.sync_all_sandbox_files_chats_theme_and_l.6d247ca4')}
           </p>
           {field('endpoint', 'Endpoint')}
           {field('region', 'Region')}
@@ -448,24 +433,21 @@ export function Connections({ client, running, locale, onCloud }) {
           {field('accessKeyId', 'Access key ID')}
           {field('secretAccessKey', 'Secret access key', true)}
           {field('sessionToken', 'Session token', true)}
-          {field('syncKey', t('Sync key', '同步鑰匙'), true)}
+          {field('syncKey', t('ui.inline.sync_key.634fcae4'), true)}
           <button type="button" onClick={() => set({ ...config, syncKey: newKey() })}>
-            {t('Generate key', '產生鑰匙')}
+            {t('ui.inline.generate_key.ef97ef4c')}
           </button>
           <button
             type="button"
             disabled={!config.syncKey}
             onClick={() => run(() => navigator.clipboard.writeText(config.syncKey))}
           >
-            {t('Copy key', '複製鑰匙')}
+            {t('ui.inline.copy_key.cc527ad2')}
           </button>
           <details>
-            <summary>{t('Add device or rotate key', '加入裝置或輪替鑰匙')}</summary>
+            <summary>{t('ui.inline.add_device_or_rotate_key.48b99c81')}</summary>
             <p>
-              {t(
-                'New device: create a request. On the old device paste that request and verify the fingerprint independently. Return the encrypted response to the new device. Each device needs its own bucket credentials.',
-                '新裝置產生請求，舊裝置貼上請求並當面核對指紋，再將加密回覆貼回新裝置。各裝置需另設各自的儲存憑證。',
-              )}
+              {t('ui.inline.new_device_create_a_request_on_the_old_d.f8261939')}
             </p>
             <button
               type="button"
@@ -477,11 +459,11 @@ export function Connections({ client, running, locale, onCloud }) {
                 })
               }
             >
-              {t('New device request', '產生加入請求')}
+              {t('ui.inline.new_device_request.a91a3b8c')}
             </button>
             {invite && <code style={{ overflowWrap: 'anywhere' }}>{invite.fingerprint}</code>}
             <textarea
-              aria-label={t('Request or response', '請求或回覆')}
+              aria-label={t('ui.inline.request_or_response.87dbab15')}
               value={payload}
               onChange={(e) => transfer(e.target.value.trim())}
             />
@@ -494,7 +476,7 @@ export function Connections({ client, running, locale, onCloud }) {
                   transfer(
                     await approveEnrollment(payload, saved.syncKey, (hash) =>
                       confirm(
-                        t('Verify fingerprint before sharing access', '請核對新裝置指紋後再授權') +
+                        t('ui.inline.verify_fingerprint_before_sharing_access.2a94e21e') +
                           '\n' +
                           hash,
                       ),
@@ -503,7 +485,7 @@ export function Connections({ client, running, locale, onCloud }) {
                 })
               }
             >
-              {t('Approve and generate response', '核准並產生回覆')}
+              {t('ui.inline.approve_and_generate_response.4b5fdc60')}
             </button>
             <button
               type="button"
@@ -517,17 +499,14 @@ export function Connections({ client, running, locale, onCloud }) {
                 })
               }
             >
-              {t('Accept response', '接收回覆')}
+              {t('ui.inline.accept_response.0131dd56')}
             </button>
             <button type="button" onClick={() => run(() => sync(true))}>
-              {t(
-                'Re-encrypt saved S3 workspace with new key',
-                '用新鑰匙重新加密已連線的 S3 工作區',
-              )}
+              {t('ui.inline.re_encrypt_saved_s3_workspace_with_new_k.9a6f61df')}
             </button>
           </details>
           <button type="button" id="sync-now" onClick={() => run(() => sync())}>
-            {t('Sync and reload', '同步並重開')}
+            {t('ui.inline.sync_and_reload.e534300d')}
           </button>
           <button
             type="button"
@@ -539,10 +518,10 @@ export function Connections({ client, running, locale, onCloud }) {
               })
             }
           >
-            {t('Forget locally', '移除本機連線')}
+            {t('ui.inline.forget_locally.3350ecae')}
           </button>
           <button type="button" id="cloud-s3" onClick={()=>run(()=>sync(false,true))}>
-            {t('Open exclusive cloud session', '開啟獨佔雲端工作階段')}
+            {t('ui.inline.open_exclusive_cloud_session.03c8408e')}
           </button>
         </details>}
       </fieldset>
@@ -553,10 +532,10 @@ export function Connections({ client, running, locale, onCloud }) {
           </a>
         </p>
       )}
-      {pending && <p role="status">{t('Working…', '處理中…')}</p>}
+      {pending && <p role="status">{t('ui.inline.working.7578b688')}</p>}
       {pending && (oauth || code) && (
         <button type="button" onClick={() => controller.current?.abort()}>
-          {t('Cancel', '取消')}
+          {t('ui.inline.cancel.998b9c48')}
         </button>
       )}
       {message && (

@@ -131,12 +131,7 @@ export function pluginCapabilities(entry){
   if(secrets.length)capabilities.push('secretRefs');
   return {capabilities,secrets};
 }
-const capabilityLabels={guestNetwork:'guest network (brokered HTTP/DNS for the guest)',
-  nativeNetwork:'native network (direct WebSocket/WebRTC to authorized origins)',
-  fileExchange:'file exchange with the workspace',headless:'headless background mounting',
-  vaultStorage:'encrypted per-plugin storage',secretRefs:'named secret references',
-  canvasUi:'agent canvas snapshot/click/drag/scroll on the plugin interface'};
-const capabilityLabel=cap=>capabilityLabels[cap];
+const capabilityLabel=cap=>translate('ui.tools.capability.'+cap,{},cap);
 function grantedSecrets(id){
   try {
     if(!vaultClient?.pluginSecretGrants)return null;
@@ -165,11 +160,11 @@ function confirmSecretGrant(entry,current){
     translate('ui.tools.secret_request',{plugin:entry.name},
       `Plugin ${entry.name} (${entry.id}) requests access to these secrets from your credential vault:`),
     ...fresh.map(name=>'  !secret.'+name+(missing.includes(name)?' (not in vault yet)':'')),
-    ...(capabilities.length?['Declared capabilities: '+capabilities.map(capabilityLabel).join('; ')]:[]),
-    'OK: grant these secrets to this plugin. Cancel: install/update without secret access.',
+    ...(capabilities.length?[translate('ui.tools.secret_capabilities',{capabilities:capabilities.map(capabilityLabel).join('; ')},'Declared capabilities: '+capabilities.map(capabilityLabel).join('; '))]:[]),
+    translate('ui.tools.secret_ok_cancel',{},'OK: grant these secrets to this plugin. Cancel: install/update without secret access.'),
   ];
   if(!vaultClient?.grantPluginSecrets)
-    lines.push('The vault client is unavailable here, so no grant can be recorded now; grant later from plugin settings.');
+    lines.push(translate('ui.tools.secret_vault_unavailable',{},'The vault client is unavailable here, so no grant can be recorded now; grant later from plugin settings.'));
   if(!confirm(lines.join('\n')))return [];
   return vaultClient?.grantPluginSecrets?grantable:[];
 }

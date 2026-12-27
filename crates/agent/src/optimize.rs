@@ -974,28 +974,36 @@ pub fn knowledge_draft(evidence: &Evidence) -> (String, String) {
     (evidence.slug.clone(), note.to_string())
 }
 pub fn report_text(report: &ReviewReport) -> String {
-    let mut lines = vec![format!(
-        "自動優化復盤完成：檢查 {} 個 episode，歸類成 {} 種流程。",
-        report.episodes, report.clusters
+    let mut lines = vec![ui_i18n::f(
+        "ui.optimize.report_done",
+        &[
+            ("episodes", report.episodes.to_string()),
+            ("clusters", report.clusters.to_string()),
+        ],
     )];
     if report.drafts.is_empty() {
-        lines.push("沒有流程達到產草稿門檻（同一流程成功至少 3 次），只留觀察。".into());
+        lines.push(ui_i18n::t("ui.optimize.report_none").into());
     }
     for draft in &report.drafts {
-        lines.push(format!(
-            "待審草稿 {}：成功 {}/{} 次、{} 個 session、綁定工具 {}。證據與約束在設定 → 流程配方 → 自動優化待審區；核准前不會生效。可用 /optimize enable {} 啟用。",
-            draft.slug,
-            draft.successes,
-            draft.episodes,
-            draft.sessions.len(),
-            draft.bound_tools.join(", "),
-            draft.slug
+        lines.push(ui_i18n::f(
+            "ui.optimize.report_draft",
+            &[
+                ("slug", draft.slug.clone()),
+                ("successes", draft.successes.to_string()),
+                ("episodes", draft.episodes.to_string()),
+                ("sessions", draft.sessions.len().to_string()),
+                ("tools", draft.bound_tools.join(", ")),
+            ],
         ));
     }
     for observation in &report.observations {
-        lines.push(format!("觀察：{observation}"));
+        lines.push(ui_i18n::f(
+            "ui.optimize.observation",
+            &[("text", observation.clone())],
+        ));
     }
-    lines.join("\n")
+    lines.join("
+")
 }
 
 pub fn drafts_json(drafts: &[Evidence], pins: &BTreeMap<String, String>) -> Value {

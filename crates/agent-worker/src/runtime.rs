@@ -334,6 +334,10 @@ impl Fs for RemoteFs {
 struct Backend {
     remote: Remote,
     config: Rc<RefCell<llm::ProviderConfig>>,
+    /// Saved profile chosen for this turn by task/recipe routing.
+    /// `None` means the active profile; the broker opens the stream
+    /// with that profile's own endpoint and credentials.
+    profile: Rc<RefCell<Option<String>>>,
 }
 struct StreamGuard {
     remote: Remote,
@@ -365,9 +369,13 @@ impl ModelBackend for Backend {
         self.open_for_model(b, None).await
     }
     async fn open_for_model(&self, b: &Value, model: Option<&str>) -> Result<LineStream, String> {
+        let profile = self.profile.borrow().clone();
         let v = self
             .remote
-            .call("_wasm_agent/model/open", json!({"body":b,"model":model}))
+            .call(
+                "_wasm_agent/model/open",
+                json!({"body":b,"model":model,"profileId":profile}),
+            )
             .await?;
         let id = v["streamId"]
             .as_str()
@@ -441,7 +449,7 @@ impl agent::Approver for Approval {
     async fn approve(&self, r: agent::ApprovalRequest) -> agent::Decision {
         let n = self.counter.get() + 1;
         self.counter.set(n);
-        let mut params = json!({"sessionId":self.session,"toolCall":{"toolCallId":r.request_id,"title":r.summary,"status":"pending","rawInput":{"tool":r.tool}},"options":[{"optionId":"once","name":"ui.allow_once.14c936b6","kind":"allow_once"},{"optionId":"always","name":"本次一律允許","kind":"allow_always"},{"optionId":"deny","name":"ui.deny.0f7e826a","kind":"reject_once"}]});
+        let mut params = json!({"sessionId":self.session,"toolCall":{"toolCallId":r.request_id,"title":r.summary,"status":"pending","rawInput":{"tool":r.tool}},"options":[{"optionId":"once","name":"ui.allow_once.14c936b6","kind":"allow_once"},{"optionId":"always","name":"ui.always_allow_in_this_chat.34712163","kind":"allow_always"},{"optionId":"deny","name":"ui.deny.0f7e826a","kind":"reject_once"}]});
         // Only offer "allow always in this chat" when the policy will
         // actually remember it (`rememberable` is the policy's single
         // source of truth; a hand-maintained tool list here once missed
@@ -480,6 +488,7 @@ struct Runtime {
     peer: Rc<Peer>,
     remote: Remote,
     config: Rc<RefCell<llm::ProviderConfig>>,
+    profile: Rc<RefCell<Option<String>>>,
     index: RefCell<agent::SessionIndex>,
     index_error: RefCell<Option<String>>,
     warning: RefCell<Option<String>>,
@@ -552,7 +561,8 @@ impl Runtime {
                                 id: req.id.clone(),
                                 title: call.name.to_string(),
                                 body: format!(
-                                    "參數\n{}",
+                                    "{}\n{}",
+                                    ui_i18n::t("ui.arguments.247f0687"),
                                     serde_json::to_string_pretty(&call.arguments)
                                         .unwrap_or_default()
                                 ),
@@ -581,7 +591,8 @@ impl Runtime {
                             }
                             .into();
                             detail.body.push_str(&format!(
-                                "\n\n結果\n{}",
+                                "\n\n{}\n{}",
+                                ui_i18n::t("ui.result.e3bf3a62"),
                                 block.as_tool_response_text().unwrap_or_default()
                             ));
                         }
@@ -678,6 +689,7 @@ impl Runtime {
         let backend = Arc::new(Backend {
             remote: self.remote.clone(),
             config: self.config.clone(),
+            profile: self.profile.clone(),
         });
         let (a, warn) = Agent::open(
             backend,
@@ -713,6 +725,7 @@ impl Runtime {
             .await
             .map_err(err)?;
         *self.config.borrow_mut() = serde_json::from_value(host["config"].clone()).map_err(err)?;
+        set_locale(host["locale"].as_str());
         self.generation
             .set(host["generation"].as_u64().unwrap_or(0));
         self.load_index().await;
@@ -750,8 +763,10 @@ impl Runtime {
             Some("_wasm_agent/provider_config") => {
                 if let Ok(c) = serde_json::from_value(v["params"]["config"].clone()) {
                     *self.config.borrow_mut() = c;
+                    *self.profile.borrow_mut() = None;
                 }
             }
+            Some("_wasm_agent/locale") => set_locale(v["params"]["locale"].as_str()),
             Some("_wasm_agent/workspace_changed") => {
                 if let Some(g) = v["params"]["generation"].as_u64() {
                     self.generation.set(g);
@@ -984,22 +999,14 @@ impl Runtime {
                 let mut commands = agent::command::BUILTINS
                     .iter()
                     .map(|(name, suffix)| {
-                        let description = agent::command::HELP
-                            .lines()
-                            .find(|line| {
-                                line.strip_prefix(name).is_some_and(|tail| {
-                                    tail.starts_with(' ') || tail.starts_with('[')
-                                })
-                            })
-                            .unwrap_or("");
-                        json!({"name":name,"suffix":suffix,"description":description})
+                        json!({"name":name,"suffix":suffix,"description":agent::command::description_key(name)})
                     })
                     .collect::<Vec<_>>();
                 for shortcut in agent::command::workspace_shortcuts(self.fs().as_ref())
                     .await
                     .map_err(err)?
                 {
-                    commands.push(json!({"name":format!("/{}", shortcut.command),"suffix":" ","description":shortcut.recipe_path}));
+                    commands.push(json!({"name":format!("/{}", shortcut.command),"suffix":" ","description":ui_i18n::f("ui.command.shortcut", &[("path", shortcut.recipe_path.clone())])}));
                 }
                 Ok(json!(commands))
             }
@@ -1105,6 +1112,7 @@ impl Runtime {
             let backend = Arc::new(Backend {
                 remote: self.remote.clone(),
                 config: self.config.clone(),
+                profile: self.profile.clone(),
             });
             let (agent, _warn) = Agent::open(
                 backend,
@@ -1160,51 +1168,41 @@ impl Runtime {
                 let drafts = agent::optimize::list_drafts(fs.as_ref()).await?;
                 let pins = agent::optimize::enabled_pins(fs.as_ref()).await?;
                 if drafts.is_empty() && pins.is_empty() {
-                    return Ok("目前沒有待審草稿，也沒有已啟用的自動優化 recipe。輸入 /optimize 可立即復盤。".into());
+                    return Ok(ui_i18n::t("ui.optimize.list_empty").into());
                 }
                 let mut lines = Vec::new();
                 for draft in &drafts {
-                    lines.push(format!(
-                        "待審 {}：成功 {}/{} 次、綁定工具 {}、證據意圖：{}。啟用：/optimize enable {}",
-                        draft.slug,
-                        draft.successes,
-                        draft.episodes,
-                        draft.bound_tools.join(", "),
-                        draft.intents.join("；"),
-                        draft.slug
-                    ));
+                    lines.push(ui_i18n::f("ui.optimize.list_draft", &[
+                        ("slug", draft.slug.clone()),
+                        ("successes", draft.successes.to_string()),
+                        ("episodes", draft.episodes.to_string()),
+                        ("tools", draft.bound_tools.join(", ")),
+                        ("intents", draft.intents.join("; ")),
+                    ]));
                 }
                 for slug in pins.keys() {
-                    lines.push(format!(
-                        "已啟用 {slug}：一般對話相關時自動遵照（高信心自動執行程式化步驟），也可 /recipe .goose/recipes/{slug}.yaml 手動跑；停用：/optimize disable {slug}"
-                    ));
+                    lines.push(ui_i18n::f("ui.optimize.list_enabled", &[("slug", slug.clone())]));
                 }
                 Ok(lines.join("\n"))
             }
             Some("enable") => {
                 let slug = words
                     .next()
-                    .ok_or("用法：/optimize enable 草稿名（先用 /optimize list 看待審草稿）")?;
+                    .ok_or_else(|| ui_i18n::t("ui.optimize.usage_enable").to_owned())?;
                 let path = agent::optimize::enable(fs.as_ref(), slug).await?;
-                Ok(format!(
-                    "已啟用自動優化 recipe：{path}（雜湊已釘選）。之後一般對話相關時自動遵照此規則，高信心自動執行程式化步驟，不必打 /recipe；每次工具呼叫仍走一般授權派發。"
-                ))
+                Ok(ui_i18n::f("ui.optimize.enabled", &[("path", path)]))
             }
             Some("disable") => {
                 let slug = words
                     .next()
-                    .ok_or("用法：/optimize disable 規則名（先用 /optimize list 看已啟用）")?;
+                    .ok_or_else(|| ui_i18n::t("ui.optimize.usage_disable").to_owned())?;
                 if agent::optimize::disable(fs.as_ref(), slug).await? {
-                    Ok(format!(
-                        "已停用規則 {slug}：一般對話不再自動遵照，recipe 檔案保留但不生效。"
-                    ))
+                    Ok(ui_i18n::f("ui.optimize.disabled", &[("slug", slug.into())]))
                 } else {
-                    Err(format!("找不到已啟用規則：{slug}"))
+                    Err(ui_i18n::f("ui.optimize.not_enabled", &[("slug", slug.into())]))
                 }
             }
-            Some(other) => Err(format!(
-                "未知 /optimize 參數 {other}；用法：/optimize、/optimize list、/optimize enable 草稿名、/optimize disable 規則名"
-            )),
+            Some(other) => Err(ui_i18n::f("ui.optimize.usage", &[("other", other.into())])),
         }
     }
     /// Post-turn hook: record a cheap observation mark for the turn that
@@ -1278,7 +1276,7 @@ impl Runtime {
             selected_transport: None,
         });
         let result = self
-            .run_input(&agent, &input, p["_meta"]["wasm_agent"]["handoff"].as_str(),p["preferenceScope"].as_str())
+            .run_input(&agent, &input, p["_meta"]["wasm_agent"]["handoff"].as_str(),p["preferenceScope"].as_str(), p["_meta"]["wasm_agent"]["attachments"].as_bool().unwrap_or(false))
             .await;
         if result.is_ok() && !input.trim_start().starts_with('/') {
             // Cheap auto-optimise mark; never blocks or fails the reply.
@@ -1309,9 +1307,11 @@ impl Runtime {
         input: &str,
         handoff: Option<&str>,
         scope:Option<&str>,
+        attachments: bool,
     ) -> Result<String, RpcError> {
-        use agent::command::{Command, HELP, parse};
+        use agent::command::{Command, parse};
         let prepared;
+        let mut recipe_settings = agent::recipes::RecipeSettings::default();
         let command = parse(input);
         let (text, plan) = match command {
             Err(parse_error) => {
@@ -1326,44 +1326,43 @@ impl Runtime {
                     .into_iter()
                     .find(|entry| entry.command.eq_ignore_ascii_case(name))
                     .ok_or_else(|| err(parse_error))?;
-                if let Some(script) = agent::recipes::prepare_script_shortcut(
-                    self.fs().as_ref(),
-                    &shortcut.recipe_path,
-                    value.trim(),
-                )
-                .await
-                .map_err(err)?
-                {
-                    return Ok(run_recipe_script(agent, self.fs().as_ref(), input, &shortcut.recipe_path, &script).await);
-                }
-                prepared = agent::recipes::prepare_shortcut(
+                let full = agent::recipes::prepare_full_shortcut(
                     self.fs().as_ref(),
                     &shortcut.recipe_path,
                     value.trim(),
                 )
                 .await
                 .map_err(err)?;
+                recipe_settings = full.settings.clone();
+                if let Some(script) = &full.script {
+                    return Ok(run_recipe_script(agent, self.fs().as_ref(), input, &shortcut.recipe_path, script).await);
+                }
+                prepared = full.text;
                 (prepared.as_str(), false)
             }
             Ok(command) => match command {
                 Command::Message(t) => (if input.starts_with("@\"") { input } else { t }, false),
                 Command::Plan(t) => (t, true),
-                Command::Help => return Ok(HELP.into()),
+                Command::Help => return Ok(agent::command::help_text()),
                 Command::Clear => {
                     agent.clear().await.map_err(err)?;
                     *self.warning.borrow_mut() = None;
-                    return Ok("已清除目前對話。".into());
+                    return Ok(ui_i18n::t("ui.command.cleared").into());
                 }
                 Command::Context(percent) => {
                     if let Some(percent) = percent {
                         agent.set_context_percent(percent).await.map_err(err)?;
                     }
                     let (estimate, threshold, limit, percent) = agent.context_budget();
-                    let mut reply = format!(
-                        "對話預算估算：{estimate}。自動精簡門檻：{threshold}（設定 {percent}%，含輸出預留）。模型上下文上限：{limit} tokens。估算採保守位元組計數。使用 /compact 手動精簡。"
-                    );
+                    let mut reply = ui_i18n::f("ui.command.context_budget", &[
+                        ("estimate", estimate.to_string()),
+                        ("threshold", threshold.to_string()),
+                        ("percent", percent.to_string()),
+                        ("limit", limit.to_string()),
+                    ]);
                     if let Some(tokens) = agent.estimated_input_tokens(estimate) {
-                        reply.push_str(&format!("\n校正後的輸入估算（包含上一筆正常推論的 system 與工具定義）：{tokens} tokens。"));
+                        reply.push_str(&format!("
+{}", ui_i18n::f("ui.command.context_calibrated", &[("tokens", tokens.to_string())])));
                     }
                     if let Some(last) = agent.last_token_usage() {
                         let input = last.usage.input_tokens.map_or("—".into(), |n| n.to_string());
@@ -1374,13 +1373,15 @@ impl Runtime {
                 }
                 Command::ContextSummary => {
                     return Ok(agent.context_summary()
-                        .unwrap_or_else(|| "目前沒有可預覽的上下文摘要。".into()));
+                        .unwrap_or_else(|| ui_i18n::t("ui.command.no_context_summary").into()));
                 }
                 Command::Checkpoint => return serde_json::to_string_pretty(&agent.checkpoint()).map_err(err),
                 Command::PinRequest { index, pinned } => {
                     let number = agent.pin_request(index, pinned).await.map_err(err)?;
-                    let action = if pinned { "已保留原文" } else { "已取消保留" };
-                    return Ok(format!("第 {number} 則使用者訊息{action}。"));
+                    return Ok(ui_i18n::f(
+                        if pinned { "ui.command.pinned" } else { "ui.command.unpinned" },
+                        &[("number", number.to_string())],
+                    ));
                 }
                 Command::Compact => {
                     return agent
@@ -1388,9 +1389,9 @@ impl Runtime {
                         .await
                         .map(|yes| {
                             if yes {
-                                "已壓縮上下文；完整對話仍保留。".into()
+                                ui_i18n::t("ui.command.compacted").into()
                             } else {
-                                "目前沒有需要壓縮的上下文。".into()
+                                ui_i18n::t("ui.command.no_compact").into()
                             }
                         })
                         .map_err(|e| {
@@ -1406,13 +1407,13 @@ impl Runtime {
                 }
                 Command::ReviewMode => {
                     agent.save_policy(GooseMode::SmartApprove,true).await.map_err(err)?;
-                    return Ok("權限模式：review".into())
+                    return Ok(ui_i18n::f("ui.command.mode_is", &[("mode", "review".into())]))
                 }
                 Command::Mode(m) => {
                     if let Some(m) = m {
                         agent.save_mode(m).await.map_err(err)?;
                     }
-                    return Ok(format!("權限模式：{}", session_mode(agent)));
+                    return Ok(ui_i18n::f("ui.command.mode_is", &[("mode", session_mode(agent).into())]));
                 }
                 Command::Worker { name, effort } => {
                     if let Some(name) = name {
@@ -1429,11 +1430,10 @@ impl Runtime {
                             .map_err(err)?;
                     }
                     let s = agent.worker_selection();
-                    return Ok(format!(
-                        "Worker：{}；推理：{}",
-                        s.model.as_deref().unwrap_or("沿用 provider"),
-                        s.reasoning_effort.as_deref().unwrap_or("沿用 provider")
-                    ));
+                    return Ok(ui_i18n::f("ui.command.worker_is", &[
+                        ("model", s.model.clone().unwrap_or_else(|| ui_i18n::t("ui.command.inherit").into())),
+                        ("effort", s.reasoning_effort.clone().unwrap_or_else(|| ui_i18n::t("ui.command.inherit").into())),
+                    ]));
                 }
                 Command::Model { name, effort } => {
                     if let Some(name) = name {
@@ -1448,13 +1448,10 @@ impl Runtime {
                         *self.config.borrow_mut() = serde_json::from_value(v).map_err(err)?;
                     }
                     let cfg = self.config.borrow();
-                    return Ok(format!(
-                        "模型：{}；推理：{}",
-                        cfg.model,
-                        cfg.reasoning_effort
-                            .as_deref()
-                            .unwrap_or("ui.default.09f72520")
-                    ));
+                    return Ok(ui_i18n::f("ui.command.model_is", &[
+                        ("model", cfg.model.clone()),
+                        ("effort", cfg.reasoning_effort.clone().unwrap_or_else(|| ui_i18n::t("ui.command.inherit").into())),
+                    ]));
                 }
                 Command::Skills("") => {
                     return agent::skills::catalog(self.fs().as_ref())
@@ -1578,16 +1575,14 @@ impl Runtime {
                 }
                 Command::Recipe(rest) => {
                     let (path, args) = agent::recipes::command_args(rest).map_err(err)?;
-                    if let Some(script) =
-                        agent::recipes::prepare_script(self.fs().as_ref(), &path, args)
-                            .await
-                            .map_err(err)?
-                    {
-                        return Ok(run_recipe_script(agent, self.fs().as_ref(), input, &path, &script).await);
-                    }
-                    prepared = agent::recipes::prepare(self.fs().as_ref(), &path, args)
+                    let full = agent::recipes::prepare_full(self.fs().as_ref(), &path, args)
                         .await
                         .map_err(err)?;
+                    recipe_settings = full.settings.clone();
+                    if let Some(script) = &full.script {
+                        return Ok(run_recipe_script(agent, self.fs().as_ref(), input, &path, script).await);
+                    }
+                    prepared = full.text;
                     (prepared.as_str(), false)
                 }
                 Command::Optimize(rest) => {
@@ -1606,7 +1601,7 @@ impl Runtime {
                         .write(&path, &data)
                         .await
                         .map_err(err)?;
-                    return Ok(format!("已匯出加密檔：{path}"));
+                    return Ok(ui_i18n::f("ui.command.exported", &[("path", path)]));
                 }
                 Command::Import(path) => {
                     self.index_ok()?;
@@ -1627,56 +1622,137 @@ impl Runtime {
                         .import_messages(messages)
                         .await
                         .map_err(err)?;
-                    return Ok("已匯入為新對話；不會恢復工具呼叫或權限。".into());
+                    return Ok(ui_i18n::t("ui.command.imported").into());
                 }
             },
         };
+        // Task-type / recipe model routing for this turn only. Recipe
+        // settings win, then the user's task-type route, then the active
+        // provider. The saved default is never changed.
+        let category = agent::routing::classify_task(text, plan, attachments);
+        let saved_config = self.config.borrow().clone();
+        let saved_profile = self.profile.borrow().clone();
+        let apply_route = |runtime: &Self, resolved: &Value| {
+            if let Ok(mut cfg) =
+                serde_json::from_value::<llm::ProviderConfig>(resolved["config"].clone())
+            {
+                if recipe_settings.temperature.is_some() {
+                    cfg.temperature = recipe_settings.temperature;
+                }
+                *runtime.config.borrow_mut() = cfg;
+            }
+            *runtime.profile.borrow_mut() =
+                resolved["profileId"].as_str().map(str::to_owned);
+            runtime.peer.notify(
+                "_wasm_agent/model_route",
+                json!({
+                    "profileName": resolved["profileName"],
+                    "model": resolved["config"]["model"],
+                    "category": if recipe_settings.provider.is_some() || recipe_settings.model.is_some() { "recipe" } else { category },
+                    "source": resolved["source"],
+                }),
+            );
+        };
+        let resolved = self
+            .remote
+            .call(
+                "_wasm_agent/model/route",
+                json!({
+                    "category": category,
+                    "provider": recipe_settings.provider,
+                    "model": recipe_settings.model,
+                }),
+            )
+            .await
+            .map_err(|e| err(localize_route_error(&e)))?;
+        if !resolved.is_null() {
+            apply_route(self, &resolved);
+        } else if recipe_settings.temperature.is_some() {
+            self.config.borrow_mut().temperature = recipe_settings.temperature;
+        }
+        agent.set_turn_call_cap(recipe_settings.max_turns);
         let peer = self.peer.clone();
         let id = agent.id().to_owned();
         peer.notify("session/update", json!({"sessionId":id,"update":{"sessionUpdate":"_wasm_agent_turn_start"}}));
-        let mut calls = std::collections::HashSet::new();
-        let mut event = move |ev| {
-            if let Some(delta) = agent::assistant_text(&ev).filter(|delta| !delta.is_empty()) {
-                peer.notify("session/update",json!({"sessionId":id,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":delta}}}));
-            }
-            if let agent::AgentEvent::Message(message) = &ev {
-                if let Some(step) = Agent::live_route_step(message) {
-                    peer.notify("session/update", json!({"sessionId":id,"update":{"sessionUpdate":"_wasm_agent_route","step":step}}));
-                    return;
+        let mut attempt = 0;
+        let result = loop {
+            let tool_seen = Rc::new(Cell::new(false));
+            let seen = tool_seen.clone();
+            let peer2 = peer.clone();
+            let id2 = id.clone();
+            let mut calls = std::collections::HashSet::new();
+            let mut event = move |ev| {
+                if let Some(delta) = agent::assistant_text(&ev).filter(|delta| !delta.is_empty()) {
+                    peer2.notify("session/update",json!({"sessionId":id2,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":delta}}}));
                 }
-                if let Some(plan) = Agent::live_task_plan(message) {
-                    peer.notify("session/update", json!({"sessionId":id,"update":{"sessionUpdate":"_wasm_agent_task_plan","plan":plan}}));
-                    return;
-                }
-                for block in &message.content {
-                    if let Some(thought) = block.as_thinking() {
-                        peer.notify("session/update",json!({"sessionId":id,"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":thought.thinking}}}));
+                if let agent::AgentEvent::Message(message) = &ev {
+                    if let Some(step) = Agent::live_route_step(message) {
+                        peer2.notify("session/update", json!({"sessionId":id2,"update":{"sessionUpdate":"_wasm_agent_route","step":step}}));
+                        return;
                     }
-                    if let Some(request) = block.as_tool_request() {
-                        if let Ok(call) = &request.tool_call {
-                            let first = calls.insert(request.id.clone());
-                            peer.notify("session/update",json!({"sessionId":id,"update":{"sessionUpdate":if first{"tool_call"}else{"tool_call_update"},"toolCallId":request.id,"title":call.name,"status":"in_progress","rawInput":call.arguments}}));
+                    if let Some(plan) = Agent::live_task_plan(message) {
+                        peer2.notify("session/update", json!({"sessionId":id2,"update":{"sessionUpdate":"_wasm_agent_task_plan","plan":plan}}));
+                        return;
+                    }
+                    for block in &message.content {
+                        if let Some(thought) = block.as_thinking() {
+                            peer2.notify("session/update",json!({"sessionId":id2,"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":thought.thinking}}}));
+                        }
+                        if let Some(request) = block.as_tool_request() {
+                            if let Ok(call) = &request.tool_call {
+                                seen.set(true);
+                                let first = calls.insert(request.id.clone());
+                                peer2.notify("session/update",json!({"sessionId":id2,"update":{"sessionUpdate":if first{"tool_call"}else{"tool_call_update"},"toolCallId":request.id,"title":call.name,"status":"in_progress","rawInput":call.arguments}}));
+                            }
+                        }
+                        if let Some(response) = block.as_tool_response() {
+                            let failed = response
+                                .tool_result
+                                .as_ref()
+                                .map_or(true, |r| r.is_error == Some(true));
+                            peer2.notify("session/update",json!({"sessionId":id2,"update":{"sessionUpdate":"tool_call_update","toolCallId":response.id,"status":if failed{"failed"}else{"completed"},"rawOutput":block.as_tool_response_text()}}));
                         }
                     }
-                    if let Some(response) = block.as_tool_response() {
-                        let failed = response
-                            .tool_result
-                            .as_ref()
-                            .map_or(true, |r| r.is_error == Some(true));
-                        peer.notify("session/update",json!({"sessionId":id,"update":{"sessionUpdate":"tool_call_update","toolCallId":response.id,"status":if failed{"failed"}else{"completed"},"rawOutput":block.as_tool_response_text()}}));
+                }
+            };
+            let outcome = if plan {
+                agent.plan_with(text, &mut event).await
+            } else if text == input && !input.trim_start().starts_with('/') {
+                agent
+                    .send_personal(text, &mut event, handoff, scope.unwrap_or_default())
+                    .await
+            } else if let Some(job) = handoff {
+                agent.send_with_handoff(text, &mut event, job).await
+            } else {
+                agent.send_with(text, &mut event).await
+            };
+            // Fallback only when nothing ran yet: a failed turn rolls the
+            // conversation back, but tool side effects would not roll
+            // back, so any tool call disables the retry.
+            let cancelled = outcome
+                .as_ref()
+                .err()
+                .is_some_and(|e| e.downcast_ref::<agent::TurnCancelled>().is_some());
+            if outcome.is_err() && attempt == 0 && !tool_seen.get() && !cancelled {
+                if let Ok(fallback) = self
+                    .remote
+                    .call("_wasm_agent/model/route", json!({"fallback": true}))
+                    .await
+                {
+                    if !fallback.is_null()
+                        && fallback["profileId"] != resolved["profileId"]
+                    {
+                        attempt += 1;
+                        apply_route(self, &fallback);
+                        continue;
                     }
                 }
             }
+            break outcome;
         };
-        let result = if plan {
-            agent.plan_with(text, &mut event).await
-        } else if text==input && !input.trim_start().starts_with('/') {
-            agent.send_personal(text,&mut event,handoff,scope.unwrap_or_default()).await
-        } else if let Some(job) = handoff {
-            agent.send_with_handoff(text, &mut event, job).await
-        } else {
-            agent.send_with(text, &mut event).await
-        };
+        agent.set_turn_call_cap(None);
+        *self.config.borrow_mut() = saved_config;
+        *self.profile.borrow_mut() = saved_profile;
         result.map(|t| t.assistant).map_err(|e| {
             if e.downcast_ref::<agent::TurnCancelled>().is_some() {
                 RpcError {
@@ -1698,6 +1774,7 @@ impl Runtime {
 /// failure causes shown to the user must be plain language, not a
 /// multi-screen stack trace.
 fn plain_error(error: &str) -> String {
+    let unknown = ui_i18n::t("ui.recipe.unknown_error").to_owned();
     let line = error
         .lines()
         .map(str::trim)
@@ -1707,7 +1784,7 @@ fn plain_error(error: &str) -> String {
                 && !line.contains("@http")
                 && !line.starts_with("at ")
         })
-        .unwrap_or("未知錯誤");
+        .unwrap_or(&unknown);
     let line = line
         .split(" (")
         .next()
@@ -1719,6 +1796,24 @@ fn plain_error(error: &str) -> String {
     }
     out
 }
+/// Broker route errors are message IDs, optionally `key|arg|arg`.
+fn localize_route_error(error: &str) -> String {
+    let mut parts = error.split('|');
+    let key = parts.next().unwrap_or_default();
+    if !key.starts_with("ui.routes.") && !key.starts_with("ui.system_one.") {
+        return error.to_owned();
+    }
+    let args: Vec<String> = parts.map(str::to_owned).collect();
+    match args.len() {
+        0 => ui_i18n::t(key).into(),
+        1 => ui_i18n::f(key, &[("provider", args[0].clone())]),
+        _ => ui_i18n::f(
+            key,
+            &[("provider", args[0].clone()), ("profiles", args[1].clone())],
+        ),
+    }
+}
+
 async fn run_recipe_script(
     agent: &Rc<Agent>,
     fs: &dyn Fs,
@@ -1737,16 +1832,20 @@ async fn run_recipe_script(
                 .and_then(|v| serde_json::to_string_pretty(&v).ok())
                 .unwrap_or(result);
             format!(
-                "Recipe 執行完成：{path}\n\n結果：\n```json\n{pretty}\n```"
+                "{}\n\n{}:\n```json\n{pretty}\n```",
+                ui_i18n::f("ui.recipe.done", &[("path", path.into())]),
+                ui_i18n::t("ui.recipe.result")
             )
         }
         Err(e) => format!(
-            "Recipe 執行失敗，沒有完成：{path}\n\n原因：{}\n\n已完成的工具操作不會自動回復。輸入框按 ↑ 可叫回剛才的指令，修正後重送。",
-            plain_error(&e)
+            "{}\n\n{}\n\n{}",
+            ui_i18n::f("ui.recipe.failed", &[("path", path.into())]),
+            ui_i18n::f("ui.recipe.reason", &[("reason", plain_error(&e))]),
+            ui_i18n::t("ui.recipe.no_rollback")
         ),
     };
     if let Err(e) = agent.record_local_turn(input, &reply).await {
-        return format!("{reply}\n\n（警告：結果寫入對話紀錄失敗：{e}）");
+        return format!("{reply}\n\n{}", ui_i18n::f("ui.recipe.record_failed", &[("error", e.to_string())]));
     }
     reply
 }
@@ -1774,8 +1873,15 @@ fn goose_mode(m: &str) -> GooseMode {
 }
 fn session_mode(agent:&Agent)->&'static str {if agent.reviews_for_user(){"review"}else{mode(agent.mode())}}
 fn mode_state(m: &str) -> Value {
-    json!({"currentModeId":m,"availableModes":[{"id":"review","name":"ui.review_for_me"},{"id":"auto","name":"ui.run_automatically.b1360bce"},{"id":"approve","name":"ui.ask_every_time.cf7aef73"},{"id":"smart","name":"智慧審核"},{"id":"chat","name":"ui.chat_only.585bf7c5"}]})
+    json!({"currentModeId":m,"availableModes":[{"id":"review","name":"ui.review_for_me"},{"id":"auto","name":"ui.run_automatically.b1360bce"},{"id":"approve","name":"ui.ask_every_time.cf7aef73"},{"id":"smart","name":"ui.mode.smart"},{"id":"chat","name":"ui.chat_only.585bf7c5"}]})
 }
+fn set_locale(code: Option<&str>) {
+    ui_i18n::set(match code {
+        Some("en") => ui_i18n::Locale::English,
+        _ => ui_i18n::Locale::TraditionalChinese,
+    });
+}
+
 #[wasm_bindgen(start)]
 pub fn start() -> Result<(), JsValue> {
     // Only the foreground dedicated worker hosts ACP. Service workers and
@@ -1794,6 +1900,7 @@ pub fn start() -> Result<(), JsValue> {
         "auto",
     )));
     let runtime = Rc::new(Runtime {
+        profile: Rc::new(RefCell::new(None)),
         remote: Remote {
             peer: peer.clone(),
             browser_turn: Default::default(),

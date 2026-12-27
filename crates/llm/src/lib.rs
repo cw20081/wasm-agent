@@ -104,6 +104,10 @@ pub struct ProviderConfig {
     pub disable_prompt_cache: bool,
     #[serde(default)]
     pub preserve_thinking: bool,
+    /// Per-turn override only (recipe settings); never persisted by the
+    /// settings UI. Serialized so the worker config can carry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
 }
 
 impl ProviderConfig {
@@ -125,6 +129,7 @@ impl ProviderConfig {
             thinking_budget: None,
             disable_prompt_cache: false,
             preserve_thinking: false,
+            temperature: None,
         }
     }
 
@@ -151,6 +156,11 @@ impl ProviderConfig {
         }
         if self.model.trim().is_empty() {
             return Err(LlmError::EmptyModel);
+        }
+        if let Some(t) = self.temperature {
+            if !t.is_finite() || !(0.0..=2.0).contains(&t) {
+                return Err(LlmError::Parse("invalid temperature"));
+            }
         }
         if self.context_limit == Some(0) {
             return Err(LlmError::Parse("invalid context limit"));

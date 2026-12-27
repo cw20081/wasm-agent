@@ -14,7 +14,7 @@ import {ToolPackages,usePackages} from './tool-packages.jsx';
 import {bindPluginVault,bindToolHost,editorPackage,isEnabledPlugin,watchPackages} from './tool-registry.js';
 import {disconnectTool,awaitToolPort} from './tool-rpc.js';
 import {forgetBinaryState,invokeBinary} from './plugin-binary.js';
-import {SystemOneSettings} from './system-one.jsx';
+import {SystemOneSettings, ModelRoutesSettings} from './system-one.jsx';
 import {bindProxyMounter} from './proxy-scheme.js';
 import {useCompanions,CompanionSettings} from './companions.jsx';
 import React, {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
@@ -43,7 +43,7 @@ function ReviewHistory({request,tr,busy}) {
     <Button variant="default" disabled={busy} onClick={load}>{tr('ui.reviewer.history')}</Button>
     {error && <p role="alert">{error}</p>}
     {rows?.length===0 && <p>{tr('ui.reviewer.empty')}</p>}
-    {rows?.map((row,i)=><p key={i}>{new Date(row.at).toLocaleString()} · {row.tool} · {tr('ui.reviewer.'+row.source)}</p>)}
+    {rows?.map((row,i)=><p key={i}>{new Date(row.at).toLocaleString(document.documentElement.lang)} · {row.tool} · {tr('ui.reviewer.'+row.source)}</p>)}
   </div>;
 }
 
@@ -70,7 +70,7 @@ function OptimizePanel({request,tr,busy}) {
     <Button variant="default" disabled={busy} onClick={review}>{tr('ui.optimize.review')}</Button>{' '}
     <Button variant="default" disabled={busy} onClick={load}>{tr('ui.optimize.refresh')}</Button>
     {error && <p role="alert">{error}</p>}
-    {notice && <pre>{notice}</pre>}
+    {notice && (notice.includes('\n') ? <details className="collapsed-block"><summary>{tr('ui.collapse.command_result',{count:notice.split('\n').length})}</summary><pre>{notice}</pre></details> : <pre>{notice}</pre>)}
     {data && data.drafts.length===0 && <p>{tr('ui.optimize.empty')}</p>}
     {data?.drafts.map(draft=><div key={draft.slug} className="settings-block">
       <p><strong>{draft.slug}</strong> · {tr('ui.optimize.successes',{ok:draft.successes,total:draft.episodes})}</p>
@@ -262,7 +262,7 @@ export function HtmlApp({AcpClient, i18n}) {
     void run(()=>openBackground(jobToOpen));
   },[jobToOpen,data.client,data.busy,data.snapshot?.running,openBackground,run]);
   const follow=()=>{if(!scroll.current.follow)return;requestAnimationFrame(()=>{const el=document.querySelector('.conversation-scroll');if(el)el.scrollTo(0,el.scrollHeight);});};
-  const onEvent=raw=>{const frame=JSON.parse(raw);if(frame.method==='session/request_permission')update(x=>({pending:[...x.pending,frame]}));else if(frame.method==='session/update'&&frame.params.update.sessionUpdate==='agent_message_chunk'){update(x=>({stream:x.stream+frame.params.update.content.text}));follow();}else if(frame.method==='session/update'||frame.method==='_wasm_agent/state')refresh();};
+  const onEvent=raw=>{const frame=JSON.parse(raw);if(frame.method==='_wasm_agent/model_route'){const route=frame.params;update({status:tr(route.source==='fallback'?'ui.routes.fallback_turn':'ui.routes.turn',{profile:route.profileName,model:route.model,category:tr('ui.routes.category.'+route.category)})});}else if(frame.method==='session/request_permission')update(x=>({pending:[...x.pending,frame]}));else if(frame.method==='session/update'&&frame.params.update.sessionUpdate==='agent_message_chunk'){update(x=>({stream:x.stream+frame.params.update.content.text}));follow();}else if(frame.method==='session/update'||frame.method==='_wasm_agent/state')refresh();};
   const security=()=>update({passkeys:JSON.parse(ref.current.client.passkeys()),backupPending:ref.current.client.backupPending()});
   const profiles=()=>update({profiles:JSON.parse(ref.current.client.profiles())});
   const stopForMaintenance=async()=>{const c=ref.current.client;closeToolPanel();if(c){update({...initial,prefs:ref.current.prefs});await c.close();c.free();}};
@@ -312,10 +312,8 @@ export function HtmlApp({AcpClient, i18n}) {
   },[data.client,state,update]);
   function queueCloud(initial) {
     if(ref.current.cloudClosing)return;
-    if(editorDirty.current) throw Error('Save or discard editor changes first.');
-    if(initial && !confirm(data.prefs.locale==='en'
-      ? 'Convert this index to exclusive sessions? All devices must use this mode. Release from settings before switching devices.'
-      : '將索引轉為獨佔模式？所有裝置都必須使用此模式。切換裝置前請到設定釋放工作階段。'))return;
+    if(editorDirty.current) throw Error(tr('ui.inline.save_or_discard_editor_changes_first.0a7de27f'));
+    if(initial && !confirm(tr('ui.inline.convert_this_index_to_exclusive_sessions.1bf3a826')))return;
     update({cloudClosing:{initial,release:!initial},dialog:''});
   }
   useEffect(()=>{
@@ -510,7 +508,7 @@ export function HtmlApp({AcpClient, i18n}) {
     'remote-session-items':{children:<Sessions {...sessionProps} sessions={(s.sessions||[]).filter(x=>x.backend==='goose')}/>,onScroll:e=>{const el=e.currentTarget;if(!ref.current.client||scroll.current.loading||!state().sessions_has_more||state().sessions_loading||el.scrollHeight-el.scrollTop-el.clientHeight>80)return;scroll.current.loading=true;run(async()=>{try{await request('_wasm_agent/sessions/more',{});refresh();}finally{scroll.current.loading=false;}});}},
     'history':{children:<Transcript messages={showPending?[...transcript,[true,pendingMessage.text]]:transcript} activity={activityByMessage} routes={s.backend==='local'?s.transcript_systems:undefined} pendingActivity={pendingActivity} activityLabels={activityLabels} tr={tr} labels={{user:tr('ui.you.a0c77166'),assistant:tr('ui.agent.650a8d0f'),copy:tr('ui.copy_message.22a6fd0f'),copyCode:tr('ui.copy_code.7fd7e098')}} eventsFor={text=>JSON.parse(AcpClient.markdownEvents(text))} onCopy={copy}/>},
     'activity-items':{children:<Activity tr={tr} details={s.details||[]} labels={activityLabels}/>},
-    'permissions':{hidden:!data.pending.length,children:<Permission frame={data.pending[0]} labels={{allow_once:tr('ui.allow_once.14c936b6'),allow_always:tr('ui.always_allow_in_this_chat.34712163'),allow_always_plugin:tr('ui.always_allow_plugin_in_this_chat'),allow_once_only:tr('ui.allow_once_only'),allow_and_remember_domain:tr('ui.allow_and_remember_domain'),reject_once:tr('ui.deny.0f7e826a')}} onSelect={option=>run(()=>{const frame=ref.current.pending[0];ref.current.client.respond(JSON.stringify(frame.id),JSON.stringify({outcome:{outcome:'selected',optionId:option.optionId}}));update(x=>({pending:x.pending.slice(1)}));})}/>},
+    'permissions':{hidden:!data.pending.length,children:<Permission frame={data.pending[0]} labels={{local:tr('ui.local.f64d1762'),plainExplain:tr('auth.plain_explain'),detailToggle:tr('auth.detail_toggle'),allow_once:tr('ui.allow_once.14c936b6'),allow_always:tr('ui.always_allow_in_this_chat.34712163'),allow_always_plugin:tr('ui.always_allow_plugin_in_this_chat'),allow_once_only:tr('ui.allow_once_only'),allow_and_remember_domain:tr('ui.allow_and_remember_domain'),reject_once:tr('ui.deny.0f7e826a')}} onSelect={option=>run(()=>{const frame=ref.current.pending[0];ref.current.client.respond(JSON.stringify(frame.id),JSON.stringify({outcome:{outcome:'selected',optionId:option.optionId}}));update(x=>({pending:x.pending.slice(1)}));})}/>},
     'stream':{children:data.stream},'status':{children:tr(data.status)},'backend-status':{children:(s.backend==='goose'?(acpServer?.name||'ACP'):'Local')+' · '+tr(s.backend==='goose'?'ui.history_is_stored_on_the_goose.ae946985':'ui.encrypted_local_storage.8efb3f85')},'storage-status':{hidden:true},
     'key':{ref:recoveryInput},'force-local':{checked:data.forceLocal,onChange:e=>setField('forceLocal',e.target.checked)},'recovery':{disabled:busy,onClick:()=>unlock(false)},'passkey':{disabled:busy,onClick:()=>unlock(true)},'create-vault':{disabled:busy,onClick:()=>providerOpen('setup')},
     'prompt':{
@@ -595,7 +593,7 @@ export function HtmlApp({AcpClient, i18n}) {
       ];
       children=<Tabs defaultValue="models" keepMounted={false}>
         <Tabs.List>{tabs.map(([value,label])=><Tabs.Tab key={value} value={value}>{tr(label)}</Tabs.Tab>)}</Tabs.List>
-        <Tabs.Panel value="models"><h3>{tr('ui.system_one.system2_title')}</h3>{field('settings-models')}{data.client&&<ProviderBudget client={data.client} locale={data.prefs.locale}/>}{data.client&&<SystemOneSettings key={data.providerRevision||0} request={settingsRequest} tr={tr} companions={availableCompanions}/>}</Tabs.Panel>
+        <Tabs.Panel value="models"><h3>{tr('ui.system_one.system2_title')}</h3>{field('settings-models')}{data.client&&<ProviderBudget client={data.client} locale={data.prefs.locale}/>}{data.client&&<SystemOneSettings key={data.providerRevision||0} request={settingsRequest} tr={tr} companions={availableCompanions}/>}{data.client&&<ModelRoutesSettings key={'routes-'+(data.providerRevision||0)} request={settingsRequest} tr={tr}/>}</Tabs.Panel>
         <Tabs.Panel value="chat"><section className="settings-block">
           <Select label={tr('ui.permissions.2133803e')} value={s.mode||'smart'} comboboxProps={{withinPortal:false}}
             data={snapshotMode.map(mode=>({value:mode.id,label:tr(mode.name)}))}
@@ -708,7 +706,7 @@ export function HtmlApp({AcpClient, i18n}) {
           onClick={()=>chooseDelegate(server)}>@{server.name}</Button>)}
       </div>}
       {(commandOptions.length>0||commandReply)&&<div className="slash-options" aria-label={tr('ui.slash_commands.52dbd41a')}>
-        {commandReply&&<pre>{commandReply}</pre>}
+        {commandReply&&(commandReply.includes('\n')?<details className="collapsed-block"><summary>{tr('ui.collapse.command_result',{count:commandReply.split('\n').length})}</summary><pre>{commandReply}</pre></details>:<pre>{commandReply}</pre>)}
         {commandOptions.map(command=><Button key={command.name} aria-label={command.name} size="compact-sm" variant="subtle"
           title={command.description||undefined}
           onClick={()=>{insertCommand(command.name+command.suffix);setCommands([]);}}>{command.name}{command.description&&<span className="slash-description">{tr(command.description)}</span>}</Button>)}
@@ -738,7 +736,7 @@ export function HtmlApp({AcpClient, i18n}) {
     return React.cloneElement(node,props,children);
   }
   if(data.cloudGate)return <CloudGate gate={data.cloudGate} prefs={data.prefs}/>;
-  return <MantineProvider forceColorScheme={data.prefs.light?'light':'dark'}>{data.cloudClosing&&<div id="cloud-draining" role="status" style={{position:'fixed',top:0,zIndex:9999}}>{data.prefs.locale==='en'?'Waiting for current task…':'等待目前工作完成…'}</div>}{decorate(HtmlView())}
+  return <MantineProvider forceColorScheme={data.prefs.light?'light':'dark'}>{data.cloudClosing&&<div id="cloud-draining" role="status" style={{position:'fixed',top:0,zIndex:9999}}>{tr('ui.inline.waiting_for_current_task.58796293')}</div>}{decorate(HtmlView())}
     {!online&&<div className="offline-notice" role="status">{tr('ui.the_browser_is_offline_features_requiring.625349ef')}</div>}
     {data.error&&!locked&&<div className="ui-error" role="alert">{tr(data.error)}<button aria-label={tr('ui.off.c7fdddf7')} onClick={()=>update({error:''})}><Icon name="close"/></button></div>}
     <Modal opened={search.open} onClose={()=>setSearch(x=>({...x,open:false}))} title={tr('ui.search_local_sessions.4053fbbb')} closeButtonProps={{'aria-label':tr('ui.off.c7fdddf7')}}>

@@ -30,6 +30,7 @@ pub fn model_config(cfg: &ProviderConfig) -> ModelConfig {
         goose_provider_types::context_limit::ContextLimitResolver::new(provider_name(cfg.kind));
     model.context_limit = Some(resolver.resolve_local(&cfg.model, info.context_limit));
     model.max_tokens = Some(cfg.max_tokens as i32);
+    model.temperature = cfg.temperature;
     // Preserve the proven plan route: its output limit is managed by the subscription service.
     if cfg.kind == ProviderKind::ChatGptPlan {
         model.max_tokens = None;
@@ -183,6 +184,13 @@ pub fn request(
     };
     if cfg.kind != ProviderKind::Google {
         p["stream"] = true.into();
+    }
+    if let Some(temperature) = cfg.temperature {
+        if cfg.kind == ProviderKind::Google {
+            p["generationConfig"]["temperature"] = json!(temperature);
+        } else if p.get("temperature").is_none() {
+            p["temperature"] = json!(temperature);
+        }
     }
     Ok(p)
 }

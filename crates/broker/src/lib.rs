@@ -18,6 +18,7 @@ pub use plan::{browser_bridge, browser_controller_transport};
 mod profiles;
 mod remote;
 mod security;
+mod model_routes;
 mod system_one;
 pub use remote::{
     AcpServer, AcpServers, RemoteGoose, RemoteMcp, RemoteWorkspaceOptions, RpcConnection,
@@ -499,9 +500,18 @@ impl Broker {
         let key = self.vault.open(BLOB_API_KEY, &self.api_key_blob)?;
         let key = std::str::from_utf8(&key)
             .map_err(|_| BrokerError::Corrupt("api key is not valid UTF-8"))?;
+        self.open_stream_with_config(body, &cfg, key).await
+    }
+
+    pub(crate) async fn open_stream_with_config(
+        &self,
+        body: &serde_json::Value,
+        cfg: &ProviderConfig,
+        key: &str,
+    ) -> Result<ByteStream, BrokerError> {
         #[cfg(target_arch = "wasm32")]
         if cfg.extension_proxy {
-            let req = llm::build_raw_request(&cfg, body, key)?;
+            let req = llm::build_raw_request(cfg, body, key)?;
             let result = plan::bridge(
                 if cfg.userscript_proxy {
                     "userscript"
@@ -520,7 +530,7 @@ impl Broker {
                 }
             });
         }
-        let req = llm::build_raw_request(&cfg, body, key)?;
+        let req = llm::build_raw_request(cfg, body, key)?;
         let opened = fetch::open_stream(&req).await?;
         opened
             .map(|stream| {

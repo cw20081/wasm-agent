@@ -347,6 +347,9 @@ pub struct Agent {
     read_only: Mutex<bool>,
     review_mode: Mutex<bool>,
     context_percent: std::sync::atomic::AtomicUsize,
+    /// Per-turn model-call cap from recipe `settings.max_turns`;
+    /// 0 means the built-in ceiling.
+    turn_call_cap: std::sync::atomic::AtomicUsize,
     last_usage: Arc<Mutex<Option<ProviderUsage>>>,
 }
 
@@ -477,6 +480,7 @@ impl Agent {
             workspace: Mutex::new(workspace),
             read_only: Mutex::new(read_only),
             context_percent: std::sync::atomic::AtomicUsize::new(context_percent),
+            turn_call_cap: std::sync::atomic::AtomicUsize::new(0),
             last_usage: Arc::new(Mutex::new(last_usage)),
             review_mode:Mutex::new(review_mode),
             control: futures::lock::Mutex::new(()),
@@ -486,6 +490,10 @@ impl Agent {
         (agent, problem)
     }
 
+    pub fn set_turn_call_cap(&self, cap: Option<usize>) {
+        self.turn_call_cap
+            .store(cap.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+    }
     pub fn worker_selection(&self) -> crate::WorkerSelection {
         self.delegations.selection()
     }
@@ -1399,7 +1407,11 @@ impl Agent {
                     futures::future::Either::Right((Some(ev), _)) => {
                         if matches!(ev, AgentEvent::Usage(_)) {
                             model_calls += 1;
-                            if model_calls >= MAX_MODEL_CALLS_PER_TURN {
+                            let cap = match self.turn_call_cap.load(std::sync::atomic::Ordering::Relaxed) {
+                                0 => MAX_MODEL_CALLS_PER_TURN,
+                                n => n.min(MAX_MODEL_CALLS_PER_TURN),
+                            };
+                            if model_calls >= cap {
                                 stop.cancel();
                             }
                         }
@@ -1417,7 +1429,13 @@ impl Agent {
         while let Ok(ev) = rx.try_recv() {
             on_event(ev);
         }
-        if stop.is_cancelled() && model_calls < MAX_MODEL_CALLS_PER_TURN {
+        if stop.is_cancelled()
+            && model_calls
+                < match self.turn_call_cap.load(std::sync::atomic::Ordering::Relaxed) {
+                    0 => MAX_MODEL_CALLS_PER_TURN,
+                    n => n.min(MAX_MODEL_CALLS_PER_TURN),
+                }
+        {
             // GDK has finalized cancellation. Preserve committed effects, including tool actions.
             outcome?;
             return Err(TurnCancelled.into());

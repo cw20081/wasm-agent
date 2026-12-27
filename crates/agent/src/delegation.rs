@@ -446,7 +446,7 @@ struct ChildApprover {
 #[cfg_attr(target_arch="wasm32",async_trait(?Send))]
 impl Approver for ChildApprover {
     async fn approve(&self, mut request: ApprovalRequest) -> Decision {
-        request.summary = format!("子代理 {}：{}", self.id, request.summary);
+        request.summary = format!("{}{}", ui_i18n::f("auth.subagent_prefix", &[("model", self.id.clone())]), request.summary);
         self.inner.approve(request).await
     }
 }

@@ -90,6 +90,77 @@ fn main() {
     } else {
         None
     };
+
+    // --routes: three saved profiles on distinct endpoints/kinds plus
+    // task-type routing (high -> strong, low/fallback -> cheap), so UI
+    // tests can prove cross-provider routing without real credentials.
+    if std::env::args().any(|arg| arg == "--routes") {
+        let origin = cfg.base_url.trim_end_matches("/v1").to_owned();
+        let mut strong = llm::ProviderConfig::new(llm::ProviderKind::OpenRouter, "strong-model");
+        strong.base_url = format!("{origin}/strong/v1");
+        strong.context_limit = Some(128000);
+        let mut cheap = llm::ProviderConfig::new(llm::ProviderKind::OpenAi, "cheap-model");
+        cheap.base_url = format!("{origin}/cheap/v1");
+        cheap.context_limit = Some(128000);
+        let entries = [
+            ("default", "Main", cfg.clone(), "p5-fake-api-key"),
+            ("strong", "Strong", strong, "strong-fake-key"),
+            ("cheap", "Cheap", cheap, "cheap-fake-key"),
+        ];
+        for (id, _name, profile_cfg, key) in &entries {
+            file.blobs.insert(
+                format!("provider/{id}/config"),
+                vault
+                    .seal(
+                        &format!("provider/{id}/config"),
+                        &serde_json::to_vec(profile_cfg).unwrap(),
+                    )
+                    .unwrap(),
+            );
+            file.blobs.insert(
+                format!("provider/{id}/key"),
+                vault
+                    .seal(&format!("provider/{id}/key"), key.as_bytes())
+                    .unwrap(),
+            );
+        }
+        let index = serde_json::json!({
+            "active": "default",
+            "default": "default",
+            "entries": entries.iter().map(|(id, name, _, _)| {
+                serde_json::json!({"id": id, "name": name})
+            }).collect::<Vec<_>>(),
+        });
+        file.blobs.insert(
+            "provider/index".into(),
+            vault
+                .seal("provider/index", &serde_json::to_vec(&index).unwrap())
+                .unwrap(),
+        );
+        let routes = serde_json::json!({
+            "enabled": true,
+            "routes": {
+                "high": {"profile": "strong", "model": "strong-model"},
+                "low": {"profile": "cheap", "model": "cheap-model"},
+            },
+            "fallback": {"profile": "cheap", "model": "cheap-model"},
+        });
+        file.blobs.insert(
+            "model_routes".into(),
+            vault
+                .seal("model_routes", &serde_json::to_vec(&routes).unwrap())
+                .unwrap(),
+        );
+    }
+    if std::env::args().any(|arg| arg == "--locale=en") {
+        let prefs = serde_json::json!({"locale": "en", "light": false, "idle_minutes": 15});
+        file.blobs.insert(
+            "ui_preferences".into(),
+            vault
+                .seal("ui_preferences", &serde_json::to_vec(&prefs).unwrap())
+                .unwrap(),
+        );
+    }
     println!(
         "{}",
         serde_json::json!({"vault":file.to_json().unwrap(),"recovery":recovery.to_display().as_str(),"backupCode":backup_code})

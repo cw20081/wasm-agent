@@ -5,7 +5,7 @@ import React, { useState } from 'react';
 export function ProviderBudget({ client, locale, compact = false }) {
   const [snapshot, setSnapshot] = useState(null);
   const [busy, setBusy] = useState(false);
-  const t = (en, zh) => (locale === 'en' ? en : zh);
+  const t = key => globalThis.wasmAgentTranslate?.(key) ?? key;
   let provider, gateway;
   try {
     provider = client.budgetProvider();
@@ -38,10 +38,10 @@ export function ProviderBudget({ client, locale, compact = false }) {
       : '—';
   const period = (value) =>
     ({
-      daily: t('daily', '每日'),
-      weekly: t('weekly', '每週'),
-      monthly: t('monthly', '每月'),
-      yearly: t('yearly', '每年'),
+      daily: t('ui.inline.daily.e0ee028a'),
+      weekly: t('ui.inline.weekly.e87fd966'),
+      monthly: t('ui.inline.monthly.5562eb20'),
+      yearly: t('ui.inline.yearly.e9c2713c'),
     })[value];
   const row = (label, value) => (
     <div>
@@ -53,12 +53,12 @@ export function ProviderBudget({ client, locale, compact = false }) {
       label,
       <>
         {b.scope && <span>({b.scope}) </span>}
-        {period(b.interval)} {t('Limit', '上限')} {money(b.limit)} · {t('Remaining', '剩餘')}{' '}
+        {period(b.interval)} {t('ui.inline.limit.15381001')} {money(b.limit)} · {t('ui.inline.remaining.dfabbaa1')}{' '}
         {money(b.remaining)}
         {b.spent != null && (
           <>
             {' '}
-            · {t('Spent', '已用')} {money(b.spent)}
+            · {t('ui.inline.spent.f0643815')} {money(b.spent)}
           </>
         )}
       </>,
@@ -66,70 +66,64 @@ export function ProviderBudget({ client, locale, compact = false }) {
   return (
     <section
       className={compact ? 'provider-budget' : 'provider-budget settings-block'}
-      aria-label={t('Provider budget', '供應商預算')}
+      aria-label={t('ui.inline.provider_budget.079835e6')}
     >
       <strong>
-        {t('Provider budget', '供應商預算')} {provider}
+        {t('ui.inline.provider_budget.079835e6')} {provider}
       </strong>{' '}
       {gateway && (
         <div>
-          {cap('LiteLLM · ' + t('Key budget', '金鑰預算'), gateway)}
+          {cap('LiteLLM · ' + t('ui.inline.key_budget.e4fc04e4'), gateway)}
           <small>
-            {t('Last response', '上次回應')} {new Date(gateway.observed).toLocaleString(locale)}
+            {t('ui.inline.last_response.47a93f8c')} {new Date(gateway.observed).toLocaleString(locale)}
           </small>
         </div>
       )}
       {!provider ? (
         !gateway && (
           <small>
-            {t('No supported billing API for this profile.', '此連線尚無可用的帳務 API。')}
+            {t('ui.inline.no_supported_billing_api_for_this_profil.f790b677')}
           </small>
         )
       ) : (
         <button type="button" disabled={busy} onClick={refresh}>
-          {busy ? t('Loading…', '查詢中…') : t('Refresh budget', '更新預算')}
+          {busy ? t('ui.inline.loading.46c28ef3') : t('ui.inline.refresh_budget.5009bd5d')}
         </button>
       )}
       {current && (
         <div role="status">
           {!data?.key && !data?.balances ? (
-            t(
-              'Unavailable. Check network access and key permissions.',
-              '查詢失敗，請檢查網路授權與金鑰權限。',
-            )
+            t('ui.inline.unavailable_check_network_access_and_key.7cf2cfe1')
           ) : (
             <>
               {data.key && (
                 <>
-                  {data.key.effective && cap(t('Effective budget', '生效預算'), data.key.effective)}
-                  {data.key.limit != null && cap(t('Key budget', '金鑰預算'), data.key)}
+                  {data.key.effective && cap(t('ui.inline.effective_budget.214685e9'), data.key.effective)}
+                  {data.key.limit != null && cap(t('ui.inline.key_budget.e4fc04e4'), data.key)}
                   {data.key.lifetime != null &&
-                    row(t('Key lifetime spend', '金鑰累計支出'), money(data.key.lifetime))}
+                    row(t('ui.inline.key_lifetime_spend.08386f72'), money(data.key.lifetime))}
                   {data.account ? (
                     <>
-                      {row(t('Account balance', '帳戶餘額'), money(data.account.remaining))}
+                      {row(t('ui.inline.account_balance.59c3b627'), money(data.account.remaining))}
                       {row(
-                        t('Account credits / spent', '帳戶總購額／已用'),
+                        t('ui.inline.account_credits_spent.efc37ef9'),
                         money(data.account.purchased) + ' / ' + money(data.account.spent),
                       )}
                     </>
                   ) : (
                     <div>
-                      {t(
-                        'Account balance unavailable. Check account permissions.',
-                        '無法取得帳戶餘額，請確認帳戶權限。',
-                      )}
+                      {t('ui.inline.account_balance_unavailable_check_accoun.e6346096')}
                     </div>
                   )}
                 </>
               )}
               {data.balances?.map((b) => (
                 <div key={b.currency}>
-                  {t('Account balance', '帳戶餘額')} {money(b.remaining, b.currency)}
+                  {t('ui.inline.account_balance.59c3b627')} {money(b.remaining, b.currency)}
                 </div>
               ))}
               <small>
-                {t('Updated', '更新時間')} {current.at.toLocaleString(locale)}
+                {t('ui.inline.updated.8e160d0b')} {current.at.toLocaleString(locale)}
               </small>
             </>
           )}
