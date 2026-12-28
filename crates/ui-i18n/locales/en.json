@@ -1,4 +1,8 @@
 {
+  "ui.sync.provider": "Cloud provider",
+  "ui.sync.manage": "Manage connection",
+  "ui.sync.add": "Add sync connection",
+  "ui.sync.manual": "Manual transfer without a cloud session lock",
   "ui.sync.workspace": "Workspace sync",
   "ui.sync.choose_one": "Use one workspace sync provider. Remove the saved connection before switching providers.",
   "ui.sync.remove": "Remove saved {provider} connection",

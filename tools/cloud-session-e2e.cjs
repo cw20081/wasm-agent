@@ -20,7 +20,10 @@ module.exports = async function cloudSessions(a, b, provider, secret, fault) {
   }
   async function enroll(device) {
     await settings(device);
-    await device.page.click('#' + provider + '-sync > summary');
+    const picker = device.page.locator('#workspace-sync-provider');
+    if (await picker.count()) await picker.selectOption(provider);
+    await device.page.click('#workspace-sync-edit');
+    await device.page.click('#' + provider + '-sync .sync-manual > summary');
   }
   await enroll(a);
   await action(a, '#cloud-' + provider);

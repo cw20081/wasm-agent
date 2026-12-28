@@ -15,13 +15,21 @@ import { bytes, newKey, s3Store, requestEnrollment, approveEnrollment } from './
 import { driveStore, createDriveIndex } from './drive.mjs';
 import { syncLocal } from './sync-local.js';
 
+const syncLabels = { drive: 'Google Drive · appDataFolder', s3: 'S3 / R2 / MinIO' };
+
 export function Connections({ client, running, locale, onCloud, tr }) {
   const t = (en, zh) => (locale === 'en' ? en : zh);
   const manager = connections(client);
-  const requireSyncProvider = kind => {
+  const requireSyncProvider = (kind, target) => {
     if (linked() || !manager.canSync(kind)) throw Error('ui.sync.choose_one');
+    if (target) manager.assertSyncTarget(kind, target);
   };
   const cloud = linked() && sessionStatus(client);
+  const savedTargets = Object.keys(syncLabels).filter(kind => manager.get(kind));
+  const [syncChoice, setSyncChoice] = useState('s3');
+  const [syncEditor, setSyncEditor] = useState(false);
+  const selectedSync = savedTargets.length === 1 ? savedTargets[0] : syncChoice;
+  const showSyncEditor = !cloud && savedTargets.length < 2 && syncEditor;
   const [config, set] = useState({ region: 'auto', prefix: 'wasm-agent' });
   const [message, notice] = useState(''),
     [pending, wait] = useState(false);
@@ -86,7 +94,7 @@ export function Connections({ client, running, locale, onCloud, tr }) {
     };
     if (exclusive) return onCloud({kind:'drive', config:{id, token, ...options}});
     const { conflicts } = await syncLocal(client, driveStore(token, id), options, undefined, {
-      before: () => requireSyncProvider('drive'),
+      before: () => requireSyncProvider('drive', {id}),
       persist: ({ checkpoint, references }) =>
         manager.save('drive', { id, token, syncKey, checkpoint, references }),
     });
@@ -126,7 +134,7 @@ export function Connections({ client, running, locale, onCloud, tr }) {
     if (exclusive) return onCloud({kind:'s3',config:options});
     const { conflicts } = await syncLocal(client, s3Store(connection), options,
       rotate ? config.syncKey : undefined, {
-        before: () => requireSyncProvider('s3'),
+        before: () => requireSyncProvider('s3', connection),
         persist: ({ checkpoint, references }) => manager.save('s3', {
           ...connection,
           syncKey: rotate ? config.syncKey : connection.syncKey,
@@ -357,13 +365,30 @@ export function Connections({ client, running, locale, onCloud, tr }) {
       <fieldset className="sync-provider-options" disabled={running || pending}>
         <legend>{tr('ui.sync.workspace')}</legend>
         <p>{tr('ui.sync.choose_one')}</p>
+        {!cloud && savedTargets.length < 2 && (
+          <div className="sync-provider-picker">
+            {savedTargets.length === 0 ? (
+              <label htmlFor="workspace-sync-provider">
+                {tr('ui.sync.provider')}
+                <select id="workspace-sync-provider" value={syncChoice} disabled={syncEditor}
+                  onChange={event => setSyncChoice(event.currentTarget.value)}>
+                  {Object.entries(syncLabels).map(([kind, label]) =>
+                    <option key={kind} value={kind}>{label}</option>)}
+                </select>
+              </label>
+            ) : <strong>{syncLabels[selectedSync]}</strong>}
+            <button type="button" id="workspace-sync-edit" aria-expanded={syncEditor}
+              onClick={() => setSyncEditor(!syncEditor)}>
+              {tr(syncEditor ? 'ui.close.c7fdddf7' : savedTargets.length ? 'ui.sync.manage' : 'ui.sync.add')}
+            </button>
+          </div>
+        )}
         {!cloud && ['drive', 's3'].map(kind => manager.get(kind) && !manager.canSync(kind) && (
           <button type="button" key={kind} onClick={() => run(() => manager.forget(kind))}>
             {tr('ui.sync.remove', {provider: kind === 'drive' ? 'Google Drive' : 'S3 / R2 / MinIO'})}
           </button>
         ))}
-        {!cloud && manager.canSync('drive') && <details id="drive-sync" name="workspace-sync-provider">
-          <summary><Icon name="chevron" size={16}/> Google Drive · appDataFolder (experimental)</summary>
+        {showSyncEditor && selectedSync === 'drive' && <section id="drive-sync" aria-label={syncLabels.drive}>
           <p>
             {t(
               'Use a drive.appdata access token. Create the index only on the first device. Save its ID and sync key separately. A strong ETag is required.',
@@ -430,14 +455,18 @@ export function Connections({ client, running, locale, onCloud, tr }) {
           >
             {t('Copy key', '複製鑰匙')}
           </button>
-          <button type="button" onClick={() => run(() => drive())}>
-            {t('Sync and reload', '同步並重開')}
-          </button>
+          <details className="sync-manual">
+            <summary><Icon name="chevron" size={16}/> {tr('ui.sync.manual')}</summary>
+            <button type="button" onClick={() => run(() => drive())}>
+              {t('Sync and reload', '同步並重開')}
+            </button>
+          </details>
           <button
             type="button"
             onClick={() =>
               run(() => {
                 manager.forget('drive');
+                setSyncEditor(false);
                 authorize('');
                 selectIndex('');
                 setDriveKey('');
@@ -450,9 +479,8 @@ export function Connections({ client, running, locale, onCloud, tr }) {
           <button type="button" id="cloud-drive" onClick={()=>run(()=>drive(true))}>
             {t('Open exclusive cloud session', '開啟獨佔雲端工作階段')}
           </button>
-        </details>}
-        {!cloud && manager.canSync('s3') && <details id="s3-sync" name="workspace-sync-provider">
-          <summary><Icon name="chevron" size={16}/> S3 / R2 / MinIO</summary>
+        </section>}
+        {showSyncEditor && selectedSync === 's3' && <section id="s3-sync" aria-label={syncLabels.s3}>
           <p>
             {t(
               'Sync all sandbox files, chats, theme and language. Use a private prefix. Save the sync key separately before the first sync. Leave endpoint blank to reuse the saved connection.',
@@ -544,14 +572,18 @@ export function Connections({ client, running, locale, onCloud, tr }) {
               )}
             </button>
           </details>
-          <button type="button" id="sync-now" onClick={() => run(() => sync())}>
-            {t('Sync and reload', '同步並重開')}
-          </button>
+          <details className="sync-manual">
+            <summary><Icon name="chevron" size={16}/> {tr('ui.sync.manual')}</summary>
+            <button type="button" id="sync-now" onClick={() => run(() => sync())}>
+              {t('Sync and reload', '同步並重開')}
+            </button>
+          </details>
           <button
             type="button"
             onClick={() =>
               run(() => {
                 manager.forget('s3');
+                setSyncEditor(false);
                 set({});
                 notice('S3 ×');
               })
@@ -562,7 +594,7 @@ export function Connections({ client, running, locale, onCloud, tr }) {
           <button type="button" id="cloud-s3" onClick={()=>run(()=>sync(false,true))}>
             {t('Open exclusive cloud session', '開啟獨佔雲端工作階段')}
           </button>
-        </details>}
+        </section>}
       </fieldset>
       {code && (
         <p>

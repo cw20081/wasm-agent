@@ -100,8 +100,10 @@ export async function changeSession(client, { initial, release, recover, credent
   }
   return withMaintenance(
     async (worker) => {
-      if (initial && (linked() || !connections(client).canSync(initial.kind)))
-        throw Error('ui.sync.choose_one');
+      if (initial) {
+        if (linked()) throw Error('ui.sync.choose_one');
+        connections(client).assertSyncTarget(initial.kind, initial.config);
+      }
       if (!initial) await worker('cloud-pause', true);
       if (credentials) {
         const fields =

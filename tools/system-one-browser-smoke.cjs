@@ -317,6 +317,11 @@ async function main() {
     await page.getByRole('status').filter({hasText:/valid answers|正確回應/}).waitFor();
     const useDecision = page.getByLabel(/Use System 1|使用 System 1/);
     const decisionSettings = page.locator('.settings-block').filter({has:useDecision});
+    const help = decisionSettings.locator('[data-info-tip]');
+    await help.click();
+    assert.equal(await help.getAttribute('aria-expanded'), 'true');
+    await help.click();
+    assert.equal(await help.getAttribute('aria-expanded'), 'false');
     const originalViewport = page.viewportSize();
     for (const width of [320, 390, 1024]) {
       await page.setViewportSize({width, height: 780});
@@ -336,13 +341,24 @@ async function main() {
     const settingsTabs = page.locator('#settings').getByRole('tab');
     for (const tab of await settingsTabs.all()) {
       await tab.click();
+      const helpButtons = page.locator('#settings [data-info-tip]');
+      for (const helpButton of await helpButtons.all())
+        assert.equal(await helpButton.locator('svg[aria-hidden]').count(), 1);
       assert(await page.locator('#settings .settings-content').evaluate(content =>
         content.scrollWidth <= content.clientWidth + 1), 'Overflow in settings tab ' + await tab.innerText());
     }
-    await page.locator('#connections #drive-sync > summary').click();
-    await page.locator('#connections #s3-sync > summary').click();
-    assert.equal(await page.locator('#connections details[name=workspace-sync-provider][open]').count(),1);
-    assert.equal(await page.locator('#drive-sync').evaluate(panel=>panel.open),false);
+    const picker = page.locator('#workspace-sync-provider');
+    assert.equal(await picker.inputValue(), 's3');
+    await picker.selectOption('drive');
+    await page.click('#workspace-sync-edit');
+    await page.locator('#cloud-drive').waitFor();
+    assert.equal(await page.locator('#s3-sync').count(), 0);
+    assert(await picker.isDisabled());
+    await page.click('#workspace-sync-edit');
+    await picker.selectOption('s3');
+    await page.click('#workspace-sync-edit');
+    await page.locator('#cloud-s3').waitFor();
+    assert.equal(await page.locator('#drive-sync').count(), 0);
     await page.setViewportSize(originalViewport);
     await page.getByRole('tab',{name:/Models|模型/}).click();
     await page.getByLabel(/System 1 provider profile|System 1 provider 設定檔/).selectOption({label:'Clef test'});

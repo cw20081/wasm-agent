@@ -16,10 +16,12 @@ test('a workspace uses one sync provider while integrations coexist', () => {
     manager.save('drive', { id: 'first' });
     assert.equal(manager.canSync('drive'), true);
     assert.equal(manager.canSync('s3'), false);
-    assert.throws(() => manager.save('s3', { bucket: 'second' }), /ui.sync.choose_one/);
+    assert.throws(() => manager.save('s3', { endpoint: 'https://storage.example', bucket: 'second' }), /ui.sync.choose_one/);
+    assert.throws(() => manager.assertSyncTarget('drive', {id: 'different'}), /ui.sync.choose_one/);
     manager.forget('drive');
-    manager.save('s3', { bucket: 'second' });
+    manager.save('s3', { endpoint: 'https://storage.example', bucket: 'second' });
     assert.throws(() => manager.save('drive', { id: 'first' }), /ui.sync.choose_one/);
+    assert.throws(() => manager.assertSyncTarget('s3', {endpoint: 'https://storage.example', bucket: 'second', prefix: 'different'}), /ui.sync.choose_one/);
     assert.ok(manager.get('github'));
     assert.ok(manager.get('documents'));
   } finally {
