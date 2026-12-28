@@ -100,14 +100,19 @@ async function restoreSessions(client, log, index, local, result) {
 
 // Only app-owned OPFS. External directory handles, plugin grants, credentials,
 // schedules and idle/security preferences never enter the shared index.
-export function syncLocal(client, store, config, rotateTo) {
+export function syncLocal(client, store, config, rotateTo, { before, persist } = {}) {
   async function manualStore(name, ...args) {
     const response = await store(name, ...args);
     if (name === 'head' && response?.data && isSessionHead(response.data))
       throw Error('Use exclusive cloud session for this workspace.');
     return response;
   }
-  return withMaintenance(() => syncUnderMaintenance(client, manualStore, config, rotateTo));
+  return withMaintenance(async () => {
+    before?.();
+    const result = await syncUnderMaintenance(client, manualStore, config, rotateTo);
+    persist?.(result);
+    return result;
+  });
 }
 
 export async function syncUnderMaintenance(client, store, config, rotateTo) {

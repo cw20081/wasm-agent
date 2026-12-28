@@ -1,3 +1,4 @@
+import {Icon} from './icon.jsx';
 import { stateScript } from './app-shelf.mjs';
 import { SaveSheet, AppShelf } from './app-shelf.jsx';
 import React, { useEffect, useRef, useState } from 'react';
@@ -54,7 +55,7 @@ export function AppWindow({ app, title, tr, close, revise }) {
       <div className="app-head">
         <strong>{title}</strong>
         <button className="app-close" onClick={close} aria-label={tr('ui.close.c7fdddf7')}>
-          ×
+          <Icon name="close"/>
         </button>
       </div>
       <div className="app-actions">

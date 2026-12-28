@@ -1,3 +1,4 @@
+import {Icon} from './icon.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { Modal, Stack, Group, Text, Button, Textarea, TextInput, Progress } from '@mantine/core';
 import { AppWindow } from './app-preview.jsx';
@@ -136,7 +137,7 @@ export function CampaignDialog({ client, tr, close, ask }) {
                   data-role={step.id}
                   style={{ borderBottom: '1px solid #8098a944', padding: '12px 0' }}
                 >
-                  <Text fw={600}>{t(step.id)} ✓</Text>
+                  <Text fw={600}>{t(step.id)} <Icon name="check" size={16}/></Text>
                   <Text size="sm" style={{ whiteSpace: 'pre-wrap' }}>
                     {step.id === 'media'
                       ? t('search') +

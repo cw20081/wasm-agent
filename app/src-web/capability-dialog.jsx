@@ -1,3 +1,4 @@
+import {Icon} from './icon.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { Button, Group, Modal, TextInput, Textarea, NativeSelect } from '@mantine/core';
 import { matchRows, parameterNames, recipeCommand, recipeFile } from './capabilities.mjs';
@@ -316,7 +317,7 @@ function Catalog({ rows, query, filter, search, choose, tr }) {
             onMouseMove={() => setCursor(i)}
           >
             <span className="cap-symbol">
-              {row.kind === 'skill' ? '✦' : row.kind === 'recipe' ? '≡' : '⌘'}
+              <Icon name={row.kind === 'skill' ? 'sparkle' : row.kind === 'recipe' ? 'list' : 'tool'}/>
             </span>
             <span>
               <strong>{row.title}</strong>
@@ -451,7 +452,7 @@ export function CapabilityDialog({ tr, searchTerms, request, plugins, draft, clo
                 <small>{tr('ui.cap.keys')}</small>
                 {!data.readOnly && (
                   <Button variant="light" id="cap-create" onClick={() => choose({ kind: 'create' })}>
-                    ＋ {tr('ui.cap.create')}
+                    <Icon name="plus"/> {tr('ui.cap.create')}
                   </Button>
                 )}
               </Group>

@@ -71,14 +71,19 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
     async function setup() {
       await page.click('#settings-toggle');
       await page.getByRole('tab', { name: '應用程式' }).click();
-      await page.click('#drive-sync summary');
+      const picker = page.locator('#workspace-sync-provider');
+      if (await picker.count()) await picker.selectOption('drive');
+      await page.click('#workspace-sync-edit');
+      await page.click('#drive-sync .sync-manual > summary');
     }
     const panel = page.locator('#drive-sync');
     const token = panel.getByLabel('Access token');
     const press = () => panel.getByText('同步並重開', { exact: true }).click();
     const error = async (text) => {
       await press();
-      await page.locator('#connections > pre').filter({ hasText: text }).waitFor();
+      const status = page.locator('#connections > pre');
+      await status.waitFor();
+      assert.match(await status.innerText(), typeof text === 'string' ? new RegExp(text) : text);
     };
     const sync = async () => {
       await Promise.all([page.waitForEvent('domcontentloaded', { timeout: 60000 }), press()]);
@@ -120,6 +125,11 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
   assert.equal(await b.file(), 'first secret');
   await b.file('offline edit');
   await b.setup();
+  await b.panel.getByLabel('Index ID').fill('different-index');
+  await b.panel.locator('input[type=password]').last().fill(key);
+  await b.error(/每個工作區只能使用一個同步服務|Use one workspace sync provider|ui.sync.choose_one/);
+  assert.equal(revision, 2);
+  await b.panel.getByLabel('Index ID').fill(head);
   revoked = true;
   await b.error('expired');
   revoked = false;

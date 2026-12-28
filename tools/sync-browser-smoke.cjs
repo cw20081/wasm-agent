@@ -112,8 +112,9 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
           await page.getByText('Provider ✓', { exact: true }).waitFor();
           console.log('PASS optional separately encrypted provider transfer');
         }
-        if (!(await page.locator('#s3-sync').evaluate((el) => el.open)))
-          await page.click('#s3-sync > summary');
+        if (!(await page.locator('#s3-sync').count())) await page.click('#workspace-sync-edit');
+        const manual = page.locator('#s3-sync .sync-manual');
+        if (!(await manual.evaluate(el => el.open))) await manual.locator('summary').click();
         if (first) {
           for (const [name, value] of Object.entries(config)) {
             if (page === b.page && name === 'syncKey') continue;
@@ -121,16 +122,16 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
           }
           if (page === b.page) {
             const sender = a.page;
-            await page.click('#s3-sync details summary');
+            await page.click('#s3-sync details:not(.sync-manual) summary');
             await page.getByText('產生加入請求', { exact: true }).click();
-            await page.locator('#s3-sync code').waitFor();
-            expectedFingerprint = await page.locator('#s3-sync code').innerText();
+            await page.locator('#s3-sync details:not(.sync-manual) code').waitFor();
+            expectedFingerprint = await page.locator('#s3-sync details:not(.sync-manual) code').innerText();
             assert.match(expectedFingerprint, /^[a-f0-9]{64}$/);
             const request = await page.inputValue('#s3-sync textarea');
             await sender.click('#settings-toggle');
             await sender.getByRole('tab', { name: '應用程式' }).click();
-            await sender.click('#s3-sync summary');
-            await sender.click('#s3-sync details summary');
+            await sender.click('#workspace-sync-edit');
+            await sender.click('#s3-sync details:not(.sync-manual) summary');
             await sender.fill('#s3-sync textarea', request);
             await sender.getByText('核准並產生回覆', { exact: true }).click();
             await sender.waitForFunction(
@@ -147,8 +148,8 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
           }
         }
         if (replacement) await page.fill('#sync-syncKey', replacement);
-        if (rotate && !(await page.locator('#s3-sync details').evaluate((el) => el.open)))
-          await page.click('#s3-sync details summary');
+        if (rotate && !(await page.locator('#s3-sync details:not(.sync-manual)').evaluate((el) => el.open)))
+          await page.click('#s3-sync details:not(.sync-manual) summary');
         await page.locator('#sync-now').waitFor();
         const nav = page.waitForEvent('domcontentloaded', { timeout: 60000 });
         const submit = rotate
@@ -246,10 +247,12 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
     console.log(
       'PASS GitHub denied write made zero requests, approved write made one (controlled endpoint)',
     );
-    await p.click('#drive-sync summary');
+    if (await p.locator('#s3-sync').count()) await p.click('#workspace-sync-edit');
+    await p.locator('#workspace-sync-provider').selectOption('drive');
+    await p.click('#workspace-sync-edit');
     await p.locator('#drive-sync').getByText('產生鑰匙', { exact: true }).click();
     assert(await p.locator('#drive-sync input[type=password]').last().inputValue());
-    assert.equal(await p.inputValue('#sync-syncKey'), '');
+    assert.equal(await p.locator('#sync-syncKey').count(), 0);
     await p.getByLabel('Public OAuth Client ID', { exact: true }).fill('public-fixture');
     let challenge;
     await p.context().route('https://accounts.google.com/**', (route) => {

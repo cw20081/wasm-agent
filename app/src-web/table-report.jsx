@@ -1,3 +1,4 @@
+import {Icon} from './icon.jsx';
 import React, { useMemo, useRef, useState } from 'react';
 import { Modal } from '@mantine/core';
 import { amount, maxBytes, readTable, summarize } from './table-report.mjs';
@@ -47,7 +48,7 @@ export function FirstReport({ tr, open }) {
         <Chart report={report} />
       </div>
       <button type="button" className="report-primary" onClick={() => open(sample(tr))}>
-        {tr('ui.table.try')} →
+        {tr('ui.table.try')} <Icon name="arrow" size={16}/>
       </button>
       <button type="button" onClick={() => open('')}>
         {tr('ui.table.import')}

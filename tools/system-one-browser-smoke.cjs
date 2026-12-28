@@ -317,6 +317,51 @@ async function main() {
     await page.getByRole('status').filter({hasText:/valid answers|正確回應/}).waitFor();
     const useDecision = page.getByLabel(/Use System 1|使用 System 1/);
     const decisionSettings = page.locator('.settings-block').filter({has:useDecision});
+    const help = decisionSettings.locator('[data-info-tip]');
+    await help.click();
+    assert.equal(await help.getAttribute('aria-expanded'), 'true');
+    await help.click();
+    assert.equal(await help.getAttribute('aria-expanded'), 'false');
+    const originalViewport = page.viewportSize();
+    for (const width of [320, 390, 1024]) {
+      await page.setViewportSize({width, height: 780});
+      await decisionSettings.scrollIntoViewIfNeeded();
+      assert(await decisionSettings.evaluate(section => {
+        const content = section.closest('.settings-content');
+        const heading = section.querySelector('.info-heading');
+        const title = heading.querySelector('h3').getBoundingClientRect();
+        const icon = heading.querySelector('button').getBoundingClientRect();
+        const checkbox = section.querySelector('input[type=checkbox]').getBoundingClientRect();
+        return content.scrollWidth <= content.clientWidth + 1 &&
+          Math.abs(title.top + title.height / 2 - icon.top - icon.height / 2) <= 2 &&
+          checkbox.top >= heading.getBoundingClientRect().bottom;
+      }), 'System 1 layout at width ' + width);
+    }
+    await page.setViewportSize({width:390,height:780});
+    const settingsTabs = page.locator('#settings').getByRole('tab');
+    for (const tab of await settingsTabs.all()) {
+      await tab.click();
+      const helpButtons = page.locator('#settings [data-info-tip]');
+      for (const helpButton of await helpButtons.all())
+        assert.equal(await helpButton.locator('svg[aria-hidden]').count(), 1);
+      assert(await page.locator('#settings .settings-content').evaluate(content =>
+        content.scrollWidth <= content.clientWidth + 1), 'Overflow in settings tab ' + await tab.innerText());
+    }
+    const picker = page.locator('#workspace-sync-provider');
+    assert.equal(await picker.inputValue(), 's3');
+    await picker.selectOption('drive');
+    await page.click('#workspace-sync-edit');
+    await page.locator('#cloud-drive').waitFor();
+    assert.equal(await page.locator('#s3-sync').count(), 0);
+    assert(await picker.isDisabled());
+    await page.click('#workspace-sync-edit');
+    await picker.selectOption('s3');
+    await page.click('#workspace-sync-edit');
+    await page.locator('#cloud-s3').waitFor();
+    assert.equal(await page.locator('#drive-sync').count(), 0);
+    await page.setViewportSize(originalViewport);
+    await page.getByRole('tab',{name:/Models|模型/}).click();
+    await page.getByLabel(/System 1 provider profile|System 1 provider 設定檔/).selectOption({label:'Clef test'});
     await decisionSettings.getByLabel(/^Model$|^模型$/).fill('routed-model');
     await useDecision.check();
     await decisionSettings.getByRole('button',{name:/^Save$|^儲存$/}).click();
@@ -455,12 +500,12 @@ async function main() {
     await page.locator('#settings-toggle').click();
     await page.getByRole('tab',{name:/Models|模型/}).click();
     const savedProviders = page.locator('#profiles > div');
-    const activeProvider = await savedProviders.filter({hasText:'✓'}).textContent();
+    const activeProvider = await savedProviders.and(page.locator('[aria-current=true]')).textContent();
     await savedProviders.filter({hasText:'Cloudflare decision'}).getByRole('button',{name:/^Edit$|^改$/}).click();
     await page.locator('#provider-name').fill('Cloudflare renamed');
     await page.locator('#provider-form button[type=submit]').click();
     await savedProviders.filter({hasText:'Cloudflare renamed'}).waitFor();
-    assert.equal(await savedProviders.filter({hasText:'✓'}).textContent(),activeProvider);
+    assert.equal(await savedProviders.and(page.locator('[aria-current=true]')).textContent(),activeProvider);
     await page.getByLabel(/System 1 provider profile|System 1 provider 設定檔/).selectOption({label:'Cloudflare renamed'});
     await page.getByRole('button',{name:/Test System 1 compatibility|測試 System 1 相容性/}).click();
     await page.getByRole('status').filter({hasText:/valid answers|正確回應/}).waitFor();

@@ -1,8 +1,9 @@
+import {Icon} from './icon.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { captureState, listVersions, readVersion, removeVersion, saveVersion } from './app-shelf.mjs';
 
-function Sheet({ title, close, children }) {
+function Sheet({ title, close, children, tr }) {
   const ref = useRef(null);
   useEffect(() => {
     const node = ref.current;
@@ -21,8 +22,8 @@ function Sheet({ title, close, children }) {
     >
       <div className="app-head">
         <strong>{title}</strong>
-        <button className="sheet-close" onClick={close} aria-label={title + ' ×'}>
-          ×
+        <button className="sheet-close" onClick={close} aria-label={tr('ui.close.c7fdddf7')}>
+          <Icon name="close"/>
         </button>
       </div>
       {children}
@@ -74,7 +75,7 @@ export function SaveSheet({ app, source, frame, title, tr, close }) {
     }
   }
   return (
-    <Sheet
+    <Sheet tr={tr}
       title={t('save')}
       close={() => {
         if (!busy) close(false);
@@ -175,7 +176,7 @@ export function AppShelf({ client, tr, close, renderApp }) {
     (item.title + ' ' + item.origin).toLowerCase().includes(query.trim().toLowerCase()),
   );
   return (
-    <Sheet title={t('title')} close={close}>
+    <Sheet tr={tr} title={t('title')} close={close}>
       <input
         type="search"
         aria-label={t('search')}

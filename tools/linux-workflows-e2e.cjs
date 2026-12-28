@@ -529,7 +529,8 @@ const server = http.createServer(async (req, res) => {
       }
       await page.click('#settings-toggle');
       await page.getByRole('tab',{name:'應用程式'}).click();
-      await page.click('#s3-sync summary');
+      await page.click('#workspace-sync-edit');
+      await page.click('#s3-sync .sync-manual > summary');
       for(const [field,value] of Object.entries(config))await page.fill('#sync-'+field,value);
       const syncStart=Date.now();
       const loaded=page.waitForEvent('domcontentloaded',{timeout:180000});

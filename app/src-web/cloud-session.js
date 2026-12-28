@@ -90,6 +90,7 @@ async function transfer(client, record, lock) {
 // before sending a write so a lost response can be reconciled after restart.
 export async function changeSession(client, { initial, release, recover, credentials } = {}) {
   await claimTab();
+  if (initial && !connections(client).canSync(initial.kind)) throw Error('ui.sync.choose_one');
   if (initial && linked()) throw Error('Already linked to a cloud workspace');
   const record = initial ? { ...initial, phase: 'standby' } : load(client);
   // Persist intent before waiting for workers or doing network I/O.
@@ -99,6 +100,10 @@ export async function changeSession(client, { initial, release, recover, credent
   }
   return withMaintenance(
     async (worker) => {
+      if (initial) {
+        if (linked()) throw Error('ui.sync.choose_one');
+        connections(client).assertSyncTarget(initial.kind, initial.config);
+      }
       if (!initial) await worker('cloud-pause', true);
       if (credentials) {
         const fields =

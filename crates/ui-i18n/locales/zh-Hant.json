@@ -1,4 +1,11 @@
 {
+  "ui.sync.provider": "雲端服務",
+  "ui.sync.manage": "管理連線",
+  "ui.sync.add": "新增同步連線",
+  "ui.sync.manual": "手動傳輸（不取得雲端工作階段鎖）",
+  "ui.sync.workspace": "工作區同步",
+  "ui.sync.choose_one": "每個工作區只能使用一個同步服務。更換服務前，請先移除原有連線。",
+  "ui.sync.remove": "移除已儲存的 {provider} 連線",
   "ui.cap.run": "送出任務",
   "ui.cap.existing": "已有同名工作流程，請改用其他名稱。",
   "ui.cap.help.browser_tab": "在分頁中導覽、查詢資訊及準備預約。",
