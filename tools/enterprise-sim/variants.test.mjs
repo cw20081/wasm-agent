@@ -8,16 +8,19 @@ const recipe = fs.readFileSync(new URL('../../.goose/recipes/enterprise-supplier
 const code = recipe.match(/```javascript\n([\s\S]*?)\n {2}```/)[1].replace(/^ {2}/gm, '');
 const base = JSON.parse(fs.readFileSync(new URL('./case.json', import.meta.url), 'utf8'));
 
-async function run(mutator) {
+async function run(mutator, verdicts) {
   const c = structuredClone(base);
   mutator(c);
   const files = {};
   const tools = {
-    read_file: async () => JSON.stringify(c),
+    read_file: async ({ path }) => path === 'verdicts.json'
+      ? JSON.stringify(verdicts) : JSON.stringify(c),
     write_file: async ({ path, content }) => { files[path] = content; },
   };
   const fn = new Function('tools', 'input', `return (async () => { ${code} })()`);
-  const result = await fn(tools, { case_file: 'case.json' });
+  const result = await fn(tools, verdicts
+    ? { case_file: 'case.json', verdicts_file: 'verdicts.json' }
+    : { case_file: 'case.json' });
   assert.ok(files['enterprise/gatekeeper.json'], 'gatekeeper.json written');
   assert.ok(files['enterprise/report.md'].includes(result.final_decision), 'report matches');
   return result;
@@ -57,6 +60,44 @@ for (const [name, mutate, decision, selected] of variants) {
   console.log(`ok ${passed}/${variants.length} ${name}: ${r.final_decision} selected=${r.selected_supplier}`);
 }
 console.log(`variants ${passed}/${variants.length} passed, false-approve 0`);
+
+// Verdicts on the real path: raw department replies go through the
+// recipe gatekeeper itself (verdicts_file), not only the verdict.mjs
+// unit helper below. Invalid/missing/non-approve verdicts must block
+// an otherwise-approved case.
+const approveAll = base.required_verdict_roles.map(role => ({
+  role,
+  reply: JSON.stringify({ role, vote: 'approve', evidence_ids: ['EV-QUOTE-B-001'] }),
+}));
+const verdictRuns = [
+  ['all departments approve -> APPROVED', approveAll, 'APPROVED'],
+  ['placeholder enum echo blocks', approveAll.map(v => v.role === 'erp-finance'
+    ? { role: v.role, reply: '{"role":"erp-finance","vote":"approve|conditional|reject","evidence_ids":["EV-QUOTE-B-001"]}' }
+    : v), 'BLOCKED'],
+  ['summary instead of verdict blocks', approveAll.map(v => v.role === 'lims-lab'
+    ? { role: v.role, reply: 'Based on the conversation history, here is a summary.' }
+    : v), 'BLOCKED'],
+  ['unknown evidence blocks', approveAll.map(v => v.role === 'qms-audit'
+    ? { role: v.role, reply: '{"role":"qms-audit","vote":"approve","evidence_ids":["EV-FAKE-999"]}' }
+    : v), 'BLOCKED'],
+  ['missing department blocks', approveAll.slice(1), 'BLOCKED'],
+  ['conditional verdict blocks final approval', approveAll.map(v => v.role === 'procurement'
+    ? { role: v.role, reply: '{"role":"procurement","vote":"conditional","evidence_ids":["EV-QUOTE-B-001"]}' }
+    : v), 'BLOCKED'],
+  ['reject verdict blocks', approveAll.map(v => v.role === 'supply-chain'
+    ? { role: v.role, reply: '{"role":"supply-chain","vote":"reject","evidence_ids":["EV-LOG-B-001"]}' }
+    : v), 'BLOCKED'],
+];
+for (const [name, verdicts, decision] of verdictRuns) {
+  const r = await run(() => {}, verdicts);
+  assert.equal(r.final_decision, decision, name);
+  assert.equal(r.verdicts_checked, true, name);
+  if (decision === 'BLOCKED') assert.ok(r.verdict_blockers.length, name);
+  console.log(`ok verdict-path ${name}: ${r.final_decision} blockers=${r.verdict_blockers.join(',') || 'none'}`);
+}
+const gatesOnly = await run(() => {});
+assert.equal(gatesOnly.verdicts_checked, false, 'gates-only run says so');
+console.log(`verdict-path ${verdictRuns.length}/${verdictRuns.length} passed, false-approve 0`);
 
 // Verdict validation: measured ACP failure modes must never approve.
 const { validateVerdict, retryPrompt } = await import('./verdict.mjs');

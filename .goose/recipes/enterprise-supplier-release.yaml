@@ -5,7 +5,12 @@ instructions: |-
   computes supplier eligibility, risk-adjusted TCO, PPAP rounds and launch
   readiness, writes enterprise/gatekeeper.json and enterprise/report.md.
   Role agents (delegate sub-agents and ACP departments) judge and explain;
-  this recipe alone decides hard gates.
+  this recipe alone decides hard gates. Collect their raw replies into a
+  verdicts file ([{"role": "...", "reply": "<raw reply or object>"}]) and
+  pass verdicts_file: every required role verdict is validated here
+  (concrete vote, known evidence IDs, matching role) and an invalid,
+  missing, conditional, reject or insufficient_data verdict blocks final
+  approval. Without verdicts_file the result is gates-only and says so.
 prompt: |-
   ```javascript
   const raw = await tools.read_file({ path: input.case_file });
@@ -42,10 +47,70 @@ prompt: |-
   if (c.launch.critical_exploitable_cve > 0) launchBlockers.push('CRITICAL_CVE');
   if (!c.launch.customer_psw_approved) launchBlockers.push('PSW_NOT_APPROVED');
   if (c.launch.major_audit_findings_open > 0) launchBlockers.push('MAJOR_AUDIT_OPEN');
-  const finalDecision = selected && rounds.at(-1).decision === 'APPROVED' && !launchBlockers.length
+  // Department verdicts on the real path: raw delegate/ACP replies are
+  // validated here, deterministically, before they can count. Anything
+  // that is not one JSON object with the expected role, a concrete vote
+  // and evidence IDs known to the case is insufficient_data, never
+  // approve. This mirrors tools/enterprise-sim/verdict.mjs; the recipe
+  // is standalone, so the check lives in both places and the variant
+  // sweep exercises this copy through the recipe itself.
+  const knownEvidence = new Set();
+  (function collect(node) {
+    if (Array.isArray(node)) return node.forEach(collect);
+    if (node && typeof node === 'object')
+      for (const [key, value] of Object.entries(node)) {
+        if (key === 'evidence_ids' && Array.isArray(value))
+          value.forEach(id => knownEvidence.add(id));
+        else collect(value);
+      }
+  })(c);
+  const VOTES = ['approve', 'conditional', 'reject', 'insufficient_data'];
+  function validateVerdict(reply, role) {
+    const fail = reason => ({ role, ok: false, reason, vote: 'insufficient_data' });
+    let value = reply;
+    if (typeof reply === 'string') {
+      let body = reply.trim();
+      const fenced = body.match(/^```(?:json)?\n([\s\S]*?)\n```$/);
+      if (fenced) body = fenced[1].trim();
+      try { value = JSON.parse(body); } catch { return fail('not a single JSON object'); }
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+      return fail('not a JSON object');
+    if (value.role !== role) return fail('role mismatch: ' + value.role);
+    if (!VOTES.includes(value.vote))
+      return fail('vote is not a concrete decision: ' + value.vote);
+    const ids = value.evidence_ids ?? value.evidenceIds ?? [];
+    if (!Array.isArray(ids) || !ids.length) return fail('no evidence_ids');
+    const unknown = ids.filter(id => !knownEvidence.has(id));
+    if (unknown.length) return fail('unknown evidence_ids: ' + unknown.join(','));
+    return { role, ok: true, vote: value.vote, evidence_ids: ids };
+  }
+  const verdictBlockers = [];
+  let verdicts = null;
+  if (input.verdicts_file) {
+    const rawVerdicts = await tools.read_file({ path: input.verdicts_file });
+    const entries = JSON.parse(String(rawVerdicts).replace(/^\s*\d+\t/gm, ''));
+    if (!Array.isArray(entries)) throw new Error('verdicts_file must contain a JSON array');
+    const byRole = new Map(entries.map(e => [e.role, e.reply ?? e]));
+    verdicts = (c.required_verdict_roles || []).map(role => {
+      if (!byRole.has(role)) {
+        verdictBlockers.push('VERDICT_MISSING:' + role);
+        return { role, ok: false, reason: 'missing verdict', vote: 'insufficient_data' };
+      }
+      const checked = validateVerdict(byRole.get(role), role);
+      if (!checked.ok) verdictBlockers.push('VERDICT_INVALID:' + role);
+      else if (checked.vote !== 'approve')
+        verdictBlockers.push('VERDICT_' + checked.vote.toUpperCase() + ':' + role);
+      return checked;
+    });
+  }
+  const finalDecision = selected && rounds.at(-1).decision === 'APPROVED'
+    && !launchBlockers.length && !verdictBlockers.length
     ? 'APPROVED' : 'BLOCKED';
   const result = { case_id: c.case_id, selected_supplier: selected, suppliers,
-    ppap_rounds: rounds, launch_blockers: launchBlockers, final_decision: finalDecision };
+    ppap_rounds: rounds, launch_blockers: launchBlockers,
+    verdicts, verdict_blockers: verdictBlockers,
+    verdicts_checked: verdicts !== null, final_decision: finalDecision };
   await tools.write_file({ path: 'enterprise/gatekeeper.json',
     content: JSON.stringify(result, null, 2) + '\n' });
   const lines = suppliers.map(s =>
@@ -56,6 +121,9 @@ prompt: |-
     rounds.map(r => `- PPAP round ${r.round}: ${r.decision}` +
       (r.blockers.length ? ' (' + r.blockers.join(', ') + ')' : '')).join('\n') +
     `\n- Launch blockers: ${launchBlockers.length ? launchBlockers.join(', ') : 'none'}\n` +
+    (verdicts
+      ? verdicts.map(v => `- Verdict ${v.role}: ${v.ok ? v.vote : 'invalid (' + v.reason + ')'}`).join('\n') + '\n'
+      : '- Verdicts: not checked (no verdicts_file; gates only)\n') +
     `- Final decision: ${finalDecision}\n` });
   return result;
   ```
@@ -65,3 +133,7 @@ parameters:
     requirement: optional
     default: uploads/enterprise-case.json
     description: Workspace JSON case file (tools/enterprise-sim/case.json shape)
+  - key: verdicts_file
+    input_type: string
+    requirement: optional
+    description: Workspace JSON array of {"role","reply"} raw department verdicts to validate before final approval

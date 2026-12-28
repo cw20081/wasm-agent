@@ -21,8 +21,13 @@ One lead agent coordinates; no single agent may approve production alone.
 - Every role verdict is short JSON: `role`, `gate`, `vote`
   (`approve|conditional|reject|insufficient_data`), `blocker_codes` from the
   gatekeeper list only, at most 3 `evidence_ids`, one-sentence rationale.
-  A verdict citing an unknown evidence ID or a number absent from the case
-  file is invalid; retry once, then report `needs_attention`.
+  Delegate with the explicit structured contract (`output_format: "json"`
+  plus `output_schema`); dispatch ACP departments with the explicit
+  `[structured]` flag (`@erp-finance [structured] <task>`). Prompt wording
+  alone enables neither. Collect raw replies into a verdicts file and pass
+  `verdicts_file` to the gatekeeper recipe, which validates role, concrete
+  vote and known evidence IDs on the real path; invalid, missing or
+  non-approve verdicts block final approval.
 - Hard gates beat votes: a role may tighten a decision, never loosen a
   gatekeeper blocker. Conditional release needs customer approval, a
   containment plan, a quantity/date cap, and a CAPA owner.

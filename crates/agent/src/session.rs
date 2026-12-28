@@ -1025,12 +1025,20 @@ impl Agent {
         if let Some(previous) = self.context_summary() {
             history.insert(0, Message::assistant().with_text(previous));
         }
-        // Structured tasks (explicit JSON-only verdicts) skip the model
-        // summary entirely: measured enterprise ACP replies echoed the
-        // summary back instead of answering, and summary generation was
-        // most of the ~190s per department on a local model. The task
-        // and verbatim requests already carry the needed facts.
-        let structured = crate::delegation::wants_json_only(task);
+        // Structured tasks are marked explicitly with a leading
+        // `[structured]` flag (never inferred from wording such as
+        // "only JSON"). They skip the model summary entirely: measured
+        // enterprise ACP replies echoed the summary back instead of
+        // answering, and summary generation was most of the ~190s per
+        // department on a local model. The task and verbatim requests
+        // already carry the needed facts.
+        let (structured, task) = match task.strip_prefix("[structured]") {
+            Some(rest) => (true, rest.trim_start()),
+            None => (false, task),
+        };
+        if task.trim().is_empty() {
+            anyhow::bail!("ACP task must contain 1–8192 bytes");
+        }
         let mut summary = String::new();
         if !structured && !history.is_empty() {
             self.delegations.execution.reset();

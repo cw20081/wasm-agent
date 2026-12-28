@@ -198,17 +198,20 @@ const CHAT_FIELDS = ['messages', 'max_tokens', 'temperature', 'top_p', 'top_k',
   'repeat_penalty', 'seed', 'stop', 'response_format', 'tools', 'tool_choice'];
 
 // Tool-definition compaction + progressive disclosure for small local
-// models. A full agent tool catalogue (~35 tools, long descriptions and
-// schemas) measured ~7,509 tokens: it alone overflows a 4,096-context
-// model and dominates CPU prefill on a 16,384 one. Compaction keeps
-// every tool name, required field, type and enum; it only shortens
-// prose (first sentence, capped) and drops schema annotations
-// (description/examples/default/title) that do not change call shape.
-// When even the compacted catalogue exceeds ~35% of the model context,
-// disclose progressively: core tools plus tools whose name/group the
-// latest user message mentions, capped at 12. Larger contexts always
-// receive the full compacted catalogue, so capability is unchanged
-// there; small contexts trade breadth for a prompt that fits at all.
+// models. A full agent tool catalogue alone can overflow a 4,096-context
+// model and dominates CPU prefill on a 16,384 one (real catalogue
+// re-measured in tools/tests/local-llm-compact.test.mjs via
+// `cargo run -p agent --example tool_catalog`). Compaction keeps every
+// tool name, required field, type and enum, and preserves safety
+// sentences (never/must/approval/denied/…) verbatim; it only shortens
+// other prose and drops schema annotations that do not change call
+// shape. When even the compacted catalogue exceeds ~35% of the model
+// context, disclose progressively: core tools plus tools whose
+// name/group recent messages mention, capped at 12. Undisclosed tools
+// are not silently lost: their names are listed to the model, and a
+// `NEED_TOOL: <name>` reply (or a call to an undisclosed tool) triggers
+// one in-plugin re-run with that tool supplied. Larger contexts always
+// receive the full compacted catalogue.
 const CORE_TOOLS = new Set(['delegate', 'read_file', 'write_file', 'list_dir',
   'run_javascript', 'todo_write', 'todo_read', 'str_replace', 'grep']);
 const TOOL_GROUPS = [
@@ -223,40 +226,87 @@ const TOOL_GROUPS = [
   [/plan|task|計畫|任務/, /^task_plan$/],
   [/delete|remove|刪除/, /^delete_file$/],
 ];
+const SAFETY_SENTENCE =
+  /\b(never|must|only|approval|approve|denied|deny|do not|don't|required|exactly|unchanged|untrusted|secrets?|credentials?)\b|不得|必須|禁止|授權|拒絕|不可|只能|未授權/i;
+export function compactDescription(description) {
+  const sentences = String(description || '')
+    .split(/(?<=[.!?。])\s+/).map(s => s.trim()).filter(Boolean);
+  if (!sentences.length) return '';
+  const kept = [sentences[0]];
+  // Safety sentences survive compaction verbatim: dropping "a denied
+  // call must not be retried" to save tokens changes behaviour.
+  for (const sentence of sentences.slice(1))
+    if (SAFETY_SENTENCE.test(sentence) && !kept.includes(sentence))
+      kept.push(sentence);
+  let short = kept.join(' ');
+  if (short.length > 240) {
+    // Keep the first sentence plus as many whole safety sentences as fit.
+    short = kept[0].length > 120 ? `${kept[0].slice(0, 120)}…` : kept[0];
+    for (const sentence of kept.slice(1))
+      if (short.length + sentence.length + 1 <= 240) short += ` ${sentence}`;
+  }
+  return short;
+}
 export function compactSchema(schema) {
   if (!schema || typeof schema !== 'object') return schema;
   if (Array.isArray(schema)) return schema.map(compactSchema);
   const out = {};
   for (const [key, value] of Object.entries(schema)) {
-    if (['description', 'examples', 'example', 'default', 'title', '$schema'].includes(key)) continue;
+    if (['examples', 'example', 'default', 'title', '$schema'].includes(key)) continue;
+    if (key === 'description') {
+      // Schema descriptions that carry a safety constraint are kept
+      // (shortened); purely explanatory ones are dropped.
+      if (typeof value === 'string' && SAFETY_SENTENCE.test(value))
+        out.description = compactDescription(value);
+      continue;
+    }
     out[key] = compactSchema(value);
   }
   return out;
 }
-export function compactTools(tools, messages = [], nCtx = 0) {
-  if (!Array.isArray(tools) || !tools.length) return tools;
-  const compacted = tools.map(tool => {
+const toolName = tool => (tool?.function || tool)?.name || '';
+export function compactCatalogue(tools) {
+  return (tools || []).map(tool => {
     const fn = tool?.function || tool;
-    const description = String(fn?.description || '');
-    const first = description.split(/(?<=[.!?。])\s/)[0];
-    const short = first.length > 72 ? `${first.slice(0, 72)}…` : first;
-    const compactFn = { name: fn?.name, description: short,
+    const compactFn = { name: fn?.name,
+      description: compactDescription(fn?.description),
       parameters: compactSchema(fn?.parameters || { type: 'object', properties: {} }) };
     return tool?.function ? { type: 'function', function: compactFn } : compactFn;
   });
+}
+export function compactTools(tools, messages = [], nCtx = 0) {
+  if (!Array.isArray(tools) || !tools.length) return tools;
+  const compacted = compactCatalogue(tools);
   const estimate = Math.ceil(JSON.stringify(compacted).length / 4);
   if (!nCtx || estimate <= nCtx * 0.35) return compacted;
-  const lastUser = [...messages].reverse()
-    .find(m => m?.role === 'user');
-  const text = (typeof lastUser?.content === 'string'
-    ? lastUser.content
-    : JSON.stringify(lastUser?.content || '')).toLowerCase();
+  // Scan recent messages of every role: a tool result or the model's
+  // own previous turn naming a tool is as good a disclosure signal as
+  // the latest user message.
+  const text = messages.slice(-6).map(m => typeof m?.content === 'string'
+    ? m.content : JSON.stringify(m?.content || '')).join('\n').toLowerCase();
   const disclosed = compacted.filter(tool => {
-    const name = (tool.function || tool).name || '';
+    const name = toolName(tool);
     return CORE_TOOLS.has(name) || text.includes(name)
       || TOOL_GROUPS.some(([pattern, names]) => pattern.test(text) && names.test(name));
   });
   return disclosed.slice(0, 12);
+}
+// Names withheld by progressive disclosure, for the supply note.
+export function undisclosedTools(tools, disclosed) {
+  const shown = new Set((disclosed || []).map(toolName));
+  return (tools || []).map(toolName).filter(name => name && !shown.has(name));
+}
+// A reply asking for (or calling) an undisclosed tool: supply it and
+// re-run once instead of returning a dead end to the agent.
+export function requestedUndisclosedTool(response, undisclosed) {
+  if (!undisclosed?.length) return null;
+  const message = response?.choices?.[0]?.message || {};
+  for (const call of message.tool_calls || []) {
+    const name = call?.function?.name || call?.name;
+    if (undisclosed.includes(name)) return name;
+  }
+  const match = String(message.content || '').match(/NEED_TOOL:\s*([a-z][a-z0-9_]*)/);
+  return match && undisclosed.includes(match[1]) ? match[1] : null;
 }
 export const estimateTokens = value =>
   Math.ceil(JSON.stringify(value ?? null).length / 4);
@@ -264,16 +314,37 @@ export const estimateTokens = value =>
 // When the latest user message explicitly names one disclosed tool to
 // call ("Call the delegate tool exactly once"), force that tool_choice:
 // a 135M model otherwise rambles prose instead of emitting the call.
-// Only an exact tool name in an imperative call context qualifies.
+// Only an exact tool name in an imperative call context qualifies, and
+// any negation ("do not call delegate", 不要呼叫 delegate) disqualifies
+// it outright: forcing a tool the user just forbade is the worst case.
+const TOOL_NEGATION =
+  /\b(do not|don't|dont|never|no need to|without|avoid|stop|not)\b[^.!?。]{0,40}\b(call|use|invoke|using|calling)\b|\b(call|use|invoke)\b[^.!?。]{0,20}\b(not|never)\b|不要|別|勿|禁止|不用|無需|不准|不得/;
 export function explicitToolChoice(tools, messages = []) {
   const lastUser = [...messages].reverse().find(m => m?.role === 'user');
   const text = (typeof lastUser?.content === 'string'
     ? lastUser.content : JSON.stringify(lastUser?.content || '')).toLowerCase();
   if (!/\b(call|use|invoke)\b|呼叫|使用/.test(text)) return null;
-  const named = (tools || []).map(t => (t.function || t).name)
+  if (TOOL_NEGATION.test(text)) return null;
+  const named = (tools || []).map(toolName)
     .filter(name => name && text.includes(name));
   return named.length === 1
     ? { type: 'function', function: { name: named[0] } } : null;
+}
+
+// Generation defaults are conditional, not blanket: a 1024-token cap
+// stops a 135M model looping on a forced tool call or a JSON verdict,
+// but truncates a legitimate long report. Cap only structured/forced
+// replies; leave open-ended generation to the caller's own limit.
+export function applyGenerationDefaults(params) {
+  const structured = params.response_format?.type === 'json_schema'
+    || params.response_format?.type === 'json_object';
+  const forcedTool = params.tool_choice && params.tool_choice !== 'auto'
+    && params.tool_choice !== 'none';
+  if (params.max_tokens === undefined && (structured || forcedTool))
+    params.max_tokens = 1024;
+  if (params.repeat_penalty === undefined && (structured || forcedTool))
+    params.repeat_penalty = 1.1;
+  return params;
 }
 async function chatCompletions(wllama, body, signal) {
   if (bundled?.kind === 'decision') {
@@ -286,16 +357,53 @@ async function chatCompletions(wllama, body, signal) {
     return errorJson(400, { code: 'invalid-request', message: 'chat 請求缺少 messages 陣列。' });
   const params = { abortSignal: signal };
   for (const field of CHAT_FIELDS) if (body[field] !== undefined) params[field] = body[field];
+  let undisclosed = [];
+  let fullCatalogue = null;
   if (params.tools) {
+    fullCatalogue = compactCatalogue(params.tools);
     params.tools = compactTools(params.tools, body.messages, bundled?.nCtx || 0);
+    undisclosed = undisclosedTools(fullCatalogue, params.tools);
+    if (undisclosed.length) {
+      // Progressive disclosure must not silently remove capability:
+      // name the withheld tools and give the model a supply channel.
+      params.messages = [...body.messages, { role: 'system', content:
+        `Additional tools exist but are not loaded this turn: ${undisclosed.join(', ')}. `
+        + 'If the task needs one, reply with exactly NEED_TOOL: <name> and nothing else; '
+        + 'it will be supplied and the turn re-run.' }];
+    }
     if (!params.tool_choice)
       params.tool_choice = explicitToolChoice(params.tools, body.messages) || undefined;
   }
-  // Small models loop without bounds: cap generation and penalize
-  // repetition unless the caller chose otherwise.
-  if (params.max_tokens === undefined) params.max_tokens = 1024;
-  if (params.repeat_penalty === undefined) params.repeat_penalty = 1.1;
-  if (!body.stream) return json(200, await wllama.createChatCompletion(params));
+  applyGenerationDefaults(params);
+  // Withheld tools require a supply check on the finished reply, so
+  // that case runs non-streaming internally and re-emits as SSE below.
+  if (!body.stream || undisclosed.length) {
+    let response = await wllama.createChatCompletion(params);
+    const needed = requestedUndisclosedTool(response, undisclosed);
+    if (needed) {
+      // Supply the requested tool (plus the disclosed set) and re-run
+      // once; a second NEED_TOOL is returned as-is, not looped.
+      const supplied = fullCatalogue.filter(tool =>
+        params.tools.some(t => toolName(t) === toolName(tool)) || toolName(tool) === needed);
+      response = await wllama.createChatCompletion(
+        applyGenerationDefaults({ ...params, tools: supplied, tool_choice: undefined,
+          messages: body.messages }));
+    }
+    if (!body.stream) return json(200, response);
+    const message = response?.choices?.[0]?.message || {};
+    const chunk = { ...response, choices: [{ index: 0,
+      delta: { role: 'assistant', content: message.content || '',
+        ...(message.tool_calls ? { tool_calls: message.tool_calls } : {}) },
+      finish_reason: response?.choices?.[0]?.finish_reason || 'stop' }] };
+    const encoder = new TextEncoder();
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
+      },
+    }), { headers: { 'content-type': 'text/event-stream' } });
+  }
   const stream = await wllama.createChatCompletion({ ...params, stream: true });
   const encoder = new TextEncoder();
   const sse = new ReadableStream({

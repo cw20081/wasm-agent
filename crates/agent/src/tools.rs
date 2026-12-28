@@ -1950,8 +1950,10 @@ impl FileTools {
             ),
             tool(
                 "delegate",
-                "Delegate to another Goose agent (own encrypted session, shared workspace, inherits approval/read-only policy); result arrives before next inference. model overrides the worker model.",
-                json!({"task":{"type":"string"},"model":{"type":"string"}}),
+                "Delegate to another Goose agent (own encrypted session, shared workspace, inherits approval/read-only policy); result arrives before next inference. model overrides the worker model. For verdicts set output_format=json and output_schema (bounded JSON Schema subset) so the reply is validated and retried once instead of trusted.",
+                json!({"task":{"type":"string"},"model":{"type":"string"},
+                    "output_format":{"type":"string","enum":["text","json"]},
+                    "output_schema":{"type":"object","description":"JSON Schema (subset: type/enum/const/required/properties/additionalProperties/items/minItems/maxItems/minLength/maxLength/minimum/maximum) the child JSON reply must match"}}),
                 &["task"],
             ),
             tool(
@@ -2122,7 +2124,19 @@ impl FileTools {
                     .unwrap()
                     .clone()
                     .ok_or("sub-agent runner unavailable")?;
-                hub.enqueue(need("task")?, s("model"), fs, epoch).await
+                let structured = crate::delegation::StructuredOutput {
+                    json: match s("output_format") {
+                        None | Some("text") => false,
+                        Some("json") => true,
+                        Some(other) => {
+                            return Err(format!(
+                                "delegate output_format must be \"text\" or \"json\", got \"{other}\""
+                            ));
+                        }
+                    },
+                    schema: args.get("output_schema").cloned(),
+                };
+                hub.enqueue(need("task")?, s("model"), structured, fs, epoch).await
             }
             "browser_open" => {
                 let browser = self
