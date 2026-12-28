@@ -28,8 +28,11 @@ numbers absent from the case invalidate a verdict. Hard gates beat votes.
    All inference in the simulation is local; do not fall back to a cloud
    provider silently.
 2. Enable `run_javascript` (Settings → Extensions).
-3. Attach `case.json` (as `enterprise-case.json`) and
-   `.goose/recipes/enterprise-supplier-release.yaml`. Delegate the four
+3. Attach `case.json` (as `enterprise-case.json`) and copy the repo
+   example recipe into the workspace at
+   `.goose/recipes/enterprise-supplier-release.yaml` first (example
+   recipes are not seeded into the workspace; use
+   `goose_settings_write`, approval-gated). Delegate the four
    department verdicts with the delegate tool's explicit structured
    contract (`output_format: "json"` plus an `output_schema` requiring
    `role`, `vote` enum and `evidence_ids` — wording in the task alone
@@ -43,7 +46,7 @@ numbers absent from the case invalidate a verdict. Hard gates beat votes.
    final approval. Running without `verdicts_file` is gates-only and
    the result says `verdicts_checked: false`.
 4. Gatekeeper variant sweep (no model):
-   `node tools/enterprise-sim/variants.test.mjs` — 22 mutated cases,
+   `node tools/enterprise-sim/variants.test.mjs` — 25 mutated cases,
    hard gates must never false-approve.
 5. Variant check: change round-2 safety Ppk to 1.66 and re-run the recipe
    with JSON parameters `{"case_file":"uploads/enterprise-case-variant.json"}`; the gate must return
@@ -62,7 +65,11 @@ ACP departments are independent endpoints: in production they are real
 enterprise systems, and their replies remain untrusted data until checked
 against evidence IDs.
 
-## Local-model improvements (measured gaps, 2026-12-28)
+## Local-model improvements (measured gaps, snapshot 2026-12-28)
+
+Numbers in this section and the verification run below are a dated
+snapshot of that day's run, not current measurements — re-measure
+before quoting them as today's state.
 
 - Tool definitions: the local-LLM plugin compacts the agent tool
   catalogue before inference (prose shortened, safety sentences kept
@@ -132,6 +139,8 @@ probe and an open-ended long report. Fixture/cloud chat calls: 0.
   in the UI run; the mechanism is covered by
   `tools/tests/local-llm-compact.test.mjs` (undisclosed-tool supply,
   negation guard, conditional cap, real-catalogue compaction).
-- Regression: cargo workspace 406 passed, node tool tests 26/26,
-  UI i18n catalog 1371 entries OK, variants 22/22, verdict-path 7/7,
-  verdict unit cases 8/8, trunk release build OK.
+- Regression (as of 2026-12-28): cargo workspace 406 passed, node tool
+  tests 26/26, UI i18n catalog 1371 entries OK, variants 22/22,
+  verdict-path 7/7, verdict unit cases 8/8, trunk release build OK.
+  The variant/verdict suites have since grown (see step 4); these
+  counts are the snapshot, not the current suite size.

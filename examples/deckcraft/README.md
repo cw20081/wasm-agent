@@ -77,9 +77,9 @@
 - This directory holds only the standard installable plugin shape:
   `manifest.json`, `deckcraft-plugin-0.20.0.tar.gz`, and this README.
   The manifest references the archive by relative URL
-  (`workspaceArchives`, SHA-256 pinned); the archive (16,664,287 bytes,
+  (`workspaceArchives`, SHA-256 pinned); the archive (16,528,132 bytes,
   SHA-256
-  `f0525b382385f722df5c61c30623a200b4f05861f07f5671c5b301c17c2eff07`)
+  `a7a0ac92441c441f1f4829ea1d9d6a94bd955169a75f8ca5c5bd57c7277d34c8`)
   is committed next to the manifest at the fixed repo path
   `examples/deckcraft/deckcraft-plugin-0.20.0.tar.gz`, so the host
   downloads it from the same directory as the manifest — see Install
@@ -88,7 +88,10 @@
   `tools/mcp-adapter/apps/deckcraft/` and is wasm-agent-side code under
   this repo's licence; the archive contains the fork-built wasm, so
   redistributing it means redistributing DeckCraft under MIT OR
-  Apache-2.0 with its notices.
+  Apache-2.0 with its notices. The archive therefore carries the
+  upstream `LICENSE-MIT`, `LICENSE-APACHE`, and `NOTICE` verbatim at
+  its root (the adapter shell files in the archive are wasm-agent-side
+  code under this repo's Apache-2.0 licence).
 
 DeckCraft's desktop automation is an MCP server over stdio
 (`deckcraft-cli mcp`): tools (`new_presentation`, `add_slide`,

@@ -49,7 +49,7 @@
   簽章／驗證器）。Userscript identity（含 `buildHash`）由 script
   自報，app 無法讀取已安裝 script 計算雜湊：改過的 script 回報
   相同 `buildHash` 仍判 native。逐檔自我完整性檢查僅 extension 有。
-- 自動允許仍會詢問陌生網域、記憶變更、排程異動及插件安裝或更新。companion 過濾詞（只適用瀏覽器控制操作）命中一律跳審核卡，即使自動允許也不例外；MCP 和已安裝插件工具仍可能直接執行。陌生卡可選「僅本次（不記住）」或「允許並記住」；瀏覽
+- 自動允許仍會詢問陌生網域、記憶變更、排程建立／移除（列出不跳）、插件安裝或更新、插件 `github_issue` 建立，以及已啟用 standing rule 標記 `ask` 的操作——陌生網域不是唯一例外；`knowledge_write` 在自動允許下不跳卡。companion 過濾詞（只適用瀏覽器控制操作）命中一律跳審核卡，即使自動允許也不例外；MCP 和已安裝插件工具仍可能直接執行。陌生卡可選「僅本次（不記住）」或「允許並記住」；瀏覽
   與 agent 連線兩份清單分開、分別撤銷才完全切斷；撤銷於下一次
   呼叫生效，已發行背景 ticket 執行時與目前清單取交集、撤銷即
   擋；撤銷背景同步失敗時設定頁明示未確認。prompt injection
@@ -58,7 +58,11 @@
   模式依對話保存。非自動允許時外部呼叫先核准，「本次對話一律
   允許」適用一般本機工具與已安裝插件自有工具（綁 plugin
   revision、卡列全部工具、epoch 記憶），host 管理／MCP／
-  委派／排程／設定／記憶／指令類路徑逐次。背景工作預設不授予工具、工作區、記憶、瀏覽或插件權限。模型任務保留供應商連線。純提醒不需模型。遠端 Goose backend 的
+  委派／排程／設定／記憶／指令類路徑逐次。`manage_schedule` 排程
+  預設窄（不授予工具、工作區、記憶、瀏覽或插件權限，模型任務只
+  保留供應商連線，純提醒不需模型）；未完成回合經內部
+  `background_job` 接續預設寬（全部背景工具、整個工作區讀寫、記憶
+  讀寫，仍無瀏覽／插件 grant）。遠端 Goose backend 的
   permission 由遠端決定，本機自動允許管不到。
 - 插件：Component async／resource、WASI Preview 2、WASIX、通用串流／
   backpressure 未完成；任意套件不保證相容。PhotoCraft／DeckCraft 關閉
@@ -69,7 +73,7 @@
   任意 TCP 不支援。guest CA 每次掛載重新產生。Tailscale 使用 DERP 中繼，
   exit node 與 DNS 取決於部署設定。
 - MCP OAuth 探索與自動換票未支援；進階 Recipe、Open Plugins、A2UI 不支援。
-- [同步](connections.md)僅涵蓋沙盒、對話及部分設定，需手動啟動。S3 相容端點需支援條件寫入與 CORS。
+- [同步](connections.md)僅涵蓋沙盒、對話及部分設定，需手動啟動；每個工作區只能使用一個同步服務，更換前先移除原有連線。S3 相容端點需支援條件寫入與 CORS。
 - 編輯器限 2 MiB 純文字；GPUI 是獨立選用建置，不是主介面。
 
 ## 平台相容性

@@ -110,6 +110,8 @@ extension 對齊，但轉址只能事後偵測、callback 需手動貼、瀏覽�
 ## 開發
 
 來源檔為 `provider-source.js`、`browser-pairing.js`、`locales/*.json`，
+以及共用的 DOM driver `../extension/browser-page.js`（建置時併入
+bundle，改它等於改 userscript 出貨內容，須 bump `@version` 並重建）；
 `wasm-agent.user.js` 為建置產物；
 `python3 tools/build-userscript.py --check` 驗證 bundle 與來源一致。
 

@@ -85,7 +85,7 @@ this rule that still accept the backup key can finish decoupling in
 
 ### Connections and encrypted sync
 
-Under **Settings → App → Connections and sync**, configure GitHub or manually sync sandbox files, conversations and preferences to a private S3-compatible bucket. Each device keeps a separate Vault. Save the sync key outside the browser and use separate storage credentials per device. All sandbox files, including hidden files, are included. API profile transfer is opt-in and requires a separate code. Drive support is experimental. See [setup, enrollment and recovery](docs/wiki/connections.md).
+Under **Settings → App → Connections and sync**, configure GitHub or manually sync sandbox files, conversations and preferences to a private S3-compatible bucket. Each device keeps a separate Vault. Save the sync key outside the browser and use separate storage credentials per device. All sandbox files, including hidden files, are included. API profile transfer is opt-in and requires a separate code. Each workspace can use only one sync service at a time; remove the existing connection before switching services. Drive support is experimental. See [setup, enrollment and recovery](docs/wiki/connections.md).
 
 ### Passkey requirements and moving devices
 
@@ -111,13 +111,20 @@ and a version mismatch downgrades sensitive capabilities instead of failing
 silently. Details: [deployment](docs/wiki/deployment.md),
 [companion comparison](docs/wiki/companions.md).
 
-**Pairing the companion:** only the local dev origins
-`http://localhost:8080` / `http://127.0.0.1:8080` are allowed by default.
-HTTPS alone is not authorization (any website could otherwise use the
-companion with your credentials), so for the official Pages build or a
-self-hosted app, add its exact **origin** (scheme + host + port, no path;
-for Pages that is `https://cw20081.github.io`, without `/wasm-agent/`)
-to the companion's allowlist:
+**Pairing the companion:** the two companions differ here. The
+**extension** allows only the local dev origins
+`http://localhost:8080` / `http://127.0.0.1:8080` by default
+(localhost-only). The **userscript** allows those two **plus
+pre-authorizes the official Pages origin `https://cw20081.github.io`**,
+so Pages + userscript works without this step — at the price that any
+page on that shared origin can use the bridge (see the shared-origin
+warning above). HTTPS alone is not authorization (any website could
+otherwise use the companion with your credentials), so for the
+extension on the Pages build, and for either companion on a self-hosted
+app (including Cloudflare Pages, whose origin is pre-authorized by
+neither), add its exact **origin** (scheme + host + port, no path; for
+Pages that is `https://cw20081.github.io`, without `/wasm-agent/`) to
+the companion's allowlist:
 
 - Extension: click its toolbar icon, add the origin, save, reload the
   app. Chrome install: `chrome://extensions` → enable Developer mode
@@ -161,6 +168,32 @@ In a local chat, enter `@reviewer Check the acceptance criteria` or `@"QA Team" 
 
 The target receives the task, summary, first and latest prior user messages and messages pinned with `/pin` verbatim, plus plan and artifact references. Check these before dispatch. Secrets in verbatim text are not automatically redacted.
 
+## Enterprise simulation case
+
+A worked multi-department case ships with the repo: a brake-booster
+supplier introduction and PPAP release across nine departments and six
+gates. Department verdicts come from sub-agents and ACP endpoints, but
+the decision is made by a deterministic recipe-JavaScript gatekeeper —
+models vote and explain, they never compute gates or invent numbers,
+and an invalid, missing or conditional verdict blocks final approval
+(hard gates beat votes; zero false approvals is the design target).
+Case data is synthetic, the ACP harness endpoints loop back to the same
+local LLM rather than a real ERP/QMS/LIMS, and small local models are
+not yet reliable department managers. See
+[tools/enterprise-sim/README.md](tools/enterprise-sim/README.md) and the
+`enterprise-supplier-release` skill.
+
+## Conversation display: collapsed commands and JSON
+
+Long code/JSON blocks (over 12 lines or 800 characters) collapse by
+default behind a one-line summary with the line count; one tap expands
+the raw block, and copy stays available. Generated command envelopes
+(`/recipe …`, `/skill …`) render as a plain-language card naming the
+workflow, with the raw command and JSON parameters collapsed behind
+"raw command and parameters". Tool and thinking records sit above each
+response, also collapsible. Collapsing is display-only: the full text
+stays in the encrypted conversation.
+
 ## Architecture
 
 ```mermaid
@@ -169,8 +202,8 @@ flowchart TB
   Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose loop (GDK 0.1.0-alpha.13)"]
   Client --> Vault[("Vault: encrypted<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI plugins<br/>Worker / sandbox iframe"]
-  Client <-->|"origin allowlist"| Ext["Extension 0.7.16<br/>proxy / page control / tier-A background"]
-  Client <-->|"GM mailbox"| US["Userscript 1.5.10<br/>proxy / page control / guest-http"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.18<br/>proxy / page control / tier-A background"]
+  Client <-->|"GM mailbox"| US["Userscript 1.5.11<br/>proxy / page control / guest-http"]
   Client --> Provider["Model providers / MCP / ACP<br/>direct, CORS-bound"]
   Ext --> Provider
   US --> Provider
@@ -193,12 +226,22 @@ flowchart TB
   notifications for reminders) in **Settings → Agent**, or creation
   fails with `BG_DISABLED`. Results and schedule state are in
   **Settings → Agent → Background jobs**; a reminder is a notification
-  only. Tickets default to no tools, files, memory, browser or plugin permissions. Model jobs retain provider connectivity. Schedule changes require confirmation even in Auto-allow.
+  only. The two entry points default differently, so do not conflate
+  them: a schedule you create with `manage_schedule` defaults
+  **narrow** — no tools, workspace read/write, memory, browser or
+  plugin permissions unless the schedule's scope names them (model
+  jobs retain provider connectivity; a pure reminder needs no model).
+  A resumed turn re-queued through the internal `background_job` path
+  defaults **wide** — all background tools, whole-workspace read/write
+  and memory read/write, still with no browser or plugin grants. The
+  schedule card shows the expanded effective scope, and creating or
+  removing a schedule requires confirmation even in Auto-allow
+  (listing does not).
 - **Plugins are WASM plugins.** Default-deny capabilities, opaque sandbox
   iframes or isolated workers, SHA-256-pinned manifests. `examples/` holds
   only directly installable manifest + README + pinned archive
-  (exceptions — unkernel, tailscale, and the canvas reference shape —
-  are named in the [plugin wiki](docs/wiki/plugins.md)).
+  (exceptions — unkernel, tailscale, local-llm, and the canvas
+  reference shape — are named in the [plugin wiki](docs/wiki/plugins.md)).
 
 ## Security summary
 
@@ -210,7 +253,7 @@ flowchart TB
 - **Approval cards.** Modes (names as in the UI): **Smart review
   (ask before changes)** — the default for a new chat; the choice is
   remembered per conversation — **Ask every time**, **Chat only**,
-  **Review for me** and **Auto-allow**. Review for me uses up to six extra requests to the current model per turn to review new files and one-time reminders. These calls may incur charges. Auto-allow still asks about unfamiliar origins, memory changes, schedule changes and plugin installs or updates. Risky browser actions on approved origins and installed plugin tools may run directly. Use **Pause control** in the extension to suspend its page controls across tabs. Resuming requires a fresh snapshot. The stranger card offers **"allow only this time (do not
+  **Review for me** and **Auto-allow**. Review for me uses up to six extra requests to the current model per turn to review new files, one-time reminders, `todo_write` and `run_javascript`. These calls may incur charges. Auto-allow still asks about unfamiliar origins, memory changes, schedule changes, plugin installs or updates, plugin `github_issue` creation, browser-controller risk-filter hits, and anything an enabled standing rule marks `ask`. It is not the case that unfamiliar origins are the only exception. Conversely, `knowledge_write` does **not** raise a card in Auto-allow. Risky browser actions on approved origins and installed plugin tools may run directly. Use **Pause control** in the extension to suspend its page controls across tabs. Resuming requires a fresh snapshot. The stranger card offers **"allow only this time (do not
   remember)"** and **"allow and remember this domain"**; only the
   latter writes a persistent grant, and browsing vs agent-network are
   separate lists with separate consents (revoke each list separately

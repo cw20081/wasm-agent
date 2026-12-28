@@ -827,9 +827,13 @@ fn summarize(tool: &str, args: &JsonObject) -> String {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             // Show the EFFECTIVE scope the signed ticket will carry,
-            // not only the agent's raw (possibly empty) scope object:
-            // Scheduled work defaults to no workspace, tools or memory. Defaults mirror background_ticket in
-            // crates/browser-client/src/client.rs — keep in sync.
+            // not only the agent's raw (possibly empty) scope object.
+            // manage_schedule pre-fills omitted tools/readPaths/
+            // writePaths with [] and memory with "none" before
+            // background_ticket signs (client.rs schedule create);
+            // only origins default to the provider origins. The
+            // wide defaults in background_ticket apply to internal
+            // background_job continuation, not to schedules.
             let scope = args.get("scope");
             let pick = |key: &str, default: &str| -> String {
                 match scope.and_then(|v| v.get(key)) {
@@ -2006,7 +2010,7 @@ impl FileTools {
             ),
             tool(
                 "manage_schedule",
-                "Manage local schedules: create needs stable id, workspace recipe path, future RFC3339 start_at (with timezone); repeat_minutes recurs. list/remove by id. Due work runs on the browser's next wake: the tab may close but the browser must stay open (nothing runs while it is fully closed), and local background execution must be enabled in Settings → Agent (creation fails with BG_DISABLED otherwise). Tell the user both facts when you create a schedule. Ask for a precise time and time zone if missing. Omitted tools, paths, plugin grants and memory give no access. Reminder: notify_only:true + message instead of recipe (notification only, no agent turn).",
+                "Manage local schedules: create needs stable id, workspace recipe path, future RFC3339 start_at (with timezone); repeat_minutes recurs. list/remove by id. Due work runs on the browser's next wake: the tab may close but the browser must stay open (nothing runs while it is fully closed), and local background execution must be enabled in Settings → Agent (creation fails with BG_DISABLED otherwise). Tell the user both facts when you create a schedule. Ask for a precise time and time zone if missing. Omitted scope fields default narrow: tools/readPaths/writePaths empty, memory none, browserOrigins/browserActions/plugins none; only origins default to provider origins. Set scope explicitly for the work needed; the approval card shows the effective scope. Reminder: notify_only:true + message instead of recipe (notification only, no agent turn).",
                 json!({"action":{"type":"string","enum":["create","list","remove"]},"id":{"type":"string"},"recipe":{"type":"string"},
                     "start_at":{"type":"string"},"repeat_minutes":{"type":"integer","minimum":1,"maximum":525600},"parameters":{"type":"object"},
                     "notify_only":{"type":"boolean"},"message":{"type":"string"},
@@ -4719,7 +4723,10 @@ mod tests {
             "{summary}"
         );
         assert!(summary.contains("生效範圍"), "{summary}");
-        assert!(summary.contains("可寫路徑：[]；可讀路徑：[]"), "{summary}");
+        // Omitted scope fields show their narrow effective defaults.
+        assert!(summary.contains("可寫路徑：[]"), "{summary}");
+        assert!(summary.contains("工具：[]"), "{summary}");
+        assert!(summary.contains("記憶：「none」（預設）"), "{summary}");
         // Remembered origins do not authorize a new schedule.
         let (failed, text) = run(&tools, "manage_schedule", create.clone()).await;
         assert!(!failed, "{text}");

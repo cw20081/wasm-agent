@@ -10,7 +10,7 @@ prompt: |-
 
   1. Write program.md in {{ output_dir }}/ stating the goal, the one editable artifact, what is read-only, the metric, the per-experiment budget, and the keep/discard rule. Establish the baseline metric first and log it.
   2. Loop for the experiment budget: propose one change, apply it, run the fixed-budget evaluation, read the metric, keep the change only if the metric improved, otherwise revert it. Append every experiment to results.tsv (experiment, metric, keep/discard/crash, one-line description).
-  3. After the loop, write a dashboard.html mini-app summarizing best metric, kept count and the experiment log, export summary.docx with export_document, read results.tsv back, and report baseline vs best, kept/discarded/crashed counts, and exact file paths.
+  3. After the loop, write the dashboard as a mini-app at `apps/autoresearch-dashboard.html` in the workspace (only `apps/<slug>.html` gets the Open-app card; a dashboard inside {{ output_dir }}/ does not), summarizing best metric, kept count and the experiment log with data embedded as JSON and no external requests. Export summary.docx with export_document into {{ output_dir }}/, read results.tsv back, and report baseline vs best, kept/discarded/crashed counts, and exact file paths including `apps/autoresearch-dashboard.html`.
 parameters:
   - key: artifact
     input_type: string
@@ -29,4 +29,4 @@ parameters:
     input_type: string
     requirement: optional
     default: autoresearch
-    description: Workspace directory for program, log, dashboard and summary
+    description: Workspace directory for program, log and summary (the dashboard mini-app always goes to apps/autoresearch-dashboard.html)

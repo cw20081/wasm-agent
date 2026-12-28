@@ -26,18 +26,21 @@ corroborates|extends|complements）/ effective_from / stale_after`。
   deprecated 降權且替代筆記被推廣，矛盾/取代以 alerts 標示；
   `index` 是封頂標題目錄（漸進揭露，不含內文）；`get` 取單篇。
   範圍外查詢會棄答（查詢詞多數不在知識庫時回空），不硬湊。
-- `knowledge_write`（需授權）：`put` 有重複守衛——近似筆記先提議合併、
+- `knowledge_write`（需授權；自動允許模式下不跳卡）：`put` 有重複守衛——近似筆記先提議合併、
   不直接寫入，`force=true` 才建立；`correct` 三態更正（權威筆記更新、
   舊版保留 deprecated 並以 superseded_by 連結、活的重述變成連結、
   historical/source 紀錄不動，`status=retracted` 為撤回）；
   `merge` 把來源筆記 deprecated 併入目標（別名/來源/關係合併，不刪除）；
   `forget` 刪除。
-- 一般對話：相關筆記自動載入 context（最多 3 篇、封頂約 1600 字，
-  附狀態/來源/過期標示），無關對話零載入；說「不要查知識」可停用本回合。
+- 一般對話：相關筆記自動載入 context（最多 3 篇、合計封頂 1600
+  bytes——以位元組計、不是字數，超限的筆記整篇不載入；每行附狀態
+  （含 verified／unverified）與來源，過期筆記標示
+  `STALE: re-verify before use`，deprecated／retracted 等降級狀態
+  不載入），無關對話零載入；說「不要查知識」可停用本回合。
   載入的是參考資料，不授權任何工具。
 - 復盤：`/optimize` 復盤同時產 recipe 草稿與知識草稿，進同一待審佇列
-  （設定 → 記憶 → 待審候選，標示「知識草稿」），核准才進知識層。
-- 設定 → 記憶可看全部知識筆記（狀態、驗證、來源）。
+  （設定 → 代理 → 記憶 → 待審候選，標示「知識草稿」），核准才進知識層。
+- 設定 → 代理 → 記憶可看全部知識筆記（狀態、驗證、來源）。
 
 ## 驗證
 

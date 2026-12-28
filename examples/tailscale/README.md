@@ -1,8 +1,56 @@
 # Tailscale Bridge（DERP）插件
 
-來源：基於 [tailscale/tailscale](https://github.com/tailscale/tailscale)
-（固定上游 commit 見「重新打包」段），自架控制面範例使用
-[Headscale](https://github.com/juanfont/headscale)。上游授權見各自 repo。
+## 形狀宣告（例外）、來源、授權、本地改動
+
+本範例是標準形狀的**例外**：除了 `manifest.json`、本 README 與
+SHA-256 釘選的 `tailscale-bridge.tgz`，目錄還直接放了建置原始碼
+`bridge/`（`bridge.go`、`build.cjs`、`package.cjs`）與面板檔案
+`tailscale.html`、`tailscale-websocket.js`（manifest 以相對 URL +
+SHA-256 引用後兩者）。依標準形狀，建置原始碼應放 `tools/`；此處
+保留在範例目錄是既有例外，新範例不要比照。
+
+- 來源：基於 [tailscale/tailscale](https://github.com/tailscale/tailscale)
+  固定上游 commit `a3215f1f9d3afd4a35973e4df12dc5fca87a3056`
+  （見「重新打包」段）；自架控制面範例使用
+  [Headscale](https://github.com/juanfont/headscale)（不在套件內，
+  使用者自架）。
+- 授權逐項：tailscale/tailscale 上游為 **BSD-3-Clause**；
+  `bridge/bridge.go` 檔頭同樣標 BSD-3-Clause（Copyright Tailscale
+  Inc & contributors）；Headscale 為 BSD-3-Clause（僅設定範例，
+  未打包）；`tailscale-bridge.tgz` 內的 `pkg.js` 是建置所用 Go
+  toolchain 的 `wasm_exec.js`（Go 為 BSD-3-Clause）加上本 repo 的
+  `createIPN` 入口；`tailscale.html`、`tailscale-websocket.js` 與
+  `bridge/build.cjs`、`bridge/package.cjs` 為本 repo 撰寫，
+  Apache-2.0（repo 根目錄 `LICENSE`）。archive 內未附授權檔，
+  再散布 `main.wasm` 時須保留 BSD-3-Clause 通知。
+- 本地改動逐項（上游 checkout 本身不 vendor，建置時暫時套用、
+  建完還原，見 `bridge/build.cjs`）：
+  - 新增 `cmd/tsconnect/wasm/wasm_agent_bridge.go`（即
+    `bridge/bridge.go`）：`setExitNode`、二進位安全 HTTP
+    `request`／分段 `requestStream`（redirect 不自動跟隨）、原始
+    TCP `dialTCP`（可選以內嵌 CA 驗證 TLS，TLS 1.2+）。
+  - `cmd/tsconnect/wasm/wasm_js.go`：在 JS API 表新增
+    `setExitNode`／`request`／`requestStream`／`dialTCP` 四個入口。
+  - `control/controlhttp/client_js.go`：`wss` 且控制面 HTTPS 埠
+    非 443 時，WebSocket 主機補上埠號。
+  - `derp/derphttp/derphttp_client.go`：DERP 節點 `DERPPort`
+    非 0／443 時，DERP WebSocket 主機補上埠號。
+  - 內嵌 CA bundle `wasm_agent_roots.pem`：建置時複製
+    `TS_CA_BUNDLE` 指定檔，預設建置機的
+    `/etc/ssl/certs/ca-certificates.crt`——內容依建置環境而定，
+    不是上游資產。
+  - `bridge/package.cjs`：`pkg.js` = Go `wasm_exec.js` + 本 repo
+    `createIPN` 入口；打包 `tailscale-bridge.tgz`
+    （`pkg.js` + `main.wasm`）並更新 manifest SHA-256。
+  - 面板 `tailscale.html`／`tailscale-websocket.js`：本 repo 撰寫
+    的狀態／登入／內網網頁介面與 WebSocket 傳輸，不是上游檔案。
+- 版本與工具：插件 ID `tailscale_webrtc`（相容性保留名，傳輸走
+  DERP、不用 WebRTC），版本 **0.1.0-bridge**，共 **15 個工具**：
+  `js_ts_status`、`js_ts_fetch`、`js_ts_login`、`js_ts_request`、
+  `js_ts_tcp_open`、`js_ts_tcp_write`、`js_ts_tcp_read`、
+  `js_ts_tcp_close`、`js_ts_http_open`、`js_ts_http_read`、
+  `js_ts_http_close`、`js_ts_ws_open`、`js_ts_ws_send`、
+  `js_ts_ws_read`、`js_ts_ws_close`。
 
 ## 安裝 Tailscale Bridge
 

@@ -97,10 +97,10 @@ ACP v1 的標準傳輸是 stdio。僅提供 stdio 的代理需要由主機上的
 - **關閉分頁**。本機文字回合在開始時保存一份加密的接續資料。Service Worker 確認原頁面已離開後會在可用喚醒時接續。重新開原對話後會將回覆寫入原 Session。已完成或手動停止的回合會撤銷接續。模型從已保存的文字上下文重新推論。在前景執行中的工具、附件與審核流程需要原頁面。
 - **結果與通知**。排程的每次執行各有一個本機對話，首次開啟時從佇列匯入。未完成對話的結果回到原對話。通知可導向該對話，Vault 鎖定時先顯示解鎖頁。詳見[背景工作定義](../SPEC.md#背景工作與資料保護)。
 
-App 只需部署 Trunk 靜態產物。背景工作的執行位置由 Provider 連線方式決定：
+App 只需部署 Trunk 靜態產物。背景工作的執行位置（executor）由 ticket 的 grant 決定，不由 Provider 連線方式決定：scope 宣告 browser／plugin grant（`browserOrigins`／`browserActions`／`plugins` 非空）、或 Provider 走 extension proxy 時，走 tier A（Extension runtime），即使 Provider 設直連也一樣；其餘走網站 Service Worker（tier B/C）。
 
-- **直連**由網站的 classic Service Worker 載入 Goose WASM 和 broker，向允許 App origin 的 API 發送請求。可讀同源的沙盒工作區。
-- **Extension**在主頁開啟時，透過既有頁面與擴充功能通訊提交任務。Chromium 的 extension Service Worker 或 Firefox 的非持久背景腳本，從擴充功能套件載入同一份 Goose WASM，透過瀏覽器 alarm 執行排程。完成後重新開啟 App 即可取得加密保存的結果。執行期間沒有 App 分頁。網站的 OPFS 屬於另一個 origin，Extension 工作使用已渲染的 Recipe、任務與交接的文字上下文。
+- **網站 Service Worker（tier B/C）**由 classic Service Worker 載入 Goose WASM 和 broker，向允許 App origin 的 API 發送請求。可讀同源的沙盒工作區。
+- **Extension（tier A）**在主頁開啟時，透過既有頁面與擴充功能通訊提交任務。Chromium 的 extension Service Worker 或 Firefox 的非持久背景腳本，從擴充功能套件載入同一份 Goose WASM，透過瀏覽器 alarm 執行排程。完成後重新開啟 App 即可取得加密保存的結果。執行期間沒有 App 分頁。網站的 OPFS 屬於另一個 origin，Extension 工作使用已渲染的 Recipe、任務與交接的文字上下文。
 - **Userscript**使用管理器注入頁面的 GM 網路 API，適用於開啟 App 時的推論。關閉唯一頁面後，請選擇直連或 Extension 執行背景工作。
 
 網站背景資料與 Extension 背景資料分別保存在各自的 IndexedDB。現行模型不是把憑證快照放進佇列：App 解鎖時簽發 HMAC ticket（scope／budget／expiry／revokeEpoch，子 ticket 只能收窄），憑證只在 companion 驗證為 native 時 provision 到 custodian 並以其 KEK 密封，executor 執行時才解封；tier A（extension）可鎖定執行、tier B（PWA）只跑提醒與無 secret 工作、tier C 排隊等解鎖，永不靜默刪除。ChatGPT refresh 輪替在 tier A executor 內進行並重新密封回 custodian，下次解鎖 provision 時與 App 憑證檔對帳；前景同時 refresh 仍可能競態。細節見 [background-tickets.md](../background-tickets.md) 與 [Wiki：背景執行](../wiki/background.md)。
@@ -131,7 +131,7 @@ trunk serve
 
 React 是唯一登入／Agent 介面；`editor.html` 內使用 CodeMirror 文字編輯器。若站台全域設定 `frame-ancestors 'none'`／`X-Frame-Options: DENY`，請對 `editor.html` 改為 `frame-ancestors 'self'`／`X-Frame-Options: SAMEORIGIN`，其餘 CSP 保持不變；如 plugin 需要 SharedArrayBuffer，保留 COOP/COEP。見 [工作區規格](../SPEC.md#模型工具與工作區)。
 
-每次 Trunk build 會生成 `version.json` 及文件內的 build ID；兩者需連同完整 dist 一起部署。設定 → 一般 →「檢查版本」直接讀取伺服器版本，不從 Service Worker 快取取值。「清除靜態快取並重新載入」會 unregister 此路徑的 Service Worker、清除 App shell 快取，重新載入後會註冊最新版本；Vault 與 session 不刪除。
+每次 Trunk build 會生成 `version.json` 及文件內的 build ID；兩者需連同完整 dist 一起部署。設定 → 應用程式 →「檢查版本」直接讀取伺服器版本，不從 Service Worker 快取取值。「清除靜態快取並重新載入」會 unregister 此路徑的 Service Worker、清除 App shell 快取，重新載入後會註冊最新版本；Vault 與 session 不刪除。
 
 「完整清除本機資料」另會刪除此來源的 WASM Agent Vault、Passkey 綁定、本機對話、設定、OPFS 沙盒及背景任務。清除前請備份並關閉其他 App 分頁，等待背景工作完成。授權的外部資料夾和遠端資料不刪除，裝置或密碼管理器中的 Passkey 需自行移除。不要只手動刪 localStorage；session 與檔案還存在 IndexedDB／OPFS，會留下無法解密的孤立資料。
 

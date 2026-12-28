@@ -21,11 +21,11 @@ companion（extension 或 userscript）。
 | --- | --- | --- |
 | App（workspace） | 0.1.0 | `Cargo.toml` `[workspace.package]` |
 | Goose GDK | 0.1.0-alpha.13（crates.io 釘選，`goose-context-management` 本機 WASM patch） | `Cargo.toml` |
-| Extension companion | 0.7.16 | `extension/manifest.json` |
-| Userscript companion | 1.5.10 | `userscript/wasm-agent.user.js` `@version` |
+| Extension companion | 0.7.18 | `extension/manifest.json` |
+| Userscript companion | 1.5.11 | `userscript/wasm-agent.user.js` `@version` |
 | PhotoCraft 範例插件 | 0.24.6 | `examples/photocraft/manifest.json` |
 | DeckCraft 範例插件 | 0.20.0 | `examples/deckcraft/manifest.json` |
-| unkernel 範例插件 | 0.3.5 / 0.3.7 / 0.3.8-derp（依 manifest） | `examples/unkernel-workspace/manifest*.json` |
+| unkernel 範例插件 | 0.3.6（一般／base）/ 0.4.0（guest-http）/ 0.4.0-derp（tailscale／tailscale-base）（依 manifest） | `examples/unkernel-workspace/manifest*.json` |
 | Tailscale Bridge 範例插件 | 0.1.0-bridge | `examples/tailscale/manifest.json` |
 
 Release 版號形如 `v0.1.0-build.<workflow 編號>`，每次 push `main` 產生一個
@@ -50,6 +50,9 @@ release 的資產。
 - [Plugin 標準](plugins.md) — 格式、manifest、安裝形狀、範例、craft adapter
 - [Companion 對照](companions.md) — extension 與 userscript 的能力對照與平台限制
 - [部署與資產](deployment.md) — release 資產、靜態部署標頭、Pages、release 流程
+- [連線與工作區同步](connections.md) — GitHub／S3／Drive 連線、加密同步（單一服務）、裝置復原、供應商預算
+- [本機 LLM](local-llm.md) — wllama 本機模型、`llm://` scheme、System 1 形狀
+- [n8n 遷移](n8n-migration.md) — n8n workflow 概念對照與遷移步驟
 - [限制](limitations.md) — 平台限制、功能邊界與未驗證事項
 
 ## 相關文件

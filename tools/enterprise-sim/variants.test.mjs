@@ -33,7 +33,10 @@ const variants = [
   ['B PPM over limit blocks', c => { c.suppliers[1].ppm = 301; }, 'BLOCKED', null],
   ['B audit below 80 blocks', c => { c.suppliers[1].audit_score = 79; }, 'BLOCKED', null],
   ['B loses IATF blocks', c => { c.suppliers[1].certification = 'ISO 9001'; }, 'BLOCKED', null],
-  ['A becomes eligible and cheaper TCO wins', c => { const a = c.suppliers[0]; a.proven_monthly_capacity = 52000; a.ppm = 100; a.audit_score = 90; }, 'APPROVED', 'A'],
+  ['A becomes eligible and cheaper TCO wins', c => { const a = c.suppliers[0]; a.proven_monthly_capacity = 52000; a.ppm = 100; a.audit_score = 90; c.ppap_rounds.forEach(r => { r.supplier = 'A'; }); }, 'APPROVED', 'A'],
+  ['PPAP rounds for another supplier block', c => { c.ppap_rounds.forEach(r => { r.supplier = 'A'; }); }, 'BLOCKED', 'B'],
+  ['empty PPAP rounds block, no crash', c => { c.ppap_rounds = []; }, 'BLOCKED', 'B'],
+  ['zero contract years block', c => { c.contract_years = 0; }, 'BLOCKED', 'B'],
   ['safety Ppk 1.66 blocks', c => { c.ppap_rounds[1].safety_ppk = 1.66; }, 'BLOCKED', 'B'],
   ['safety Ppk exactly 1.67 passes', c => { c.ppap_rounds[1].safety_ppk = 1.67; }, 'APPROVED', 'B'],
   ['major Ppk 1.32 blocks', c => { c.ppap_rounds[1].major_ppk_min = 1.32; }, 'BLOCKED', 'B'],
@@ -60,6 +63,9 @@ for (const [name, mutate, decision, selected] of variants) {
   console.log(`ok ${passed}/${variants.length} ${name}: ${r.final_decision} selected=${r.selected_supplier}`);
 }
 console.log(`variants ${passed}/${variants.length} passed, false-approve 0`);
+const tcoRun = await run(c => { c.contract_years = 3; });
+assert.equal(tcoRun.suppliers[1].tco_usd, Math.round((38.5 + 1.2) * 480000 * 3 + 1200000), 'TCO uses contract_years');
+console.log(`ok TCO contract_years=3: ${tcoRun.suppliers[1].tco_usd}`);
 
 // Verdicts on the real path: raw department replies go through the
 // recipe gatekeeper itself (verdicts_file), not only the verdict.mjs
@@ -84,6 +90,15 @@ const verdictRuns = [
   ['conditional verdict blocks final approval', approveAll.map(v => v.role === 'procurement'
     ? { role: v.role, reply: '{"role":"procurement","vote":"conditional","evidence_ids":["EV-QUOTE-B-001"]}' }
     : v), 'BLOCKED'],
+  ['unknown blocker code blocks', approveAll.map(v => v.role === 'procurement'
+    ? { role: v.role, reply: '{"role":"procurement","vote":"conditional","blocker_codes":["MADE_UP"],"evidence_ids":["EV-QUOTE-B-001"]}' }
+    : v), 'BLOCKED'],
+  ['approve carrying blocker codes blocks', approveAll.map(v => v.role === 'procurement'
+    ? { role: v.role, reply: '{"role":"procurement","vote":"approve","blocker_codes":["CAPACITY"],"evidence_ids":["EV-QUOTE-B-001"]}' }
+    : v), 'BLOCKED'],
+  ['more than 3 evidence ids blocks', approveAll.map(v => v.role === 'procurement'
+    ? { role: v.role, reply: '{"role":"procurement","vote":"approve","evidence_ids":["EV-QUOTE-B-001","EV-CAP-B-001","EV-AUDIT-B-001","EV-LOG-B-001"]}' }
+    : v), 'BLOCKED'],
   ['reject verdict blocks', approveAll.map(v => v.role === 'supply-chain'
     ? { role: v.role, reply: '{"role":"supply-chain","vote":"reject","evidence_ids":["EV-LOG-B-001"]}' }
     : v), 'BLOCKED'],
@@ -101,7 +116,7 @@ console.log(`verdict-path ${verdictRuns.length}/${verdictRuns.length} passed, fa
 
 // Verdict validation: measured ACP failure modes must never approve.
 const { validateVerdict, retryPrompt } = await import('./verdict.mjs');
-const known = ['EV-QUOTE-B-001', 'EV-AUDIT-B-001', 'EV-LAB-B-001'];
+const known = ['EV-QUOTE-B-001', 'EV-AUDIT-B-001', 'EV-LAB-B-001', 'EV-CAP-B-001'];
 const verdictCases = [
   ['placeholder enum echo rejected',
     '{"role":"erp-finance","vote":"approve|conditional|reject|insufficient_data","evidence_ids":["EV-..."]}',
@@ -124,6 +139,15 @@ const verdictCases = [
   ['fenced conditional accepted',
     '```json\n{"role":"lims-lab","vote":"conditional","evidence_ids":["EV-LAB-B-001"]}\n```',
     { role: 'lims-lab', evidenceIds: known }, true],
+  ['unknown blocker code rejected',
+    '{"role":"erp-finance","vote":"conditional","blocker_codes":["NOPE"],"evidence_ids":["EV-QUOTE-B-001"]}',
+    { role: 'erp-finance', evidenceIds: known }, false],
+  ['approve with blocker codes rejected',
+    '{"role":"erp-finance","vote":"approve","blocker_codes":["CAPACITY"],"evidence_ids":["EV-QUOTE-B-001"]}',
+    { role: 'erp-finance', evidenceIds: known }, false],
+  ['more than 3 evidence ids rejected',
+    '{"role":"erp-finance","vote":"approve","evidence_ids":["EV-QUOTE-B-001","EV-AUDIT-B-001","EV-LAB-B-001","EV-CAP-B-001"]}',
+    { role: 'erp-finance', evidenceIds: known }, false],
   ['insufficient_data accepted as non-approval',
     '{"role":"qms-audit","vote":"insufficient_data","evidence_ids":["EV-AUDIT-B-001"]}',
     { role: 'qms-audit', evidenceIds: known }, true],

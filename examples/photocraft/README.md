@@ -22,13 +22,15 @@
     adapter tests / headless use; not shipped in the package);
   - `apps/photocraft-web`: depends on automation; agent message queue with
     `mcp_call` / `mcp_reset` / `mcp_catalog` exports, frame drain,
-    `automation_authorize` gate, global flag forcing WebGL2/CPU.
+    `automation_authorize` gate, and the `__photocraftForceWebGL`
+    global flag the plugin shell sets to force the WebGL2 backend
+    (see below; the shell does not set the separate CPU-canvas flag).
 - This directory holds only the standard installable plugin shape:
   `manifest.json`, `photocraft-plugin-0.24.6.tar.gz`, and this README.
   The manifest references the archive by relative URL
-  (`workspaceArchives`, SHA-256 pinned); the archive (32,952,257 bytes,
+  (`workspaceArchives`, SHA-256 pinned); the archive (32,692,394 bytes,
   SHA-256
-  `0074d933ff268affac3380d61d5abf58dbd1fb3cc84834de0a172c6fdf2f0aec`)
+  `4c933e81de8e001d43026529595da5860416a77440125f1cbde3df250e06b29a`)
   is committed next to the manifest at the fixed repo path
   `examples/photocraft/photocraft-plugin-0.24.6.tar.gz`, so the host
   downloads it from the same directory as the manifest — see Install
@@ -37,7 +39,10 @@
   `tools/mcp-adapter/apps/photocraft/` and is wasm-agent-side code under
   this repo's licence; the archive contains the fork-built wasm, so
   redistributing it means redistributing PhotoCraft under MIT OR
-  Apache-2.0 with its notices.
+  Apache-2.0 with its notices. The archive therefore carries the
+  upstream `LICENSE-MIT`, `LICENSE-APACHE`, and `NOTICE` verbatim at
+  its root (the adapter shell files in the archive are wasm-agent-side
+  code under this repo's Apache-2.0 licence).
 
 PhotoCraft's desktop automation is an MCP server over stdio
 (`photocraft-cli mcp --headless`): an in-process engine session driven by
@@ -76,9 +81,13 @@ screen-operation mode, alongside the semantic tools:
 How it works: JavaScript queues each MCP message into the wasm module; the
 editor's next frame runs it against the live `PhotocraftApp` session (gated
 by the desktop automation policy, so ambient-filesystem commands stay
-refused) and resolves the promise. The editor is forced to its WebGL2
-backend in the plugin shell, so it also runs where WebGPU is unavailable.
-`js_render_preview` still renders through the CPU compositor for the agent.
+refused) and resolves the promise. The plugin shell sets
+`__photocraftForceWebGL`, forcing the editor to its WebGL2 backend
+(wgpu GL) instead of WebGPU, so it also runs where WebGPU is
+unavailable and canvas capture can read it; the shell does not enable
+the fork's separate CPU-canvas mode. `js_render_preview` is unrelated
+to the display backend: it renders through the CPU compositor for the
+agent.
 The host converts the preview into an **image content block** for the
 model (the bridge shape stays `{pngBase64, byteLength, note}`; base64
 never enters the text history). Older tool images are pruned from

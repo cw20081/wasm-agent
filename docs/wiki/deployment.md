@@ -16,9 +16,10 @@
 只想試用、不自架：用專案的 GitHub Pages 部署
 <https://cw20081.github.io/wasm-agent/>（push `main` 自動部署），
 再依需要加裝 companion。注意這是共享 origin 試用，與安全模型的
-專屬 origin 建議不一致，見[安全模型](security.md)；companion 預設只
-允許本機開發 origin，使用 Pages 版需先把 `https://cw20081.github.io`
-加入 companion 允許清單（見[Companion 對照](companions.md)）。
+專屬 origin 建議不一致，見[安全模型](security.md)。Companion 預設
+兩者不同：extension 只允許本機開發 origin，使用 Pages 版需先把
+`https://cw20081.github.io` 加入其允許清單；userscript 另預授權該
+Pages origin，開箱可用（代價見[Companion 對照](companions.md)）。
 App 與 companion 要同版：驗證清單在 app 內，舊
 app 會把新 companion 判為 unknown，新 app 會把舊 companion 判為 outdated
 並降級敏感能力。
@@ -53,6 +54,18 @@ trunk build --release --public-url /local/wasm-agent/ --dist ./dist
 
 nginx／Cloudflare Pages／GitHub Pages 設定、遠端 ACP（含 stdio gateway）、
 背景設定步驟：[部署深規格](../deploy/README.md)。
+
+### Cloudflare Pages
+
+自架也可以部署到 Cloudflare Pages：把 `app/dist/` 發布到 Pages 專案，
+用 `_headers` 設定跨來源隔離標頭（GitHub Pages 做不到這點，見上）——
+範例見[部署深規格的 Cloudflare Pages 節](../deploy/README.md#cloudflare-pages)。
+用自有網域（專屬 origin）而不是共用的 `*.pages.dev` 子網域長期使用；
+companion 兩者都未預授權 Cloudflare Pages 的 origin，需把確切 origin
+加入允許清單（見[Companion 對照](companions.md)）。背景 executor 由
+ticket grant 決定（browser／plugin grant 或 extension proxy 走 tier A，
+其餘走網站 Service Worker），與部署在哪個靜態主機、Provider 連線
+方式無關，見[背景執行](background.md)。
 
 ## 本機開發
 

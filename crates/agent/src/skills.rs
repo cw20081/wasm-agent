@@ -34,6 +34,8 @@ const BILLING_SAMPLE_CSV: &str =
     include_str!("../../../skills/personal-billing-audit/examples/sample-billing.csv");
 const PRICE_COMPARE_LOOP: &str = include_str!("../../../skills/price-compare-loop/SKILL.md");
 const N8N_MIGRATION: &str = include_str!("../../../skills/n8n-migration/SKILL.md");
+const ENTERPRISE_SUPPLIER_RELEASE: &str =
+    include_str!("../../../skills/enterprise-supplier-release/SKILL.md");
 
 /// Supporting files shipped with a built-in skill, loadable as
 /// `load_skill` name "<skill>/<file>" exactly like workspace skills.
@@ -82,6 +84,7 @@ const BUILT_INS: &[(&str, &str)] = &[
     ("personal-billing-audit", PERSONAL_BILLING_AUDIT),
     ("price-compare-loop", PRICE_COMPARE_LOOP),
     ("n8n-migration", N8N_MIGRATION),
+    ("enterprise-supplier-release", ENTERPRISE_SUPPLIER_RELEASE),
 ];
 
 #[derive(Default, Deserialize)]
@@ -303,7 +306,7 @@ mod tests {
         assert!(load(&fs, "../secret", None).await.is_err());
         assert_eq!(
             catalog(&fs).await.unwrap(),
-            "browser-tab, price-compare, restaurant-booking, goals-tracker, travel-search, shopping-search, mail-calendar, file-output, reminders, memory, automation, delegation, canvas-plugin, goose-settings, wasm-plugin, translate, places-map, data-analysis, meeting-notes, document-qa, numeric-report, campaign-role, mini-app, personal-billing-audit, price-compare-loop, n8n-migration, check"
+            "browser-tab, price-compare, restaurant-booking, goals-tracker, travel-search, shopping-search, mail-calendar, file-output, reminders, memory, automation, delegation, canvas-plugin, goose-settings, wasm-plugin, translate, places-map, data-analysis, meeting-notes, document-qa, numeric-report, campaign-role, mini-app, personal-billing-audit, price-compare-loop, n8n-migration, enterprise-supplier-release, check"
         );
         assert!(
             load(&fs, "browser-tab", None)
@@ -346,6 +349,12 @@ mod tests {
             .await
             .unwrap()
             .contains("as_of")
+        );
+        assert!(
+            load(&fs, "enterprise-supplier-release", None)
+                .await
+                .unwrap()
+                .contains("required_verdict_roles")
         );
         assert!(
             load(&fs, "price-compare-loop", None)

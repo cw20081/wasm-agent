@@ -125,12 +125,20 @@ credential provision/rotation, sub-ticket issue/deny, usage. Readable via
   with a monotonic version — stale snapshots are rejected with
   `BG_ORIGIN_GRANTS_STALE`, missing/tampered copies fail closed), so
   revoking a domain recalls issued tickets (`BG_ORIGIN_REVOKED`) and
-  re-authorizing restores the same schedule. Default scope when the
-  agent does not narrow it is wide (all background tools, whole
-  workspace read/write, memory readwrite, provider origins); the
-  foreground card shows the expanded effective scope, Auto-allow
-  shows no card (its only exception is a stranger domain at schedule
-  creation). When a recipe schedule is created, HTTP(S) URLs explicitly
+  re-authorizing restores the same schedule. Default scope depends on
+  the entry point, and the two must not be conflated. A schedule
+  created through `manage_schedule` defaults **narrow**: unset
+  `tools`/`writePaths`/`readPaths` are filled with `[]` and unset
+  `memory` with `none` before signing, browser/plugin grants stay
+  empty, and only provider connectivity (`origins`) is retained.
+  A resumed turn re-queued through the internal `background_job` path
+  passes no scope override and defaults **wide**: all background
+  tools, whole-workspace read/write (`[""]`), memory `readwrite` and
+  provider origins — still no browser or plugin grants. Either way
+  the foreground schedule card shows the expanded effective scope,
+  and creating or removing a schedule raises that card even in
+  Auto-allow (listing does not); stranger scope origins are an
+  additional card at creation, not the only Auto-allow exception. When a recipe schedule is created, HTTP(S) URLs explicitly
   present in its resolved prompt are added to the browser scope after
   network authorization and, if not already granted, a separate
   browsing-purpose authorization (the two grant lists stay separate;

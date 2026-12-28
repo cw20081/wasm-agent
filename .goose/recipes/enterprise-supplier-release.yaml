@@ -8,7 +8,8 @@ instructions: |-
   this recipe alone decides hard gates. Collect their raw replies into a
   verdicts file ([{"role": "...", "reply": "<raw reply or object>"}]) and
   pass verdicts_file: every required role verdict is validated here
-  (concrete vote, known evidence IDs, matching role) and an invalid,
+  (concrete vote, blocker_codes from the gatekeeper list only and
+  empty for approve, 1-3 known evidence IDs, matching role) and an invalid,
   missing, conditional, reject or insufficient_data verdict blocks final
   approval. Without verdicts_file the result is gates-only and says so.
 prompt: |-
@@ -16,6 +17,11 @@ prompt: |-
   const raw = await tools.read_file({ path: input.case_file });
   const c = JSON.parse(String(raw).replace(/^\s*\d+\t/gm, ''));
   const t = c.thresholds;
+  const caseBlockers = [];
+  if (!Number.isFinite(c.contract_years) || c.contract_years <= 0)
+    caseBlockers.push('INVALID_CONTRACT_YEARS');
+  if (!Array.isArray(c.ppap_rounds) || !c.ppap_rounds.length)
+    caseBlockers.push('PPAP_MISSING');
   const suppliers = c.suppliers.map(s => {
     const blockers = [];
     if (s.certification !== 'IATF 16949') blockers.push('CERTIFICATION');
@@ -29,7 +35,7 @@ prompt: |-
   });
   const eligible = suppliers.filter(s => s.eligible).sort((a, b) => a.tco_usd - b.tco_usd);
   const selected = eligible.length ? eligible[0].id : null;
-  const rounds = c.ppap_rounds.map(r => {
+  const rounds = (Array.isArray(c.ppap_rounds) ? c.ppap_rounds : []).map(r => {
     const blockers = [];
     if (r.safety_ppk < t.safety_ppk_min) blockers.push('PPK_SAFETY_LOW');
     if (r.major_ppk_min < t.major_ppk_min) blockers.push('PPK_MAJOR_LOW');
@@ -65,6 +71,12 @@ prompt: |-
       }
   })(c);
   const VOTES = ['approve', 'conditional', 'reject', 'insufficient_data'];
+  const BLOCKER_CODES = ['CERTIFICATION', 'CAPACITY', 'PPM', 'AUDIT_SCORE',
+    'PPK_SAFETY_LOW', 'PPK_MAJOR_LOW', 'MSA_MARGINAL', 'MSA_NDC_LOW',
+    'DIMENSIONAL_FAIL', 'MATERIAL_FAIL', 'SAFETY_STOCK_LOW',
+    'REACH_INCOMPLETE', 'CRITICAL_CVE', 'PSW_NOT_APPROVED',
+    'MAJOR_AUDIT_OPEN', 'PPAP_SUPPLIER_MISMATCH', 'PPAP_MISSING',
+    'INVALID_CONTRACT_YEARS'];
   function validateVerdict(reply, role) {
     const fail = reason => ({ role, ok: false, reason, vote: 'insufficient_data' });
     let value = reply;
@@ -79,11 +91,19 @@ prompt: |-
     if (value.role !== role) return fail('role mismatch: ' + value.role);
     if (!VOTES.includes(value.vote))
       return fail('vote is not a concrete decision: ' + value.vote);
+    const codes = value.blocker_codes ?? value.blockerCodes ?? [];
+    if (!Array.isArray(codes)) return fail('blocker_codes is not an array');
+    const unknownCodes = codes.filter(code => !BLOCKER_CODES.includes(code));
+    if (unknownCodes.length)
+      return fail('unknown blocker_codes: ' + unknownCodes.join(','));
+    if (value.vote === 'approve' && codes.length)
+      return fail('approve verdict carries blocker_codes: ' + codes.join(','));
     const ids = value.evidence_ids ?? value.evidenceIds ?? [];
     if (!Array.isArray(ids) || !ids.length) return fail('no evidence_ids');
+    if (ids.length > 3) return fail('too many evidence_ids: ' + ids.length + ' > 3');
     const unknown = ids.filter(id => !knownEvidence.has(id));
     if (unknown.length) return fail('unknown evidence_ids: ' + unknown.join(','));
-    return { role, ok: true, vote: value.vote, evidence_ids: ids };
+    return { role, ok: true, vote: value.vote, blocker_codes: codes, evidence_ids: ids };
   }
   const verdictBlockers = [];
   let verdicts = null;
@@ -104,23 +124,29 @@ prompt: |-
       return checked;
     });
   }
-  const finalDecision = selected && rounds.at(-1).decision === 'APPROVED'
-    && !launchBlockers.length && !verdictBlockers.length
+  const lastRound = rounds.at(-1);
+  if (selected && lastRound && lastRound.supplier !== selected)
+    caseBlockers.push('PPAP_SUPPLIER_MISMATCH');
+  const finalDecision = selected && lastRound && lastRound.decision === 'APPROVED'
+    && lastRound.supplier === selected
+    && !launchBlockers.length && !verdictBlockers.length && !caseBlockers.length
     ? 'APPROVED' : 'BLOCKED';
   const result = { case_id: c.case_id, selected_supplier: selected, suppliers,
     ppap_rounds: rounds, launch_blockers: launchBlockers,
     verdicts, verdict_blockers: verdictBlockers,
-    verdicts_checked: verdicts !== null, final_decision: finalDecision };
+    verdicts_checked: verdicts !== null, case_blockers: caseBlockers,
+    final_decision: finalDecision };
   await tools.write_file({ path: 'enterprise/gatekeeper.json',
     content: JSON.stringify(result, null, 2) + '\n' });
   const lines = suppliers.map(s =>
-    `- Supplier ${s.id}: ${s.eligible ? 'eligible' : 'rejected (' + s.blockers.join(', ') + ')'}, capacity ratio ${s.capacity_ratio}, 5y TCO USD ${s.tco_usd.toLocaleString('en-US')}`);
+    `- Supplier ${s.id}: ${s.eligible ? 'eligible' : 'rejected (' + s.blockers.join(', ') + ')'}, capacity ratio ${s.capacity_ratio}, ${c.contract_years}y TCO USD ${s.tco_usd.toLocaleString('en-US')}`);
   await tools.write_file({ path: 'enterprise/report.md', content:
     `# ${c.case_id} supplier release\n\n${lines.join('\n')}\n\n` +
     `- Selected supplier: ${selected}\n` +
     rounds.map(r => `- PPAP round ${r.round}: ${r.decision}` +
       (r.blockers.length ? ' (' + r.blockers.join(', ') + ')' : '')).join('\n') +
     `\n- Launch blockers: ${launchBlockers.length ? launchBlockers.join(', ') : 'none'}\n` +
+    `- Case blockers: ${caseBlockers.length ? caseBlockers.join(', ') : 'none'}\n` +
     (verdicts
       ? verdicts.map(v => `- Verdict ${v.role}: ${v.ok ? v.vote : 'invalid (' + v.reason + ')'}`).join('\n') + '\n'
       : '- Verdicts: not checked (no verdicts_file; gates only)\n') +
