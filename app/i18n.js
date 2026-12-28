@@ -8,6 +8,9 @@ const catalogs=Object.fromEntries(await Promise.all(supported.map(async locale=>
 let locale='zh-Hant';
 const textNodes=[],attributes=[];
 export function t(source,args={}){source=String(source);const catalog=catalogs[locale];const template=Object.hasOwn(catalog,source)?catalog[source]:source;let index=0;return template.replace(/\{([^{}]*)\}/g,(match,key)=>{key=key||String(index++);return Object.hasOwn(args,key)?String(args[key]):match;});}
+export function searchTerms(...keys) {
+ return supported.flatMap(lang=>keys.map(key=>catalogs[lang][key] || '')).join(' ');
+}
 export function currentLocale(){return locale;}
 export function bindStatic(root=document){
  const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);

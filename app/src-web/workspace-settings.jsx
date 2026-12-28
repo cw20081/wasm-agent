@@ -10,7 +10,7 @@ const LIMIT = 128 * 1024;
 
 export function WorkspaceSettings({request, remoteSession, acpServer, insertCommand, category, tr, companions, settingsOpen}) {
   const scoped = (local, remote) => !acpServer ? local : <Tabs defaultValue="local" keepMounted={false}>
-    <Tabs.List><Tabs.Tab value="local">Local</Tabs.Tab><Tabs.Tab value="acp">ACP · {acpServer.name}</Tabs.Tab></Tabs.List>
+    <Tabs.List><Tabs.Tab value="local">{tr('Local')}</Tabs.Tab><Tabs.Tab value="acp">ACP · {acpServer.name}</Tabs.Tab></Tabs.List>
     <Tabs.Panel value="local" pt="md">{local}</Tabs.Panel><Tabs.Panel value="acp" pt="md">{remote}</Tabs.Panel>
   </Tabs>;
   const needSession = <Text>{tr('ui.select_a_remote_session_to_access.2d6a9f96')}</Text>;

@@ -36,6 +36,7 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tokio-util",
+ "ui-i18n",
  "url",
  "uuid",
  "vault",

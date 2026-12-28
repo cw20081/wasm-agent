@@ -1,0 +1,10 @@
+read_verilog -sv temp_rx.sv
+hierarchy -check -top temp_rx
+synth -noabc -top temp_rx
+check -assert
+stat
+write_verilog -noattr gate_netlist.v
+design -reset
+read_verilog -sv temp_rx.sv proof.sv
+prep -top proof -flatten
+sat -seq 2 -prove mismatch 0 -prove-skip 1 -verify -show-inputs -show-outputs

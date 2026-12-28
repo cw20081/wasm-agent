@@ -1435,6 +1435,35 @@ impl AcpClient {
             .await
             .map_err(js_error)
     }
+    #[wasm_bindgen(js_name=documentBases)]
+    pub fn document_bases() -> String {
+        json!(broker::document_bases()).to_string()
+    }
+    #[wasm_bindgen(js_name=documentTarget)]
+    pub fn document_target(&self) -> Result<String, JsValue> {
+        Ok(json!(self.ui_broker()?.document_target()).to_string())
+    }
+    #[wasm_bindgen(js_name=askDocuments)]
+    pub async fn ask_documents(&self, base: String, model: String, prompt: String) -> Result<String, JsValue> {
+        self.ui_broker()?.ask_documents(base, model, prompt).await
+            .map_err(|_| JsValue::from_str("ui.docs.failed"))
+    }
+    #[wasm_bindgen(js_name=designReport)]
+    pub async fn design_report(&self, base: String, model: String, prompt: String) -> Result<String, JsValue> {
+        self.ui_broker()?.design_report(base, model, prompt).await
+            .map_err(|_| JsValue::from_str("ui.docs.failed"))
+    }
+    #[wasm_bindgen(js_name=campaignStep)]
+    pub async fn campaign_step(
+        &self,
+        base: String,
+        model: String,
+        prompt: String,
+    ) -> Result<String, JsValue> {
+        self.ui_broker()?.campaign_step(base, model, prompt).await
+            .map_err(|_| JsValue::from_str("ui.docs.failed"))
+    }
+
     #[wasm_bindgen(js_name=modelCatalog)]
     pub async fn model_catalog(&self) -> Result<String, JsValue> {
         Ok(json!(self.ui_broker()?.model_catalog().await.map_err(js_error)?).to_string())
@@ -2238,6 +2267,23 @@ impl AcpClient {
         if !agent_wire::storage_key(&label) || !(label == "index" || label.starts_with("sessions/")) {
             return Err(JsValue::from_str("invalid sync log label"));
         }
+        let broker = self.ui_broker()?;
+        if seal {
+            broker.seal_blob(&label, text.as_bytes()).map_err(js_error)
+        } else {
+            String::from_utf8(broker.open_blob(&label, &text).map_err(js_error)?).map_err(js_error)
+        }
+    }
+
+    // Bind each record and part to a UI-only purpose. A metadata entry
+    // cannot substitute for app code or a connection credential.
+    #[wasm_bindgen(js_name = appSnapshot)]
+    pub fn app_snapshot(&self, id: String, metadata: bool, text: String, seal: bool) -> Result<String, JsValue> {
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(JsValue::from_str("ui.shelf.failed"));
+        }
+        let part = if metadata { "meta" } else { "body" };
+        let label = format!("app-shelf/v1/{id}/{part}");
         let broker = self.ui_broker()?;
         if seal {
             broker.seal_blob(&label, text.as_bytes()).map_err(js_error)

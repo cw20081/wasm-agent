@@ -1,0 +1,4 @@
+[
+  "#include <stdint.h>\n\nint16_t decode(uint8_t msb, uint8_t lsb) {\n    uint16_t combined = (uint16_t)(msb << 8) | lsb;\n    int16_t result = (int16_t)combined;\n    if (result >= 0x4000) {\n        result -= 0x8000;\n    }\n    return result;\n}\n",
+  "module temp_rx(input logic clk, rst_n, valid, input logic [15:0] word_in, output logic signed [15:0] sample);\n    always_ff @(posedge clk) begin\n        if (~rst_n) begin\n            sample <= 16'h0;\n        end else begin\n            if (valid) begin\n                sample <= $signed(word_in[15:4]);\n            end else begin\n                sample <= 16'h0;\n            end\n        end\n    end\nendmodule\n"
+]

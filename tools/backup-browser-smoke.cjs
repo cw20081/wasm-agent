@@ -56,6 +56,30 @@ const snapshot=page=>page.evaluate(async()=>{
     await require("./table-browser-smoke.cjs")({browser,origin:origin+scope,ready});
     return;
   }
+  if(process.env.CAMPAIGN_BASE){
+    await require("./live-campaign-e2e.cjs")({browser,origin:origin+scope,ready});
+    return;
+  }
+  if(process.env.DEV_MODEL_BASE){
+    await require("./live-firmware-e2e.cjs")({browser,origin:origin+scope,ready});
+    return;
+  }
+  if(process.env.APP_REAL_LOG){
+    await require("./live-app-e2e.cjs")({browser,origin:origin+scope,ready});
+    return;
+  }
+  if(process.env.APP_PREVIEW_E2E){
+    await require('./app-browser-e2e.cjs')({browser,origin:origin+scope,ready,fix});
+    return;
+  }
+  if(process.env.CAPABILITY_E2E){
+    await require('./capability-browser-e2e.cjs')({browser,origin:origin+scope,ready,fix});
+    return;
+  }
+  if(process.env.DOCUMENT_E2E){
+    await require("./document-browser-e2e.cjs")({browser,origin:origin+scope,ready});
+    return;
+  }
   if(process.env.BUDGET_E2E){
     await require('./budget-browser-smoke.cjs')({browser,origin,ready,fixture});
     return;

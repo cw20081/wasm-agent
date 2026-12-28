@@ -1,3 +1,4 @@
+const consent = (id, fallback) => globalThis.wasmAgentTranslate?.('ui.review.' + id) || fallback;
 const key = 'wasm-agent/connections/v1';
 export function connections(client) {
   function read() {
@@ -116,7 +117,7 @@ export async function github(manager, operation, repo, signal, issue) {
   const write = issue !== undefined;
   if (write && (operation !== 'issues' || !issue.title?.trim() || typeof issue.body !== 'string'))
     throw Error('Invalid issue');
-  if (write && !confirm('GitHub · POST ' + url + '\n\n' + issue.title + '\n' + issue.body))
+  if (write && !confirm(consent('issue', 'Publish this GitHub issue?') + '\n' + url + '\n\n' + issue.title + '\n' + issue.body))
     throw Error('Cancelled');
   const r = await fetch(url, {
     signal,
@@ -220,7 +221,7 @@ export function connectorBroker(client) {
       const paths = method === 'POST' ? services[id].writes : services[id].operations;
       if (!paths || !Object.hasOwn(paths, operation)) throw Error('Unsupported operation');
       if (id === 'documents') {
-        if (!confirm('Google Drive · GET drive.file?')) throw Error('Cancelled');
+        if (!confirm(consent('drive', 'List Google Drive files shared with the app?'))) throw Error('Cancelled');
         return JSON.stringify({
           source: 'drive.file',
           untrusted: true,
@@ -229,7 +230,7 @@ export function connectorBroker(client) {
       }
       if (id !== 'github') throw Error('Unsupported connector');
       const { repo, title, body } = args;
-      if (method === 'GET' && !confirm('GitHub · GET ' + operation + ' ' + repo + '?'))
+      if (method === 'GET' && !confirm(consent('github', 'Read data from GitHub?') + '\n' + operation + ' · ' + (repo || 'GitHub')))
         throw Error('Cancelled');
       const data = await github(
         manager,

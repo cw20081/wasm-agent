@@ -155,6 +155,21 @@ fn global_fetch(request: &Request) -> Result<Promise, BrokerError> {
     Ok(fetch.call1(&global, request)?.dyn_into()?)
 }
 
+// Long CPU prefills can delay both HTTP headers and the first SSE chunk.
+fn inference_timeout(target: &str, remote_seconds: u64) -> Duration {
+    let local = url::Url::parse(target).is_ok_and(|url| match url.host() {
+        Some(url::Host::Domain("localhost")) => true,
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        _ => false,
+    });
+    Duration::from_secs(if local { 300 } else { remote_seconds })
+}
+
+pub(crate) async fn document_completion(req: &llm::HttpRequest) -> Result<(u16, Vec<u8>), BrokerError> {
+    send_timed(req, "POST", inference_timeout(&req.url, 90)).await
+}
+
 pub async fn send(req: &llm::HttpRequest) -> Result<(u16, Vec<u8>), BrokerError> {
     send_method(req, "POST").await
 }
@@ -162,6 +177,14 @@ pub async fn send(req: &llm::HttpRequest) -> Result<(u16, Vec<u8>), BrokerError>
 pub(crate) async fn send_method(
     req: &llm::HttpRequest,
     method: &str,
+) -> Result<(u16, Vec<u8>), BrokerError> {
+    send_timed(req, method, Duration::from_secs(30)).await
+}
+
+async fn send_timed(
+    req: &llm::HttpRequest,
+    method: &str,
+    timeout: Duration,
 ) -> Result<(u16, Vec<u8>), BrokerError> {
     let abort = AbortController::new()?;
     let _guard = AbortOnDrop(Some(abort.clone()));
@@ -174,7 +197,7 @@ pub(crate) async fn send_method(
         let request = build(req, Some(&abort), method)?;
         timed(
             JsFuture::from(global_fetch(&request)?),
-            Duration::from_secs(30),
+            timeout,
             "連線",
         )
         .await??
@@ -259,15 +282,9 @@ pub async fn open_stream(
         let request = build(req, Some(&abort), "POST")?;
         // Local CPU inference can prefill a long prompt before emitting
         // headers; remote connection limits stay unchanged.
-        let local = url::Url::parse(&req.url).ok().is_some_and(|url| match url.host() {
-            Some(url::Host::Domain("localhost")) => true,
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-            _ => false,
-        });
         timed(
             JsFuture::from(global_fetch(&request)?),
-            Duration::from_secs(if local { 180 } else { 30 }),
+            inference_timeout(&req.url, 30),
             "連線",
         )
         .await??
@@ -311,7 +328,7 @@ pub async fn open_stream(
         idle_budget: if is_proxy_scheme_url(&req.url) {
             Duration::from_secs(300)
         } else {
-            Duration::from_secs(60)
+            inference_timeout(&req.url, 60)
         },
         key_budget: crate::budget::KeyBudget::from_headers(&response.headers()),
     }))
