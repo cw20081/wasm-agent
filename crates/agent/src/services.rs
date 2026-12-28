@@ -455,8 +455,11 @@ impl Services {
                     archived.superseded_by = Some(old.id.clone());
                     state.knowledge.insert(archived.id.clone(), archived);
                     let mut updated = old.clone();
-                    if !new_content.is_empty() {
+                    let source = payload["source"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                    if !new_content.is_empty() && new_content != old.content {
                         updated.content = new_content;
+                        updated.sources.clear();
+                        updated.verified = false;
                     }
                     if retract {
                         updated.status = "retracted".into();
@@ -464,13 +467,16 @@ impl Services {
                         updated.status = "active".into();
                         updated.superseded_by = None;
                     }
-                    if let Some(src) = payload["source"].as_str() {
+                    if let Some(src) = source {
                         if !updated.sources.iter().any(|s| s == src) {
                             updated.sources.push(src.into());
                         }
                     }
-                    if payload["verified"].as_bool() == Some(true) {
-                        updated.verified = true;
+                    if let Some(verified) = payload["verified"].as_bool() {
+                        updated.verified = verified && !updated.sources.is_empty();
+                    }
+                    if updated.sources.is_empty() {
+                        updated.verified = false;
                     }
                     if let Some(eff) = payload["effective_from"].as_str() {
                         updated.effective_from = Some(eff.into());
@@ -479,21 +485,12 @@ impl Services {
                     let title = updated.title.clone();
                     state.knowledge.insert(key.into(), updated);
                     // Restatements become links.
-                    let snippet: String = old.content.chars().take(60).collect();
                     for other in state.knowledge.values_mut() {
-                        if other.id == key
-                            || other.id.starts_with(&format!("{key}#v"))
-                            || other.status == "historical"
-                            || other.kind == "source"
-                            || other.demoted()
-                        {
-                            continue;
-                        }
-                        let restates = other.relations.iter().any(|r| r.target == key)
-                            || (!snippet.is_empty() && other.content.contains(&snippet));
-                        if restates {
-                            other.content =
-                                format!("See [[{title}]] ({key}) for the current fact.");
+                        if kn::restates(other, &old) {
+                            other.content = other.content.replace(
+                                &old.content,
+                                &format!("See [[{title}]] ({key}) for the current fact."),
+                            );
                             if !other.relations.iter().any(|r| r.target == key) {
                                 other.relations.push(kn::Relation {
                                     kind: "complements".into(),
@@ -1118,6 +1115,12 @@ mod tests {
         assert!(wiki.contains("See [["), "{wiki}");
         let raw = service.memory("knowledge-get", "raw1", None).await.unwrap();
         assert!(raw.contains("2 美元"), "historical untouched: {raw}");
+        put(serde_json::json!({"id":"linked-only","title":"不同價格的說明","content":"Preserve this independent analysis","kind":"concept","relations":[{"kind":"contradicts","target":"price"}]}), true).await;
+        service.memory("knowledge-correct", "price", Some(r#"{"content":"每百萬 token 1.2 美元"}"#)).await.unwrap();
+        let changed: serde_json::Value = serde_json::from_str(&service.memory("knowledge-get", "price", None).await.unwrap()).unwrap();
+        assert_eq!(changed["verified"], false);
+        assert_eq!(changed["sources"], serde_json::json!([]));
+        assert!(service.memory("knowledge-get", "linked-only", None).await.unwrap().contains("Preserve this independent analysis"));
         // Preference isolation + context relevance/cap.
         assert!(
             service
@@ -1130,7 +1133,7 @@ mod tests {
             .knowledge_context("Acme API 價格多少", "2026-12-27")
             .await
             .unwrap();
-        assert!(ctx.contains("1.5") && ctx.len() <= 1700, "{ctx}");
+        assert!(ctx.contains("1.2") && ctx.len() <= 1700, "{ctx}");
         assert!(
             service
                 .knowledge_context("今天天氣如何", "")

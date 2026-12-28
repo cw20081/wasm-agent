@@ -1242,7 +1242,10 @@ impl FileTools {
     pub async fn knowledge_context(&self, query: &str) -> String {
         let service = self.services.lock().unwrap().clone();
         match service {
-            Some(service) => service.knowledge_context(query, "").await.unwrap_or_default(),
+            Some(service) => {
+                let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+                service.knowledge_context(query, &today).await.unwrap_or_default()
+            }
             None => String::new(),
         }
     }
@@ -2419,7 +2422,8 @@ impl FileTools {
                 let action = need("action")?;
                 match (name, action) {
                     ("knowledge_search", "search") => {
-                        let today = s("today").unwrap_or("");
+                        let current_date = chrono::Local::now().format("%Y-%m-%d").to_string();
+                        let today = s("today").unwrap_or(&current_date);
                         service
                             .memory(
                                 "knowledge-search",

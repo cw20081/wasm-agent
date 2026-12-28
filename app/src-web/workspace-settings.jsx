@@ -1,7 +1,6 @@
 import React, {useCallback, useEffect, useState} from 'react';
 import {Button, Code, FileButton, Group, Select, Stack, Switch, Tabs, Text, Textarea, TextInput} from '@mantine/core';
 import {rpcTransportNotice, rpcTransports} from './companions.jsx';
-import {InfoTip} from './info-tip.jsx';
 
 const WORKSPACE = '_wasm_agent/settings/workspace';
 const MEMORY = '_wasm_agent/settings/memory';
@@ -227,7 +226,7 @@ function Memory({request, tr}) {
       </Group>
     </Stack>)}
     <Text fw={600}>{tr('ui.memory.knowledge')}</Text>
-    <Group gap={4}><InfoTip text={tr('ui.memory.knowledge_description')}/></Group>
+    <Text size="sm" c="dimmed">{tr('ui.memory.knowledge_description')}</Text>
     {overview && knowledge.length === 0 && <Text size="sm" c="dimmed">{tr('ui.memory.knowledge_empty')}</Text>}
     {knowledge.map(note=><Stack key={note.id} gap={2} style={{border:'1px solid var(--mantine-color-default-border)',borderRadius:8,padding:8}}>
       <Text fw={500}>{note.title}</Text>

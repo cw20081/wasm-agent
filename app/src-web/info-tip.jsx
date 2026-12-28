@@ -2,7 +2,7 @@ import {Icon} from './icon.jsx';
 import React,{useState} from 'react';
 import {ActionIcon,Group,Popover,Text} from '@mantine/core';
 
-export function InfoTip({text,label}){
+function InfoTip({text,label}){
   const [opened,setOpened]=useState(false);
   if(!text)return null;
   return <Popover opened={opened} onChange={setOpened} position="bottom-start" withArrow shadow="md"
@@ -19,13 +19,6 @@ export function InfoTip({text,label}){
       <Text size="sm">{text}</Text>
     </Popover.Dropdown>
   </Popover>;
-}
-
-// A field/option label with its hint tucked behind the i icon.
-export function InfoLabel({text,hint}){
-  return <Group component="span" gap={4} wrap="nowrap" display="inline-flex">
-    <span>{text}</span><InfoTip text={hint} label={typeof text==='string'?text:undefined}/>
-  </Group>;
 }
 
 // A section heading with its explanation behind the i icon.

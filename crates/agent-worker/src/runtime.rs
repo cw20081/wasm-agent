@@ -1684,13 +1684,14 @@ impl Runtime {
         peer.notify("session/update", json!({"sessionId":id,"update":{"sessionUpdate":"_wasm_agent_turn_start"}}));
         let mut attempt = 0;
         let result = loop {
-            let tool_seen = Rc::new(Cell::new(false));
-            let seen = tool_seen.clone();
+            let output_seen = Rc::new(Cell::new(false));
+            let seen = output_seen.clone();
             let peer2 = peer.clone();
             let id2 = id.clone();
             let mut calls = std::collections::HashSet::new();
             let mut event = move |ev| {
                 if let Some(delta) = agent::assistant_text(&ev).filter(|delta| !delta.is_empty()) {
+                    seen.set(true);
                     peer2.notify("session/update",json!({"sessionId":id2,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":delta}}}));
                 }
                 if let agent::AgentEvent::Message(message) = &ev {
@@ -1704,6 +1705,7 @@ impl Runtime {
                     }
                     for block in &message.content {
                         if let Some(thought) = block.as_thinking() {
+                            seen.set(true);
                             peer2.notify("session/update",json!({"sessionId":id2,"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":thought.thinking}}}));
                         }
                         if let Some(request) = block.as_tool_request() {
@@ -1734,22 +1736,25 @@ impl Runtime {
             } else {
                 agent.send_with(text, &mut event).await
             };
-            // Fallback only when nothing ran yet: a failed turn rolls the
-            // conversation back, but tool side effects would not roll
-            // back, so any tool call disables the retry.
+            // Retry only before publishing output or dispatching a tool. The
+            // retry cannot undo visible output or tool side effects.
             let cancelled = outcome
                 .as_ref()
                 .err()
                 .is_some_and(|e| e.downcast_ref::<agent::TurnCancelled>().is_some());
-            if outcome.is_err() && attempt == 0 && !tool_seen.get() && !cancelled {
+            if outcome.is_err() && attempt == 0 && !output_seen.get() && !cancelled {
+                let failed_profile = self.profile.borrow().clone();
+                let failed_model = self.config.borrow().model.clone();
                 if let Ok(fallback) = self
                     .remote
-                    .call("_wasm_agent/model/route", json!({"fallback": true}))
+                    .call("_wasm_agent/model/route", json!({
+                        "fallback": true,
+                        "failedProfile": failed_profile,
+                        "failedModel": failed_model,
+                    }))
                     .await
                 {
-                    if !fallback.is_null()
-                        && fallback["profileId"] != resolved["profileId"]
-                    {
+                    if !fallback.is_null() {
                         attempt += 1;
                         apply_route(self, &fallback);
                         continue;

@@ -655,6 +655,16 @@ pub fn index_text(notes: &BTreeMap<String, KnowledgeNote>, cap_chars: usize) -> 
     lines.join("\n")
 }
 
+pub(crate) fn restates(other: &KnowledgeNote, original: &KnowledgeNote) -> bool {
+    other.id != original.id
+        && !other.id.starts_with(&format!("{}#v", original.id))
+        && other.status != "historical"
+        && other.kind != "source"
+        && !other.demoted()
+        && !original.content.is_empty()
+        && other.content.contains(&original.content)
+}
+
 /// Three-state correction plan: authoritative note updated, live
 /// restatements become links, historical/raw records untouched.
 /// Returns (plan lines, restatement ids). Pure; caller applies.
@@ -671,17 +681,9 @@ pub fn correction_plan(
         note.title
     )];
     for other in notes.values() {
-        if other.id == id || other.status == "historical" || other.kind == "source" {
-            continue;
-        }
-        let restates = other.relations.iter().any(|r| r.target == id)
-            || (!note.content.is_empty()
-                && other
-                    .content
-                    .contains(note.content.chars().take(60).collect::<String>().as_str()));
-        if restates && !other.demoted() {
+        if restates(other, note) {
             plan.push(format!(
-                "restatement '{}' becomes a link to '{}' (body replaced by reference)",
+                "restatement '{}' becomes a link to '{}' (matching passage replaced by reference)",
                 other.title, note.title
             ));
         }

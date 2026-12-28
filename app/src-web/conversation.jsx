@@ -1,7 +1,7 @@
 import {Icon} from './icon.jsx';
 import {AppCard} from './app-preview.jsx';
 import {htmlDocument,appPaths} from './preview.mjs';
-import {chatTitle, commandInfo, localAction, resultGrid} from './review.mjs';
+import {chatTitle, commandInfo, localAction, resultGrid, workflowReply} from './review.mjs';
 import React from 'react';
 import {isTableCandidate} from './table-report.mjs';
 
@@ -79,11 +79,10 @@ function MessageBody({user, text, tr, markdown}) {
     {command.prompt && <p>{command.prompt}</p>}
     <details><summary>{tr(command.values ? 'ui.review.raw' : 'ui.review.source')}</summary><pre>{text}</pre></details>
   </div>;
-  const success = !user && /^Recipe 執行完成：([^\n]+)\n\n結果：\n(```json\n[\s\S]+\n```)$/.exec(text);
-  if (success) return <WorkflowResult path={success[1]} code={success[2]} markdown={markdown} tr={tr}/>;
-  const failure = !user && /^Recipe 執行失敗，沒有完成：([^\n]+)\n\n原因：([\s\S]+)\n\n已完成的工具操作不會自動回復。輸入框按 ↑ 可叫回剛才的指令，修正後重送。$/.exec(text);
-  if (failure) return <div role="alert" className="workflow-error">
-    <strong>{tr('ui.review.failure')}</strong> · {failure[1]}<p>{failure[2]}</p>{tr('ui.review.retry')}
+  const workflow = !user && workflowReply(text);
+  if (workflow?.code) return <WorkflowResult path={workflow.path} code={workflow.code} markdown={markdown} tr={tr}/>;
+  if (workflow?.error) return <div role="alert" className="workflow-error">
+    <strong>{tr('ui.review.failure')}</strong> · {workflow.path}<p>{workflow.error}</p>{tr('ui.review.retry')}
   </div>;
   return markdown(text);
 }

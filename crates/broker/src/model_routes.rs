@@ -253,6 +253,12 @@ impl Broker {
             cfg.model = model;
         }
         cfg.validate()?;
+        if source == "fallback"
+            && params["failedModel"].as_str() == Some(cfg.model.as_str())
+            && params["failedProfile"].as_str().unwrap_or(&self.profile_id) == profile_id
+        {
+            return Ok(Value::Null);
+        }
         Ok(json!({
             "profileId": profile_id,
             "profileName": name,

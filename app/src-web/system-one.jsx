@@ -112,7 +112,7 @@ export function ModelRoutesSettings({request, tr}) {
       onChange={event => {
         setSaved(false);
         const profile = event.currentTarget.value;
-        update(profile ? {profile, model:choice?.model || ''} : null);
+        update(profile ? {profile, model:''} : null);
       }}
       data={[{value:'', label:tr('ui.routes.use_current')},
         ...(settings?.profiles || []).map(profile => ({value:profile.id, label:profile.name}))]}/>

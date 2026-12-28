@@ -268,7 +268,7 @@ const server = http.createServer(async (req,res) => {
       await connection.click();
       await settings.getByRole('option',{name,exact:true}).click();
     };
-    await settings.getByRole('textbox',{name:'ACP 伺服器',exact:true}).click();
+    await settings.getByRole('textbox',{name:'編輯伺服器（切換請用側邊欄）',exact:true}).click();
     await settings.getByRole('option',{name:'Delegation ACP',exact:true}).click();
     await selectConnection('Userscript');
     await settings.getByRole('button',{name:'儲存',exact:true}).click();
