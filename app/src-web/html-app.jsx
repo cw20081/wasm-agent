@@ -32,13 +32,13 @@ import {AcpSettings,acpSettings} from './acp-settings.jsx';
 import {BackgroundJobs} from './background-jobs.jsx';
 import {WorkspaceSettings} from './workspace-settings.jsx';
 import {ProviderDialog} from './provider-dialog.jsx';
-import {FirstReport, ReportDialog as TableReportDialog} from './table-report.jsx';
+import {ReportDialog as TableReportDialog} from './table-report.jsx';
 import {Sessions, Transcript, Activity, Permission, TaskPlan} from './conversation.jsx';
 import {recognitionCtor, startRecognition, speak, stopSpeaking, synthesisSupported} from './voice.js';
 import {InfoHeading} from './info-tip.jsx';
 
 const defaults={openai:'https://api.openai.com/v1',anthropic:'https://api.anthropic.com',chatgptplan:'https://api.openai.com/v1',google:'https://generativelanguage.googleapis.com/v1beta',openrouter:'https://openrouter.ai/api/v1',responses:'https://api.openai.com/v1',cloudflaredecision:'https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1'};
-const initial={reportSource:null,setupDraft:null,client:null,busy:false,snapshot:null,prefs:{locale:'zh-Hant',light:false,idle_minutes:15},status:'ui.locked.4bd7d013',prompt:'',stream:'',sidebar:false,dialog:'',provider:{},providerAction:'setup',providerOriginal:{},acp:{servers:[],selected:''},model:'',appliedModel:'',effort:'',catalog:[],modelQuery:'',profiles:null,passkeys:[],backupPending:false,workspaceName:'ui.sandbox.05fdf304',recovery:'',recoveryDescription:'',pending:[],optimistic:{},forceLocal:false};
+const initial={reportSource:null,client:null,busy:false,snapshot:null,prefs:{locale:'zh-Hant',light:false,idle_minutes:15},status:'ui.locked.4bd7d013',prompt:'',stream:'',sidebar:false,dialog:'',provider:{},providerAction:'setup',providerOriginal:{},acp:{servers:[],selected:''},model:'',appliedModel:'',effort:'',catalog:[],modelQuery:'',profiles:null,passkeys:[],backupPending:false,workspaceName:'ui.sandbox.05fdf304',recovery:'',recoveryDescription:'',pending:[],optimistic:{},forceLocal:false};
 
 function ReviewHistory({request,tr,busy}) {
   const [rows,setRows]=useState(null);
@@ -340,7 +340,7 @@ export function HtmlApp({AcpClient, i18n}) {
     changeSession(client,cloudClosing).then(()=>location.reload()).catch(error=>
       update({cloudGate:{client,error:error.message}}));
   },[data.cloudClosing,data.busy,data.snapshot,data.pending,closeToolPanel,state,update]);
-  const unlock=(passkey,setupDraft)=>run(()=>scoped(async()=>{let key=recoveryInput.current?.value||'';if(recoveryInput.current)recoveryInput.current.value='';update({status:tr('ui.unlocking_and_starting_agent.85a19f7b')});const c=passkey?await(ref.current.forceLocal?AcpClient.unlockPasskeyLocal():AcpClient.unlockPasskey()):await(ref.current.forceLocal?AcpClient.unlockRecoveryLocal(key):AcpClient.unlockRecovery(key));key='';if(!await checkCloud(c))return;c.subscribe(onEvent);let prefs=JSON.parse(c.preferences());if(explicitLocale.current){prefs.locale=ref.current.prefs.locale;c.savePreferences(JSON.stringify(prefs));}explicitLocale.current=false;i18n.setLocale(prefs.locale);const acp=JSON.parse(await c.request(acpSettings,'{}')),config=JSON.parse(c.publicConfig());update({client:c,prefs,acp,prompt:setupDraft||'',error:'',model:config.model,appliedModel:config.model,effort:config.reasoning_effort||''});refresh();security();update({workspaceName:await c.restoreWorkspace(false)});activity.current=Date.now();requestAnimationFrame(()=>document.getElementById('prompt')?.focus());}));
+  const unlock=(passkey)=>run(()=>scoped(async()=>{let key=recoveryInput.current?.value||'';if(recoveryInput.current)recoveryInput.current.value='';update({status:tr('ui.unlocking_and_starting_agent.85a19f7b')});const c=passkey?await(ref.current.forceLocal?AcpClient.unlockPasskeyLocal():AcpClient.unlockPasskey()):await(ref.current.forceLocal?AcpClient.unlockRecoveryLocal(key):AcpClient.unlockRecovery(key));key='';if(!await checkCloud(c))return;c.subscribe(onEvent);let prefs=JSON.parse(c.preferences());if(explicitLocale.current){prefs.locale=ref.current.prefs.locale;c.savePreferences(JSON.stringify(prefs));}explicitLocale.current=false;i18n.setLocale(prefs.locale);const acp=JSON.parse(await c.request(acpSettings,'{}')),config=JSON.parse(c.publicConfig());update({client:c,prefs,acp,prompt:'',error:'',model:config.model,appliedModel:config.model,effort:config.reasoning_effort||''});refresh();security();update({workspaceName:await c.restoreWorkspace(false)});activity.current=Date.now();requestAnimationFrame(()=>document.getElementById('prompt')?.focus());}));
   const send=()=>run(async()=>{const x=ref.current,text=x.prompt.startsWith('@"')?x.prompt:x.prompt.trim();if(!x.client||x.busy||x.cloudClosing)return;const c=x.client,id=state().active;
     if(text==='/help'||text==='/?'){setCommandReply('');update({prompt:'/',status:''});return;}
     const files=attachments[id]||[];
@@ -590,14 +590,14 @@ export function HtmlApp({AcpClient, i18n}) {
     'forget-plan':{onClick:()=>run(async()=>{if(confirm(tr('ui.clear_chatgpt_sign_in_authorize_on.382ce59d')))await data.client.forgetPlanLogin();update({status:'ui.local_chatgpt_sign_in_cleared_save.f0829de2'});})},
     'add-passkey':{disabled:busy,onClick:()=>run(()=>scoped(async()=>{await data.client.addPasskey();security();update({status:'ui.passkey_added_and_verified.eb09df8c'});} ))},
     'rotate':{disabled:busy,onClick:()=>run(()=>{if(confirm(tr('ui.the_old_recovery_key_will_stop.2699fd20')))update({recovery:data.client.regenerateRecovery(),recoveryDescription:'ui.the_old_key_no_longer_works.a3aedae2',dialog:'recovery-dialog'});})},
-    'new-recovery':{children:data.recovery},'recovery-description':{children:tr(data.recoveryDescription)},'copy-recovery':{onClick:()=>copy(data.recovery)},'close-recovery':{onClick:()=>{const key=!ref.current.client?ref.current.recovery:'';const summary=ref.current.setupDraft;update({recovery:'',dialog:'',setupDraft:null});if(key&&recoveryInput.current){recoveryInput.current.value=key;unlock(false,summary);}}},
+    'new-recovery':{children:data.recovery},'recovery-description':{children:tr(data.recoveryDescription)},'copy-recovery':{onClick:()=>copy(data.recovery)},'close-recovery':{onClick:()=>{const key=!ref.current.client?ref.current.recovery:'';update({recovery:'',dialog:''});if(key&&recoveryInput.current){recoveryInput.current.value=key;unlock(false);}}},
     'upload':{onChange:e=>{upload([...e.target.files]);e.target.value='';}},'upload-directory':{onChange:e=>{uploadDirectory([...e.target.files]);e.target.value='';}},
   };
   function savePreferences(change){run(()=>{const prefs={...ref.current.prefs,...change};ref.current.client.savePreferences(JSON.stringify(prefs));update({prefs});});}
   controls.profiles={children:data.profiles?.entries.map(entry=><div key={entry.id} aria-current={entry.id===data.profiles.active?'true':undefined}><span>{entry.name}{entry.id===data.profiles.active?<Icon name="check" size={14}/>:null}{entry.id===data.profiles.default?' ★':''}</span>{entry.id!==data.profiles.active&&<button onClick={()=>run(async()=>{data.client.selectProfile(entry.id,false);await noteProviderChange();await lock();})}>{tr('ui.use.cdfd0b34')}</button>}{entry.id!==data.profiles.default&&<button onClick={()=>run(async()=>{data.client.selectProfile(entry.id,true);await noteProviderChange();await lock();})}>{tr('ui.set_default.a02e4c13')}</button>}<button onClick={()=>providerOpen('edit',entry.id)}>{tr('ui.edit.34418049')}</button>{data.profiles.entries.length>1&&entry.id!==data.profiles.active&&<button onClick={()=>run(async()=>{if(confirm(tr('ui.confirm_deletion_of_profile_and_sign.7996f37c'))){await data.client.deleteProfile(entry.id);await noteProviderChange();profiles();}})}>{tr('ui.delete.3c8f5b36')}</button>}</div>)};
   controls.passkeys={children:data.passkeys.map(([credential,label])=><div key={credential}><span>Passkey · {label}…</span><button onClick={()=>run(()=>{if(!busy&&confirm(tr('ui.remove_this_passkey_s_access_to.25e041a6'))){data.client.removePasskey(credential);security();}})}>{tr('ui.remove.6135d415')}</button></div>)};
   const catalog=JSON.parse(AcpClient.providerCatalog());
-  for(const id of ['settings','activity','recovery-dialog'])controls[id]={ref:el=>{dialogs.current[id]=el;},...(id==='recovery-dialog'?{onCancel:e=>e.preventDefault()}:{}),onClose:()=>{if(ref.current.dialog===id)update({dialog:'',...(id==='recovery-dialog'?{recovery:'',setupDraft:null}:{})});}};
+  for(const id of ['settings','activity','recovery-dialog'])controls[id]={ref:el=>{dialogs.current[id]=el;},...(id==='recovery-dialog'?{onCancel:e=>e.preventDefault()}:{}),onClose:()=>{if(ref.current.dialog===id)update({dialog:'',...(id==='recovery-dialog'?{recovery:''}:{})});}};
   const dragEnter=e=>{if(!e.dataTransfer?.types.includes('Files')||!ref.current.client)return;e.preventDefault();e.currentTarget.classList.add('file-drag');};
   const dragLeave=e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.classList.remove('file-drag');};
   const dropFiles=e=>{e.currentTarget.classList.remove('file-drag');if(!e.dataTransfer?.types.includes('Files'))return;e.preventDefault();const items=[...e.dataTransfer.items].filter(item=>item.kind==='file').map(item=>({entry:item.webkitGetAsEntry?.(),file:item.getAsFile()}));const files=items.filter(item=>!item.entry?.isDirectory).map(item=>item.file).filter(Boolean);if(files.length)stageFiles(files);const dirs=items.filter(item=>item.entry?.isDirectory);if(dirs.length)run(async()=>{const x=ref.current;if(x.snapshot?.backend==='goose')throw Error(tr('ui.choose_upload_folder_to_remote_workspace.81b8384c'));for(const {entry} of dirs){const root=await x.client.uploadRoot(entry.name);const walk=async(dir,prefix)=>{const reader=dir.createReader();for(;;){const children=await new Promise((resolve,reject)=>reader.readEntries(resolve,reject));if(!children.length)break;for(const child of children){const path=prefix+'/'+child.name;if(child.isDirectory)await walk(child,path);else{const file=await new Promise((resolve,reject)=>child.file(resolve,reject));await x.client.uploadDirectory(path,new Uint8Array(await file.arrayBuffer()));}}}};await walk(entry,root);if(ref.current.client===x.client&&ref.current.snapshot?.active===x.snapshot.active)appendPath('/workspace/uploads/'+root);}});};
@@ -609,7 +609,7 @@ export function HtmlApp({AcpClient, i18n}) {
     if(node.type==='header')return null;
     if(['status','activity','activity-toggle'].includes(node.props.id))return null;
     if(node.props.id==='provider-dialog')return <ProviderDialog bases={JSON.parse(AcpClient.documentBases())} edit={data.providerAction==='edit'}
-      apply={patch=>update(x=>({providerOriginal:{},provider:{...x.provider,...patch}}))} setup={data.providerAction==='setup'} opened={data.dialog==='provider-dialog'} close={()=>update({setupDraft:null,dialog:ref.current.providerAction==='setup'?'':'settings',provider:{...ref.current.provider,secret:''}})} save={saveProvider} provider={data.provider} set={setProvider} setKind={kind=>update(x=>({provider:{...x.provider,...(x.provider.privateMode?{privateMode:false,secret:'',auth:true}:{}),kind,url:defaults[kind],context:'',model:kind==='chatgptplan'?'auto':kind==='cloudflaredecision'?'@cf/cloudflare/clef-2':''}}))} chooseCatalog={index=>{if(index===''){setProvider('catalog','');return;}const c=catalog[Number(index)].config;update(x=>({providerOriginal:c,provider:{...x.provider,catalog:index,kind:c.kind,url:c.base_url,model:c.model,context:c.context_limit??'',auth:c.requires_auth!==false}}));}} catalog={catalog} tr={tr} status={data.status}/>;
+      apply={patch=>update(x=>({providerOriginal:{},provider:{...x.provider,...patch}}))} setup={data.providerAction==='setup'} opened={data.dialog==='provider-dialog'} close={()=>update({dialog:ref.current.providerAction==='setup'?'':'settings',provider:{...ref.current.provider,secret:''}})} save={saveProvider} provider={data.provider} set={setProvider} setKind={kind=>update(x=>({provider:{...x.provider,...(x.provider.privateMode?{privateMode:false,secret:'',auth:true}:{}),kind,url:defaults[kind],context:'',model:kind==='chatgptplan'?'auto':kind==='cloudflaredecision'?'@cf/cloudflare/clef-2':''}}))} chooseCatalog={index=>{if(index===''){setProvider('catalog','');return;}const c=catalog[Number(index)].config;update(x=>({providerOriginal:c,provider:{...x.provider,catalog:index,kind:c.kind,url:c.base_url,model:c.model,context:c.context_limit??'',auth:c.requires_auth!==false}}));}} catalog={catalog} tr={tr} status={data.status}/>;
     const props={...controls[node.props.id]};
     if(node.props.id==='prompt' && data.compact && s.backend==='local'){
       const info=commandInfo(data.prompt,tr);
@@ -648,8 +648,8 @@ export function HtmlApp({AcpClient, i18n}) {
       const rest=parts.filter(child=>!['key','recovery','passkey','create-vault','force-local'].includes(child.props?.id)&&child.props?.htmlFor!=='key');
       const keyLabel=parts.find(child=>child.props?.htmlFor==='key');
       const hasVault=(()=>{try{return !!localStorage.getItem('wasm-agent/vault/v1');}catch{return true;}})();
-      props.className=hasVault?'':'first-visit';
-      children=<>{!hasVault&&locked&&<FirstReport tr={tr} open={openReport}/>}<div className="vault-access">{hasVault?rest:<h1 id="auth-title">{tr('ui.table.setup')}</h1>}
+      props.className=hasVault?'':'vault-setup';
+      children=<><div className="vault-access">{hasVault?rest:<h1 id="auth-title">{tr('ui.table.setup')}</h1>}
         {!hasVault&&<p className="auth-welcome">{tr('ui.table.welcome')}</p>}
         <p className="auth-origin">{tr('ui.auth.origin',{origin:location.origin})}</p>
         {!hasVault&&byId('create-vault')}{byId('passkey')}
@@ -843,11 +843,8 @@ export function HtmlApp({AcpClient, i18n}) {
       bases={JSON.parse(AcpClient.documentBases())} close={()=>update({dialog:''})}
       ask={isolatedAsk('askDocuments')}
       append={answer=>insertCommand([data.prompt,tr('ui.docs.answer')+'\n'+answer].filter(Boolean).join('\n\n'))}/>}
-    {data.reportSource!=null&&<TableReportDialog tr={tr} source={data.reportSource} onClose={()=>update({reportSource:null})}
-      setup={locked} onDraft={busy||data.cloudClosing?null:locked?summary=>{
-        update({reportSource:null,setupDraft:summary});
-        providerOpen('setup');
-      }:s.backend==='local'?summary=>{
+    {!locked&&data.reportSource!=null&&<TableReportDialog tr={tr} source={data.reportSource} onClose={()=>update({reportSource:null})}
+      onDraft={busy||data.cloudClosing?null:s.backend==='local'?summary=>{
         update({reportSource:null});
         insertCommand([data.prompt,summary].filter(Boolean).join('\n\n'));
       }:null}/>}

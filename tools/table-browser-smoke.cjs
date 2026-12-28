@@ -7,28 +7,26 @@ module.exports = async function tableReport({ browser, origin, ready }) {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(origin);
   await ready(page);
-  await page.locator('.first-report').waitFor();
   const capture = async (name) => {
     if (process.env.REPORT_SCREENSHOTS) await page.screenshot({ path: '/tmp/' + name + '.png' });
   };
-  await capture('intro');
-  const dialog = page.locator('.report-dialog');
-  await page.locator('#language-auth').selectOption('en');
-  await page
-    .locator('.first-report')
-    .getByText(/Try sample/)
-    .waitFor();
-  await capture('report-en');
-  await page.locator('#language-auth').selectOption('zh-Hant');
-  await page.locator('.first-report .report-primary').click();
-  await dialog.locator('select').first().selectOption('2');
-  assert.deepEqual(await dialog.locator('.report-bars strong').allTextContents(), ['8190', '6210']);
-  await capture('report');
-  await page.keyboard.press('Escape');
-  await dialog.waitFor({ state: 'hidden' });
   await page.setViewportSize({ width: 390, height: 760 });
-  await capture('mobile');
-  await page.locator('.first-report button').last().click();
+  await page.locator('#create-vault').waitFor();
+  assert.equal(await page.locator('.first-report, .report-open').count(), 0);
+  await capture('vault-setup');
+  await page.click('#create-vault');
+  await page.check('#vault-key-only');
+  await page.fill('#provider-url', new URL(origin).origin + '/v1');
+  await page.fill('#provider-model', 'local');
+  await page.uncheck('#provider-auth');
+  await page.click('#provider-form button[type=submit]');
+  await page.waitForSelector('#new-recovery');
+  const key = await page.textContent('#new-recovery');
+  await page.click('#close-recovery');
+  await page.waitForSelector('#prompt');
+  assert.equal(await page.inputValue('#prompt'), '');
+  await page.locator('#empty-state .report-open').click();
+  const dialog = page.locator('.report-dialog');
   const input = dialog.locator('input[type=file]');
   const table =
     'region,amount,note\nEast,0.1,PRIVATE_NOTE\nEast,0.2,PRIVATE_NOTE\n"<img src=x onerror=alert(1)>",-2,PRIVATE_NOTE';
@@ -53,7 +51,6 @@ module.exports = async function tableReport({ browser, origin, ready }) {
   const html = await fs.readFile(await (await download).path(), 'utf8');
   assert(!/PRIVATE_NOTE|<img|<script/.test(html));
   assert(html.includes('0.3') && html.includes('&lt;img'));
-  assert.equal(await page.evaluate(() => localStorage.getItem('wasm-agent/vault/v1')), null);
   await dialog.locator('.report-mask input').check();
   const masked = await dialog.locator('textarea').inputValue();
   assert(!/region|East|img|amount|PRIVATE_NOTE/.test(masked));
@@ -64,18 +61,7 @@ module.exports = async function tableReport({ browser, origin, ready }) {
   assert(hidden.includes('0.3'));
   assert.deepEqual(requests, []);
   await page.context().setOffline(false);
-  await dialog.locator('details button').last().click();
-  await page.check('#vault-key-only');
-  await page.fill('#provider-url', new URL(origin).origin + '/v1');
-  await page.fill('#provider-model', 'local');
-  await page.uncheck('#provider-auth');
-  await page.click('#provider-form button[type=submit]');
-  await page.waitForSelector('#new-recovery');
-  const key = await page.textContent('#new-recovery');
-  await page.click('#close-recovery');
-  await page.waitForSelector('#prompt');
-  assert.equal(await page.inputValue('#prompt'), masked);
-  assert(!requests.some((url) => url.endsWith('chat/completions')));
+  await page.keyboard.press('Escape');
   await page.reload();
   await ready(page);
   assert.equal(await page.locator('.first-report').count(), 0);
