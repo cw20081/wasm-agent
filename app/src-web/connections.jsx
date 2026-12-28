@@ -1,3 +1,4 @@
+import {Icon} from './icon.jsx';
 import { linked, sessionStatus } from './cloud-session.js';
 import React, { useEffect, useState, useRef } from 'react';
 import {
@@ -14,9 +15,12 @@ import { bytes, newKey, s3Store, requestEnrollment, approveEnrollment } from './
 import { driveStore, createDriveIndex } from './drive.mjs';
 import { syncLocal } from './sync-local.js';
 
-export function Connections({ client, running, locale, onCloud }) {
+export function Connections({ client, running, locale, onCloud, tr }) {
   const t = (en, zh) => (locale === 'en' ? en : zh);
   const manager = connections(client);
+  const requireSyncProvider = kind => {
+    if (linked() || !manager.canSync(kind)) throw Error('ui.sync.choose_one');
+  };
   const cloud = linked() && sessionStatus(client);
   const [config, set] = useState({ region: 'auto', prefix: 'wasm-agent' });
   const [message, notice] = useState(''),
@@ -45,7 +49,7 @@ export function Connections({ client, running, locale, onCloud }) {
     try {
       await action(AbortSignal.any([c.signal, AbortSignal.timeout(900000)]));
     } catch (e) {
-      notice(String(e.message));
+      notice(tr(String(e.message)));
     } finally {
       wait(false);
       display('');
@@ -66,6 +70,7 @@ export function Connections({ client, running, locale, onCloud }) {
     );
   }
   async function drive(exclusive = false) {
+    requireSyncProvider('drive');
     const saved = manager.get('drive');
     const id = headId || saved?.id,
       token = driveToken || saved?.token;
@@ -80,12 +85,16 @@ export function Connections({ client, running, locale, onCloud }) {
       previousKey: same ? saved?.syncKey : undefined,
     };
     if (exclusive) return onCloud({kind:'drive', config:{id, token, ...options}});
-    const { checkpoint, conflicts, references } = await syncLocal(client, driveStore(token, id), options);
-    manager.save('drive', { id, token, syncKey, checkpoint, references });
+    const { conflicts } = await syncLocal(client, driveStore(token, id), options, undefined, {
+      before: () => requireSyncProvider('drive'),
+      persist: ({ checkpoint, references }) =>
+        manager.save('drive', { id, token, syncKey, checkpoint, references }),
+    });
     alert(t('Synced. Conflicts: ', '同步完成，衝突數量為 ') + conflicts.length);
     location.reload();
   }
   async function sync(rotate = false, exclusive = false) {
+    requireSyncProvider('s3');
     const saved = manager.get('s3');
     let input = saved;
     if (!rotate && config.endpoint) input = config;
@@ -115,16 +124,16 @@ export function Connections({ client, running, locale, onCloud }) {
       archive: packet?.archive,
     };
     if (exclusive) return onCloud({kind:'s3',config:options});
-    const { checkpoint, conflicts, references } = await syncLocal(
-      client, s3Store(connection), options,
-      rotate ? config.syncKey : undefined,
-    );
-    manager.save('s3', {
-      ...connection,
-      syncKey: rotate ? config.syncKey : connection.syncKey,
-      checkpoint,
-      references,
-    });
+    const { conflicts } = await syncLocal(client, s3Store(connection), options,
+      rotate ? config.syncKey : undefined, {
+        before: () => requireSyncProvider('s3'),
+        persist: ({ checkpoint, references }) => manager.save('s3', {
+          ...connection,
+          syncKey: rotate ? config.syncKey : connection.syncKey,
+          checkpoint,
+          references,
+        }),
+      });
     alert(
       t('Synced. Reload to apply changes. Conflicts: ', '同步完成，重新載入套用變更。衝突數量為 ') +
         conflicts.length,
@@ -141,7 +150,7 @@ export function Connections({ client, running, locale, onCloud }) {
       </button></>}
       <fieldset disabled={running || pending}>
         <details>
-          <summary>GitHub</summary>
+          <summary><Icon name="chevron" size={16}/> GitHub</summary>
           <label>
             OAuth Client ID
             <input value={clientId} onChange={(e) => identify(e.target.value)} />
@@ -227,7 +236,7 @@ export function Connections({ client, running, locale, onCloud }) {
           </button>
         </details>
         <details id="sync-references">
-          <summary>{t('Provider transfer and plugin sources', '模型連線移轉與插件來源')}</summary>
+          <summary><Icon name="chevron" size={16}/> {t('Provider transfer and plugin sources', '模型連線移轉與插件來源')}</summary>
           <p>
             {t(
               'Optional. Encrypt the current API profile for the next sync. Keep the transfer code separate. Import adds an inactive profile.',
@@ -293,8 +302,68 @@ export function Connections({ client, running, locale, onCloud }) {
             ),
           )}
         </details>
-        {!cloud && <details id="drive-sync">
-          <summary>Google Drive · appDataFolder (experimental)</summary>
+        <details id="drive-files">
+          <summary><Icon name="chevron" size={16}/> Google Drive · drive.file</summary>
+          <p>
+            {t(
+              'Separate permission to list files opened with this app. Does not grant access to sync data.',
+              '單獨授權列出此應用程式開啟的檔案，不授予同步資料存取權。',
+            )}
+          </p>
+          <label>
+            Drive Client ID
+            <input value={publicId} onChange={(e) => publicClient(e.target.value)} />
+          </label>
+          <button
+            type="button"
+            disabled={!publicId}
+            onClick={() =>
+              run(async (signal) => {
+                signing(true);
+                try {
+                  manager.save('documents', await pkceLogin('documents', publicId, signal));
+                  notice('drive.file ✓');
+                } finally {
+                  signing(false);
+                }
+              })
+            }
+          >
+            {t('Authorize drive.file', '授權 drive.file')}
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              run(async (signal) =>
+                notice(JSON.stringify(await listDriveFiles(manager, signal), null, 2)),
+              )
+            }
+          >
+            {t('List files', '列出檔案')}
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              run(() => {
+                manager.forget('documents');
+                notice('drive.file ×');
+              })
+            }
+          >
+            {t('Forget locally', '移除本機連線')}
+          </button>
+        </details>
+      </fieldset>
+      <fieldset className="sync-provider-options" disabled={running || pending}>
+        <legend>{tr('ui.sync.workspace')}</legend>
+        <p>{tr('ui.sync.choose_one')}</p>
+        {!cloud && ['drive', 's3'].map(kind => manager.get(kind) && !manager.canSync(kind) && (
+          <button type="button" key={kind} onClick={() => run(() => manager.forget(kind))}>
+            {tr('ui.sync.remove', {provider: kind === 'drive' ? 'Google Drive' : 'S3 / R2 / MinIO'})}
+          </button>
+        ))}
+        {!cloud && manager.canSync('drive') && <details id="drive-sync" name="workspace-sync-provider">
+          <summary><Icon name="chevron" size={16}/> Google Drive · appDataFolder (experimental)</summary>
           <p>
             {t(
               'Use a drive.appdata access token. Create the index only on the first device. Save its ID and sync key separately. A strong ETag is required.',
@@ -382,59 +451,8 @@ export function Connections({ client, running, locale, onCloud }) {
             {t('Open exclusive cloud session', '開啟獨佔雲端工作階段')}
           </button>
         </details>}
-        <details id="drive-files">
-          <summary>Google Drive · drive.file</summary>
-          <p>
-            {t(
-              'Separate permission to list files opened with this app. Does not grant access to sync data.',
-              '單獨授權列出此應用程式開啟的檔案，不授予同步資料存取權。',
-            )}
-          </p>
-          <label>
-            Drive Client ID
-            <input value={publicId} onChange={(e) => publicClient(e.target.value)} />
-          </label>
-          <button
-            type="button"
-            disabled={!publicId}
-            onClick={() =>
-              run(async (signal) => {
-                signing(true);
-                try {
-                  manager.save('documents', await pkceLogin('documents', publicId, signal));
-                  notice('drive.file ✓');
-                } finally {
-                  signing(false);
-                }
-              })
-            }
-          >
-            {t('Authorize drive.file', '授權 drive.file')}
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              run(async (signal) =>
-                notice(JSON.stringify(await listDriveFiles(manager, signal), null, 2)),
-              )
-            }
-          >
-            {t('List files', '列出檔案')}
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              run(() => {
-                manager.forget('documents');
-                notice('drive.file ×');
-              })
-            }
-          >
-            {t('Forget locally', '移除本機連線')}
-          </button>
-        </details>
-        {!cloud && <details id="s3-sync">
-          <summary>S3 / R2 / MinIO</summary>
+        {!cloud && manager.canSync('s3') && <details id="s3-sync" name="workspace-sync-provider">
+          <summary><Icon name="chevron" size={16}/> S3 / R2 / MinIO</summary>
           <p>
             {t(
               'Sync all sandbox files, chats, theme and language. Use a private prefix. Save the sync key separately before the first sync. Leave endpoint blank to reuse the saved connection.',
@@ -460,7 +478,7 @@ export function Connections({ client, running, locale, onCloud }) {
             {t('Copy key', '複製鑰匙')}
           </button>
           <details>
-            <summary>{t('Add device or rotate key', '加入裝置或輪替鑰匙')}</summary>
+            <summary><Icon name="chevron" size={16}/> {t('Add device or rotate key', '加入裝置或輪替鑰匙')}</summary>
             <p>
               {t(
                 'New device: create a request. On the old device paste that request and verify the fingerprint independently. Return the encrypted response to the new device. Each device needs its own bucket credentials.',

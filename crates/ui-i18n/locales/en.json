@@ -1,4 +1,7 @@
 {
+  "ui.sync.workspace": "Workspace sync",
+  "ui.sync.choose_one": "Use one workspace sync provider. Remove the saved connection before switching providers.",
+  "ui.sync.remove": "Remove saved {provider} connection",
   "ui.cap.run": "Send task",
   "ui.cap.existing": "This recipe already exists. Choose a different name.",
   "ui.cap.help.browser_tab": "Operate a browser tab to navigate a site, check availability, or prepare a booking.",

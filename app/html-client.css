@@ -564,3 +564,27 @@ html[data-ui="html"] button.report-primary, html[data-ui="html"] button.report-p
 .report-mask input { vertical-align:middle; width:1rem; height:1rem; }
 html[data-ui="html"] .report-dialog button:not(.report-primary),html[data-ui="html"] #empty-state .report-open { border-color:var(--line); }
 .first-report small b { color:var(--text); }
+
+/* A help button and its heading share a baseline, including wrapped labels. */
+.info-heading { min-width:0; margin-bottom:.75rem; }
+html[data-ui="html"] #settings .settings-content .info-heading > h3 {
+  margin:0; padding:0; border:0; min-width:0; overflow-wrap:anywhere;
+}
+html[data-ui="html"] button.info-tip {
+  flex:none; width:1.75rem; height:1.75rem; margin:0; padding:0;
+}
+#settings .settings-content, .settings-block, .settings-block-content {
+  min-width:0; overflow-wrap:anywhere;
+}
+#settings .settings-block dl { grid-template-columns:minmax(0, max-content) minmax(0, 1fr); }
+html[data-ui="html"] .mantine-Tabs-list { flex-wrap:wrap; }
+button > svg[aria-hidden], .workflow-result strong > svg, .team-run p > svg {
+  flex-shrink:0; vertical-align:middle;
+}
+#connections fieldset { min-inline-size:0; border:0; margin:0; padding:0; }
+#connections .sync-provider-options { margin-top:1rem; }
+#connections legend { padding:0; font-weight:600; }
+#connections summary { list-style:none; }
+#connections summary::-webkit-details-marker { display:none; }
+#connections summary svg { vertical-align:middle; transform:rotate(-90deg); }
+#connections details[open] > summary svg { transform:none; }

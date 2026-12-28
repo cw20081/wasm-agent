@@ -1,3 +1,4 @@
+import {Icon} from './icon.jsx';
 import {CampaignDialog} from './campaign-dialog.jsx';
 import {SavedApps} from './app-preview.jsx';
 import {appStream} from './preview.mjs';
@@ -545,7 +546,7 @@ export function HtmlApp({AcpClient, i18n}) {
     return true;
   };
   const capabilitiesButton=<button type="button" className="open-capabilities" disabled={!canBrowse}
-    onClick={()=>update({dialog:'capabilities'})}><span aria-hidden="true">✦ </span>{tr('ui.cap.title')} <kbd>{/Mac|iPhone|iPad/.test(navigator.platform)?'⌘':'Ctrl'} K</kbd></button>;
+    onClick={()=>update({dialog:'capabilities'})}><Icon name="sparkle"/>{tr('ui.cap.title')} <kbd>{/Mac|iPhone|iPad/.test(navigator.platform)?'⌘':'Ctrl'} K</kbd></button>;
   const documentsButton = <button type="button" className="open-documents" disabled={busy||!!data.cloudClosing}
     onClick={()=>update({dialog:'documents'})}>{tr('ui.docs.title')}</button>;
   const openReport=source=>update({reportSource:source});
@@ -588,7 +589,7 @@ export function HtmlApp({AcpClient, i18n}) {
     'upload':{onChange:e=>{upload([...e.target.files]);e.target.value='';}},'upload-directory':{onChange:e=>{uploadDirectory([...e.target.files]);e.target.value='';}},
   };
   function savePreferences(change){run(()=>{const prefs={...ref.current.prefs,...change};ref.current.client.savePreferences(JSON.stringify(prefs));update({prefs});});}
-  controls.profiles={children:data.profiles?.entries.map(entry=><div key={entry.id}><span>{entry.name}{entry.id===data.profiles.active?' ✓':''}{entry.id===data.profiles.default?' ★':''}</span>{entry.id!==data.profiles.active&&<button onClick={()=>run(async()=>{data.client.selectProfile(entry.id,false);await noteProviderChange();await lock();})}>{tr('ui.use.cdfd0b34')}</button>}{entry.id!==data.profiles.default&&<button onClick={()=>run(async()=>{data.client.selectProfile(entry.id,true);await noteProviderChange();await lock();})}>{tr('ui.set_default.a02e4c13')}</button>}<button onClick={()=>providerOpen('edit',entry.id)}>{tr('ui.edit.34418049')}</button>{data.profiles.entries.length>1&&entry.id!==data.profiles.active&&<button onClick={()=>run(async()=>{if(confirm(tr('ui.confirm_deletion_of_profile_and_sign.7996f37c'))){await data.client.deleteProfile(entry.id);await noteProviderChange();profiles();}})}>{tr('ui.delete.3c8f5b36')}</button>}</div>)};
+  controls.profiles={children:data.profiles?.entries.map(entry=><div key={entry.id} aria-current={entry.id===data.profiles.active?'true':undefined}><span>{entry.name}{entry.id===data.profiles.active?<Icon name="check" size={14}/>:null}{entry.id===data.profiles.default?' ★':''}</span>{entry.id!==data.profiles.active&&<button onClick={()=>run(async()=>{data.client.selectProfile(entry.id,false);await noteProviderChange();await lock();})}>{tr('ui.use.cdfd0b34')}</button>}{entry.id!==data.profiles.default&&<button onClick={()=>run(async()=>{data.client.selectProfile(entry.id,true);await noteProviderChange();await lock();})}>{tr('ui.set_default.a02e4c13')}</button>}<button onClick={()=>providerOpen('edit',entry.id)}>{tr('ui.edit.34418049')}</button>{data.profiles.entries.length>1&&entry.id!==data.profiles.active&&<button onClick={()=>run(async()=>{if(confirm(tr('ui.confirm_deletion_of_profile_and_sign.7996f37c'))){await data.client.deleteProfile(entry.id);await noteProviderChange();profiles();}})}>{tr('ui.delete.3c8f5b36')}</button>}</div>)};
   controls.passkeys={children:data.passkeys.map(([credential,label])=><div key={credential}><span>Passkey · {label}…</span><button onClick={()=>run(()=>{if(!busy&&confirm(tr('ui.remove_this_passkey_s_access_to.25e041a6'))){data.client.removePasskey(credential);security();}})}>{tr('ui.remove.6135d415')}</button></div>)};
   const catalog=JSON.parse(AcpClient.providerCatalog());
   controls['provider-catalog']={value:data.provider.catalog||'',children:[<option value="" key="custom">{tr('ui.custom.1fe98839')}</option>,...catalog.map((p,i)=><option value={i} key={i}>{p.name}</option>)],onChange:e=>{const index=e.target.value;if(index===''){setProvider('catalog','');return;}const c=catalog[Number(index)].config;update(x=>({providerOriginal:c,provider:{...x.provider,catalog:index,kind:c.kind,url:c.base_url,model:c.model,context:c.context_limit??'',auth:c.requires_auth!==false}}));}};
@@ -631,12 +632,12 @@ export function HtmlApp({AcpClient, i18n}) {
       {reportButton}
       <div className="cap-actions">
         {React.cloneElement(capabilitiesButton, {}, <>{capabilitiesButton.props.children}<small>{tr('ui.review.capHint')}</small></>)}
-        {React.cloneElement(documentsButton, {}, <><span aria-hidden="true">▤ </span>{documentsButton.props.children}<small>{tr('ui.review.docHint')}</small></>)}
+        {React.cloneElement(documentsButton, {}, <><Icon name="file"/>{documentsButton.props.children}<small>{tr('ui.review.docHint')}</small></>)}
       </div>
       <button className="shelf-open" onClick={()=>update({dialog:'shelf'})}>{tr('ui.shelf.title')}</button>
       <button className="team-start" onClick={()=>update({dialog:'team'})} disabled={busy||!!data.cloudClosing}>{tr('ui.team.title')}</button>
       <button className="report-start" onClick={()=>update({dialog:'report'})} disabled={busy||!!data.cloudClosing}>{tr('ui.report.title')}</button>
-      <button className="app-start" onClick={()=>appDraft()} disabled={!canBrowse}>＋ {tr('ui.cap.skill.mini_app')}</button>
+      <button className="app-start" onClick={()=>appDraft()} disabled={!canBrowse}><Icon name="plus"/> {tr('ui.cap.skill.mini_app')}</button>
     </>;
     if(node.props.id==='auth'){
       // Anti-phishing: show the exact origin, put Passkey (origin-bound)
@@ -735,7 +736,7 @@ export function HtmlApp({AcpClient, i18n}) {
             <StorageUsage client={data.client} tr={tr} locale={data.prefs.locale}/><InfoTip text={tr('ui.storage.scope')}/>
             <div><Backup tr={tr} client={data.client} AcpClient={AcpClient} running={busy||s.running}/></div>
           </section>
-          {data.client&&<Connections onCloud={queueCloud} client={data.client} locale={data.prefs.locale} running={busy||s.running}/>}
+          {data.client&&<Connections tr={tr} onCloud={queueCloud} client={data.client} locale={data.prefs.locale} running={busy||s.running}/>}
           <Maintenance tr={tr} stop={stopForMaintenance}/>
         </Tabs.Panel>
         {field('settings-notice')}
@@ -874,5 +875,5 @@ function VoiceButtons({tr,disabled,listening,speaking,onToggleListen,onToggleSpe
   </>;
 }
 
-function Icon({name}) { const paths={panel:<><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/></>,menu:<path d="M4 6h16M4 12h16M4 18h16"/>,chevron:<path d="m6 9 6 6 6-6"/>,send:<path d="M12 19V5m-6 6 6-6 6 6"/>,cancel:<rect x="6" y="6" width="12" height="12" rx="2"/>,plus:<path d="M12 5v14M5 12h14"/>,close:<path d="M6 6l12 12M18 6 6 18"/>,file:<><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h4M9 13h6M9 17h6"/></>,lock:<><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></>,mic:<><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></>,speaker:<><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 9a4 4 0 0 1 0 6"/></>,settings:<><circle cx="12" cy="12" r="3"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19"/><circle cx="12" cy="12" r="7"/></>};return <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>; }
+
 function TextPreview({file}) {const [text,setText]=useState('');useEffect(()=>{let active=true;file.text().then(value=>{if(active)setText(value);});return()=>{active=false;};},[file]);return <pre className="attachment-preview">{text}</pre>;}

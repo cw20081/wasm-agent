@@ -1,18 +1,26 @@
 const consent = (id, fallback) => globalThis.wasmAgentTranslate?.('ui.review.' + id) || fallback;
 const key = 'wasm-agent/connections/v1';
+const syncProviders = ['drive', 's3'];
+
 export function connections(client) {
   function read() {
     const blob = localStorage.getItem(key);
     return blob ? JSON.parse(client.openConnection(blob)) : {};
   }
+  function canSync(id, all = read()) {
+    return syncProviders.includes(id) &&
+      !syncProviders.some(provider => provider !== id && all[provider]);
+  }
   function change(id, value) {
     if (!Object.hasOwn(services, id)) throw Error('Unknown connection');
     const all = read();
+    if (value && syncProviders.includes(id) && !all[id] && !canSync(id, all))
+      throw Error('ui.sync.choose_one');
     if (value) all[id] = value;
     else delete all[id];
     localStorage.setItem(key, client.sealConnection(JSON.stringify(all)));
   }
-  return { get: (id) => read()[id], save: change, forget: (id) => change(id, null) };
+  return { canSync, get: (id) => read()[id], save: change, forget: (id) => change(id, null) };
 }
 
 function freezeCatalog(value) {

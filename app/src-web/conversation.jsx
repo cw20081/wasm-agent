@@ -1,3 +1,4 @@
+import {Icon} from './icon.jsx';
 import {AppCard} from './app-preview.jsx';
 import {htmlDocument,appPaths} from './preview.mjs';
 import {chatTitle, commandInfo, localAction, resultGrid} from './review.mjs';
@@ -36,7 +37,7 @@ function Markdown({events, copyLabel, onCopy, apps, openReport, tr}) {
 function Sessions({sessions, labels, onSelect, onRename, onDelete, remoteCanDelete}) {
   return sessions.map(s => <div className="session-row" key={s.id}>
     <button data-title={s.title} data-backend={s.backend} aria-current={String(s.active)} onClick={() => onSelect(s)}>{s.untitled ? labels.newChat : chatTitle(s.title)}</button>
-    <details className="session-menu"><summary aria-label={labels.options}><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg></summary><div>
+    <details className="session-menu"><summary aria-label={labels.options}><Icon name="more"/></summary><div>
       <button onClick={e => {e.currentTarget.closest('details').open=false; onRename(s);}}>{labels.rename}</button>
       {(s.backend !== 'goose' || remoteCanDelete) && <button onClick={e => {e.currentTarget.closest('details').open=false; onDelete(s);}}>{labels.delete}</button>}
     </div></details>
@@ -45,7 +46,7 @@ function Sessions({sessions, labels, onSelect, onRename, onDelete, remoteCanDele
 function WorkflowResult({path, code, markdown, tr}) {
   const grid = resultGrid(code.slice(8, -4));
   return <div className="workflow-result">
-    <strong>✓ {tr('ui.review.complete')}</strong> · {path.split('/').pop()}
+    <strong><Icon name="check" size={16}/> {tr('ui.review.complete')}</strong> · {path.split('/').pop()}
     {grid ? <>
       <dl>{grid.fields.map(([key,value]) =>
         <div key={key}><dt>{key}</dt><dd>{String(value)}</dd></div>)}</dl>
