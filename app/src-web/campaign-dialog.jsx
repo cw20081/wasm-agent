@@ -4,9 +4,8 @@ import { Modal, Stack, Group, Text, Button, Textarea, TextInput, Progress } from
 import { AppWindow } from './app-preview.jsx';
 import { campaignPage, prohibited, runCampaign, stages } from './campaign.mjs';
 
-export function CampaignDialog({ client, tr, close, ask }) {
+export function CampaignDialog({ target, suspended, client, tr, close, ask }) {
   const t = (key) => tr('ui.team.' + key);
-  const [target] = useState(() => JSON.parse(client.documentTarget()));
   const [input, setInput] = useState(null);
   const [done, setDone] = useState([]);
   const [current, setCurrent] = useState(null);
@@ -29,7 +28,7 @@ export function CampaignDialog({ client, tr, close, ask }) {
       await runCampaign(
         project,
         done,
-        (prompt) => ask(...target, prompt),
+        (prompt) => ask(prompt),
         (step) => {
           if (step.text) setDone((items) => [...items, step]);
           else setCurrent(step);
@@ -70,7 +69,7 @@ export function CampaignDialog({ client, tr, close, ask }) {
   return (
     <>
       <Modal
-        opened
+        opened={!suspended}
         title={t('title')}
         size="lg"
         onClose={dismiss}

@@ -123,8 +123,16 @@ const server = http.createServer(async (req,res) => {
       sse({id,error:{code:-32603,message:'agent unavailable'}});
       return res.end();
     }
+    const prompt=params.prompt[0].text;
+    let text='DELEGATED_'+serverName;
+    if(prompt.startsWith('# Loaded Skill: numeric-report'))
+      text=JSON.stringify({title:'ACP report',label:'Orchid',value:'13',unit:'kg',order:'desc'});
+    if(prompt.startsWith('# Loaded Skill: campaign-role')){
+      const {assignment}=JSON.parse(prompt.split('\n').at(-1));
+      text=assignment.startsWith('Paid media')?'50':assignment.startsWith('Strategist')?'1':'Role '+delegations.length;
+    }
     sse({method:'session/update',params:{sessionId:params.sessionId,update:{
-      sessionUpdate:'agent_message_chunk',content:{type:'text',text:'DELEGATED_'+serverName},
+      sessionUpdate:'agent_message_chunk',content:{type:'text',text},
     }}});
     sse({id,result:{stopReason:'end_turn'}});
     return res.end();
@@ -162,9 +170,10 @@ const server = http.createServer(async (req,res) => {
     const fixture=JSON.parse(execFileSync('cargo',['run','--quiet','--offline','-p','broker','--example','ui_fixture','--',
       origin+'/v1','fixture-model','--legacy-acp'],{encoding:'utf8'}));
     browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox']});
-    page=await browser.newPage({viewport:{width:1280,height:900},serviceWorkers:'block'});
+    page=await browser.newPage({viewport:{width:1280,height:900}});
     page.setDefaultTimeout(20000);
-    page.on('dialog',d=>d.message().includes(origin)?d.accept():d.dismiss());
+    const discard=require('../crates/ui-i18n/locales/zh-Hant.json')['ui.team.discard'];
+    page.on('dialog',d=>d.message().includes(origin)||d.message()===discard?d.accept():d.dismiss());
     const errors=[];
     page.on('pageerror',error=>errors.push(error.message));
     await page.addInitScript(vault=>{
@@ -406,6 +415,51 @@ const server = http.createServer(async (req,res) => {
     await connect();
     await page.getByRole('button',{name:'Session one',exact:true}).click();
     await page.waitForFunction(()=>document.querySelector('#remote-session-items button[aria-current="true"]')?.textContent==='Session one');
+    await page.fill('#prompt','keep this draft');
+    const localCount=providerRequests.length;
+    await page.getByRole('button',{name:/^(Files|檔案)$/}).click();
+    await page.click('.composer-framework-popover .open-documents');
+    await page.setInputFiles('#doc-files',{name:'guide.txt',mimeType:'text/plain',buffer:Buffer.from('ORCHID coolant is blue.')});
+    await page.fill('#doc-question','ORCHID');
+    await page.click('#doc-search');
+    await page.check('#excerpt-0 input');
+    for(let i=0;i<2;i++){
+      const count=delegations.length;
+      await page.click('#doc-send');
+      await page.locator('.doc-answer').waitFor();
+      assert.equal(delegations.length,count+1);
+      assert.match(delegations.at(-1)[2][0].text,/numbered excerpts[\s\S]*ORCHID coolant/);
+      assert.equal(providerRequests.length,localCount);
+    }
+    await page.keyboard.press('Escape');
+    console.log('PASS repeated document skills on active ACP without local inference');
+
+    const menu=page.getByRole('button',{name:/^(Files|檔案)$/});
+    const taskStart=delegations.length;
+    await menu.click();
+    await page.click('.composer-framework-popover .report-start');
+    await page.fill('.report-form input[name=task]','Compare loads');
+    await page.fill('.report-form input[name=sample]','Orchid 13 kg');
+    await page.click('.report-form button[type=submit]');
+    await page.locator('.app-window iframe').waitFor();
+    await page.click('.app-close');
+    await menu.click();
+    await page.click('.composer-framework-popover .team-start');
+    for(const [key,value] of Object.entries({brief:'Invite IT managers to try document Q&A.',cta:'Request a pilot',budget:'321'}))
+      await page.fill('.team-form [name='+key+']',value);
+    await page.click('.team-form button[type=submit]');
+    await page.locator('.team-open').waitFor({timeout:90000});
+    const {stages}=await import('../app/src-web/campaign.mjs');
+    assert.equal(delegations.length-taskStart,1+stages.length);
+    for(const [server,session] of delegations.slice(taskStart)){
+      assert.equal(server,'one');
+      assert.equal(session,'same-id');
+    }
+    assert.equal(providerRequests.length,localCount);
+    await page.keyboard.press('Escape');
+    await page.locator('.team-open').waitFor({state:'hidden'});
+    assert.equal(await page.inputValue('#prompt'),'keep this draft');
+    console.log('PASS ACP report and campaign share active remote session, preserve draft and skip local inference');
     await agentSettings();
     const memory=settings.locator('details').filter({has:page.locator('summary').getByText('記憶',{exact:true})});
     await memory.locator('summary').click();

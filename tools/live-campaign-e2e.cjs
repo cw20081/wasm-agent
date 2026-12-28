@@ -2,6 +2,17 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
+function assignmentInput(body) {
+  const text = body.messages.at(-1).content;
+  assert.match(text, /campaign-role/);
+  return JSON.parse(text.slice(text.indexOf('{"brief"'), text.lastIndexOf('}') + 1));
+}
+
+function streamReply(route, content) {
+  const event = {choices:[{index:0,delta:{content},finish_reason:'stop'}]};
+  return route.fulfill({contentType:'text/event-stream',body:'data: '+JSON.stringify(event)+'\n\ndata: [DONE]\n\n'});
+}
+
 module.exports = async ({ browser, origin, ready }) => {
   const { stages } = await import('../app/src-web/campaign.mjs');
   const recovery = process.env.CAMPAIGN_RECOVERY === '1';
@@ -34,6 +45,7 @@ module.exports = async ({ browser, origin, ready }) => {
   const terms = 'secure, savings, faster, more accurate';
   const budget = 36001;
   try {
+    if (recovery) await page.route(base + '/models',r=>r.fulfill({json:{data:[{id:'campaign-test'}]}}));
     await page.goto(origin);
     await ready(page);
     await page.click('#create-vault');
@@ -62,27 +74,17 @@ module.exports = async ({ browser, origin, ready }) => {
         seen++;
         if (seen === 1) {
           await page.click('.team-run button');
-          return route.fulfill({
-            json: {
-              choices: [
-                {
-                  message: { role: 'assistant', content: 'Request a pilot for document Q&A.' },
-                  finish_reason: 'stop',
-                },
-              ],
-            },
-          });
+          return streamReply(route, 'Request a pilot for document Q&A.');
         }
         if (seen === 2) return route.abort();
-        const input = JSON.parse(route.request().postDataJSON().messages.at(-1).content);
+        const input = assignmentInput(route.request().postDataJSON());
+        console.log('Agent turn',seen,input.assignment.slice(0,24));
         const content = input.assignment.startsWith('Paid media')
           ? '55'
           : input.assignment.startsWith('Strategist')
             ? '3'
             : 'Document Q&A ' + seen;
-        return route.fulfill({
-          json: { choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] },
-        });
+        return streamReply(route, content);
       });
     }
     await page.click('.team-form button[type=submit]');
@@ -96,7 +98,7 @@ module.exports = async ({ browser, origin, ready }) => {
       assert.equal(calls.length, 2);
       assert.equal(await page.locator('.team-run section').count(), 1);
       await page.click('.team-resume');
-      await page.waitForSelector('.team-open');
+      await page.waitForSelector('.team-open', {timeout:150000});
     }
     const outputs = {};
     let cursor = 0;
@@ -111,10 +113,10 @@ module.exports = async ({ browser, origin, ready }) => {
       const stepCalls = [];
       while (cursor < calls.length) {
         const req = calls[cursor];
-        const input = JSON.parse(req.messages.at(-1).content);
+        const input = assignmentInput(req);
         if (input.assignment !== assignment) break;
         assert.equal(req.model, model);
-        assert(!req.tools?.length);
+        assert(req.stream && req.tools?.length);
         assert.equal(input.brief, brief);
         assert.equal(input.cta, cta);
         assert.deepEqual(

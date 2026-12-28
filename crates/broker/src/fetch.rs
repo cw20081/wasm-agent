@@ -166,10 +166,6 @@ fn inference_timeout(target: &str, remote_seconds: u64) -> Duration {
     Duration::from_secs(if local { 300 } else { remote_seconds })
 }
 
-pub(crate) async fn document_completion(req: &llm::HttpRequest) -> Result<(u16, Vec<u8>), BrokerError> {
-    send_timed(req, "POST", inference_timeout(&req.url, 90)).await
-}
-
 pub async fn send(req: &llm::HttpRequest) -> Result<(u16, Vec<u8>), BrokerError> {
     send_method(req, "POST").await
 }

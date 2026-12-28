@@ -75,6 +75,9 @@ const BUILT_INS: &[(&str, &str)] = &[
     ("places-map", PLACES_MAP),
     ("data-analysis", DATA_ANALYSIS),
     ("meeting-notes", MEETING_NOTES),
+    ("document-qa", include_str!("../../../skills/document-qa/SKILL.md")),
+    ("numeric-report", include_str!("../../../skills/numeric-report/SKILL.md")),
+    ("campaign-role", include_str!("../../../skills/campaign-role/SKILL.md")),
     ("mini-app", MINI_APP),
     ("personal-billing-audit", PERSONAL_BILLING_AUDIT),
     ("price-compare-loop", PRICE_COMPARE_LOOP),
@@ -279,6 +282,17 @@ pub async fn catalog(fs: &dyn Fs) -> Result<String, String> {
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn task_skills_keep_input_verbatim() {
+        let fs = crate::MemFs::default();
+        let payload = "O'Reilly $1\n{\"sample\":\"42 kg\"}";
+        for name in ["document-qa", "numeric-report", "campaign-role"] {
+            let rendered = load(&fs, name, Some(payload)).await.unwrap();
+            assert!(rendered.contains(payload));
+            assert!(rendered.contains("Do not call tools"));
+        }
+    }
+
+    #[tokio::test]
     async fn uses_goose_arguments_and_rejects_traversal() {
         let fs = crate::MemFs::default();
         fs.write(".goose/skills/check/SKILL.md","---\nname: check\ndescription: verify\narguments: [target]\n---\nReview $target with $2").await.unwrap();
@@ -289,7 +303,7 @@ mod tests {
         assert!(load(&fs, "../secret", None).await.is_err());
         assert_eq!(
             catalog(&fs).await.unwrap(),
-            "browser-tab, price-compare, restaurant-booking, goals-tracker, travel-search, shopping-search, mail-calendar, file-output, reminders, memory, automation, delegation, canvas-plugin, goose-settings, wasm-plugin, translate, places-map, data-analysis, meeting-notes, mini-app, personal-billing-audit, price-compare-loop, n8n-migration, check"
+            "browser-tab, price-compare, restaurant-booking, goals-tracker, travel-search, shopping-search, mail-calendar, file-output, reminders, memory, automation, delegation, canvas-plugin, goose-settings, wasm-plugin, translate, places-map, data-analysis, meeting-notes, document-qa, numeric-report, campaign-role, mini-app, personal-billing-audit, price-compare-loop, n8n-migration, check"
         );
         assert!(
             load(&fs, "browser-tab", None)

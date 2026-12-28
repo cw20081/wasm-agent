@@ -14,6 +14,11 @@ export function commandInfo(text, tr) {
   }
   const expanded = /^Recipe: ([^\n]+)\nSource: ([^\n]+)\n\n([\s\S]*?)\n\n([\s\S]*)$/.exec(text);
   if (expanded) return { name: expanded[1], kind: tr('ui.cap.recipe'), prompt: expanded[4] };
+  const task = /^(?:# Loaded Skill: |\/skill )(document-qa|numeric-report|campaign-role)(?: \([^\n]*\))?\s/.exec(text);
+  if (task) {
+    const section = {'document-qa':'docs','numeric-report':'report','campaign-role':'team'}[task[1]];
+    return { name: tr('ui.' + section + '.title'), kind: tr('ui.cap.skill') };
+  }
   const skill = /^\/skill (\S+)\s+([\s\S]+)$/.exec(text);
   if (skill) return { name: skill[1], kind: tr('ui.cap.skill'), prompt: skill[2] };
   return null;

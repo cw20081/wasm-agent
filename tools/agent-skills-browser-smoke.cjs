@@ -1,19 +1,29 @@
 const assert = require('node:assert/strict');
 
+function events(kind,text) {
+  const frames = {
+    anthropic:[{type:'content_block_start',index:0,content_block:{type:'text',text:''}},
+      {type:'content_block_delta',index:0,delta:{type:'text_delta',text}},
+      {type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:'end_turn'}},{type:'message_stop'}],
+    google:[{candidates:[{content:{role:'model',parts:[{text}]},finishReason:'STOP'}]}],
+    responses:[
+      {type:'response.output_text.delta',item_id:'msg',output_index:0,content_index:0,delta:text,sequence_number:0},
+      {type:'response.completed',sequence_number:1,response:{id:'resp',object:'response',created_at:0,
+        model:'fixture-model',status:'completed',output:[{type:'message',id:'msg',role:'assistant',
+          status:'completed',content:[{type:'output_text',text,annotations:[]}]}]}},
+    ],
+  }[kind] || [{choices:[{index:0,delta:{content:text},finish_reason:'stop'}]},'[DONE]'];
+  return frames.map(frame=>'data: '+(typeof frame==='string'?frame:JSON.stringify(frame))+'\n\n').join('');
+}
 const providers = [
-  ['openai', '/chat/completions', content => ({choices:[{message:{role:'assistant',content}}]})],
-  ['openrouter', '/chat/completions', content => ({choices:[{message:{role:'assistant',content}}]})],
-  ['anthropic', '/v1/messages', text => ({content:[{type:'text',text}]})],
-  ['google', '/models/fixture-model:generateContent', text => ({candidates:[{content:{role:'model',parts:[{text}]}}]})],
-  ['responses', '/responses', text => ({
-    id:'resp_fixture', object:'response', created_at:0, model:'fixture-model', status:'completed',
-    output:[{type:'message',id:'msg_fixture',status:'completed',role:'assistant',
-      content:[{type:'output_text',text,annotations:[]}]}],
-  })],
+  ['openai', '/chat/completions'],['openrouter', '/chat/completions'],
+  ['anthropic','/v1/messages'],['google','/models/fixture-model:streamGenerateContent?alt=sse'],
+  ['responses','/responses'],
 ];
 
 module.exports = async ({browser, origin, ready, fixture}) => {
-  for (const [kind, suffix, response] of providers) {
+  for (const [kind, suffix] of providers) {
+    if(process.env.AGENT_SKILLS_E2E === "responses" && kind !== "responses")continue;
     const page = await browser.newPage();
     page.on('dialog', dialog => dialog.accept());
     const base = 'https://fixture-inference.example/' + kind;
@@ -25,7 +35,7 @@ module.exports = async ({browser, origin, ready, fixture}) => {
         const body = route.request().postDataJSON();
         payloads.push(body);
         const reply = typeof output === 'function' ? output(body) : output;
-        await route.fulfill({json:response(reply), headers:{'access-control-allow-origin':'*'}});
+        await route.fulfill({contentType:'text/event-stream',body:events(kind,reply), headers:{'access-control-allow-origin':'*'}});
       });
       await page.goto(origin);
       await ready(page);
@@ -53,44 +63,47 @@ module.exports = async ({browser, origin, ready, fixture}) => {
       assert.equal(payloads.length,1);
       assert.match(JSON.stringify(payloads[0]),/Orchid coolant follows the blue reference card/);
       assert.doesNotMatch(JSON.stringify(payloads[0]),/private-filename/);
-      assert(!payloads[0].tools?.length);
+      assert.match(JSON.stringify(payloads[0]), /Loaded Skill: document-qa/);
       await page.keyboard.press('Escape');
-      await page.click('.report-start');
+      await page.getByRole('button',{name:/^(Files|檔案)$/}).click();
+      await page.click('.composer-framework-popover .report-start');
       output = JSON.stringify({title:'Fixture report',label:'Orchid coolant',value:'13',unit:'kg',order:'desc'});
       await page.fill('.report-form input[name=task]','Compare loads');
       await page.fill('.report-form input[name=sample]','Orchid coolant 13 kg');
       await page.click('.report-form button[type=submit]');
       await page.locator('.app-window iframe').waitFor();
       assert.equal(payloads.length,2);
-      assert.doesNotMatch(JSON.stringify(payloads[1]),/blue reference card/);
-      assert(!payloads[1].tools?.length);
+      assert.match(JSON.stringify(payloads[1]),/blue reference card/);
+      assert.match(JSON.stringify(payloads[1]), /Loaded Skill: numeric-report/);
       if (kind === 'google') {
         await page.click('.app-close');
-        await page.click('.team-start');
+        await page.getByRole('button',{name:/^(Files|檔案)$/}).click();
+        await page.click('.composer-framework-popover .team-start');
         const {stages} = await import('../app/src-web/campaign.mjs');
         const brief = 'Invite IT managers to try document Q&A.';
         for (const [key,value] of Object.entries({brief,cta:'Request a pilot',budget:'321'}))
           await page.fill('.team-form [name=' + key + ']',value);
         let role = 0;
         output = body => {
-          const input = JSON.parse(body.contents.at(-1).parts[0].text);
+          const text=body.contents.at(-1).parts[0].text;
+          const input=JSON.parse(text.slice(text.indexOf('{"brief"'),text.lastIndexOf('}')+1));
           const stage = stages[role++];
           assert.equal(input.brief,brief);
           assert.equal(input.assignment,stage.assignment);
-          assert(!body.tools?.length);
-          assert.doesNotMatch(JSON.stringify(body),/blue reference card|Orchid coolant/);
+          assert.match(text, /Loaded Skill: campaign-role/);
+          assert.match(JSON.stringify(body),/blue reference card|Orchid coolant/);
           if(stage.id === 'media') return '50';
           if(stage.id === 'strategy') return '1';
           return 'Delivery for ' + stage.id;
         };
         await page.click('.team-form button[type=submit]');
-        await page.locator('.team-open').waitFor();
+        await page.locator('.team-open').waitFor({timeout:150000});
         await page.click('.team-open');
         await page.locator('.app-window iframe').waitFor();
         assert.equal(role,stages.length);
         console.log('PASS Gemini campaign completed every role through the same destination');
       }
-      console.log('PASS',kind,'document and numeric report via saved endpoint without conversation context');
+      console.log('PASS',kind,'document and numeric report via Agent with shared history and skills');
     } finally {
       await page.close();
     }
@@ -107,11 +120,14 @@ module.exports = async ({browser, origin, ready, fixture}) => {
       await page.fill('#key', fix.recovery);
       await page.click('#recovery');
       await page.waitForSelector('#prompt');
-      await page.exposeFunction('isolatedBridgeFixture', (id, operation, raw) => {
+      await page.exposeFunction('agentBridgeFixture', (id, operation, raw) => {
         sends.push({id,operation,payload:JSON.parse(raw)});
-        return JSON.stringify({choices:[{message:{role:'assistant',content:'ORCHID [1]'}}]});
+        return events('openai','ORCHID [1]');
       });
-      await page.evaluate(() => { window.wasmAgentPlan = window.isolatedBridgeFixture; });
+      await page.evaluate(() => { window.wasmAgentPlan = async (...args) => {
+        const data=await window.agentBridgeFixture(...args);
+        return {reader:new Response(data).body.getReader(),cancel:()=>{}};
+      }; });
       await page.click('#empty-state .open-documents');
       await page.setInputFiles('#doc-files',{
         name:'proxy-note.txt',mimeType:'text/plain',
@@ -128,9 +144,9 @@ module.exports = async ({browser, origin, ready, fixture}) => {
       assert.equal(id,carrier === 'userscript' ? 'userscript' : 'auto');
       assert.equal(operation,'http');
       assert.equal(payload.url,new URL(origin).origin + '/v1/chat/completions');
-      assert.equal(payload.stream,false);
-      assert(!JSON.parse(payload.body).tools?.length);
-      console.log('PASS',carrier,'uses the configured broker bridge for isolated inference');
+      assert.equal(payload.stream,true);
+      assert(JSON.parse(payload.body).tools?.length);
+      console.log('PASS',carrier,'uses the configured broker bridge for Agent inference');
     } finally {
       await page.close();
     }
@@ -143,10 +159,8 @@ module.exports = async ({browser, origin, ready, fixture}) => {
     await page.addInitScript(vault => localStorage.setItem('wasm-agent/vault/v1', vault), plan.vault);
     await page.route('https://api.openai.com/v1/responses', async route => {
       sent.push(route.request().postDataJSON());
-      const output = {type:'response.output_text.delta', delta:'ORCHID [1]'};
-      const complete = {type:'response.completed'};
-      await route.fulfill({contentType:'text/event-stream', headers:{'access-control-allow-origin':'*'},
-        body:[output,complete].map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('')});
+      await route.fulfill({contentType:'text/event-stream',headers:{'access-control-allow-origin':'*'},
+        body:events('responses','ORCHID [1]')});
     });
     await page.goto(origin);
     await ready(page);
@@ -175,8 +189,8 @@ module.exports = async ({browser, origin, ready, fixture}) => {
     assert.equal(sent.length,1);
     assert.equal(sent[0].store,false);
     assert.equal(sent[0].stream,true);
-    assert(!sent[0].tools?.length);
-    console.log('PASS ChatGPT subscription collects isolated Responses stream using a synthetic saved credential');
+    assert(sent[0].tools?.length);
+    console.log('PASS ChatGPT subscription collects Agent Responses stream using a synthetic saved credential');
   } finally {
     await page.close();
   }

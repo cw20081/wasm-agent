@@ -1,3 +1,4 @@
+import {taskPrompt} from './task-skills.js';
 import {Icon} from './icon.jsx';
 import {CampaignDialog} from './campaign-dialog.jsx';
 import {SavedApps} from './app-preview.jsx';
@@ -341,25 +342,122 @@ export function HtmlApp({AcpClient, i18n}) {
       update({cloudGate:{client,error:error.message}}));
   },[data.cloudClosing,data.busy,data.snapshot,data.pending,closeToolPanel,state,update]);
   const unlock=(passkey)=>run(()=>scoped(async()=>{let key=recoveryInput.current?.value||'';if(recoveryInput.current)recoveryInput.current.value='';update({status:tr('ui.unlocking_and_starting_agent.85a19f7b')});const c=passkey?await(ref.current.forceLocal?AcpClient.unlockPasskeyLocal():AcpClient.unlockPasskey()):await(ref.current.forceLocal?AcpClient.unlockRecoveryLocal(key):AcpClient.unlockRecovery(key));key='';if(!await checkCloud(c))return;c.subscribe(onEvent);let prefs=JSON.parse(c.preferences());if(explicitLocale.current){prefs.locale=ref.current.prefs.locale;c.savePreferences(JSON.stringify(prefs));}explicitLocale.current=false;i18n.setLocale(prefs.locale);const acp=JSON.parse(await c.request(acpSettings,'{}')),config=JSON.parse(c.publicConfig());update({client:c,prefs,acp,prompt:'',error:'',model:config.model,appliedModel:config.model,effort:config.reasoning_effort||''});refresh();security();update({workspaceName:await c.restoreWorkspace(false)});activity.current=Date.now();requestAnimationFrame(()=>document.getElementById('prompt')?.focus());}));
-  const send=()=>run(async()=>{const x=ref.current,text=x.prompt.startsWith('@"')?x.prompt:x.prompt.trim();if(!x.client||x.busy||x.cloudClosing)return;const c=x.client,id=state().active;
-    if(text==='/help'||text==='/?'){setCommandReply('');update({prompt:'/',status:''});return;}
-    const files=attachments[id]||[];
-    if (!text && !files.length) return;
-    if(linked()){
-      update({busy:true});
-      if(!await checkCloud(c)||ref.current.client!==c)return;
-      if(ref.current.cloudClosing){update({busy:false});return;}
+  const send = () => run(() => sendTurn());
+  const sendTurn = async (task) => {
+    const x = ref.current;
+    const text = task?.text ?? (x.prompt.startsWith('@"') ? x.prompt : x.prompt.trim());
+    if (task && (x.client !== task.client || state().active !== task.id)) throw Error();
+    if (!x.client || x.busy || x.cloudClosing) return;
+    const c = x.client,
+      id = state().active;
+    if (text === '/help' || text === '/?') {
+      setCommandReply('');
+      update({ prompt: '/', status: '' });
+      return;
     }
-    setCommandReply('');scroll.current.follow=true;history.current=history.current.at(-1)===text?history.current:[...history.current.slice(-99),text];historyIndex.current=-1;draft.current='';update({busy:true,prompt:'',compact:false,stream:'',optimistic:{...x.optimistic,[id]:{text,base:(x.snapshot?.transcript||[]).length}}});try{const blocks=[];for(const file of files){if(file.block){blocks.push(file.block);continue;}const bytes=new Uint8Array(await file.file.arrayBuffer());if(x.snapshot?.backend==='goose'){if(file.file.type.startsWith('image/')||bytes.length<=128*1024)blocks.push(JSON.parse(c.remoteAttachment(id,file.name,file.file.type,bytes)));else {const path=await c.uploadRemote(id,'uploads/'+file.name,bytes);blocks.push({type:'text',text:path});}}else {const path=await c.uploadFile(file.name,bytes);blocks.push({type:'text',text:'/workspace/'+path});}}const result=JSON.parse(await c.request('session/prompt',JSON.stringify({sessionId:id,prompt:[...(text?[{type:'text',text}]:[]),...blocks],_meta:{wasm_agent:{attachments:files.length>0}}})));if(ref.current.client!==c)return;
-    if(files.length)setAttachments(all=>{const next={...all};delete next[id];return next;});
-    if(state().active!==id)return;refresh();
-    // Replies recorded as conversation turns (recipe runs, /optimize)
-    // already live in the transcript; only ephemeral command replies
-    // (mode/model/...) use the composer popover.
-    const reply=result._meta?.wasm_agent?.reply;
-    const recorded=reply&&(state().transcript||[]).some(([user,body])=>!user&&body===reply);
-    if(text.startsWith('/')&&reply&&!recorded)setCommandReply(reply);
-    update({stream:''});}catch(e){if(ref.current.client===c){if(state().active===id)update({prompt:text});report(e);}}finally{if(ref.current.client===c)update(x=>{const optimistic={...x.optimistic};delete optimistic[id];return {optimistic,pending:x.pending.filter(p=>p.params.sessionId!==id),busy:!!state().running};});}});
+    const files = task ? [] : attachments[id] || [];
+    if (!text && !files.length) return;
+    if (linked()) {
+      update({ busy: true });
+      if (!(await checkCloud(c)) || ref.current.client !== c) return;
+      if (ref.current.cloudClosing || state().active !== id) {
+        update({ busy: false });
+        return;
+      }
+    }
+    setCommandReply('');
+    scroll.current.follow = true;
+    if (!task) {
+      history.current =
+        history.current.at(-1) === text ? history.current : [...history.current.slice(-99), text];
+      historyIndex.current = -1;
+      draft.current = '';
+    }
+    update({
+      busy: true,
+      prompt: task ? x.prompt : '',
+      compact: false,
+      stream: '',
+      optimistic: { ...x.optimistic, [id]: { text, base: (x.snapshot?.transcript || []).length } },
+    });
+    try {
+      const blocks = [];
+      for (const file of files) {
+        if (file.block) {
+          blocks.push(file.block);
+          continue;
+        }
+        const bytes = new Uint8Array(await file.file.arrayBuffer());
+        if (x.snapshot?.backend === 'goose') {
+          if (file.file.type.startsWith('image/') || bytes.length <= 128 * 1024)
+            blocks.push(JSON.parse(c.remoteAttachment(id, file.name, file.file.type, bytes)));
+          else {
+            const path = await c.uploadRemote(id, 'uploads/' + file.name, bytes);
+            blocks.push({ type: 'text', text: path });
+          }
+        } else {
+          const path = await c.uploadFile(file.name, bytes);
+          blocks.push({ type: 'text', text: '/workspace/' + path });
+        }
+      }
+      const result = JSON.parse(
+        await c.request(
+          'session/prompt',
+          JSON.stringify({
+            sessionId: id,
+            prompt: [...(text ? [{ type: 'text', text }] : []), ...blocks],
+            _meta: { wasm_agent: { attachments: files.length > 0 } },
+          }),
+        ),
+      );
+      if (ref.current.client !== c) return;
+      if (files.length)
+        setAttachments((all) => {
+          const next = { ...all };
+          delete next[id];
+          return next;
+        });
+      if (state().active !== id) return;
+      refresh();
+      // Replies recorded as conversation turns (recipe runs, /optimize)
+      // already live in the transcript; only ephemeral command replies
+      // (mode/model/...) use the composer popover.
+      const reply = result._meta?.wasm_agent?.reply;
+      const recorded = reply && (state().transcript || []).some(([user, body]) => !user && body === reply);
+      if (!task && text.startsWith('/') && reply && !recorded) setCommandReply(reply);
+      update({ stream: '' });
+      if (task) {
+        const transcript = state().transcript || [];
+        const last = transcript.at(-1);
+        if (
+          result.stopReason !== 'end_turn' ||
+          !transcript.at(-2)?.[0] ||
+          !last ||
+          last[0] ||
+          !last[1]?.trim()
+        )
+          throw Error();
+        return last[1];
+      }
+    } catch (e) {
+      if (task) throw e;
+      if (ref.current.client === c) {
+        if (state().active === id) update({ prompt: text });
+        report(e);
+      }
+    } finally {
+      if (ref.current.client === c)
+        update((x) => {
+          const optimistic = { ...x.optimistic };
+          delete optimistic[id];
+          return {
+            optimistic,
+            pending: x.pending.filter((p) => p.params.sessionId !== id),
+            busy: !!state().running,
+          };
+        });
+    }
+  };
   const providerOpen=(action,id)=>{const c=ref.current.client,original=c&&action==='edit'?JSON.parse(c.publicConfig(id)):{},kind=original.decision_api==='cloudflare'?'cloudflaredecision':original.kind||'openai',p=c?JSON.parse(c.profiles()):null;update({providerAction:action,providerId:id,providerOriginal:original,provider:{name:action==='edit'?p.entries.find(x=>x.id===(id||p.active))?.name||'Default':'Default',kind,url:original.base_url||defaults[kind],model:original.model||'auto',secret:'',transport:original.userscript_proxy?'userscript':original.extension_proxy?'extension':'direct',login:original.device_login?'device':'callback',max:original.max_tokens||1024,context:original.context_limit??'',budget:original.thinking_budget??'',auth:original.requires_auth!==false,cache:!!original.disable_prompt_cache,thinking:!!original.preserve_thinking,catalog:''},dialog:'provider-dialog'});};
   const saveProvider=()=>run(async()=>{const x=ref.current,p=x.provider;
     if(!p.name?.trim())throw Error('ui.provider.error_empty_name');
@@ -535,15 +633,33 @@ export function HtmlApp({AcpClient, i18n}) {
     window.addEventListener('keydown',shortcut);
     return ()=>window.removeEventListener('keydown',shortcut);
   },[canBrowse,data.dialog,update]);
-  const isolatedAsk=method=>async (...args)=>{
-        const c=data.client;
-        if(ref.current.busy||ref.current.cloudClosing)throw Error();
-        update({busy:true});
-        try{
-          if(linked()&&!await checkCloud(c)||ref.current.client!==c)throw Error();
-          return await c[method](...args);
-        }finally{if(ref.current.client===c)update({busy:!!state().running});}
-      };
+  const taskProps = () => {
+    const remote = s.backend === 'goose';
+    const bases = JSON.parse(AcpClient.documentBases());
+    const target = remote
+      ? bases
+        ? null
+        : ['ACP', acpServer?.name || 'ACP']
+      : JSON.parse(data.client.documentTarget());
+    return {
+      client: data.client,
+      tr,
+      target,
+      bases,
+      suspended: !!data.pending.length,
+      close: () => update({ dialog: '' }),
+      ask: async (input) => {
+        if (!target || !s.active) throw Error();
+        const answer = await sendTurn({
+          client: data.client,
+          id: s.active,
+          text: taskPrompt(data.dialog, input, remote),
+        });
+        if (!answer) throw Error();
+        return answer;
+      },
+    };
+  };
   const appDraft=({path,source}={})=>{
     if(data.prompt.trim()&&!confirm(tr('ui.cap.replace')))return false;
     const hint=path?tr('ui.app.editFile',{path}):source?tr('ui.app.editInline'):tr('ui.app.start');
@@ -554,6 +670,10 @@ export function HtmlApp({AcpClient, i18n}) {
     onClick={()=>update({dialog:'capabilities'})}><Icon name="sparkle"/>{tr('ui.cap.title')} <kbd>{/Mac|iPhone|iPad/.test(navigator.platform)?'⌘':'Ctrl'} K</kbd></button>;
   const documentsButton = <button type="button" className="open-documents" disabled={busy||!!data.cloudClosing}
     onClick={()=>update({dialog:'documents'})}>{tr('ui.docs.title')}</button>;
+  const taskButtons=<>
+      <button className="team-start" onClick={()=>update({dialog:'team'})} disabled={busy||!!data.cloudClosing}>{tr('ui.team.title')}</button>
+      <button className="report-start" onClick={()=>update({dialog:'report'})} disabled={busy||!!data.cloudClosing}>{tr('ui.report.title')}</button>
+  </>;
   const openReport=source=>update({reportSource:source});
   const reportButton=<button type="button" className="report-open" onClick={()=>openReport('')}>{tr('ui.table.import')}</button>;
   const controls={
@@ -636,8 +756,7 @@ export function HtmlApp({AcpClient, i18n}) {
         {React.cloneElement(documentsButton, {}, <><Icon name="file"/>{documentsButton.props.children}<small>{tr('ui.review.docHint')}</small></>)}
       </div>
       <button className="shelf-open" onClick={()=>update({dialog:'shelf'})}>{tr('ui.shelf.title')}</button>
-      <button className="team-start" onClick={()=>update({dialog:'team'})} disabled={busy||!!data.cloudClosing}>{tr('ui.team.title')}</button>
-      <button className="report-start" onClick={()=>update({dialog:'report'})} disabled={busy||!!data.cloudClosing}>{tr('ui.report.title')}</button>
+      {taskButtons}
       <button className="app-start" onClick={()=>appDraft()} disabled={!canBrowse}><Icon name="plus"/> {tr('ui.cap.skill.mini_app')}</button>
     </>;
     if(node.props.id==='auth'){
@@ -767,7 +886,7 @@ export function HtmlApp({AcpClient, i18n}) {
     if(node.props.className==='controls'){
       const list=React.Children.toArray(node.props.children);
       const pick=(ids)=>list.filter(n=>React.isValidElement(n)&&ids.includes(n.props.id||n.props.htmlFor)).map(decorate);
-      children=<><Popover position="top-start" withArrow shadow="md"><Popover.Target><ActionIcon variant="light" radius="xl" size="lg" aria-label={tr('ui.files.a11ac5ef')}><Icon name="plus"/></ActionIcon></Popover.Target><Popover.Dropdown className="composer-framework-popover">{s.backend==='goose'?<>
+      children=<><Popover position="top-start" withArrow shadow="md"><Popover.Target><ActionIcon variant="light" radius="xl" size="lg" aria-label={tr('ui.files.a11ac5ef')}><Icon name="plus"/></ActionIcon></Popover.Target><Popover.Dropdown className="composer-framework-popover">{documentsButton}{taskButtons}{s.backend==='goose'?<>
         {[
           ['attach',tr('ui.attach_to_remote_message.ed96fc00')],
           ['upload',tr('ui.upload_files_to_remote_workspace.fef11d27')],
@@ -776,7 +895,7 @@ export function HtmlApp({AcpClient, i18n}) {
           <input type="file" hidden multiple webkitdirectory={kind==='directory'?'':undefined}
             onChange={e=>{remoteFiles([...e.currentTarget.files],kind);e.currentTarget.value='';}}/>
         </label>)}
-      </>:<>{capabilitiesButton}{documentsButton}{reportButton}{pick(['upload','upload-directory'])}</>}</Popover.Dropdown></Popover><Popover position="top-start" withArrow shadow="md" onChange={opened=>{if(opened){update({modelQuery:''});loadModels();}else modelCombo.closeDropdown();}}><Popover.Target><Button variant="subtle" className="model-menu-trigger" size="xs" rightSection={<Icon name="chevron"/>}>{data.model||tr('ui.model.c98e118e')}</Button></Popover.Target><Popover.Dropdown className="composer-framework-popover"><Combobox store={modelCombo} withinPortal={false} onDropdownOpen={()=>{if(!ref.current.catalog.length)loadModels();}} onOptionSubmit={value=>{modelCombo.closeDropdown();update({model:value});applyModel(value,ref.current.effort);}}><Combobox.Target><TextInput id="model" label={tr('ui.model.c98e118e')} value={data.model} disabled={locked||busy} autoComplete="off" rightSection={data.catalogLoading?<Loader size="xs"/>:<Combobox.Chevron/>} onFocus={()=>modelCombo.openDropdown()} onClick={()=>modelCombo.openDropdown()} onChange={e=>{update({model:e.currentTarget.value,modelQuery:e.currentTarget.value});modelCombo.openDropdown();}} onKeyDown={e=>{if(e.key==='Enter'&&(!modelCombo.dropdownOpened||modelCombo.getSelectedOptionIndex()<0)){e.preventDefault();modelCombo.closeDropdown();applyModel(ref.current.model,ref.current.effort);}}}/></Combobox.Target><Combobox.Dropdown><Combobox.Options>{data.catalog.filter(m=>!data.modelQuery||m.name.toLowerCase().includes(data.modelQuery.toLowerCase())||m.id.toLowerCase().includes(data.modelQuery.toLowerCase())).map(m=><Combobox.Option value={m.id} key={m.id}>{m.name}</Combobox.Option>)}{!data.catalog.length&&<Combobox.Empty>{data.catalogLoading?tr('ui.loading.1145661d'):data.catalogError||tr('ui.no_models_available.354792fa')}</Combobox.Empty>}</Combobox.Options></Combobox.Dropdown></Combobox>{pick(['effort'])}</Popover.Dropdown></Popover><div className="composer-spacer"/><VoiceButtons tr={tr} locale={data.prefs.locale} disabled={locked} listening={listening} speaking={speaking} onToggleListen={()=>{if(listening){recognition.current?.stop();setListening(false);return;}const handle=startRecognition({lang:data.prefs.locale==='en'?'en-US':'zh-TW',onText:text=>update(x=>({prompt:x.prompt?x.prompt+' '+text:text})),onError:()=>setListening(false),onEnd:()=>setListening(false)});if(handle){recognition.current=handle;setListening(true);}}} onToggleSpeak={()=>{if(speaking){stopSpeaking();setSpeaking(false);return;}const last=[...(s.transcript||[])].reverse().find(([user])=>!user)?.[1]||data.stream;if(speak(last,{lang:data.prefs.locale==='en'?'en-US':'zh-TW',onEnd:()=>setSpeaking(false)}))setSpeaking(true);}}/>{pick(['mode','cancel','send'])}</>;
+      </>:<>{capabilitiesButton}{reportButton}{pick(['upload','upload-directory'])}</>}</Popover.Dropdown></Popover><Popover position="top-start" withArrow shadow="md" onChange={opened=>{if(opened){update({modelQuery:''});loadModels();}else modelCombo.closeDropdown();}}><Popover.Target><Button variant="subtle" className="model-menu-trigger" size="xs" rightSection={<Icon name="chevron"/>}>{data.model||tr('ui.model.c98e118e')}</Button></Popover.Target><Popover.Dropdown className="composer-framework-popover"><Combobox store={modelCombo} withinPortal={false} onDropdownOpen={()=>{if(!ref.current.catalog.length)loadModels();}} onOptionSubmit={value=>{modelCombo.closeDropdown();update({model:value});applyModel(value,ref.current.effort);}}><Combobox.Target><TextInput id="model" label={tr('ui.model.c98e118e')} value={data.model} disabled={locked||busy} autoComplete="off" rightSection={data.catalogLoading?<Loader size="xs"/>:<Combobox.Chevron/>} onFocus={()=>modelCombo.openDropdown()} onClick={()=>modelCombo.openDropdown()} onChange={e=>{update({model:e.currentTarget.value,modelQuery:e.currentTarget.value});modelCombo.openDropdown();}} onKeyDown={e=>{if(e.key==='Enter'&&(!modelCombo.dropdownOpened||modelCombo.getSelectedOptionIndex()<0)){e.preventDefault();modelCombo.closeDropdown();applyModel(ref.current.model,ref.current.effort);}}}/></Combobox.Target><Combobox.Dropdown><Combobox.Options>{data.catalog.filter(m=>!data.modelQuery||m.name.toLowerCase().includes(data.modelQuery.toLowerCase())||m.id.toLowerCase().includes(data.modelQuery.toLowerCase())).map(m=><Combobox.Option value={m.id} key={m.id}>{m.name}</Combobox.Option>)}{!data.catalog.length&&<Combobox.Empty>{data.catalogLoading?tr('ui.loading.1145661d'):data.catalogError||tr('ui.no_models_available.354792fa')}</Combobox.Empty>}</Combobox.Options></Combobox.Dropdown></Combobox>{pick(['effort'])}</Popover.Dropdown></Popover><div className="composer-spacer"/><VoiceButtons tr={tr} locale={data.prefs.locale} disabled={locked} listening={listening} speaking={speaking} onToggleListen={()=>{if(listening){recognition.current?.stop();setListening(false);return;}const handle=startRecognition({lang:data.prefs.locale==='en'?'en-US':'zh-TW',onText:text=>update(x=>({prompt:x.prompt?x.prompt+' '+text:text})),onError:()=>setListening(false),onEnd:()=>setListening(false)});if(handle){recognition.current=handle;setListening(true);}}} onToggleSpeak={()=>{if(speaking){stopSpeaking();setSpeaking(false);return;}const last=[...(s.transcript||[])].reverse().find(([user])=>!user)?.[1]||data.stream;if(speak(last,{lang:data.prefs.locale==='en'?'en-US':'zh-TW',onEnd:()=>setSpeaking(false)}))setSpeaking(true);}}/>{pick(['mode','cancel','send'])}</>;
     }
     if(node.props.className==='composer'){
       const queued=attachments[s.active]||[];
@@ -837,11 +956,9 @@ export function HtmlApp({AcpClient, i18n}) {
         setEditorOpen(true);
         update({dialog:''});
       }}/>}
-    {data.dialog==='team'&&active&&s.backend==='local'&&<CampaignDialog key={s.active} client={data.client} tr={tr} close={()=>update({dialog:''})} ask={isolatedAsk('campaignStep')}/>}
-    {data.dialog==='report'&&active&&s.backend==='local'&&<ReportDialog key={s.active} client={data.client} tr={tr} close={()=>update({dialog:''})} ask={isolatedAsk('designReport')}/>}
-    {data.dialog==='documents'&&data.client&&<DocumentDialog client={data.client} tr={tr}
-      bases={JSON.parse(AcpClient.documentBases())} close={()=>update({dialog:''})}
-      ask={isolatedAsk('askDocuments')}
+    {data.dialog==='team'&&active&&<CampaignDialog key={s.backend+':'+s.active} {...taskProps()}/>}
+    {data.dialog==='report'&&active&&<ReportDialog key={s.backend+':'+s.active} {...taskProps()}/>}
+    {data.dialog==='documents'&&active&&<DocumentDialog key={s.backend+':'+s.active} {...taskProps()}
       append={answer=>insertCommand([data.prompt,tr('ui.docs.answer')+'\n'+answer].filter(Boolean).join('\n\n'))}/>}
     {!locked&&data.reportSource!=null&&<TableReportDialog tr={tr} source={data.reportSource} onClose={()=>update({reportSource:null})}
       onDraft={busy||data.cloudClosing?null:s.backend==='local'?summary=>{

@@ -424,7 +424,7 @@ pub fn build_request(
 }
 
 /// Format a text-only inference request without conversation tools.
-pub fn text_request_body(cfg: &ProviderConfig, history: &[ChatMessage]) -> Result<Value, LlmError> {
+fn text_request_body(cfg: &ProviderConfig, history: &[ChatMessage]) -> Result<Value, LlmError> {
     if !history.iter().any(|m| m.role != Role::System) {
         return Err(LlmError::EmptyHistory);
     }

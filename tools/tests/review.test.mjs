@@ -67,3 +67,9 @@ test('recipe cards parse saved replies before and after localization', () => {
   ), {path, error:'sample failure'});
   assert.equal(workflowReply('Unrelated response'), null);
 });
+
+test('task cards keep expanded instructions and raw arguments in details', () => {
+  for (const text of ['/skill campaign-role\n{"brief":"private"}', '# Loaded Skill: campaign-role (ACP)\n\nprivate']) {
+    assert.deepEqual(commandInfo(text, tr), {name:tr('ui.team.title'),kind:tr('ui.cap.skill')});
+  }
+});

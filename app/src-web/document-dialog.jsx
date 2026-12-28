@@ -27,9 +27,8 @@ function Sources({ answer, selected, tr }) {
   );
 }
 
-export function DocumentDialog({ client, bases, tr, ask, close, append }) {
+export function DocumentDialog({ target, suspended, bases, tr, ask, close, append }) {
   const worker = useRef(null);
-  const [target] = useState(() => JSON.parse(client.documentTarget()));
   const [files, setFiles] = useState(null);
   const [question, setQuestion] = useState('');
   const [results, setResults] = useState(null);
@@ -82,7 +81,7 @@ export function DocumentDialog({ client, bases, tr, ask, close, append }) {
     setError('');
     setAnswer('');
     try {
-      setAnswer(await ask(...target, prompt));
+      setAnswer(await ask(prompt));
     } catch {
       setError('ui.docs.failed');
     } finally {
@@ -91,7 +90,7 @@ export function DocumentDialog({ client, bases, tr, ask, close, append }) {
   };
   return (
     <Modal
-      opened
+      opened={!suspended}
       onClose={close}
       title={tr('ui.docs.title')}
       size="xl"

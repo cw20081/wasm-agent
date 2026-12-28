@@ -77,6 +77,10 @@ fn match_provider(
 }
 
 impl Broker {
+    pub(crate) fn routes_enabled(&self) -> Result<bool, BrokerError> {
+        Ok(self.route_settings()?.is_some_and(|settings| settings.enabled))
+    }
+
     fn route_settings(&self) -> Result<Option<Settings>, BrokerError> {
         let (file, _) = self.profile_file()?;
         let Some(blob) = file.blobs.get(LABEL) else {
