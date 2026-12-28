@@ -35,7 +35,7 @@ import {ProviderDialog} from './provider-dialog.jsx';
 import {FirstReport, ReportDialog as TableReportDialog} from './table-report.jsx';
 import {Sessions, Transcript, Activity, Permission, TaskPlan} from './conversation.jsx';
 import {recognitionCtor, startRecognition, speak, stopSpeaking, synthesisSupported} from './voice.js';
-import {InfoHeading,InfoTip} from './info-tip.jsx';
+import {InfoHeading} from './info-tip.jsx';
 
 const defaults={openai:'https://api.openai.com/v1',anthropic:'https://api.anthropic.com',chatgptplan:'https://api.openai.com/v1',google:'https://generativelanguage.googleapis.com/v1beta',openrouter:'https://openrouter.ai/api/v1',responses:'https://api.openai.com/v1',cloudflaredecision:'https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1'};
 const initial={reportSource:null,setupDraft:null,client:null,busy:false,snapshot:null,prefs:{locale:'zh-Hant',light:false,idle_minutes:15},status:'ui.locked.4bd7d013',prompt:'',stream:'',sidebar:false,dialog:'',provider:{},providerAction:'setup',providerOriginal:{},acp:{servers:[],selected:''},model:'',appliedModel:'',effort:'',catalog:[],modelQuery:'',profiles:null,passkeys:[],backupPending:false,workspaceName:'ui.sandbox.05fdf304',recovery:'',recoveryDescription:'',pending:[],optimistic:{},forceLocal:false};
@@ -687,7 +687,7 @@ export function HtmlApp({AcpClient, i18n}) {
           <section className="settings-block"><AcpSettings catalog={data.acp} updateCatalog={updateAcp} companions={availableCompanions} disabled={busy||s.sessions_loading} tr={tr}/></section>
           {field('settings-workspace')}
           {workspace('agent')}
-          <section className="settings-block" id="settings-background"><h3>{tr('ui.background.title')}</h3><BackgroundJobs openSession={openBackground} request={settingsRequest} tr={tr}/></section>
+          <section className="settings-block" id="settings-background"><InfoHeading text={tr('ui.background.title')} hint={tr('ui.background.transport_details')}/><BackgroundJobs openSession={openBackground} request={settingsRequest} tr={tr}/></section>
         </Tabs.Panel>
         <Tabs.Panel value="prompts">{workspace('prompts')}</Tabs.Panel>
         <Tabs.Panel value="extensions">
@@ -707,11 +707,11 @@ export function HtmlApp({AcpClient, i18n}) {
               {availableCompanions.extensionBrowser&&<option value="extension">Extension</option>}
               {availableCompanions.userscriptBrowser&&<option value="userscript">Userscript</option>}
             </select>
+            <p className="settings-field-note">{tr('ui.the_browser_control_companion_is_configured.982a3ffa')}</p>
             {availableCompanions[(browserOptions.transport||'extension')+'Browser']&&<>
-              <InfoTip text={tr('ui.browser_control_window.54872644')}/>
-              <Switch label={tr('ui.use_private_window.6dbb88e3')} checked={!!browserOptions.private} onChange={e=>saveBrowserOption('private',e.currentTarget.checked)}/>
+              <h4 className="settings-subheading">{tr('ui.browser_control_window.54872644')}</h4>
+              <Switch label={tr('ui.use_private_window.6dbb88e3')} description={browserOptions.transport==='userscript'?tr('browser.userscript.window_capabilities'):tr('ui.private_windows_require_permission_for_the.89ac65c3')} checked={!!browserOptions.private} onChange={e=>saveBrowserOption('private',e.currentTarget.checked)}/>
               <Switch label={tr('ui.open_in_foreground.a8890e99')} checked={!!browserOptions.foreground} onChange={e=>saveBrowserOption('foreground',e.currentTarget.checked)}/>
-              <InfoTip text={(browserOptions.transport==='userscript'?tr('browser.userscript.window_capabilities'):tr('ui.private_windows_require_permission_for_the.89ac65c3'))+' '+tr('ui.the_browser_control_companion_is_configured.982a3ffa')}/>
             </>}
           </section>
           <CompanionSettings tr={tr}/>
@@ -732,8 +732,8 @@ export function HtmlApp({AcpClient, i18n}) {
         <Tabs.Panel value="app">
           <NetworkSettings tr={tr} packages={tools}/>
           {language('language-settings')}{field('settings-appearance')}
-          <section className="settings-block"><h3>{tr('ui.storage.title')}</h3>
-            <StorageUsage client={data.client} tr={tr} locale={data.prefs.locale}/><InfoTip text={tr('ui.storage.scope')}/>
+          <section className="settings-block"><InfoHeading text={tr('ui.storage.title')} hint={tr('ui.storage.scope')}/>
+            <StorageUsage client={data.client} tr={tr} locale={data.prefs.locale}/>
             <div><Backup tr={tr} client={data.client} AcpClient={AcpClient} running={busy||s.running}/></div>
           </section>
           {data.client&&<Connections tr={tr} onCloud={queueCloud} client={data.client} locale={data.prefs.locale} running={busy||s.running}/>}

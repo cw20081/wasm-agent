@@ -588,8 +588,19 @@ button > svg[aria-hidden], .workflow-result strong > svg, .team-run p > svg {
 #connections summary::-webkit-details-marker { display:none; }
 #connections summary svg { vertical-align:middle; transform:rotate(-90deg); }
 #connections details[open] > summary svg { transform:none; }
-.info-label { max-width:100%; vertical-align:middle; }
-.info-label > span { min-width:0; overflow-wrap:anywhere; }
 .sync-provider-picker { display:flex; flex-wrap:wrap; align-items:end; gap:.5rem 1rem; }
 .sync-provider-picker label { flex:1 1 15rem; min-width:0; }
 .sync-provider-options > section { margin-top:.75rem; }
+
+/* Mantine Switch renders the entire track and label wrapper inside a label. */
+html[data-ui="html"] #settings .settings-content label.mantine-Switch-body {
+  display:flex;
+  align-items:flex-start;
+  margin:0;
+}
+.mantine-Switch-body > .mantine-Switch-track { flex:none; }
+.mantine-Switch-labelWrapper { min-width:0; overflow-wrap:anywhere; }
+#settings .mantine-Switch-description { margin-top:.25rem; }
+.settings-subheading { margin:.85rem 0 .45rem; }
+
+.settings-field-note { color:var(--dim); font-size:.875rem; margin:.35rem 0; }

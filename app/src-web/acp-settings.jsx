@@ -1,5 +1,5 @@
 import React, {useState} from 'react';
-import {InfoHeading,InfoLabel} from './info-tip.jsx';
+import {InfoHeading} from './info-tip.jsx';
 import {Button, Group, PasswordInput, Select, Stack, Switch, Text, TextInput} from '@mantine/core';
 import {rpcTransportNotice, rpcTransports} from './companions.jsx';
 
@@ -45,7 +45,7 @@ export function AcpSettings({catalog, updateCatalog, disabled, tr, companions}) 
     <Select comboboxProps={{withinPortal:false}} label={tr('ui.connection.14970c1f')} data={transports} value={transportAvailable ? profile.connection : null}
       placeholder={tr('ui.proxy.unavailable')} allowDeselect={false} disabled={busy} onChange={value=>set('connection',value)}/>
     {transportNotice && <Text size="sm" c="dimmed">{transportNotice}</Text>}
-    <TextInput label={<InfoLabel text={tr('ui.linux_workspace_absolute_path.692c0cc5')} hint={tr('ui.leave_blank_to_use_existing_session.9de17ee6')}/>} value={profile.cwd}
+    <TextInput label={tr('ui.linux_workspace_absolute_path.692c0cc5')} description={tr('ui.leave_blank_to_use_existing_session.9de17ee6')} value={profile.cwd}
       disabled={busy} onChange={event=>set('cwd',event.currentTarget.value)}/>
     <PasswordInput label={tr('ui.server_secret_leave_blank_to_keep.825b297a')} autoComplete="off" value={profile.secret}
       disabled={busy || profile.clearSecret} onChange={event=>set('secret',event.currentTarget.value)}/>

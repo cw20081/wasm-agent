@@ -1,7 +1,6 @@
 
 import React from 'react';
 import {DiscoverModels,InferenceServers,privatePreset} from './private-inference.jsx';
-import {InfoLabel,InfoTip} from './info-tip.jsx';
 import {Modal, TextInput, PasswordInput, NativeSelect, Checkbox, Button, Group, Stack, SimpleGrid, Text, Anchor} from '@mantine/core';
 import {useCompanions} from './companions.jsx';
 
@@ -25,32 +24,32 @@ export function ProviderDialog({bases,apply,edit,setup, opened, close, save, pro
     <form id="provider-form" onSubmit={e=>{e.preventDefault();save();}}>
       <Stack gap="md">
         {status && status !== 'ui.locked.4bd7d013' && <Text id="provider-error" size="sm" role="status">{tr(status)}</Text>}
-        <Group gap={4}><InfoTip text={tr('ui.provider.intro')}/></Group>
+        <Text size="sm" c="dimmed">{tr('ui.provider.intro')}</Text>
         <Group gap="xs">
           {!edit&&<Button type="button" id="private-inference" disabled={bases?.length===0} variant={p.privateMode?'filled':'default'} onClick={()=>apply(privatePreset(bases))}>{tr('ui.docs.private')}</Button>}
           <Button type="button" variant={kind==='chatgptplan'?'filled':'default'} onClick={()=>setKind('chatgptplan')}>{tr('ui.provider.have_chatgpt')}</Button>
           <Button type="button" variant={!p.privateMode&&kind!=='chatgptplan'?'filled':'default'} onClick={()=>{if(p.privateMode||kind==='chatgptplan')setKind('openai');}}>{tr('ui.provider.have_api_key')}</Button>
         </Group>
         {!p.privateMode&&<Group gap="xs">
-          <InfoTip text={tr(kind==='chatgptplan' ? 'ui.provider.chatgpt_help' : 'ui.provider.api_key_help')}/>
+          <Text size="sm" c="dimmed">{tr(kind==='chatgptplan' ? 'ui.provider.chatgpt_help' : 'ui.provider.api_key_help')}</Text>
           {keyPage && <Anchor href={keyPage[1]} target="_blank" rel="noopener noreferrer">{tr('ui.provider.get_key',{provider:keyPage[0]})}</Anchor>}
         </Group>}
         <TextInput id="provider-name" label={tr('ui.profile_name.8fc6a95a')} required value={p.name??''} onChange={e=>set('name',e.currentTarget.value)} />
         {p.privateMode?<InferenceServers {...{p,bases,apply,tr}}/>:<SimpleGrid cols={{base:1,sm:2}} spacing="md">
-          <NativeSelect id="provider-catalog" label={<InfoLabel text={tr('ui.goose_provider_catalog.f8288e1d')} hint={tr('ui.provider.catalog_help')}/>} data={[{value:'',label:tr('ui.custom.1fe98839')},...catalog.map((x,i)=>({value:String(i),label:x.name}))]} value={p.catalog??''} onChange={e=>chooseCatalog(e.currentTarget.value)} />
-          <NativeSelect id="provider-kind" label={<InfoLabel text={"Provider"} hint={tr('ui.provider.kind_help')}/>} data={[{value:'openai',label:tr('ui.openai_compatible.f2a86ff0')},{value:'cloudflaredecision',label:'Cloudflare Workers AI · System 1'},{value:'anthropic',label:'Anthropic'},{value:'chatgptplan',label:tr('ui.chatgpt_subscription.2f6c7d96')},{value:'google',label:'Google Gemini'},{value:'openrouter',label:'OpenRouter'},{value:'responses',label:'OpenAI Responses'}]} value={kind} onChange={e=>setKind(e.currentTarget.value)} />
+          <NativeSelect id="provider-catalog" label={tr('ui.goose_provider_catalog.f8288e1d')} data={[{value:'',label:tr('ui.custom.1fe98839')},...catalog.map((x,i)=>({value:String(i),label:x.name}))]} value={p.catalog??''} onChange={e=>chooseCatalog(e.currentTarget.value)} />
+          <NativeSelect id="provider-kind" label={"Provider"} data={[{value:'openai',label:tr('ui.openai_compatible.f2a86ff0')},{value:'cloudflaredecision',label:'Cloudflare Workers AI · System 1'},{value:'anthropic',label:'Anthropic'},{value:'chatgptplan',label:tr('ui.chatgpt_subscription.2f6c7d96')},{value:'google',label:'Google Gemini'},{value:'openrouter',label:'OpenRouter'},{value:'responses',label:'OpenAI Responses'}]} value={kind} onChange={e=>setKind(e.currentTarget.value)} />
         </SimpleGrid>}
-        <TextInput id="provider-url" readOnly={p.privateMode&&bases!==null} label={<InfoLabel text={"Base URL"} hint={tr('ui.provider.base_url_help')}/>} type="url" required value={p.url??''} onChange={e=>p.privateMode?apply({url:e.currentTarget.value,model:'',secret:''}):set('url',e.currentTarget.value)} />
-        {p.kind==='cloudflaredecision' && <Group gap={4}><InfoTip text={tr('ui.system_one.cloudflare_hint')}/></Group>}
-        <TextInput id="provider-model" label={<InfoLabel text={tr('ui.model.c98e118e')} hint={tr('ui.provider.model_help')}/>} required value={p.model??''} onChange={e=>set('model',e.currentTarget.value)} />
+        <TextInput id="provider-url" readOnly={p.privateMode&&bases!==null} label={"Base URL"} description={tr('ui.provider.base_url_help')} type="url" required value={p.url??''} onChange={e=>p.privateMode?apply({url:e.currentTarget.value,model:'',secret:''}):set('url',e.currentTarget.value)} />
+        {p.kind==='cloudflaredecision' && <Text size="sm" c="dimmed">{tr('ui.system_one.cloudflare_hint')}</Text>}
+        <TextInput id="provider-model" label={tr('ui.model.c98e118e')} description={tr('ui.provider.model_help')} required value={p.model??''} onChange={e=>set('model',e.currentTarget.value)} />
         {(!p.privateMode||p.auth)&&<PasswordInput id="provider-secret" label={tr('ui.api_key_extension_id_leave_blank.3feab37c')} autoComplete="off" value={p.secret??''} onChange={e=>set('secret',e.currentTarget.value)} />}
         {opened&&p.privateMode&&<DiscoverModels {...{p,apply,tr}}/>}
         <SimpleGrid cols={{base:1,sm:2}} spacing="md">
-          {!p.privateMode&&<NativeSelect id="provider-transport" label={<InfoLabel text={tr('ui.connection.14970c1f')} hint={tr('ui.provider.transport_help')}/>} data={[...(!usable?[{value:'',label:tr('ui.proxy.unavailable'),disabled:true}]:[]),...transports]} value={usable?(p.transport||'direct'):''} onChange={e=>set('transport',e.currentTarget.value)} />}
-          {!p.privateMode&&<NativeSelect id="provider-login" label={<InfoLabel text={tr('ui.chatgpt_login.38f3aa39')} hint={tr('ui.provider.login_help')}/>} data={[{value:'callback',label:'OAuth callback'},{value:'device',label:tr('ui.device_code.43578bdf')}]} value={p.login||'callback'} onChange={e=>set('login',e.currentTarget.value)} />}
-          <TextInput id="provider-max" label={<InfoLabel text={tr('ui.maximum_output_tokens.08fe86cc')} hint={tr('ui.provider.max_tokens_help')}/>} type="number" min="1" value={p.max??''} onChange={e=>set('max',e.currentTarget.value)} />
-          <TextInput id="provider-budget" label={<InfoLabel text={tr('ui.thinking_budget.21dd8dc9')} hint={tr('ui.provider.budget_help')}/>} type="number" min="0" value={p.budget??''} onChange={e=>set('budget',e.currentTarget.value)} />
-          <TextInput id="provider-context-limit" label={<InfoLabel text={tr('ui.context.limit')} hint={tr('ui.context.override_help')}/>} type="number" min="1" value={p.context??''} onChange={e=>set('context',e.currentTarget.value)} />
+          {!p.privateMode&&<NativeSelect id="provider-transport" label={tr('ui.connection.14970c1f')} description={tr('ui.provider.transport_help')} data={[...(!usable?[{value:'',label:tr('ui.proxy.unavailable'),disabled:true}]:[]),...transports]} value={usable?(p.transport||'direct'):''} onChange={e=>set('transport',e.currentTarget.value)} />}
+          {!p.privateMode&&<NativeSelect id="provider-login" label={tr('ui.chatgpt_login.38f3aa39')} description={tr('ui.provider.login_help')} data={[{value:'callback',label:'OAuth callback'},{value:'device',label:tr('ui.device_code.43578bdf')}]} value={p.login||'callback'} onChange={e=>set('login',e.currentTarget.value)} />}
+          <TextInput id="provider-max" label={tr('ui.maximum_output_tokens.08fe86cc')} type="number" min="1" value={p.max??''} onChange={e=>set('max',e.currentTarget.value)} />
+          <TextInput id="provider-budget" label={tr('ui.thinking_budget.21dd8dc9')} description={tr('ui.provider.budget_help')} type="number" min="0" value={p.budget??''} onChange={e=>set('budget',e.currentTarget.value)} />
+          <TextInput id="provider-context-limit" label={tr('ui.context.limit')} description={tr('ui.context.override_help')} type="number" min="1" value={p.context??''} onChange={e=>set('context',e.currentTarget.value)} />
         </SimpleGrid>
         <Stack gap="xs">
           <Checkbox id="provider-auth" label={tr('ui.api_key_required.39baee3a')} checked={!!p.auth} onChange={e=>p.privateMode?apply({auth:e.currentTarget.checked,secret:''}):set('auth',e.currentTarget.checked)} />
