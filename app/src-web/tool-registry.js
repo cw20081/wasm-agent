@@ -733,8 +733,8 @@ export async function installPackageSource(source,options={}) {
     resolveBinary:name=>workspaceFile(folder+name)});
 }
 
-function entries() {
-  return packages().filter(isEnabledPlugin).flatMap(pkg=>[...pkg.tools,...(pkg.canvas?canvasTools:[])].map(tool=>({
+export function pluginOperations(rows=packages()) {
+  return rows.filter(isEnabledPlugin).flatMap(pkg=>[...pkg.tools,...(pkg.canvas?canvasTools:[])].map(tool=>({
     tool,pkg,name:prefix+pkg.id+'__'+tool.name,
   })));
 }
@@ -849,7 +849,7 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
   const request = JSON.parse(source);
   if(request.action==='preflight')return JSON.stringify(globalThis.wasmAgentPluginPreflight(request.specs));
   if (request.action === 'list') {
-    return JSON.stringify(handler?[...connectedTools(),...managementTools,...entries().map(({tool,pkg,name})=>({
+    return JSON.stringify(handler?[...connectedTools(),...managementTools,...pluginOperations().map(({tool,pkg,name})=>({
       name,description:tool.description,compatibility:describeOperation(pkg,tool),revision:pkg.revision,input_schema:tool.inputSchema,
     }))]:[]);
   }
@@ -1068,13 +1068,13 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
     const entry = await installPackageSource(source,{signal});
     return JSON.stringify({installed:true,id:entry.id,version:entry.version,runtime:entry.runtime?.type,view:entry.view,canvas:entry.canvas});
   }
-  const entry = entries().find(({name,pkg})=>name===request.name && pkg.revision===request.revision);
+  const entry = pluginOperations().find(({name,pkg})=>name===request.name && pkg.revision===request.revision);
   if (request.action !== 'call' || !entry || !handler) throw Error('ui.tools.unavailable');
   if (!checkValue(entry.tool.inputSchema,request.arguments)) throw invalid();
   if (signal.aborted) throw Error('ui.tools.cancelled');
   const result = await handler(entry,request.arguments,signal);
   signal.throwIfAborted();
-  if(!entries().some(item=>item.name===request.name && item.pkg.revision===request.revision))throw Error('ui.tools.unavailable');
+  if(!pluginOperations().some(item=>item.name===request.name && item.pkg.revision===request.revision))throw Error('ui.tools.unavailable');
   if (entry.tool.name === 'canvas_snapshot' && (
     !/^\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(result?.base64) ||
     ![result?.width,result?.height].every(size=>Number.isInteger(size)&&size>0&&size<=640)

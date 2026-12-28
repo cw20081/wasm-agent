@@ -154,6 +154,9 @@ impl<
                 format!("<standing-rule>\n{note}\n</standing-rule>"),
             ));
         }
+        if self.tools.mode() == crate::GooseMode::Chat {
+            return Ok(parts);
+        }
         let skills = crate::skills::catalog(fs.as_ref())
             .await
             .map_err(anyhow::Error::msg)?;

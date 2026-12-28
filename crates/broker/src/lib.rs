@@ -8,6 +8,8 @@
 
 mod background;
 mod budget;
+mod documents;
+pub use documents::document_bases;
 pub mod chatgpt_oauth;
 mod error;
 mod fetch;

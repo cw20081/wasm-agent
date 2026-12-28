@@ -450,6 +450,7 @@ impl agent::Approver for Approval {
         let n = self.counter.get() + 1;
         self.counter.set(n);
         let mut params = json!({"sessionId":self.session,"toolCall":{"toolCallId":r.request_id,"title":r.summary,"status":"pending","rawInput":{"tool":r.tool}},"options":[{"optionId":"once","name":"ui.allow_once.14c936b6","kind":"allow_once"},{"optionId":"always","name":"ui.always_allow_in_this_chat.34712163","kind":"allow_always"},{"optionId":"deny","name":"ui.deny.0f7e826a","kind":"reject_once"}]});
+        params["presentation"] = r.presentation;
         // Only offer "allow always in this chat" when the policy will
         // actually remember it (`rememberable` is the policy's single
         // source of truth; a hand-maintained tool list here once missed

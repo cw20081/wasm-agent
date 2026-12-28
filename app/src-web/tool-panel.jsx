@@ -1,3 +1,4 @@
+import {Icon} from './icon.jsx';
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {ActionIcon,Button,FileButton,Group,NativeSelect,Text,TextInput} from '@mantine/core';
 import {awaitToolPort,connectToolFrame} from './tool-rpc.js';
@@ -136,7 +137,7 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
         <NativeSelect aria-label={tr('ui.tools.select')} value={selected.id}
           data={packages.map(row=>({value:row.id,label:row.builtin?tr(row.name):row.name}))}
           onChange={event=>{if(discard())onSelect(event.currentTarget.value);}}/>}
-      <ActionIcon variant="subtle" aria-label={tr('ui.editor.close')} onClick={()=>{if(discard())onClose();}}><svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="m6 6 12 12M18 6 6 18"/></svg></ActionIcon>
+      <ActionIcon variant="subtle" aria-label={tr('ui.editor.close')} onClick={()=>{if(discard())onClose();}}><Icon name="close"/></ActionIcon>
     </div>
     {!selected.builtin&&status&&<Text role="status" size="xs">{tr(status)}</Text>}
     {visible&&selected.workspaceFileExchange&&<FileExchange key={generation} pkg={selected} tr={tr} ready={!status}/>}

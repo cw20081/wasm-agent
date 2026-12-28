@@ -11,22 +11,7 @@ import {css} from '@codemirror/lang-css';
 import {rust} from '@codemirror/lang-rust';
 import {yaml} from '@codemirror/lang-yaml';
 
-// HTML preview security boundary. The previewed file is untrusted content
-// (user- or agent-authored workspace HTML), so it runs with scripts only:
-// no allow-same-origin (opaque origin: no parent DOM, no localStorage or
-// cookies for this site), no popups/forms/modals/top-navigation/downloads.
-// The injected CSP additionally blocks every network path (fetch, XHR,
-// WebSocket, beacons, external scripts/styles/images) and nested frames.
-// The meta is inserted before any other markup (right after the doctype)
-// so no element in the file can load or run before the policy applies,
-// and the parent installs no message listener for the preview frame.
-export const PREVIEW_SANDBOX='allow-scripts';
-export const PREVIEW_CSP="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
-export function previewDocument(source) {
-  const meta='<meta http-equiv="Content-Security-Policy" content="'+PREVIEW_CSP+'">';
-  const doctype=/^\s*<!doctype[^>]*>/i.exec(source);
-  return doctype?source.slice(0,doctype[0].length)+meta+source.slice(doctype[0].length):meta+source;
-}
+import {PREVIEW_SANDBOX,previewDocument} from './preview.mjs';
 
 export async function startCodeEditor({view,tr,editorReady}) {
   const root=document.createElement('div');root.className='code-workspace';

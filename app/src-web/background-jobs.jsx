@@ -1,5 +1,4 @@
 import React, {useEffect, useState} from 'react';
-import {InfoTip} from './info-tip.jsx';
 import {Button, Group, Select, Stack, Switch, Text} from '@mantine/core';
 import {useCompanions} from './companions.jsx';
 
@@ -56,14 +55,13 @@ export function BackgroundJobs({request,tr,openSession}) {
     finally { setBusy(false); }
   };
   return <Stack gap="sm">
-    <Switch label={tr('ui.background.enabled')} checked={enabled === true} disabled={busy || enabled == null}
+    <Switch label={tr('ui.background.enabled')} description={tr('ui.background.description')} checked={enabled === true} disabled={busy || enabled == null}
       onChange={event=>{
         const checked = event.currentTarget.checked;
         perform(async()=>{
           await send({action:'policy',enabled:checked});
         });
       }}/>
-    <Group gap={4}><InfoTip text={tr('ui.background.description')+' '+tr('ui.background.transport_details')} label={tr('ui.background.title')}/></Group>
     {('Notification' in globalThis || available.extension) && <Switch label={tr('ui.background.notifications')} checked={notifications} disabled={busy}
       onChange={event=>{
         const checked=event.currentTarget.checked;

@@ -11,6 +11,7 @@
 pub mod archive;
 mod backend;
 pub mod browser;
+mod capabilities;
 pub mod command;
 mod context;
 mod delegation;

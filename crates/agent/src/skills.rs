@@ -250,6 +250,22 @@ fn render(text: &str, name: &str, path: &str, args: Option<&str>) -> Result<Stri
     Ok(goose_agent::skills::loaded_skill_context(&entry, &content))
 }
 
+pub(crate) fn metadata(name: &str, path: &str, text: &str) -> Result<serde_json::Value, String> {
+    let (header, _) = parse_header(text)?;
+    if header.name != name.rsplit(':').next().unwrap_or_default() {
+        return Err("skill frontmatter 名稱與目錄不符".into());
+    }
+    Ok(serde_json::json!({"kind":"skill","name":name,"path":path,
+        "builtin":is_built_in(name),"description":header.description.chars().take(512).collect::<String>()}))
+}
+
+pub(crate) fn builtins() -> Vec<serde_json::Value> {
+    BUILT_INS
+        .iter()
+        .filter_map(|(name, text)| metadata(name, &format!("built-in/{name}"), text).ok())
+        .collect()
+}
+
 pub async fn catalog(fs: &dyn Fs) -> Result<String, String> {
     let mut names = entries(fs).await?.into_keys().collect::<Vec<_>>();
     names.truncate(96);

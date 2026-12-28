@@ -1,18 +1,34 @@
-const tr=(key,args)=>globalThis.wasmAgentTranslate?.(key,args) ?? key;
-const key = 'wasm-agent/connections/v1';
+const tr=(key,args)=>globalThis.wasmAgentTranslate?.(key,args) ?? key;const key = 'wasm-agent/connections/v1';
+const syncProviders = ['drive', 's3'];
+
 export function connections(client) {
   function read() {
     const blob = localStorage.getItem(key);
     return blob ? JSON.parse(client.openConnection(blob)) : {};
   }
+  function canSync(id, all = read()) {
+    return syncProviders.includes(id) &&
+      !syncProviders.some(provider => provider !== id && all[provider]);
+  }
+  function assertSyncTarget(id, config, all = read()) {
+    const saved = all[id];
+    if (!saved && !canSync(id, all)) throw Error('ui.sync.choose_one');
+    if (!saved) return;
+    const same = id === 'drive'
+      ? saved.id === config.id
+      : new URL(saved.endpoint).origin === new URL(config.endpoint).origin &&
+        saved.bucket === config.bucket && (saved.prefix || '') === (config.prefix || '');
+    if (!same) throw Error('ui.sync.choose_one');
+  }
   function change(id, value) {
     if (!Object.hasOwn(services, id)) throw Error('Unknown connection');
     const all = read();
+    if (value && syncProviders.includes(id)) assertSyncTarget(id, value, all);
     if (value) all[id] = value;
     else delete all[id];
     localStorage.setItem(key, client.sealConnection(JSON.stringify(all)));
   }
-  return { get: (id) => read()[id], save: change, forget: (id) => change(id, null) };
+  return { assertSyncTarget, canSync, get: (id) => read()[id], save: change, forget: (id) => change(id, null) };
 }
 
 function freezeCatalog(value) {
@@ -117,9 +133,8 @@ export async function github(manager, operation, repo, signal, issue) {
   const write = issue !== undefined;
   if (write && (operation !== 'issues' || !issue.title?.trim() || typeof issue.body !== 'string'))
     throw Error('Invalid issue');
-  if (write && !confirm(tr('ui.connections.confirm_post', {title: issue.title, body: issue.body})))
-    throw Error(tr('ui.connections.cancelled'));
-  const r = await fetch(url, {
+  if (write && !confirm(tr('ui.connections.confirm_post', {title: issue.title, body: issue.body}) + '\n' + url))
+    throw Error(tr('ui.connections.cancelled'));  const r = await fetch(url, {
     signal,
     ...(write
       ? { method: 'POST', body: JSON.stringify({ title: issue.title, body: issue.body }) }
@@ -221,8 +236,7 @@ export function connectorBroker(client) {
       const paths = method === 'POST' ? services[id].writes : services[id].operations;
       if (!paths || !Object.hasOwn(paths, operation)) throw Error('Unsupported operation');
       if (id === 'documents') {
-        if (!confirm(tr('ui.connections.confirm_drive'))) throw Error(tr('ui.connections.cancelled'));
-        return JSON.stringify({
+        if (!confirm(tr('ui.connections.confirm_drive'))) throw Error(tr('ui.connections.cancelled'));        return JSON.stringify({
           source: 'drive.file',
           untrusted: true,
           files: await listDriveFiles(manager, signal),
@@ -231,8 +245,7 @@ export function connectorBroker(client) {
       if (id !== 'github') throw Error('Unsupported connector');
       const { repo, title, body } = args;
       if (method === 'GET' && !confirm(tr('ui.connections.confirm_get', {operation, repo})))
-        throw Error(tr('ui.connections.cancelled'));
-      const data = await github(
+        throw Error(tr('ui.connections.cancelled'));      const data = await github(
         manager,
         operation,
         repo,

@@ -317,6 +317,89 @@ async function main() {
     await page.getByRole('status').filter({hasText:/valid answers|正確回應/}).waitFor();
     const useDecision = page.getByLabel(/Use System 1|使用 System 1/);
     const decisionSettings = page.locator('.settings-block').filter({has:useDecision});
+    const help = decisionSettings.locator('[data-info-tip]');
+    await help.click();
+    assert.equal(await help.getAttribute('aria-expanded'), 'true');
+    await help.click();
+    assert.equal(await help.getAttribute('aria-expanded'), 'false');
+    const originalViewport = page.viewportSize();
+    for (const width of [320, 390, 1024]) {
+      await page.setViewportSize({width, height: 780});
+      await decisionSettings.scrollIntoViewIfNeeded();
+      assert(await decisionSettings.evaluate(section => {
+        const content = section.closest('.settings-content');
+        const heading = section.querySelector('.info-heading');
+        const title = heading.querySelector('h3').getBoundingClientRect();
+        const icon = heading.querySelector('button').getBoundingClientRect();
+        const checkbox = section.querySelector('input[type=checkbox]').getBoundingClientRect();
+        return content.scrollWidth <= content.clientWidth + 1 &&
+          Math.abs(title.top + title.height / 2 - icon.top - icon.height / 2) <= 2 &&
+          checkbox.top >= heading.getBoundingClientRect().bottom;
+      }), 'System 1 layout at width ' + width);
+    }
+    await page.setViewportSize({width:390,height:780});
+    const settingsTabs = page.locator('#settings').getByRole('tab');
+    for (const tab of await settingsTabs.all()) {
+      await tab.click();
+      const panel = page.locator('#settings [role=tabpanel]:visible');
+      if (await panel.locator('#browser-controller-transport').count()) {
+        await page.evaluate(() => dispatchEvent(new CustomEvent('wasm-agent-companions', {
+          detail: {...globalThis.wasmAgentCompanions, extensionBrowser:true},
+        })));
+        await panel.getByLabel(/使用無痕視窗|Use private window/).waitFor({state:'attached'});
+      }
+      // Include controls rendered inside collapsed settings groups.
+      await panel.locator('details').evaluateAll(groups => groups.forEach(group => {
+        if (group.closest('.settings-block')) group.open = true;
+      }));
+      await panel.locator('.settings-block-list > details[open]').evaluateAll(async groups => {
+        if (!groups.length) return;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      const issues = await panel.evaluate(root => {
+        const issues = [];
+        for (const body of root.querySelectorAll('.mantine-Switch-body')) {
+          if (!body.getClientRects().length) continue;
+          const track = body.querySelector('.mantine-Switch-track').getBoundingClientRect();
+          const label = body.querySelector('.mantine-Switch-label');
+          if (!label) continue;
+          const text = label.getBoundingClientRect();
+          if (text.left < track.right - 1 || text.top >= track.bottom)
+            issues.push('Switch label below track: ' + label.textContent);
+        }
+        for (const button of root.querySelectorAll('[data-info-tip]')) {
+          if (!button.getClientRects().length) continue;
+          const heading = button.closest('.info-heading')?.querySelector('h3');
+          if (!heading || !button.querySelector('svg[aria-hidden]')) {
+            issues.push('Detached help: ' + button.getAttribute('aria-label'));
+          } else {
+            const text = heading.getBoundingClientRect();
+            const icon = button.getBoundingClientRect();
+            if (icon.left < text.right - 1 || icon.bottom <= text.top || icon.top >= text.bottom)
+              issues.push('Help outside title row: ' + heading.textContent);
+          }
+        }
+        return issues;
+      });
+      assert.deepEqual(issues, [], 'Settings controls in ' + await tab.innerText());
+      assert(await page.locator('#settings .settings-content').evaluate(content =>
+        content.scrollWidth <= content.clientWidth + 1), 'Overflow in settings tab ' + await tab.innerText());
+    }
+    const picker = page.locator('#workspace-sync-provider');
+    assert.equal(await picker.inputValue(), 's3');
+    await picker.selectOption('drive');
+    await page.click('#workspace-sync-edit');
+    await page.locator('#cloud-drive').waitFor();
+    assert.equal(await page.locator('#s3-sync').count(), 0);
+    assert(await picker.isDisabled());
+    await page.click('#workspace-sync-edit');
+    await picker.selectOption('s3');
+    await page.click('#workspace-sync-edit');
+    await page.locator('#cloud-s3').waitFor();
+    assert.equal(await page.locator('#drive-sync').count(), 0);
+    await page.setViewportSize(originalViewport);
+    await page.getByRole('tab',{name:/Models|模型/}).click();
+    await page.getByLabel(/System 1 provider profile|System 1 provider 設定檔/).selectOption({label:'Clef test'});
     await decisionSettings.getByLabel(/^Model$|^模型$/).fill('routed-model');
     await useDecision.check();
     await decisionSettings.getByRole('button',{name:/^Save$|^儲存$/}).click();
@@ -342,26 +425,7 @@ async function main() {
     await page.reload();
     await unlock();
     assert.equal(await page.locator('.message-system').filter({hasText:/System 1 → System 2/}).count(),1);
-    await page.evaluate(async () => {
-      const workspace = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('wasm-agent')).getDirectoryHandle('workspace');
-      // WASM export add(i32, i32) -> i32
-      const bytes = Uint8Array.of(0,97,115,109,1,0,0,0,1,7,1,96,2,127,127,1,127,3,2,1,0,
-        7,7,1,3,97,100,100,0,0,10,9,1,7,0,32,0,32,1,106,11);
-      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
-      const manifest = {manifestVersion:1,id:'fixture_math',name:'Fixture Math',version:'1.0.0',
-        runtime:{type:'core',entry:'math.wasm'},
-        interface:{profile:'wasm-core',export:'add',description:'Add two integers.',
-          params:[{name:'a',type:'s32'},{name:'b',type:'s32'}],result:'s32'},
-        integrity:{sha256:Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('')}};
-      for (const [name, data] of [['math.wasm',bytes],['math.json',JSON.stringify(manifest)]]) {
-        const file = await workspace.getFileHandle(name,{create:true});
-        const writable = await file.createWritable();
-        await writable.write(data);
-        await writable.close();
-      }
-      await wasmAgentUiTools(JSON.stringify({action:'call',name:'wasm_ui_plugin__install',
-        revision:'builtin:plugin-management:1',arguments:{source:'/workspace/math.json'}}),new AbortController().signal);
-    });
+    await require('./install-math-fixture.cjs')(page);
     const pluginPermission = page.locator('#permissions').filter({hasText:'wasm_ui_fixture_math__add'});
     await Promise.all([
       send('call wasm_ui_fixture_math__add {"a":19,"b":22}', /^ · System 1$/, 2),
@@ -474,12 +538,12 @@ async function main() {
     await page.locator('#settings-toggle').click();
     await page.getByRole('tab',{name:/Models|模型/}).click();
     const savedProviders = page.locator('#profiles > div');
-    const activeProvider = await savedProviders.filter({hasText:'✓'}).textContent();
+    const activeProvider = await savedProviders.and(page.locator('[aria-current=true]')).textContent();
     await savedProviders.filter({hasText:'Cloudflare decision'}).getByRole('button',{name:/^Edit$|^改$/}).click();
     await page.locator('#provider-name').fill('Cloudflare renamed');
     await page.locator('#provider-form button[type=submit]').click();
     await savedProviders.filter({hasText:'Cloudflare renamed'}).waitFor();
-    assert.equal(await savedProviders.filter({hasText:'✓'}).textContent(),activeProvider);
+    assert.equal(await savedProviders.and(page.locator('[aria-current=true]')).textContent(),activeProvider);
     await page.getByLabel(/System 1 provider profile|System 1 provider 設定檔/).selectOption({label:'Cloudflare renamed'});
     await page.getByRole('button',{name:/Test System 1 compatibility|測試 System 1 相容性/}).click();
     await page.getByRole('status').filter({hasText:/valid answers|正確回應/}).waitFor();

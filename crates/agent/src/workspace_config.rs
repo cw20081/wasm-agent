@@ -46,6 +46,14 @@ fn editable(path: &str) -> bool {
             ))
 }
 
+pub(crate) async fn recipe_paths(fs: &dyn Fs) -> Result<Vec<String>,String> {
+    Ok(fs.list(".goose/recipes").await?.into_iter()
+        .filter(|entry| !entry.is_dir)
+        .map(|entry| format!(".goose/recipes/{}",entry.name))
+        .filter(|path| editable(path))
+        .collect())
+}
+
 pub async fn manage(fs: &dyn Fs, p: &Value) -> Result<Value, String> {
     let operation = p["action"].as_str().unwrap_or_default();
     if operation == "list" {
@@ -54,14 +62,7 @@ pub async fn manage(fs: &dyn Fs, p: &Value) -> Result<Value, String> {
             .into_iter()
             .map(|(name, dir)| json!({"name":name,"path":format!("{dir}/SKILL.md")}))
             .collect::<Vec<_>>();
-        let recipes = fs
-            .list(".goose/recipes")
-            .await?
-            .into_iter()
-            .map(|e| (format!(".goose/recipes/{}", e.name), e.is_dir))
-            .filter(|(path, is_dir)| !*is_dir && editable(path))
-            .map(|(path, _)| path)
-            .collect::<Vec<_>>();
+        let recipes = recipe_paths(fs).await?;
         let mut files = Vec::new();
         for path in [
             "AGENTS.md",
@@ -78,11 +79,26 @@ pub async fn manage(fs: &dyn Fs, p: &Value) -> Result<Value, String> {
         );
     }
 
+    if operation == "capabilities" {
+        return Ok(serde_json::json!(crate::capabilities::catalog(fs).await?));
+    }
+    if operation == "preview_skill" {
+        let name = p["name"]
+            .as_str()
+            .filter(|s| !s.contains('/'))
+            .ok_or("missing skill")?;
+        let prompt = skills::load(fs, name, p["args"].as_str()).await?;
+        return Ok(json!({"prompt":prompt}));
+    }
+
     let path = p["path"]
         .as_str()
         .filter(|p| editable(p))
         .ok_or("ui.error.unsupported_settings_path")?;
     match operation {
+        "preview_recipe" if is_recipe(path) => {
+            crate::recipes::preview(fs, path, &p["values"].to_string()).await
+        }
         "read" => {
             let content = fs.read(path).await?;
             if content.as_ref().is_some_and(|v| v.len() > 128 * 1024) {
