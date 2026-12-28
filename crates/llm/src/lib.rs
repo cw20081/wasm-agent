@@ -407,6 +407,24 @@ pub fn build_request(
 ) -> Result<HttpRequest, LlmError> {
     cfg.validate()?;
     cfg.validate_secret(api_key)?;
+    let mut body = text_request_body(cfg, history)?;
+    if cfg.kind != ProviderKind::Google {
+        body["stream"] = false.into();
+        if let Some(body) = body.as_object_mut() {
+            body.remove("stream_options");
+        }
+    }
+    let mut req = build_raw_request(cfg, &body, api_key)?;
+    if cfg.kind == ProviderKind::Google {
+        req.url = req
+            .url
+            .replace(":streamGenerateContent?alt=sse", ":generateContent");
+    }
+    Ok(req)
+}
+
+/// Format a text-only inference request without conversation tools.
+pub fn text_request_body(cfg: &ProviderConfig, history: &[ChatMessage]) -> Result<Value, LlmError> {
     if !history.iter().any(|m| m.role != Role::System) {
         return Err(LlmError::EmptyHistory);
     }
@@ -434,21 +452,8 @@ pub fn build_request(
         )
         .collect::<Vec<_>>()
         .join("\n\n");
-    let mut body = wire::request(cfg, &system, &messages, &[])
-        .map_err(|_| LlmError::Parse("Goose request formatting failed"))?;
-    if cfg.kind != ProviderKind::Google {
-        body["stream"] = false.into();
-        if let Some(body) = body.as_object_mut() {
-            body.remove("stream_options");
-        }
-    }
-    let mut req = build_raw_request(cfg, &body, api_key)?;
-    if cfg.kind == ProviderKind::Google {
-        req.url = req
-            .url
-            .replace(":streamGenerateContent?alt=sse", ":generateContent");
-    }
-    Ok(req)
+    wire::request(cfg, &system, &messages, &[])
+        .map_err(|_| LlmError::Parse("Goose request formatting failed"))
 }
 
 fn request_base_url(cfg: &ProviderConfig) -> Result<String, LlmError> {

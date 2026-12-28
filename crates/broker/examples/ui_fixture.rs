@@ -20,6 +20,22 @@ fn main() {
     if let Ok(max) = std::env::var("WASM_AGENT_FIXTURE_OUTPUT_LIMIT") {
         cfg.max_tokens = max.parse().expect("numeric fixture output limit");
     }
+    if let Some(proxy) = std::env::args().find(|arg| arg.starts_with("--isolated-proxy=")) {
+        cfg.extension_proxy = true;
+        cfg.userscript_proxy = proxy.ends_with("userscript");
+    }
+    let isolated_plan = std::env::args().any(|arg| arg == "--isolated-plan");
+    let plan_credential = isolated_plan.then(|| {
+        cfg.kind = llm::ProviderKind::ChatGptPlan;
+        cfg.base_url = cfg.kind.default_base_url().into();
+        let credential = serde_json::json!({
+            "access_token":"fake-plan-token", "expires_at": 4_102_444_800_000i64,
+            "auth_kind":"callback"
+        });
+        serde_json::to_string(&vault.seal(
+            "blob:provider/chatgpt-plan/credential", credential.to_string().as_bytes(),
+        ).unwrap()).unwrap()
+    });
     file.blobs.insert(
         "provider_config".into(),
         vault
@@ -28,7 +44,7 @@ fn main() {
     );
     file.blobs.insert(
         "api_key".into(),
-        vault.seal("api_key", b"p5-fake-api-key").unwrap(),
+        vault.seal("api_key", if isolated_plan { b"auto" } else { b"p5-fake-api-key" }).unwrap(),
     );
     if std::env::args().any(|arg| arg == "--stale-session") {
         let registry = serde_json::json!({"active":{}, "handoffs":{}, "selectedSession":"local:deleted-session"});
@@ -163,6 +179,6 @@ fn main() {
     }
     println!(
         "{}",
-        serde_json::json!({"vault":file.to_json().unwrap(),"recovery":recovery.to_display().as_str(),"backupCode":backup_code})
+        serde_json::json!({"vault":file.to_json().unwrap(),"recovery":recovery.to_display().as_str(),"backupCode":backup_code,"planCredential":plan_credential})
     );
 }

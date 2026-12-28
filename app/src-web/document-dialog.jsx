@@ -107,7 +107,7 @@ export function DocumentDialog({ client, bases, tr, ask, close, append }) {
         ) : (
           <div role="note">
             {tr('ui.docs.denied')}{' '}
-            {bases === null ? tr('ui.docs.loopback') : bases.length ? bases.join(', ') : tr('ui.docs.none')}
+            {bases && (bases.length ? bases.join(', ') : tr('ui.docs.none'))}
           </div>
         )}
         <p>{tr('ui.docs.help')}</p>

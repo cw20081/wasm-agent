@@ -80,6 +80,10 @@ const snapshot=page=>page.evaluate(async()=>{
     await require('./capability-browser-e2e.cjs')({browser,origin:origin+scope,ready,fix});
     return;
   }
+  if(process.env.ISOLATED_PROVIDER_E2E){
+    await require('./isolated-provider-browser-smoke.cjs')({browser,origin:origin+scope,ready,fixture:extra=>fixture(origin,extra)});
+    return;
+  }
   if(process.env.DOCUMENT_E2E){
     await require("./document-browser-e2e.cjs")({browser,origin:origin+scope,ready});
     return;

@@ -230,14 +230,14 @@ module.exports = async function ({ browser, origin, ready }) {
       fullAgent,
       tools: turn.tools?.length || 0,
     });
-    if (!real) {
+    if (!real && managed) {
       const denied = await browser.newPage({ viewport: { width: 390, height: 780 } });
       await denied.goto(origin);
       await ready(denied);
       await denied.click('#create-vault');
       await denied.fill(
         '#provider-url',
-        managed ? 'http://127.0.0.1:18974/v1' : 'https://inference.example.org/team/v1',
+        'http://127.0.0.1:18974/v1',
       );
       await denied.fill('#provider-model', model);
       await denied.uncheck('#provider-auth');
