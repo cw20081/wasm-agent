@@ -102,3 +102,36 @@ against evidence IDs.
   WebGPU is unavailable in headless Firefox on this machine
   (`navigator.gpu` absent), so CPU prefill remains the bottleneck —
   compaction is the lever.
+
+## Verification run (2026-12-28, SmolLM2-135M, real UI, local only)
+
+Full-flow recording with the structured contracts above: install plugin,
+bind `llm://`, load model, provider `llm://local/v1`, four delegate
+departments with `output_format`/`output_schema`, three ACP departments
+with `[structured]`, gatekeeper recipe with `verdicts_file` containing
+the seven raw replies, Ppk 1.66 variant, negation guard, NEED_TOOL
+probe and an open-ended long report. Fixture/cloud chat calls: 0.
+
+- Delegate verdicts: procurement and supply-chain returned valid
+  approve JSON; manufacturing and supplier-quality turns ended without
+  a usable reply (~193 s each). Structured validation did not invent
+  votes for them.
+- ACP verdicts: all three departments answered in 13–21 s but echoed
+  the task instead of voting. `[structured]` removed the summary
+  round-trip; it cannot make a 135M model follow the contract.
+- Gatekeeper with `verdicts_file`: `verdicts_checked: true`, supplier B
+  selected, final `BLOCKED` with `VERDICT_INVALID` for manufacturing,
+  supplier-quality, erp-finance, qms-audit and lims-lab. No false
+  approval. The Ppk 1.66 variant also stayed `BLOCKED`
+  (`PPK_SAFETY_LOW`).
+- Negation guard: "Do not call delegate…" added no tool record.
+- Long report: 1,658 completion tokens, `finish_reason: stop` — the
+  conditional 1024 cap did not truncate open-ended generation.
+- NEED_TOOL supply: the 135M model echoed the probe prompt instead of
+  emitting `NEED_TOOL: glob`, so the supply re-run was not triggered
+  in the UI run; the mechanism is covered by
+  `tools/tests/local-llm-compact.test.mjs` (undisclosed-tool supply,
+  negation guard, conditional cap, real-catalogue compaction).
+- Regression: cargo workspace 406 passed, node tool tests 26/26,
+  UI i18n catalog 1371 entries OK, variants 22/22, verdict-path 7/7,
+  verdict unit cases 8/8, trunk release build OK.
