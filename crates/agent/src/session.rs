@@ -1025,8 +1025,14 @@ impl Agent {
         if let Some(previous) = self.context_summary() {
             history.insert(0, Message::assistant().with_text(previous));
         }
+        // Structured tasks (explicit JSON-only verdicts) skip the model
+        // summary entirely: measured enterprise ACP replies echoed the
+        // summary back instead of answering, and summary generation was
+        // most of the ~190s per department on a local model. The task
+        // and verbatim requests already carry the needed facts.
+        let structured = crate::delegation::wants_json_only(task);
         let mut summary = String::new();
-        if !history.is_empty() {
+        if !structured && !history.is_empty() {
             self.delegations.execution.reset();
             let config = self.provider.effective_model_config(&self.model);
             let model = goose_context_management::ProviderModel::new(self.provider.clone(), config);
@@ -1054,7 +1060,10 @@ impl Agent {
             }
         }
         Ok(serde_json::json!({"task":task,"summary":summary,"verbatimRequests":exact,
-            "checkpoint":checkpoint}))
+            "checkpoint":checkpoint,
+            "outputContract": if structured {
+                "Reply with ONLY the JSON object the task requests. No summary, no prose, no markdown fence, no placeholder values."
+            } else { "Answer the task directly." }}))
     }
 
     pub async fn record_acp_handoff(&self, prompt: &str, reply: &str) -> Result<()> {

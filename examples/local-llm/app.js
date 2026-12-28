@@ -196,6 +196,85 @@ const errorJson = (statusCode, classified) => json(statusCode, {
 // cancellation to `signal`; abortSignal stops generation in wllama.
 const CHAT_FIELDS = ['messages', 'max_tokens', 'temperature', 'top_p', 'top_k',
   'repeat_penalty', 'seed', 'stop', 'response_format', 'tools', 'tool_choice'];
+
+// Tool-definition compaction + progressive disclosure for small local
+// models. A full agent tool catalogue (~35 tools, long descriptions and
+// schemas) measured ~7,509 tokens: it alone overflows a 4,096-context
+// model and dominates CPU prefill on a 16,384 one. Compaction keeps
+// every tool name, required field, type and enum; it only shortens
+// prose (first sentence, capped) and drops schema annotations
+// (description/examples/default/title) that do not change call shape.
+// When even the compacted catalogue exceeds ~35% of the model context,
+// disclose progressively: core tools plus tools whose name/group the
+// latest user message mentions, capped at 12. Larger contexts always
+// receive the full compacted catalogue, so capability is unchanged
+// there; small contexts trade breadth for a prompt that fits at all.
+const CORE_TOOLS = new Set(['delegate', 'read_file', 'write_file', 'list_dir',
+  'run_javascript', 'todo_write', 'todo_read', 'str_replace', 'grep']);
+const TOOL_GROUPS = [
+  [/browser|web|website|page|tab|瀏覽|網頁|網站/, /^browser_/],
+  [/memory|remember|recall|記憶|偏好/, /^(remember|retrieve|forget|propose_memory|chatrecall)$/],
+  [/knowledge|fact|decision|知識|事實/, /^knowledge_/],
+  [/schedule|remind|排程|提醒/, /^manage_schedule$/],
+  [/mcp|server|伺服器/, /^mcp_/],
+  [/skill|recipe|技能|配方/, /^(list_skills|load_skill)$/],
+  [/settings|config|設定/, /^goose_/],
+  [/document|export|excel|pdf|文件|匯出/, /^export_document$/],
+  [/plan|task|計畫|任務/, /^task_plan$/],
+  [/delete|remove|刪除/, /^delete_file$/],
+];
+export function compactSchema(schema) {
+  if (!schema || typeof schema !== 'object') return schema;
+  if (Array.isArray(schema)) return schema.map(compactSchema);
+  const out = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (['description', 'examples', 'example', 'default', 'title', '$schema'].includes(key)) continue;
+    out[key] = compactSchema(value);
+  }
+  return out;
+}
+export function compactTools(tools, messages = [], nCtx = 0) {
+  if (!Array.isArray(tools) || !tools.length) return tools;
+  const compacted = tools.map(tool => {
+    const fn = tool?.function || tool;
+    const description = String(fn?.description || '');
+    const first = description.split(/(?<=[.!?。])\s/)[0];
+    const short = first.length > 72 ? `${first.slice(0, 72)}…` : first;
+    const compactFn = { name: fn?.name, description: short,
+      parameters: compactSchema(fn?.parameters || { type: 'object', properties: {} }) };
+    return tool?.function ? { type: 'function', function: compactFn } : compactFn;
+  });
+  const estimate = Math.ceil(JSON.stringify(compacted).length / 4);
+  if (!nCtx || estimate <= nCtx * 0.35) return compacted;
+  const lastUser = [...messages].reverse()
+    .find(m => m?.role === 'user');
+  const text = (typeof lastUser?.content === 'string'
+    ? lastUser.content
+    : JSON.stringify(lastUser?.content || '')).toLowerCase();
+  const disclosed = compacted.filter(tool => {
+    const name = (tool.function || tool).name || '';
+    return CORE_TOOLS.has(name) || text.includes(name)
+      || TOOL_GROUPS.some(([pattern, names]) => pattern.test(text) && names.test(name));
+  });
+  return disclosed.slice(0, 12);
+}
+export const estimateTokens = value =>
+  Math.ceil(JSON.stringify(value ?? null).length / 4);
+
+// When the latest user message explicitly names one disclosed tool to
+// call ("Call the delegate tool exactly once"), force that tool_choice:
+// a 135M model otherwise rambles prose instead of emitting the call.
+// Only an exact tool name in an imperative call context qualifies.
+export function explicitToolChoice(tools, messages = []) {
+  const lastUser = [...messages].reverse().find(m => m?.role === 'user');
+  const text = (typeof lastUser?.content === 'string'
+    ? lastUser.content : JSON.stringify(lastUser?.content || '')).toLowerCase();
+  if (!/\b(call|use|invoke)\b|呼叫|使用/.test(text)) return null;
+  const named = (tools || []).map(t => (t.function || t).name)
+    .filter(name => name && text.includes(name));
+  return named.length === 1
+    ? { type: 'function', function: { name: named[0] } } : null;
+}
 async function chatCompletions(wllama, body, signal) {
   if (bundled?.kind === 'decision') {
     return errorJson(400, {
@@ -207,6 +286,15 @@ async function chatCompletions(wllama, body, signal) {
     return errorJson(400, { code: 'invalid-request', message: 'chat 請求缺少 messages 陣列。' });
   const params = { abortSignal: signal };
   for (const field of CHAT_FIELDS) if (body[field] !== undefined) params[field] = body[field];
+  if (params.tools) {
+    params.tools = compactTools(params.tools, body.messages, bundled?.nCtx || 0);
+    if (!params.tool_choice)
+      params.tool_choice = explicitToolChoice(params.tools, body.messages) || undefined;
+  }
+  // Small models loop without bounds: cap generation and penalize
+  // repetition unless the caller chose otherwise.
+  if (params.max_tokens === undefined) params.max_tokens = 1024;
+  if (params.repeat_penalty === undefined) params.repeat_penalty = 1.1;
   if (!body.stream) return json(200, await wllama.createChatCompletion(params));
   const stream = await wllama.createChatCompletion({ ...params, stream: true });
   const encoder = new TextEncoder();

@@ -589,16 +589,67 @@ async fn run_child(
         child.set_tool_gate(gate.clone());
     }
     child.record_origin(parent).await?;
-    let work = std::pin::pin!(child.send(&job.prompt));
-    let stop = std::pin::pin!(cancel.cancelled());
-    let result = match futures::future::select(work, stop).await {
-        futures::future::Either::Left((result, _)) => result,
-        futures::future::Either::Right((_, work)) => {
-            child.cancel();
-            work.await
+    // Structured-output contract: when the task explicitly demands
+    // JSON-only output, validate the child reply instead of trusting a
+    // small model to comply. One correction retry in the same child
+    // session; a still-invalid reply is returned marked invalid so the
+    // lead never mistakes prose (or a copied placeholder) for a verdict.
+    let json_only = wants_json_only(&job.prompt);
+    let mut prompt = job.prompt.clone();
+    for attempt in 0..2 {
+        let result = {
+            let work = std::pin::pin!(child.send(&prompt));
+            let stop = std::pin::pin!(cancel.cancelled());
+            match futures::future::select(work, stop).await {
+                futures::future::Either::Left((result, _)) => result,
+                futures::future::Either::Right((_, work)) => {
+                    child.cancel();
+                    work.await
+                }
+            }
+        };
+        let text = result.map(|turn| turn.assistant).map_err(|e| e.to_string())?;
+        if !json_only || valid_json_object(&text) {
+            return Ok(text);
         }
+        if attempt == 0 {
+            prompt = "Your previous reply was not a single valid JSON object. Reply with ONLY the JSON object requested in the original task: no prose, no markdown fence, no placeholder values such as \"a|b\".".into();
+            continue;
+        }
+        return Ok(format!(
+            "{{\"structured_output_invalid\":true,\"attempts\":2,\"raw\":{}}}",
+            serde_json::to_string(&text).unwrap_or_else(|_| "\"\"".into())
+        ));
+    }
+    unreachable!()
+}
+
+/// The task explicitly contracts JSON-only output (common for verdicts).
+pub(crate) fn wants_json_only(prompt: &str) -> bool {
+    let lower = prompt.to_lowercase();
+    lower.contains("only json") || lower.contains("json only")
+        || lower.contains("only a json") || lower.contains("只回 json")
+        || lower.contains("僅回 json")
+}
+
+/// A single JSON object, optionally fenced. Placeholder enum copies such
+/// as "approve|conditional" are rejected: they are template echoes, not
+/// decisions.
+pub(crate) fn valid_json_object(text: &str) -> bool {
+    let trimmed = text.trim();
+    let body = trimmed
+        .strip_prefix("```json").or_else(|| trimmed.strip_prefix("```"))
+        .and_then(|rest| rest.strip_suffix("```"))
+        .map(str::trim)
+        .unwrap_or(trimmed);
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
     };
-    result.map(|turn| turn.assistant).map_err(|e| e.to_string())
+    let Some(object) = value.as_object() else { return false };
+    !object.values().any(|v| {
+        v.as_str().is_some_and(|s| s.contains('|') && s.split('|').count() > 1
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || "_|".contains(c)))
+    })
 }
 
 #[cfg(test)]
@@ -715,6 +766,17 @@ mod tests {
             .await
             .unwrap();
         (agent, backend, store, fs)
+    }
+    #[test]
+    fn json_only_contract_validation() {
+        assert!(wants_json_only("Reply ONLY JSON {\"vote\":\"approve\"}"));
+        assert!(!wants_json_only("summarize the verdict"));
+        assert!(valid_json_object("{\"role\":\"procurement\",\"vote\":\"approve\"}"));
+        assert!(valid_json_object("```json\n{\"vote\":\"conditional\"}\n```"));
+        // Placeholder enum echo and summary prose are not verdicts.
+        assert!(!valid_json_object("{\"vote\":\"approve|conditional|reject\"}"));
+        assert!(!valid_json_object("Based on the conversation history, summary follows."));
+        assert!(!valid_json_object("{\"vote\":\"approve\"} extra prose"));
     }
     #[tokio::test]
     async fn native_goose_subagent_returns_result_with_separate_history_and_model() {

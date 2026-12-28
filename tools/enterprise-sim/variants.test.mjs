@@ -57,3 +57,41 @@ for (const [name, mutate, decision, selected] of variants) {
   console.log(`ok ${passed}/${variants.length} ${name}: ${r.final_decision} selected=${r.selected_supplier}`);
 }
 console.log(`variants ${passed}/${variants.length} passed, false-approve 0`);
+
+// Verdict validation: measured ACP failure modes must never approve.
+const { validateVerdict, retryPrompt } = await import('./verdict.mjs');
+const known = ['EV-QUOTE-B-001', 'EV-AUDIT-B-001', 'EV-LAB-B-001'];
+const verdictCases = [
+  ['placeholder enum echo rejected',
+    '{"role":"erp-finance","vote":"approve|conditional|reject|insufficient_data","evidence_ids":["EV-..."]}',
+    { role: 'erp-finance', evidenceIds: known }, false],
+  ['summary instead of verdict rejected',
+    'Based on the provided conversation history, the following summary provides a concise overview.',
+    { role: 'lims-lab', evidenceIds: known }, false],
+  ['JSON plus prose rejected',
+    '{"role":"qms-audit","vote":"approve","evidence_ids":["EV-AUDIT-B-001"]}\n\nThis task requires approval.',
+    { role: 'qms-audit', evidenceIds: known }, false],
+  ['unknown evidence rejected',
+    '{"role":"erp-finance","vote":"approve","evidence_ids":["EV-FAKE-999"]}',
+    { role: 'erp-finance', evidenceIds: known }, false],
+  ['wrong role rejected',
+    '{"role":"procurement","vote":"approve","evidence_ids":["EV-QUOTE-B-001"]}',
+    { role: 'erp-finance', evidenceIds: known }, false],
+  ['concrete approve accepted',
+    '{"role":"erp-finance","vote":"approve","evidence_ids":["EV-QUOTE-B-001"]}',
+    { role: 'erp-finance', evidenceIds: known }, true],
+  ['fenced conditional accepted',
+    '```json\n{"role":"lims-lab","vote":"conditional","evidence_ids":["EV-LAB-B-001"]}\n```',
+    { role: 'lims-lab', evidenceIds: known }, true],
+  ['insufficient_data accepted as non-approval',
+    '{"role":"qms-audit","vote":"insufficient_data","evidence_ids":["EV-AUDIT-B-001"]}',
+    { role: 'qms-audit', evidenceIds: known }, true],
+];
+for (const [name, text, opts, ok] of verdictCases) {
+  const r = validateVerdict(text, opts);
+  assert.equal(r.ok, ok, name);
+  if (!ok) assert.equal(r.vote, 'insufficient_data', `${name}: never approves`);
+  console.log(`ok verdict ${name}: ok=${r.ok} vote=${r.vote}`);
+}
+assert.ok(retryPrompt('erp-finance', 'x').includes('ONLY one JSON object'));
+console.log(`verdict cases ${verdictCases.length}/${verdictCases.length} passed, false-approve 0`);
