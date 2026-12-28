@@ -676,6 +676,26 @@ export function HtmlApp({AcpClient, i18n}) {
   </>;
   const openReport=source=>update({reportSource:source});
   const reportButton=<button type="button" className="report-open" onClick={()=>openReport('')}>{tr('ui.table.import')}</button>;
+  useLayoutEffect(()=>{
+    const input=document.getElementById('prompt');
+    if(!input)return;
+    const resize=()=>{
+      const style=getComputedStyle(input);
+      const line=parseFloat(style.lineHeight);
+      if(!line)return;
+      const padding=parseFloat(style.paddingTop)+parseFloat(style.paddingBottom);
+      const border=parseFloat(style.borderTopWidth)+parseFloat(style.borderBottomWidth);
+      const limit=line*10+padding+border;
+      input.style.height='auto';
+      const height=Math.min(input.scrollHeight+border,limit);
+      input.style.height=height+'px';
+      input.style.overflowY=input.scrollHeight+border>limit?'auto':'hidden';
+    };
+    resize();
+    const observer=new ResizeObserver(resize);
+    observer.observe(input.parentElement);
+    return ()=>observer.disconnect();
+  },[data.prompt,data.compact,data.client,s.active]);
   const controls={
     'auth':{hidden:!locked},'workspace':{hidden:locked},'empty-state':{hidden:!active||!!s.transcript?.length||s.running},
     'remote-sessions':{hidden:!acpServer,'data-connected':!!s.remote_connected},'refresh-sessions':{hidden:!acpServer,disabled:busy||s.sessions_loading,children:tr(s.remote_connected?'ui.refresh_sessions.ab49ae88':'ui.acp.connect'),onClick:()=>doSession(s.remote_connected?'session/list':'_wasm_agent/server/connect',{})},

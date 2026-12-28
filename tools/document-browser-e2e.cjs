@@ -119,6 +119,22 @@ module.exports = async function ({ browser, origin, ready }) {
     await page.click('#close-recovery');
     await page.waitForSelector('#prompt');
     console.log('PASS direct local discovery and vault setup');
+    const composer=page.locator('#prompt');
+    const height=()=>composer.evaluate(el=>el.getBoundingClientRect().height);
+    const initial=await height();
+    await composer.fill('one\ntwo\nthree\nfour');
+    const four=await height();
+    assert(four>initial);
+    await composer.fill(Array.from({length:10},(_,i)=>String(i)).join('\n'));
+    const ten=await height();
+    assert(ten>four);
+    await composer.fill(Array.from({length:15},(_,i)=>String(i)).join('\n'));
+    assert(Math.abs(await height()-ten)<2);
+    assert.equal(await composer.evaluate(el=>getComputedStyle(el).overflowY),'auto');
+    await composer.fill('');
+    assert(Math.abs(await height()-initial)<2);
+    console.log('PASS composer expands through ten lines, scrolls and shrinks');
+
     const open = async () => {
       if(await page.isVisible('#empty-state .open-documents')) await page.click('#empty-state .open-documents');
       else {

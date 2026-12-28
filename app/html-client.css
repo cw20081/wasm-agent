@@ -147,7 +147,7 @@ html[data-ui="html"] #history article div strong {display:inline;margin:0;color:
 html[data-ui="html"] #history article > button {position:absolute;right:0;top:0;opacity:0;transition:opacity .15s;}
 html[data-ui="html"] #history article:hover > button,html[data-ui="html"] #history article > button:focus-visible {opacity:1;}
 html[data-ui="html"] #history article[data-user=true] > button {top:-1.7rem;}
-html[data-ui="html"] .composer textarea {min-height:2.7rem;height:3rem;}
+html[data-ui="html"] .composer textarea {min-height:2.7rem;max-height:none;resize:none;}
 html[data-ui="html"] .controls {display:flex;align-items:center;flex-wrap:nowrap;}
 html[data-ui="html"] .composer-spacer {flex:1;}
 html[data-ui="html"] .context-usage { font-size:.78rem; line-height:1.4; }
