@@ -2,8 +2,9 @@ import {AppCard} from './app-preview.jsx';
 import {htmlDocument,appPaths} from './preview.mjs';
 import {chatTitle, commandInfo, localAction, resultGrid} from './review.mjs';
 import React from 'react';
+import {isTableCandidate} from './table-report.mjs';
 
-function Markdown({events, copyLabel, onCopy, apps}) {
+function Markdown({events, copyLabel, onCopy, apps, openReport, tr}) {
   const root = {children: []}, stack = [root];
   for (const [op, value] of events) {
     const parent = stack.at(-1);
@@ -25,7 +26,10 @@ function Markdown({events, copyLabel, onCopy, apps}) {
     if (item.tag !== 'pre') return element;
     const text = item.children.map(function extract(x) { return typeof x === 'string' ? x : x.children.map(extract).join(''); }).join('');
     if (apps && htmlDocument(text)) return <AppCard key={key} source={text} {...apps}/>;
-    return <React.Fragment key={key}><button type="button" onClick={() => onCopy(text)}>{copyLabel}</button>{element}</React.Fragment>;
+    return <React.Fragment key={key}><button type="button" onClick={() => onCopy(text)}>{copyLabel}</button>
+      {openReport && isTableCandidate(text) &&
+        <button type="button" onClick={()=>openReport(text)}>{tr('ui.table.import')}</button>}
+      {element}</React.Fragment>;
   }
   return <div>{root.children.map(node)}</div>;
 }
@@ -78,7 +82,7 @@ function MessageBody({user, text, tr, markdown}) {
   return markdown(text);
 }
 
-function Transcript({messages, labels, eventsFor, onCopy, activity, routes, pendingActivity, activityLabels, tr, client, revise}) {
+function Transcript({openReport, messages, labels, eventsFor, onCopy, activity, routes, pendingActivity, activityLabels, tr, client, revise}) {
   return <>{messages.map(([user,text], i) => {
     const details = activity?.[i] || [];
     const apps = !user && revise ? {tr, client, revise} : null;
@@ -91,7 +95,7 @@ function Transcript({messages, labels, eventsFor, onCopy, activity, routes, pend
       <button onClick={() => onCopy(text)}>{labels.copy}</button>
       {inline ? <AppCard source={text} {...apps}/> :
         <MessageBody user={user} text={text} tr={tr} markdown={body=>
-          <Markdown apps={apps} events={body===text?events:eventsFor(body)} copyLabel={labels.copyCode} onCopy={onCopy}/>
+          <Markdown tr={tr} openReport={openReport} apps={apps} events={body===text?events:eventsFor(body)} copyLabel={labels.copyCode} onCopy={onCopy}/>
         }/>}
       {paths.map(path=><AppCard key={path} path={path} {...apps}/>)}
     </article>;

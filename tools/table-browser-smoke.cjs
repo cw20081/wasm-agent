@@ -1,0 +1,131 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+
+module.exports = async function tableReport({ browser, origin, ready }) {
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(origin);
+  await ready(page);
+  await page.locator('.first-report').waitFor();
+  const capture = async (name) => {
+    if (process.env.REPORT_SCREENSHOTS) await page.screenshot({ path: '/tmp/' + name + '.png' });
+  };
+  await capture('intro');
+  const dialog = page.locator('.report-dialog');
+  await page.locator('#language-auth').selectOption('en');
+  await page
+    .locator('.first-report')
+    .getByText(/Try sample/)
+    .waitFor();
+  await capture('report-en');
+  await page.locator('#language-auth').selectOption('zh-Hant');
+  await page.locator('.first-report .report-primary').click();
+  await dialog.locator('select').first().selectOption('2');
+  assert.deepEqual(await dialog.locator('.report-bars strong').allTextContents(), ['8190', '6210']);
+  await capture('report');
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 390, height: 760 });
+  await capture('mobile');
+  await page.locator('.first-report button').last().click();
+  const input = dialog.locator('input[type=file]');
+  const table =
+    'region,amount,note\nEast,0.1,PRIVATE_NOTE\nEast,0.2,PRIVATE_NOTE\n"<img src=x onerror=alert(1)>",-2,PRIVATE_NOTE';
+  const requests = [];
+  page.on('request', (r) => requests.push(r.url()));
+  await page.context().setOffline(true);
+  await dialog.locator('textarea').fill('first,second\n1,2,3');
+  await dialog.locator('.report-primary').click();
+  await dialog.getByRole('alert').waitFor();
+  await input.setInputFiles({ name: 'binary.csv', mimeType: 'text/csv', buffer: Buffer.from([0xff]) });
+  await dialog.getByText(/UTF-8/).waitFor();
+  assert.equal(await dialog.locator('textarea').inputValue(), '');
+  await input.setInputFiles({ name: 'demo.csv', mimeType: 'text/csv', buffer: Buffer.from(table) });
+  await dialog.locator('summary').click();
+  await capture('privacy');
+  const summary = await dialog.locator('textarea').inputValue();
+  assert(!summary.includes('PRIVATE_NOTE'));
+  assert.equal(JSON.parse(summary.slice(summary.indexOf('{'))).total, '-1.7');
+  assert.equal(await dialog.locator('img').count(), 0);
+  const download = page.waitForEvent('download');
+  await dialog.locator('.report-primary').click();
+  const html = await fs.readFile(await (await download).path(), 'utf8');
+  assert(!/PRIVATE_NOTE|<img|<script/.test(html));
+  assert(html.includes('0.3') && html.includes('&lt;img'));
+  assert.equal(await page.evaluate(() => localStorage.getItem('wasm-agent/vault/v1')), null);
+  await dialog.locator('.report-mask input').check();
+  const masked = await dialog.locator('textarea').inputValue();
+  assert(!/region|East|img|amount|PRIVATE_NOTE/.test(masked));
+  const hiddenDownload = page.waitForEvent('download');
+  await dialog.locator('.report-primary').click();
+  const hidden = await fs.readFile(await (await hiddenDownload).path(), 'utf8');
+  assert(!/region|East|img|amount|PRIVATE_NOTE/.test(hidden));
+  assert(hidden.includes('0.3'));
+  assert.deepEqual(requests, []);
+  await page.context().setOffline(false);
+  await dialog.locator('details button').last().click();
+  await page.check('#vault-key-only');
+  await page.fill('#provider-url', new URL(origin).origin + '/v1');
+  await page.fill('#provider-model', 'local');
+  await page.uncheck('#provider-auth');
+  await page.click('#provider-form button[type=submit]');
+  await page.waitForSelector('#new-recovery');
+  const key = await page.textContent('#new-recovery');
+  await page.click('#close-recovery');
+  await page.waitForSelector('#prompt');
+  assert.equal(await page.inputValue('#prompt'), masked);
+  assert(!requests.some((url) => url.endsWith('chat/completions')));
+  await page.reload();
+  await ready(page);
+  assert.equal(await page.locator('.first-report').count(), 0);
+  await page.fill('#key', key);
+  await page.click('#recovery');
+  await page.waitForSelector('#prompt');
+  assert.equal(await page.inputValue('#prompt'), '');
+  await page.fill('#prompt', 'Existing draft');
+  await page.locator('#empty-state .report-open').click();
+  await dialog.locator('textarea').fill(table);
+  await dialog.locator('.report-primary').click();
+  await dialog.locator('summary').click();
+  await dialog.locator('.report-mask input').check();
+  await dialog.locator('details button').last().click();
+  assert.equal(await page.inputValue('#prompt'), 'Existing draft\n\n' + masked);
+  assert.equal(await page.locator('#history article').count(), 0);
+  const sent = [];
+  await page.route('**/v1/chat/completions', (route) => {
+    sent.push(route.request().postData());
+    const content = '```csv\nChannel,Orders\nWeb,17\nStore,8\n```';
+    const event = { choices: [{ delta: { content }, finish_reason: 'stop' }] };
+    return route.fulfill({
+      contentType: 'text/event-stream',
+      body: 'data: ' + JSON.stringify(event) + '\n\ndata: [DONE]\n\n',
+    });
+  });
+  await page.click('#send');
+  await page.locator('#history article[data-user=false] button').last().click();
+  await dialog.locator('.report-bars').waitFor();
+  assert.deepEqual(await dialog.locator('.report-bars strong').allTextContents(), ['17', '8']);
+  assert.equal(sent.length, 1);
+  assert(sent[0].includes('Existing draft') && !/PRIVATE_NOTE|East|onerror=alert/.test(sent[0]));
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  await page.getByRole('button', {name:'檔案',exact:true}).click();
+  await page.locator('.composer-framework-popover .report-open').click();
+  const csv = 'shop,amount,order\n' + Array.from({length:10000}, (_,i) =>
+    'Shop-' + i%10 + ',' + (i%100+1) + ',private-' + i).join('\n');
+  await input.setInputFiles({name:'orders.csv',mimeType:'text/csv',buffer:Buffer.from(csv)});
+  await dialog.locator('summary').click();
+  const compact = await dialog.locator('textarea').inputValue();
+  const report = JSON.parse(compact.slice(compact.indexOf('{')));
+  assert.equal(report.rows,10000);
+  assert.equal(report.total,'505000');
+  assert.equal(report.top.length,10);
+  assert(!compact.includes('private-'));
+  assert.equal(sent.length,1);
+  console.log('PASS 10,000 orders: CSV and summary bytes', Buffer.byteLength(csv), Buffer.byteLength(compact));
+  await page.keyboard.press('Escape');
+  assert.equal(await page.inputValue('#prompt'), '');
+  assert.deepEqual(errors, []);
+  console.log('PASS offline analysis, safe report export, mobile Vault unlock and summary-only draft');
+};
