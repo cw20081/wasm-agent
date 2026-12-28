@@ -16,9 +16,9 @@ export function CredentialStore({client, tr}) {
     try {
       client.changeSecret(name, remove ? undefined : value);
       refresh();
-      setNotice('ui.saved.2a4c3223');
+      setNotice(remove ? 'ui.secrets.deleted' : 'ui.saved.2a4c3223');
+      setValue('');
     } catch (error) { setNotice(String(error)); }
-    finally { setValue(''); }
   };
   return <Stack gap="sm">
     <Text size="sm" c="dimmed">{tr('ui.secrets.help')}</Text>

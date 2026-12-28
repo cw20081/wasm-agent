@@ -20,6 +20,7 @@ pub use plan::{browser_bridge, browser_controller_transport};
 mod profiles;
 mod remote;
 mod security;
+mod model_routes;
 mod system_one;
 pub use remote::{
     AcpServer, AcpServers, RemoteGoose, RemoteMcp, RemoteWorkspaceOptions, RpcConnection,
@@ -431,10 +432,8 @@ impl Broker {
         Ok(())
     }
 
-    /// Decrypt the key, build the request, and hand back a request that wipes
-    /// its secret headers on drop. Split out from [`chat`](Self::chat) so it can
-    /// be tested without a browser.
-    pub fn prepare(&self, history: &[ChatMessage]) -> Result<llm::HttpRequest, BrokerError> {
+    #[cfg(test)]
+    fn prepare(&self, history: &[ChatMessage]) -> Result<llm::HttpRequest, BrokerError> {
         let key = self.vault.open(BLOB_API_KEY, &self.api_key_blob)?;
         let key = std::str::from_utf8(&key)
             .map_err(|_| BrokerError::Corrupt("api key is not valid UTF-8"))?;
@@ -501,9 +500,18 @@ impl Broker {
         let key = self.vault.open(BLOB_API_KEY, &self.api_key_blob)?;
         let key = std::str::from_utf8(&key)
             .map_err(|_| BrokerError::Corrupt("api key is not valid UTF-8"))?;
+        self.open_stream_with_config(body, &cfg, key).await
+    }
+
+    pub(crate) async fn open_stream_with_config(
+        &self,
+        body: &serde_json::Value,
+        cfg: &ProviderConfig,
+        key: &str,
+    ) -> Result<ByteStream, BrokerError> {
         #[cfg(target_arch = "wasm32")]
         if cfg.extension_proxy {
-            let req = llm::build_raw_request(&cfg, body, key)?;
+            let req = llm::build_raw_request(cfg, body, key)?;
             let result = plan::bridge(
                 if cfg.userscript_proxy {
                     "userscript"
@@ -522,7 +530,7 @@ impl Broker {
                 }
             });
         }
-        let req = llm::build_raw_request(&cfg, body, key)?;
+        let req = llm::build_raw_request(cfg, body, key)?;
         let opened = fetch::open_stream(&req).await?;
         opened
             .map(|stream| {
@@ -642,32 +650,6 @@ impl Broker {
         Err(BrokerError::Web("模型清單超過分頁上限".into()))
     }
 
-    /// One non-streaming chat turn.
-    pub async fn chat(&self, history: &[ChatMessage]) -> Result<String, BrokerError> {
-        let req = self.prepare(history)?;
-        #[cfg(target_arch = "wasm32")]
-        if self.cfg.extension_proxy {
-            let value = plan::bridge(
-                if self.cfg.userscript_proxy {
-                    "userscript"
-                } else {
-                    &self.cfg.extension_id
-                },
-                "http",
-                &proxy_request(&req, "POST", false),
-            )
-            .await?;
-            let text = Zeroizing::new(
-                value
-                    .as_string()
-                    .ok_or(BrokerError::Corrupt("provider proxy response"))?,
-            );
-            return Ok(llm::parse_response(self.cfg.kind, 200, text.as_bytes())?);
-        }
-        let (status, body) = fetch::send(&req).await?;
-        drop(req); // wipe the Rust-side copy of the key before parsing
-        Ok(llm::parse_response(self.cfg.kind, status, &body)?)
-    }
 }
 
 pub struct Setup {

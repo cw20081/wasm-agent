@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { commandInfo, chatTitle, localAction, resultGrid } from '../../app/src-web/review.mjs';
+import { commandInfo, chatTitle, localAction, resultGrid, workflowReply } from '../../app/src-web/review.mjs';
 
 const en = JSON.parse(readFileSync(new URL('../../crates/ui-i18n/locales/en.json', import.meta.url)));
 const tr = (key, args) => en[key].replace(/{(\w+)}/g, (_, name) => args[name]);
@@ -53,4 +53,23 @@ test('result tables preserve false, zero and null and fall back for unequal colu
   assert.equal(resultGrid('[{"n":1},{"m":2}]'), null);
   assert.equal(resultGrid('[{"n":{"more":true}}]'), null);
   assert.equal(resultGrid('42'), null);
+});
+
+test('recipe cards parse saved replies before and after localization', () => {
+  const path = 'recipes/demo.yaml';
+  const code = '```json\n{"items": 2}\n```';
+  for (const header of ['Recipe 執行完成：', '流程配方執行完成：', 'Recipe finished: ']) {
+    const result = header === 'Recipe finished: ' ? 'Result:' : '結果：';
+    assert.deepEqual(workflowReply(header + path + '\n\n' + result + '\n' + code), {path, code});
+  }
+  assert.deepEqual(workflowReply(
+    'Recipe failed and did not finish: ' + path + '\n\nReason: sample failure\n\nCompleted tool actions are not rolled back automatically.',
+  ), {path, error:'sample failure'});
+  assert.equal(workflowReply('Unrelated response'), null);
+});
+
+test('task cards keep expanded instructions and raw arguments in details', () => {
+  for (const text of ['/skill campaign-role\n{"brief":"private"}', '# Loaded Skill: campaign-role (ACP)\n\nprivate']) {
+    assert.deepEqual(commandInfo(text, tr), {name:tr('ui.team.title'),kind:tr('ui.cap.skill')});
+  }
 });

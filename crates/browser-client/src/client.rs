@@ -147,7 +147,7 @@ impl Host {
                     .map(|s| s.name)
                     .collect::<Vec<_>>();
                 Ok(
-                    json!({"config":broker.current_config(),"generation":self.generation.get(),"mcpNames":names}),
+                    json!({"config":broker.current_config(),"generation":self.generation.get(),"mcpNames":names,"locale":broker.ui_preferences().map(|p| p.locale.code()).unwrap_or("zh-Hant")}),
                 )
             }
             "_wasm_agent/remote/settings" => {
@@ -440,12 +440,18 @@ impl Host {
                 self.reads.borrow_mut().remove(&key);
                 result.unwrap_or(Err(BrokerError::Cancelled)).map(|answer| answer.unwrap_or(Value::Null)).map_err(error)
             }
+            "_wasm_agent/model/route" => {
+                if self.closing.get() {
+                    return Err(error("host locked"));
+                }
+                broker.resolve_model_route(&p).map_err(error)
+            }
             "_wasm_agent/model/open" => {
                 if self.closing.get() {
                     return Err(error("host locked"));
                 }
                 let stream = broker
-                    .open_stream_for_model(&p["body"], p["model"].as_str())
+                    .open_stream_for_profile(&p["body"], p["profileId"].as_str(), p["model"].as_str())
                     .await
                     .map_err(error)?;
                 let n = self.next.get() + 1;
@@ -1443,27 +1449,6 @@ impl AcpClient {
     pub fn document_target(&self) -> Result<String, JsValue> {
         Ok(json!(self.ui_broker()?.document_target()).to_string())
     }
-    #[wasm_bindgen(js_name=askDocuments)]
-    pub async fn ask_documents(&self, base: String, model: String, prompt: String) -> Result<String, JsValue> {
-        self.ui_broker()?.ask_documents(base, model, prompt).await
-            .map_err(|_| JsValue::from_str("ui.docs.failed"))
-    }
-    #[wasm_bindgen(js_name=designReport)]
-    pub async fn design_report(&self, base: String, model: String, prompt: String) -> Result<String, JsValue> {
-        self.ui_broker()?.design_report(base, model, prompt).await
-            .map_err(|_| JsValue::from_str("ui.docs.failed"))
-    }
-    #[wasm_bindgen(js_name=campaignStep)]
-    pub async fn campaign_step(
-        &self,
-        base: String,
-        model: String,
-        prompt: String,
-    ) -> Result<String, JsValue> {
-        self.ui_broker()?.campaign_step(base, model, prompt).await
-            .map_err(|_| JsValue::from_str("ui.docs.failed"))
-    }
-
     #[wasm_bindgen(js_name=modelCatalog)]
     pub async fn model_catalog(&self) -> Result<String, JsValue> {
         Ok(json!(self.ui_broker()?.model_catalog().await.map_err(js_error)?).to_string())
@@ -1660,7 +1645,11 @@ impl AcpClient {
         }
         self.ui_broker()?
             .save_ui_preferences(&prefs)
-            .map_err(js_error)
+            .map_err(js_error)?;
+        self.inner
+            .local
+            .notify("_wasm_agent/locale", json!({"locale": prefs.locale.code()}));
+        Ok(())
     }
     pub fn passkeys(&self) -> Result<String, JsValue> {
         Ok(json!(self.ui_broker()?.passkey_slots().map_err(js_error)?).to_string())
@@ -1828,6 +1817,8 @@ const BACKGROUND_TOOLS: &[&str] = &[
     "remember",
     "retrieve",
     "forget",
+    "knowledge_search",
+    "knowledge_write",
     "list_skills",
     "load_skill",
 ];

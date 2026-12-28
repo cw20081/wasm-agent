@@ -196,11 +196,17 @@ impl OriginPurpose {
             OriginPurpose::Network => "network",
         }
     }
-    pub fn label_zh(&self) -> &'static str {
-        match self {
-            OriginPurpose::Browser => "瀏覽",
-            OriginPurpose::Network => "agent 連線",
-        }
+    pub fn label(&self) -> &'static str {
+        ui_i18n::t(match self {
+            OriginPurpose::Browser => "auth.purpose_browser",
+            OriginPurpose::Network => "auth.purpose_network",
+        })
+    }
+    pub fn other_label(&self) -> &'static str {
+        ui_i18n::t(match self {
+            OriginPurpose::Browser => "auth.purpose_other_browser",
+            OriginPurpose::Network => "auth.purpose_other_network",
+        })
     }
 }
 
@@ -356,10 +362,7 @@ pub fn display_url(url: &url::Url) -> String {
         return full.to_owned();
     }
     let head: String = full.chars().take(MAX).collect();
-    format!(
-        "{head}…（URL 已截斷顯示，共 {} 字元；query 可能帶有資料）",
-        full.chars().count()
-    )
+    format!("{head}{}", ui_i18n::f("auth.url_truncated", &[("count", full.chars().count().to_string())]))
 }
 
 /// Paths whose contents later run as instructions (skills / recipes / agent
@@ -688,7 +691,7 @@ fn result_blocks(tool: &str, mut value: Value) -> CallToolResult {
 /// skills are fenced like any other file content.
 fn output_is_untrusted(tool: &str, args: &JsonObject) -> bool {
     match tool {
-        "read_file" | "grep" | "retrieve" | "chatrecall" | "browser_snapshot" | "mcp_call_tool"
+        "read_file" | "grep" | "retrieve" | "chatrecall" | "knowledge_search" | "browser_snapshot" | "mcp_call_tool"
         | "list_skills" => true,
         "load_skill" => !args
             .get("name")
@@ -708,6 +711,7 @@ const READ_ONLY: &[&str] = &[
     "glob",
     "file_info",
     "retrieve",
+    "knowledge_search",
     "goose_settings_read",
     "goose_settings_mcp_read",
     "mcp_list_tools",
@@ -788,8 +792,8 @@ fn summarize(tool: &str, args: &JsonObject) -> String {
         let head: String = text.chars().take(MAX).collect();
         if text.chars().count() > MAX {
             format!(
-                "{head}\n…（內容預覽已截斷，共 {} 字元）",
-                text.chars().count()
+                "{head}\n{}",
+                ui_i18n::f("auth.preview_truncated", &[("count", text.chars().count().to_string())])
             )
         } else {
             head
@@ -797,46 +801,26 @@ fn summarize(tool: &str, args: &JsonObject) -> String {
     };
     match tool {
         "write_file" if is_instruction_path(s("path")) => format!(
-            "寫入指令檔 {}（{} 位元組）——此內容之後會被當作 skill/recipe 指令執行，請檢查：\n{}",
-            s("path"),
-            args.get("content")
-                .and_then(Value::as_str)
-                .map_or(0, str::len),
+            "{}\n{}",
+            ui_i18n::f("auth.write_instruction", &[("path", s("path").into()), ("bytes", args.get("content").and_then(Value::as_str).map_or(0, str::len).to_string())]),
             preview(s("content"))
         ),
-        "write_file" => format!(
-            "寫入 {}（{} 位元組）",
-            s("path"),
-            args.get("content")
-                .and_then(Value::as_str)
-                .map_or(0, str::len)
-        ),
+        "write_file" => ui_i18n::f("auth.write_file", &[("path", s("path").into()), ("bytes", args.get("content").and_then(Value::as_str).map_or(0, str::len).to_string())]),
         "str_replace" if is_instruction_path(s("path")) => format!(
-            "修改指令檔 {}——新內容之後會被當作 skill/recipe 指令執行，請檢查：\n{}",
-            s("path"),
+            "{}\n{}",
+            ui_i18n::f("auth.replace_instruction", &[("path", s("path").into())]),
             preview(s("new"))
         ),
-        "str_replace" => format!(
-            "修改 {}：「{}」→「{}」",
-            s("path"),
-            clip(s("old")),
-            clip(s("new"))
-        ),
-        "delete_file" => format!("刪除 {}", s("path")),
-        "export_document" => format!("產生 {} 文件 {}", s("format"), s("path")),
-        "goose_settings_write" => format!("Update Goose workspace settings: {}", clip(s("path"))),
-        "read_file" => format!("讀取 {}", s("path")),
-        "list_dir" => format!(
-            "列出 {}",
-            args.get("path").and_then(Value::as_str).unwrap_or("/")
-        ),
-        "browser_snapshot" => format!("讀取已綁定分頁（{}）", s("transport")),
-        "remember" => format!(
-            "Save a long-term memory: {} = {}",
-            clip(s("key")),
-            clip(s("content"))
-        ),
-        "forget" => format!("Remove a long-term memory: {}", clip(s("key"))),
+        "str_replace" => ui_i18n::f("auth.str_replace", &[("path", s("path").into()), ("old", clip(s("old"))), ("new", clip(s("new")))]),
+        "delete_file" => ui_i18n::f("auth.delete_file", &[("path", s("path").into())]),
+        "export_document" => ui_i18n::f("auth.export_document", &[("format", s("format").into()), ("path", s("path").into())]),
+        "goose_settings_write" => ui_i18n::f("auth.goose_settings", &[("path", clip(s("path")))]),
+        "read_file" => ui_i18n::f("auth.read_file", &[("path", s("path").into())]),
+        "list_dir" => ui_i18n::f("auth.list_dir", &[("path", args.get("path").and_then(Value::as_str).unwrap_or("/").into())]),
+        "browser_snapshot" => ui_i18n::f("auth.browser_snapshot", &[("transport", s("transport").into())]),
+        "remember" => ui_i18n::f("auth.remember", &[("key", clip(s("key"))), ("content", clip(s("content")))]),
+        "forget" => ui_i18n::f("auth.forget", &[("key", clip(s("key")))]),
+        "knowledge_write" => ui_i18n::f("auth.knowledge_write", &[("action", s("action").into()), ("title", clip(args.get("note").and_then(|n| n.get("title")).and_then(Value::as_str).unwrap_or_else(|| s("id"))))]),
         "manage_schedule" => {
             let notify_only = args
                 .get("notify_only")
@@ -862,50 +846,39 @@ fn summarize(tool: &str, args: &JsonObject) -> String {
                 }
             };
             let effective = if notify_only {
-                "reminder only: no tools, no workspace, no network, no memory".to_owned()
+                ui_i18n::t("auth.schedule_scope_reminder").to_owned()
             } else {
-                format!(
-                    "effective scope — tools: {}; writePaths: {}; readPaths: {}; origins: {}; browserOrigins: {}; browserActions: {}; plugins: {}; memory: {}",
-                    pick("tools", "[]"),
-                    pick("writePaths", "[]"),
-                    pick("readPaths", "[]"),
-                    pick("origins", "(default: provider origins only)"),
-                    pick("browserOrigins", "[]"),
-                    pick("browserActions", "[]"),
-                    pick("plugins", "[]"),
-                    pick("memory", "\"none\" (default)"),
-                )
+                ui_i18n::f("auth.schedule_scope", &[
+                    ("tools", pick("tools", "[]")),
+                    ("write", pick("writePaths", "[]")),
+                    ("read", pick("readPaths", "[]")),
+                    ("origins", pick("origins", ui_i18n::t("auth.schedule_scope_default_origins"))),
+                    ("browser_origins", pick("browserOrigins", "[]")),
+                    ("browser_actions", pick("browserActions", "[]")),
+                    ("plugins", pick("plugins", "[]")),
+                    ("memory", pick("memory", ui_i18n::t("auth.schedule_scope_default_memory"))),
+                ])
             };
             format!(
-                "{} local schedule {} ({} {}, first run {}, repeat minutes {})\n{}",
-                s("action"),
-                s("id"),
-                if notify_only { "reminder" } else { "recipe" },
-                if notify_only {
-                    s("message")
-                } else {
-                    s("recipe")
-                },
-                s("start_at"),
-                args.get("repeat_minutes").unwrap_or(&Value::Null),
+                "{}\n{}",
+                ui_i18n::f("auth.schedule", &[
+                    ("action", s("action").into()),
+                    ("id", s("id").into()),
+                    ("kind", ui_i18n::t(if notify_only { "auth.schedule_reminder" } else { "auth.schedule_recipe" }).into()),
+                    ("target", if notify_only { s("message") } else { s("recipe") }.into()),
+                    ("start", s("start_at").into()),
+                    ("repeat", args.get("repeat_minutes").unwrap_or(&Value::Null).to_string()),
+                ]),
                 effective
             )
         }
-        "goose_remote_settings" => format!(
-            "Remote Goose {} · {} · {}",
-            s("kind"),
-            s("action"),
-            args.get("params").unwrap_or(&Value::Null)
-        ),
-        "goose_settings_mcp_write" => format!(
-            "Replace local HTTP MCP servers with {}",
-            args.get("servers").unwrap_or(&Value::Null)
-        ),
-        "delegate" => format!("建立子代理（{}）：{}", s("model"), clip(s("task"))),
-        "grep" => format!("搜尋「{}」", s("pattern")),
+        "goose_remote_settings" => ui_i18n::f("auth.remote_goose", &[("kind", s("kind").into()), ("action", s("action").into()), ("params", args.get("params").unwrap_or(&Value::Null).to_string())]),
+        "goose_settings_mcp_write" => ui_i18n::f("auth.mcp_write", &[("servers", args.get("servers").unwrap_or(&Value::Null).to_string())]),
+        "delegate" => ui_i18n::f("auth.delegate", &[("model", s("model").into()), ("task", clip(s("task")))]),
+        "grep" => ui_i18n::f("auth.grep", &[("pattern", s("pattern").into())]),
         "run_javascript" => format!(
-            "執行 JavaScript（{} 位元組）——程式可呼叫 tools.*，每次呼叫仍走一般授權；程式碼預覽：\n{}",
-            s("code").len(),
+            "{}\n{}",
+            ui_i18n::f("auth.run_javascript", &[("bytes", s("code").len().to_string())]),
             preview(s("code"))
         ),
         other => other.to_owned(),
@@ -1263,8 +1236,18 @@ impl FileTools {
         self.policy.lock().unwrap().epoch
     }
     fn memory_read_blocked(&self, tool: &str) -> bool {
-        matches!(tool, "retrieve" | "chatrecall") && self.services.lock().unwrap().as_ref()
+        matches!(tool, "retrieve" | "chatrecall" | "knowledge_search") && self.services.lock().unwrap().as_ref()
             .is_some_and(|s| s.skip_memory.load(std::sync::atomic::Ordering::Acquire))
+    }
+    pub async fn knowledge_context(&self, query: &str) -> String {
+        let service = self.services.lock().unwrap().clone();
+        match service {
+            Some(service) => {
+                let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+                service.knowledge_context(query, &today).await.unwrap_or_default()
+            }
+            None => String::new(),
+        }
     }
     pub fn begin_memory_review(&self, enabled: bool) {
         *self.proposals.lock().unwrap() = enabled.then(Vec::new);
@@ -1412,10 +1395,10 @@ impl FileTools {
                 .ok_or("Control is unavailable in the snapshot")
         };
         let intent = match &request.action {
-            Action::Click { node } => format!("點擊 {}", describe(node)?),
-            Action::Submit { node } => format!("送出 {}", describe(node)?),
+            Action::Click { node } => ui_i18n::f("auth.browser_click", &[("target", describe(node)?)]),
+            Action::Submit { node } => ui_i18n::f("auth.browser_submit", &[("target", describe(node)?)]),
             Action::Fill { node, value } => {
-                format!("填寫 {}（{} 字元）", describe(node)?, value.chars().count())
+                ui_i18n::f("auth.browser_fill", &[("target", describe(node)?), ("count", value.chars().count().to_string())])
             }
             Action::Select { node, value } => {
                 let target = describe(node)?;
@@ -1429,17 +1412,17 @@ impl FileTools {
                             .find(|option| !option.disabled && option.value == *value)
                     })
                     .ok_or("Option is unavailable in the snapshot")?;
-                format!("在 {target} 選擇 {}", name.name)
+                ui_i18n::f("auth.browser_select", &[("target", target), ("value", name.name.clone())])
             }
-            Action::Scroll { x, y } => format!("捲動 x={x}, y={y}"),
+            Action::Scroll { x, y } => format!("{} x={x}, y={y}", ui_i18n::t("auth.browser_scroll")),
             Action::Navigate { url } => {
                 let url = url::Url::parse(url).map_err(|_| "Invalid navigation URL")?;
                 // Cross-origin navigate works on both transports (the
                 // userscript pairing follows via its tab record / handoff
                 // ticket); the new-origin approval gate below applies.
-                format!("前往 {}", display_url(&url))
+                ui_i18n::f("auth.browser_navigate", &[("url", display_url(&url))])
             }
-            Action::Back => "返回上一頁".to_owned(),
+            Action::Back => ui_i18n::t("auth.browser_back").to_owned(),
         };
         Ok(format!("{}｜{intent}", snapshot.binding.origin))
     }
@@ -1669,34 +1652,29 @@ impl FileTools {
             // would land in, and that remembering is a choice: "only
             // this time" writes nothing persistent.
             summary.push_str(&format!(
-                "\n陌生網域：{}（{}）——可選「僅本次允許（不記住）」，或「允許並記住此網域」寫入{}授權清單（可在設定頁撤銷，撤銷同時封鎖已排程背景 ticket 的該網域）；{}不寫入另一份清單{}",
-                target.origin,
-                target.purpose.label_zh(),
-                target.purpose.label_zh(),
-                if target.purpose == OriginPurpose::Browser {
-                    "瀏覽授權"
-                } else {
-                    "agent 連線授權"
-                },
-                if is_private_origin(&target.origin) {
-                    "。注意：這是本機/私有網段位址，agent 將可存取你機器或區網上的服務"
-                } else {
-                    ""
-                }
+                "
+{}",
+                ui_i18n::f("auth.stranger_domain", &[
+                    ("origin", target.origin.clone()),
+                    ("purpose", target.purpose.label().into()),
+                    ("other", target.purpose.other_label().into()),
+                    ("private", if is_private_origin(&target.origin) { ui_i18n::t("auth.private_origin").into() } else { String::new() }),
+                ])
             ));
         }
         if tool == "manage_schedule" && !strangers.is_empty() {
-            summary.push_str(
-                "\n注意：排程背景執行時會再檢查授權清單；若選「僅本次」，排程可建立但背景執行該網域時會被封鎖（BG_ORIGIN_REVOKED），直到你在設定頁授權。",
-            );
+            summary.push_str(&format!("\n{}", ui_i18n::t("auth.schedule_stranger_note")));
         }
         if let Some(grant) = plugin_grant {
             if remember_key.is_some() {
                 summary.push_str(&format!(
-                    "\n「本次對話一律允許」將涵蓋 plugin「{}」目前版本（revision {}）的全部工具：{}。plugin 更新後將重新詢問。",
-                    grant.plugin_id,
-                    grant.revision.chars().take(12).collect::<String>(),
-                    grant.tools.join(", ")
+                    "
+{}",
+                    ui_i18n::f("auth.plugin_scope", &[
+                        ("plugin", grant.plugin_id.clone()),
+                        ("revision", grant.revision.chars().take(12).collect()),
+                        ("tools", grant.tools.join(", ")),
+                    ])
                 ));
             }
         }
@@ -1765,7 +1743,7 @@ impl FileTools {
                     self.record(Event::Usage{usage}).await?;
                     reviewed=crate::reviewer::verdict(&answer);
                 }
-                if reviewed.is_none(){review_failed = true; summary=format!("代審無法確認，請自行核對 / Review required\n{summary}");}
+                if reviewed.is_none(){review_failed = true; summary=format!("{}\n{summary}", ui_i18n::t("auth.reviewer_unconfirmed"));}
             }
         }
         let (mut decision, mut source) = if mode == GooseMode::Chat {
@@ -1898,7 +1876,7 @@ impl FileTools {
                         // Partial write: roll back what landed so a
                         // failed remember leaves no standing grant.
                         let _ = self.rollback_grants(&new_grants).await;
-                        return Err(format!("網域授權儲存失敗，未執行工具：{e}"));
+                        return Err(ui_i18n::f("auth.domain_save_failed", &[("error", e.to_string())]));
                     }
                     new_grants.push(target.clone());
                 }
@@ -2008,8 +1986,10 @@ impl FileTools {
             ),
             tool(
                 "delegate",
-                "Delegate to another Goose agent (own encrypted session, shared workspace, inherits approval/read-only policy); result arrives before next inference. model overrides the worker model.",
-                json!({"task":{"type":"string"},"model":{"type":"string"}}),
+                "Delegate to another Goose agent (own encrypted session, shared workspace, inherits approval/read-only policy); result arrives before next inference. model overrides the worker model. For verdicts set output_format=json and output_schema (bounded JSON Schema subset) so the reply is validated and retried once instead of trusted.",
+                json!({"task":{"type":"string"},"model":{"type":"string"},
+                    "output_format":{"type":"string","enum":["text","json"]},
+                    "output_schema":{"type":"object","description":"JSON Schema (subset: type/enum/const/required/properties/additionalProperties/items/minItems/maxItems/minLength/maxLength/minimum/maximum) the child JSON reply must match"}}),
                 &["task"],
             ),
             tool(
@@ -2113,6 +2093,18 @@ impl FileTools {
                 &[],
             ),
             tool(
+                "knowledge_search",
+                "Search compiled knowledge notes (sourced facts/decisions with verification and lifecycle status) in the encrypted vault. action=search with query returns BM25+graph hits with alerts for superseded/contradicting notes; action=index returns the capped title index (progressive disclosure, no bodies); action=get with id returns one note. Deprecated/stale hits must not be presented as current facts.",
+                json!({"action":{"type":"string","enum":["search","index","get"]},"query":{"type":"string"},"id":{"type":"string"},"today":{"type":"string","description":"YYYY-MM-DD for staleness checks"}}),
+                &["action"],
+            ),
+            tool(
+                "knowledge_write",
+                "Write compiled knowledge (approval required). action=put with note {id,title,content,kind,aliases,tags,sources,verified,status,relations:[{kind,target}],effective_from,stale_after}: duplicate guard proposes merge instead of writing unless force=true. action=correct with id+content (+source/verified/effective_from, or status=retracted) runs three-state correction. action=merge with id+target. action=forget with id. Never store credentials. Knowledge writes never change preferences, recipes, or standing rules.",
+                json!({"action":{"type":"string","enum":["put","correct","merge","forget"]},"id":{"type":"string"},"target":{"type":"string"},"note":{"type":"object"},"force":{"type":"boolean"},"content":{"type":"string"},"source":{"type":"string"},"verified":{"type":"boolean"},"effective_from":{"type":"string"},"status":{"type":"string"}}),
+                &["action"],
+            ),
+            tool(
                 "forget",
                 "Delete a named memory from the encrypted global vault.",
                 json!({"key":{"type":"string"}}),
@@ -2168,7 +2160,19 @@ impl FileTools {
                     .unwrap()
                     .clone()
                     .ok_or("sub-agent runner unavailable")?;
-                hub.enqueue(need("task")?, s("model"), fs, epoch).await
+                let structured = crate::delegation::StructuredOutput {
+                    json: match s("output_format") {
+                        None | Some("text") => false,
+                        Some("json") => true,
+                        Some(other) => {
+                            return Err(format!(
+                                "delegate output_format must be \"text\" or \"json\", got \"{other}\""
+                            ));
+                        }
+                    },
+                    schema: args.get("output_schema").cloned(),
+                };
+                hub.enqueue(need("task")?, s("model"), structured, fs, epoch).await
             }
             "browser_open" => {
                 let browser = self
@@ -2407,6 +2411,62 @@ impl FileTools {
                 Ok(crate::workspace_config::manage(fs.as_ref(), &params)
                     .await?
                     .to_string())
+            }
+            "knowledge_search" | "knowledge_write" => {
+                let service = self
+                    .services
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .ok_or("encrypted tool storage unavailable")?;
+                let action = need("action")?;
+                match (name, action) {
+                    ("knowledge_search", "search") => {
+                        let current_date = chrono::Local::now().format("%Y-%m-%d").to_string();
+                        let today = s("today").unwrap_or(&current_date);
+                        service
+                            .memory(
+                                "knowledge-search",
+                                &format!("{}\u{1f}{today}", need("query")?),
+                                None,
+                            )
+                            .await
+                    }
+                    ("knowledge_search", "index") => {
+                        service.memory("knowledge-index", "", None).await
+                    }
+                    ("knowledge_search", "get") => {
+                        service.memory("knowledge-get", need("id")?, None).await
+                    }
+                    ("knowledge_write", "put") => {
+                        let note = args.get("note").ok_or("Missing note")?;
+                        let payload = json!({"note": note, "force": args.get("force").and_then(Value::as_bool).unwrap_or(false)});
+                        service
+                            .memory("knowledge-put", "", Some(&payload.to_string()))
+                            .await
+                    }
+                    ("knowledge_write", "correct") => {
+                        let payload = json!({
+                            "content": s("content").unwrap_or(""),
+                            "source": s("source"),
+                            "verified": args.get("verified").and_then(Value::as_bool).unwrap_or(false),
+                            "effective_from": s("effective_from"),
+                            "status": s("status"),
+                        });
+                        service
+                            .memory("knowledge-correct", need("id")?, Some(&payload.to_string()))
+                            .await
+                    }
+                    ("knowledge_write", "merge") => {
+                        service
+                            .memory("knowledge-merge", need("id")?, Some(need("target")?))
+                            .await
+                    }
+                    ("knowledge_write", "forget") => {
+                        service.memory("knowledge-forget", need("id")?, None).await
+                    }
+                    _ => Err("Unknown knowledge action".into()),
+                }
             }
             "remember" | "retrieve" | "forget" | "chatrecall" => {
                 let service = self
@@ -2781,7 +2841,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                     return Ok(err(e));
                 }
                 (
-                    format!("開啟新分頁｜{}", display_url(&parsed)),
+                    ui_i18n::f("auth.browser_open_tab", &[("url", display_url(&parsed))]),
                     args.get("transport")
                         .and_then(Value::as_str)
                         .unwrap_or("extension"),
@@ -2866,7 +2926,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                 Ok(Some((destination_target, destination_url))) => {
                     if destination_required {
                         targets.push(destination_target);
-                        format!("{summary}｜目的地 {}", display_url(&destination_url))
+                        format!("{summary}｜{}", ui_i18n::f("auth.browser_destination", &[("url", display_url(&destination_url))]))
                     } else {
                         summary
                     }
@@ -2877,16 +2937,18 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
             let (risk, prefix) = match inspection.get("risk") {
                 Some(Value::Null) => (None, ""),
                 Some(Value::String(risk)) => match risk.as_str() {
-                    "personal_data" => (Some("personal_data"), "個資｜"),
-                    "transaction" => (Some("transaction"), "訂單或付款｜"),
-                    "submission" => (Some("submission"), "表單提交｜"),
+                    "personal_data" => (Some("personal_data"), "auth.risk_personal"),
+                    "transaction" => (Some("transaction"), "auth.risk_order"),
+                    "submission" => (Some("submission"), "auth.risk_submit"),
                     _ => return Ok(err("Unknown browser action risk")),
                 },
                 _ => return Ok(err("Browser companion must be updated to inspect actions")),
             };
             let summary = if risk.is_some() {
                 format!(
-                    "{prefix}{summary}\n過濾詞命中：需你審核確認，放行才執行，拒絕不執行。"
+                    "{}｜{summary}\n{}",
+                    ui_i18n::t(prefix),
+                    ui_i18n::t("auth.risk_review")
                 )
             } else {
                 summary
@@ -2978,7 +3040,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                 plugin_grant,
             )
             .await
-            .map_err(|e| ErrorData::internal_error(format!("未執行工具：{e}"), None))?;
+            .map_err(|e| ErrorData::internal_error(ui_i18n::f("auth.tool_not_run", &[("error", e.to_string())]), None))?;
         let mut new_grants = outcome.new_grants;
         if !outcome.allowed {
             if let Some(run) = &decision_run {
@@ -3031,7 +3093,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                         request_id,
                         &call.name,
                         &args,
-                        "網域授權已被撤銷，重新確認".into(),
+                        ui_i18n::t("auth.domain_revoked_recheck").into(),
                         browser_risk,
                         &strangers,
                         fs.as_ref(),
@@ -3039,7 +3101,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                         None,
                     )
                     .await
-                    .map_err(|e| ErrorData::internal_error(format!("未執行工具：{e}"), None))?;
+                    .map_err(|e| ErrorData::internal_error(ui_i18n::f("auth.tool_not_run", &[("error", e.to_string())]), None))?;
                 new_grants.extend(recheck.new_grants);
                 if !recheck.allowed {
                     if let Some(run) = &decision_run {
@@ -3129,7 +3191,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                                     request_id,
                                     &call.name,
                                     &args,
-                                    format!("讀取目前分頁｜{}", display_url(&landed)),
+                                    ui_i18n::f("auth.browser_current_tab", &[("url", display_url(&landed))]),
                                     None,
                                     std::slice::from_ref(&target),
                                     fs.as_ref(),
@@ -3137,7 +3199,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                                 )
                                 .await
                                 .map_err(|e| {
-                                    ErrorData::internal_error(format!("未執行工具：{e}"), None)
+                                    ErrorData::internal_error(ui_i18n::f("auth.tool_not_run", &[("error", e.to_string())]), None)
                                 })?
                         {
                             self.observed_tab.lock().unwrap().take();
@@ -3170,12 +3232,9 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                     } else {
                         let failures = self.rollback_grants(&new_grants).await;
                         if failures.is_empty() {
-                            err(format!("{e}（本次新授權的網域已撤回）"))
+                            err(ui_i18n::f("auth.grant_rolled_back", &[("error", e.to_string())]))
                         } else {
-                            err(format!(
-                                "{e}（警告：新授權撤回失敗，請至設定頁手動撤銷：{}）",
-                                failures.join(", ")
-                            ))
+                            err(ui_i18n::f("auth.grant_rollback_failed", &[("error", e.to_string()), ("detail", failures.join(", "))]))
                         }
                     }
                 }
@@ -3405,7 +3464,7 @@ mod tests {
         assert!(
             approver.asked.lock().unwrap()[2]
                 .summary
-                .contains("陌生網域：https://shop.example"),
+                .contains("未授權網域：https://shop.example"),
             "{}",
             approver.asked.lock().unwrap()[2].summary
         );
@@ -4570,7 +4629,7 @@ mod tests {
         assert!(
             approver.asked.lock().unwrap()[0]
                 .summary
-                .contains("陌生網域：https://stranger.example"),
+                .contains("未授權網域：https://stranger.example"),
             "{}",
             approver.asked.lock().unwrap()[0].summary
         );
@@ -4609,6 +4668,16 @@ mod tests {
         assert_eq!(approver.asked.lock().unwrap().len(), 0);
     }
 
+    #[test]
+    fn approval_summaries_follow_locale() {
+        let args: JsonObject = serde_json::from_value(json!({"path":"notes.txt","content":"hi"})).unwrap();
+        ui_i18n::set(ui_i18n::Locale::English);
+        let en = summarize("write_file", &args);
+        ui_i18n::set(ui_i18n::Locale::TraditionalChinese);
+        let zh = summarize("write_file", &args);
+        assert_eq!(en, "Write notes.txt (2 bytes)");
+        assert_eq!(zh, "寫入 notes.txt（2 位元組）");
+    }
     #[tokio::test]
     async fn auto_schedule_scope_stranger_origins_ask_at_creation() {
         // The agent cannot write a stranger domain into a signed
@@ -4642,15 +4711,15 @@ mod tests {
         assert_eq!(approver.asked.lock().unwrap().len(), 1);
         let summary = approver.asked.lock().unwrap()[0].summary.clone();
         assert!(
-            summary.contains("陌生網域：https://attacker.example"),
+            summary.contains("未授權網域：https://attacker.example"),
             "{summary}"
         );
         assert!(
-            summary.contains("陌生網域：https://collector.example"),
+            summary.contains("未授權網域：https://collector.example"),
             "{summary}"
         );
-        assert!(summary.contains("effective scope"), "{summary}");
-        assert!(summary.contains("writePaths: []; readPaths: []"), "{summary}");
+        assert!(summary.contains("生效範圍"), "{summary}");
+        assert!(summary.contains("可寫路徑：[]；可讀路徑：[]"), "{summary}");
         // Remembered origins do not authorize a new schedule.
         let (failed, text) = run(&tools, "manage_schedule", create.clone()).await;
         assert!(!failed, "{text}");
@@ -4761,7 +4830,7 @@ mod tests {
         let asked = approver.asked.lock().unwrap();
         assert_eq!(asked.len(), 2);
         assert!(
-            asked[0].summary.contains("陌生網域：https://new.example"),
+            asked[0].summary.contains("未授權網域：https://new.example"),
             "{}",
             asked[0].summary
         );

@@ -3,8 +3,7 @@ import { Modal, Button, TextInput, Stack, Text } from '@mantine/core';
 import { AppWindow } from './app-preview.jsx';
 import { designReport, reportPage } from './numeric-report.mjs';
 
-export function ReportDialog({ client, tr, ask, close }) {
-  const [target] = useState(() => JSON.parse(client.documentTarget()));
+export function ReportDialog({ target, suspended, client, tr, ask, close }) {
   const [attempt, setAttempt] = useState(null);
   const [error, setError] = useState('');
   const [app, setApp] = useState(null);
@@ -21,7 +20,7 @@ export function ReportDialog({ client, tr, ask, close }) {
         form.get('sample').trim(),
         (prompt, index) => {
           setAttempt(index);
-          return ask(...target, prompt);
+          return ask(prompt);
         },
       );
       setApp({ title: schema.title, source: reportPage(schema, tr), client });
@@ -34,7 +33,7 @@ export function ReportDialog({ client, tr, ask, close }) {
   if (app) return <AppWindow app={app} title={app.title} tr={tr} close={close} />;
   return (
     <Modal
-      opened
+      opened={!suspended}
       onClose={busy ? () => {} : close}
       withCloseButton={!busy}
       title={t('title')}

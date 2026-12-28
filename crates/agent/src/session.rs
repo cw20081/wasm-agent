@@ -352,6 +352,9 @@ pub struct Agent {
     read_only: Mutex<bool>,
     review_mode: Mutex<bool>,
     context_percent: std::sync::atomic::AtomicUsize,
+    /// Per-turn model-call cap from recipe `settings.max_turns`;
+    /// 0 means the built-in ceiling.
+    turn_call_cap: std::sync::atomic::AtomicUsize,
     last_usage: Arc<Mutex<Option<ProviderUsage>>>,
 }
 
@@ -482,6 +485,7 @@ impl Agent {
             workspace: Mutex::new(workspace),
             read_only: Mutex::new(read_only),
             context_percent: std::sync::atomic::AtomicUsize::new(context_percent),
+            turn_call_cap: std::sync::atomic::AtomicUsize::new(0),
             last_usage: Arc::new(Mutex::new(last_usage)),
             review_mode:Mutex::new(review_mode),
             control: futures::lock::Mutex::new(()),
@@ -491,6 +495,10 @@ impl Agent {
         (agent, problem)
     }
 
+    pub fn set_turn_call_cap(&self, cap: Option<usize>) {
+        self.turn_call_cap
+            .store(cap.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+    }
     pub fn worker_selection(&self) -> crate::WorkerSelection {
         self.delegations.selection()
     }
@@ -1022,8 +1030,22 @@ impl Agent {
         if let Some(previous) = self.context_summary() {
             history.insert(0, Message::assistant().with_text(previous));
         }
+        // Structured tasks are marked explicitly with a leading
+        // `[structured]` flag (never inferred from wording such as
+        // "only JSON"). They skip the model summary entirely: measured
+        // enterprise ACP replies echoed the summary back instead of
+        // answering, and summary generation was most of the ~190s per
+        // department on a local model. The task and verbatim requests
+        // already carry the needed facts.
+        let (structured, task) = match task.strip_prefix("[structured]") {
+            Some(rest) => (true, rest.trim_start()),
+            None => (false, task),
+        };
+        if task.trim().is_empty() {
+            anyhow::bail!("ACP task must contain 1–8192 bytes");
+        }
         let mut summary = String::new();
-        if !history.is_empty() {
+        if !structured && !history.is_empty() {
             self.delegations.execution.reset();
             let config = self.provider.effective_model_config(&self.model);
             let model = goose_context_management::ProviderModel::new(self.provider.clone(), config);
@@ -1051,7 +1073,10 @@ impl Agent {
             }
         }
         Ok(serde_json::json!({"task":task,"summary":summary,"verbatimRequests":exact,
-            "checkpoint":checkpoint}))
+            "checkpoint":checkpoint,
+            "outputContract": if structured {
+                "Reply with ONLY the JSON object the task requests. No summary, no prose, no markdown fence, no placeholder values."
+            } else { "Answer the task directly." }}))
     }
 
     pub async fn record_acp_handoff(&self, prompt: &str, reply: &str) -> Result<()> {
@@ -1404,7 +1429,11 @@ impl Agent {
                     futures::future::Either::Right((Some(ev), _)) => {
                         if matches!(ev, AgentEvent::Usage(_)) {
                             model_calls += 1;
-                            if model_calls >= MAX_MODEL_CALLS_PER_TURN {
+                            let cap = match self.turn_call_cap.load(std::sync::atomic::Ordering::Relaxed) {
+                                0 => MAX_MODEL_CALLS_PER_TURN,
+                                n => n.min(MAX_MODEL_CALLS_PER_TURN),
+                            };
+                            if model_calls >= cap {
                                 stop.cancel();
                             }
                         }
@@ -1422,7 +1451,13 @@ impl Agent {
         while let Ok(ev) = rx.try_recv() {
             on_event(ev);
         }
-        if stop.is_cancelled() && model_calls < MAX_MODEL_CALLS_PER_TURN {
+        if stop.is_cancelled()
+            && model_calls
+                < match self.turn_call_cap.load(std::sync::atomic::Ordering::Relaxed) {
+                    0 => MAX_MODEL_CALLS_PER_TURN,
+                    n => n.min(MAX_MODEL_CALLS_PER_TURN),
+                }
+        {
             // GDK has finalized cancellation. Preserve committed effects, including tool actions.
             outcome?;
             return Err(TurnCancelled.into());

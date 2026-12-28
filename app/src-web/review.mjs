@@ -14,6 +14,11 @@ export function commandInfo(text, tr) {
   }
   const expanded = /^Recipe: ([^\n]+)\nSource: ([^\n]+)\n\n([\s\S]*?)\n\n([\s\S]*)$/.exec(text);
   if (expanded) return { name: expanded[1], kind: tr('ui.cap.recipe'), prompt: expanded[4] };
+  const task = /^(?:# Loaded Skill: |\/skill )(document-qa|numeric-report|campaign-role)(?: \([^\n]*\))?\s/.exec(text);
+  if (task) {
+    const section = {'document-qa':'docs','numeric-report':'report','campaign-role':'team'}[task[1]];
+    return { name: tr('ui.' + section + '.title'), kind: tr('ui.cap.skill') };
+  }
   const skill = /^\/skill (\S+)\s+([\s\S]+)$/.exec(text);
   if (skill) return { name: skill[1], kind: tr('ui.cap.skill'), prompt: skill[2] };
   return null;
@@ -118,4 +123,13 @@ export function resultGrid(json) {
   )
     return null;
   return { fields: fields.filter(([, v]) => scalar(v)), caption, rows, columns };
+}
+
+// Persisted transcript replies may predate localization or use the other
+// language after the user switches locales.
+export function workflowReply(text) {
+  const success = /^(?:Recipe 執行完成：|流程配方執行完成：|Recipe finished: )([^\n]+)\n\n(?:結果[：:]|Result:)\n(```json\n[\s\S]+\n```)$/.exec(text);
+  if (success) return { path: success[1], code: success[2] };
+  const failure = /^(?:Recipe 執行失敗，沒有完成：|流程配方執行失敗，沒有完成：|Recipe failed and did not finish: )([^\n]+)\n\n(?:原因：|Reason: )([\s\S]+?)\n\n[^\n]+$/.exec(text);
+  return failure ? { path: failure[1], error: failure[2] } : null;
 }

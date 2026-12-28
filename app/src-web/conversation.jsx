@@ -1,12 +1,11 @@
 import {Icon} from './icon.jsx';
 import {AppCard} from './app-preview.jsx';
 import {htmlDocument,appPaths} from './preview.mjs';
-import {chatTitle, commandInfo, localAction, resultGrid} from './review.mjs';
+import {chatTitle, commandInfo, localAction, resultGrid, workflowReply} from './review.mjs';
 import React from 'react';
 import {isTableCandidate} from './table-report.mjs';
 
-function Markdown({events, copyLabel, onCopy, apps, openReport, tr}) {
-  const root = {children: []}, stack = [root];
+function Markdown({events, copyLabel, onCopy, apps, openReport, tr}) {  const root = {children: []}, stack = [root];
   for (const [op, value] of events) {
     const parent = stack.at(-1);
     if (op === 'open' || op === 'link') {
@@ -27,10 +26,16 @@ function Markdown({events, copyLabel, onCopy, apps, openReport, tr}) {
     if (item.tag !== 'pre') return element;
     const text = item.children.map(function extract(x) { return typeof x === 'string' ? x : x.children.map(extract).join(''); }).join('');
     if (apps && htmlDocument(text)) return <AppCard key={key} source={text} {...apps}/>;
-    return <React.Fragment key={key}><button type="button" onClick={() => onCopy(text)}>{copyLabel}</button>
-      {openReport && isTableCandidate(text) &&
-        <button type="button" onClick={()=>openReport(text)}>{tr('ui.table.import')}</button>}
-      {element}</React.Fragment>;
+    const copy = <button type="button" onClick={() => onCopy(text)}>{copyLabel}</button>;
+    const report = openReport && isTableCandidate(text) &&
+      <button type="button" onClick={()=>openReport(text)}>{tr('ui.table.import')}</button>;
+    const lines = text.split('\n').length;
+    // Long code/JSON collapses by default: a novice sees a plain
+    // one-line explanation, the raw block is one tap away.
+    if (tr && (lines > 12 || text.length > 800)) {
+      return <details key={key} className="collapsed-block"><summary>{tr('ui.collapse.lines', {count: lines})}</summary>{copy}{report}{element}</details>;
+    }
+    return <React.Fragment key={key}>{copy}{report}{element}</React.Fragment>;
   }
   return <div>{root.children.map(node)}</div>;
 }
@@ -74,11 +79,10 @@ function MessageBody({user, text, tr, markdown}) {
     {command.prompt && <p>{command.prompt}</p>}
     <details><summary>{tr(command.values ? 'ui.review.raw' : 'ui.review.source')}</summary><pre>{text}</pre></details>
   </div>;
-  const success = !user && /^Recipe 執行完成：([^\n]+)\n\n結果：\n(```json\n[\s\S]+\n```)$/.exec(text);
-  if (success) return <WorkflowResult path={success[1]} code={success[2]} markdown={markdown} tr={tr}/>;
-  const failure = !user && /^Recipe 執行失敗，沒有完成：([^\n]+)\n\n原因：([\s\S]+)\n\n已完成的工具操作不會自動回復。輸入框按 ↑ 可叫回剛才的指令，修正後重送。$/.exec(text);
-  if (failure) return <div role="alert" className="workflow-error">
-    <strong>{tr('ui.review.failure')}</strong> · {failure[1]}<p>{failure[2]}</p>{tr('ui.review.retry')}
+  const workflow = !user && workflowReply(text);
+  if (workflow?.code) return <WorkflowResult path={workflow.path} code={workflow.code} markdown={markdown} tr={tr}/>;
+  if (workflow?.error) return <div role="alert" className="workflow-error">
+    <strong>{tr('ui.review.failure')}</strong> · {workflow.path}<p>{workflow.error}</p>{tr('ui.review.retry')}
   </div>;
   return markdown(text);
 }
@@ -123,7 +127,16 @@ function TaskPlan({plan, tr, onOpen, busy}) {
   </details>;
 }
 function Activity({details, labels, tr}) {
-  return details.map(d => <details data-id={d.id} key={d.id}><summary>{d.kind === 'thought' ? labels.thought : d.kind === 'route' ? tr(d.title) : d.title} · {d.kind === 'route' ? tr(d.status) : labels[d.status] || labels.running}</summary><pre>{d.kind === 'tool' && d.input !== null ? labels.input+'\n'+d.input+(d.output !== null ? '\n\n'+labels.output+'\n'+d.output : '') : d.body}</pre></details>);
+  return details.map(d => {
+    const plain = d.kind === 'tool' ? tr('ui.tool.' + d.title) : null;
+    const title = d.kind === 'thought' ? labels.thought
+      : d.kind === 'route' ? tr(d.title)
+      : plain && plain !== 'ui.tool.' + d.title ? plain : d.title;
+    const raw = d.kind === 'tool' && d.input !== null
+      ? d.title + '\n\n' + labels.input + '\n' + d.input + (d.output !== null ? '\n\n' + labels.output + '\n' + d.output : '')
+      : d.body;
+    return <details data-id={d.id} key={d.id}><summary>{title} · {d.kind === 'route' ? tr(d.status) : labels[d.status] || labels.running}</summary><pre>{raw}</pre></details>;
+  });
 }
 function MessageActivity({details, route, labels, tr}) {
   if (!details.length && !route) return null;
@@ -161,7 +174,12 @@ function Permission({tr, frame, labels, onSelect}) {
   const action = view?.action;
   const tool = toolCall.rawInput?.tool;
   const t = key => tr('ui.review.' + key);
-  const title = action ? localAction(tool, action.title, tr) : toolCall.title;
+  // Plain explanation first; without a structured presentation the
+  // raw title detail collapses so a novice is not faced with a wall
+  // of paths and JSON.
+  const [first, ...rest] = String(toolCall.title || '').split('\n');
+  const detail = rest.join('\n').trim();
+  const title = action ? localAction(tool, action.title, tr) : first;
   const pluginTool = inputLabel(action, tool);
   const tools = view?.revision && rememberPluginTools?.length ? rememberPluginTools : [];
   let input = action?.input;
@@ -175,6 +193,8 @@ function Permission({tr, frame, labels, onSelect}) {
       <h2><bdi>{pluginTool.plugin}</bdi> · <bdi>{pluginTool.operation}</bdi></h2>
       <div dir="auto">{pluginTool.description}</div>
     </> : <h2 dir="auto">{title}</h2>}
+    {labels.plainExplain && <p className="permission-plain">{labels.plainExplain}</p>}
+    {!view && detail && <details className="permission-detail"><summary>{labels.detailToggle}</summary><pre>{detail}</pre></details>}
     {view?.reviewFailed && <p>{t('manual')}</p>}
     {view?.rule && <p>{view.rule}</p>}
     {view?.origins?.map(({purpose, origin, private:isPrivate},i) =>
@@ -199,7 +219,6 @@ function Permission({tr, frame, labels, onSelect}) {
       <button type="button" key={option.optionId} data-kind={option.kind} onClick={() => onSelect(option)}>{label(option)}</button>
     )}</div>
   </div>;
-
 }
 
 export {Sessions, Transcript, Activity, MessageActivity, Permission, TaskPlan};

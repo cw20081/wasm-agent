@@ -140,10 +140,43 @@ impl ModelBackend for RoutedBackend {
     }
 }
 
+/// Explicit structured-output contract for a delegated task. This is a
+/// tool argument, never inferred from prompt wording: `output_format:
+/// "json"` requires one JSON object; `output_schema` additionally
+/// validates that object against a bounded JSON-Schema subset.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct StructuredOutput {
+    pub json: bool,
+    pub schema: Option<serde_json::Value>,
+}
+impl StructuredOutput {
+    pub fn validate_contract(&self) -> Result<(), String> {
+        if let Some(schema) = &self.schema {
+            if !schema.is_object() {
+                return Err("delegate output_schema must be a JSON object".into());
+            }
+            if schema.to_string().len() > 16 * 1024 {
+                return Err("delegate output_schema exceeds 16 KiB".into());
+            }
+            validate_schema_shape(schema, 0)?;
+        }
+        Ok(())
+    }
+    fn active(&self) -> bool { self.json || self.schema.is_some() }
+    fn check(&self, text: &str) -> Result<(), String> {
+        let value = parse_json_object(text)?;
+        if let Some(schema) = &self.schema {
+            validate_against_schema(&value, schema, "$")?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 struct Job {
     id: String,
     prompt: String,
+    structured: StructuredOutput,
     selection: WorkerSelection,
     fs: Arc<dyn Fs>,
     mode: GooseMode,
@@ -276,7 +309,7 @@ impl Delegations {
             let mut error = None;
             for (id, prompt) in ready {
                 let read_only = Arc::new(crate::fs::ReadOnlyFs(fs.clone()));
-                let job = match self.enqueue_job(&prompt, None, read_only, epoch, true).await {
+                let job = match self.enqueue_job(&prompt, None, StructuredOutput::default(), read_only, epoch, true).await {
                     Ok(job) => job,
                     Err(reason) => { error = Some(reason); break; }
                 };
@@ -307,10 +340,11 @@ impl Delegations {
         &self,
         prompt: &str,
         model: Option<&str>,
+        structured: StructuredOutput,
         fs: Arc<dyn Fs>,
         epoch: u64,
     ) -> Result<String, String> {
-        let id = self.enqueue_job(prompt, model, fs, epoch, false).await?;
+        let id = self.enqueue_job(prompt, model, structured, fs, epoch, false).await?;
         Ok(serde_json::json!({"wasm_agent_delegate_v1":id,"status":"queued","delivery":"Goose delivers the child result before the next parent inference"}).to_string())
     }
 
@@ -318,10 +352,12 @@ impl Delegations {
         &self,
         prompt: &str,
         model: Option<&str>,
+        structured: StructuredOutput,
         fs: Arc<dyn Fs>,
         epoch: u64,
         research: bool,
     ) -> Result<String, String> {
+        structured.validate_contract()?;
         if !self.available() {
             return Err("已達子代理深度上限 2".into());
         }
@@ -347,6 +383,7 @@ impl Delegations {
         let job = Job {
             id: id.clone(),
             prompt: prompt.into(),
+            structured,
             selection: selection.clone(),
             fs: Arc::new(LeaseFs {
                 parent: self.tools.clone(),
@@ -446,7 +483,7 @@ struct ChildApprover {
 #[cfg_attr(target_arch="wasm32",async_trait(?Send))]
 impl Approver for ChildApprover {
     async fn approve(&self, mut request: ApprovalRequest) -> Decision {
-        request.summary = format!("子代理 {}：{}", self.id, request.summary);
+        request.summary = format!("{}{}", ui_i18n::f("auth.subagent_prefix", &[("model", self.id.clone())]), request.summary);
         self.inner.approve(request).await
     }
 }
@@ -589,16 +626,223 @@ async fn run_child(
         child.set_tool_gate(gate.clone());
     }
     child.record_origin(parent).await?;
-    let work = std::pin::pin!(child.send(&job.prompt));
-    let stop = std::pin::pin!(cancel.cancelled());
-    let result = match futures::future::select(work, stop).await {
-        futures::future::Either::Left((result, _)) => result,
-        futures::future::Either::Right((_, work)) => {
-            child.cancel();
-            work.await
+    // Structured-output contract comes from the delegate tool arguments
+    // (output_format/output_schema), never from sniffing prompt wording.
+    // Validate the child reply instead of trusting a small model to
+    // comply: one correction retry in the same child session naming the
+    // exact violation; a still-invalid reply is returned marked invalid
+    // so the lead never mistakes prose for a verdict.
+    let mut prompt = job.prompt.clone();
+    if job.structured.active() {
+        prompt.push_str("\n\nOutput contract: reply with ONLY one JSON object, no prose, no markdown fence, no placeholder values such as \"a|b\".");
+        if let Some(schema) = &job.structured.schema {
+            prompt.push_str(&format!(" It must match this JSON schema: {schema}"));
         }
+    }
+    for attempt in 0..2 {
+        let result = {
+            let work = std::pin::pin!(child.send(&prompt));
+            let stop = std::pin::pin!(cancel.cancelled());
+            match futures::future::select(work, stop).await {
+                futures::future::Either::Left((result, _)) => result,
+                futures::future::Either::Right((_, work)) => {
+                    child.cancel();
+                    work.await
+                }
+            }
+        };
+        let text = result.map(|turn| turn.assistant).map_err(|e| e.to_string())?;
+        if !job.structured.active() {
+            return Ok(text);
+        }
+        match job.structured.check(&text) {
+            Ok(()) => return Ok(text),
+            Err(reason) if attempt == 0 => {
+                prompt = format!(
+                    "Your previous reply violated the output contract: {reason}. Reply with ONLY the JSON object requested in the original task, matching its schema exactly: no prose, no markdown fence, no placeholder values."
+                );
+                continue;
+            }
+            Err(reason) => {
+                return Ok(serde_json::json!({
+                    "structured_output_invalid": true,
+                    "attempts": 2,
+                    "reason": reason,
+                    "raw": text,
+                }).to_string());
+            }
+        }
+    }
+    unreachable!()
+}
+
+/// Parse exactly one JSON object (optionally fenced). Placeholder enum
+/// copies such as "approve|conditional" are rejected: they are template
+/// echoes, not decisions.
+pub(crate) fn parse_json_object(text: &str) -> Result<serde_json::Value, String> {
+    let trimmed = text.trim();
+    let body = trimmed
+        .strip_prefix("```json").or_else(|| trimmed.strip_prefix("```"))
+        .and_then(|rest| rest.strip_suffix("```"))
+        .map(str::trim)
+        .unwrap_or(trimmed);
+    let value: serde_json::Value = serde_json::from_str(body)
+        .map_err(|_| "reply is not a single JSON object".to_string())?;
+    let Some(object) = value.as_object() else {
+        return Err("reply is not a JSON object".into());
     };
-    result.map(|turn| turn.assistant).map_err(|e| e.to_string())
+    if object.values().any(|v| {
+        v.as_str().is_some_and(|s| s.contains('|') && s.split('|').count() > 1
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || "_|".contains(c)))
+    }) {
+        return Err("reply contains a placeholder value copied from the template".into());
+    }
+    Ok(value)
+}
+
+const SCHEMA_TYPES: [&str; 7] = ["object", "array", "string", "number", "integer", "boolean", "null"];
+
+fn validate_schema_shape(schema: &serde_json::Value, depth: usize) -> Result<(), String> {
+    if depth > 8 {
+        return Err("delegate output_schema is nested too deeply".into());
+    }
+    let Some(object) = schema.as_object() else {
+        return Err("delegate output_schema nodes must be objects".into());
+    };
+    if let Some(kind) = object.get("type") {
+        let valid = match kind {
+            serde_json::Value::String(s) => SCHEMA_TYPES.contains(&s.as_str()),
+            serde_json::Value::Array(list) => !list.is_empty()
+                && list.iter().all(|v| v.as_str().is_some_and(|s| SCHEMA_TYPES.contains(&s))),
+            _ => false,
+        };
+        if !valid {
+            return Err("delegate output_schema has an unsupported type".into());
+        }
+    }
+    for key in ["properties", "items", "additionalProperties"] {
+        if let Some(child) = object.get(key) {
+            if key == "properties" {
+                let Some(props) = child.as_object() else {
+                    return Err("delegate output_schema properties must be an object".into());
+                };
+                for prop in props.values() {
+                    validate_schema_shape(prop, depth + 1)?;
+                }
+            } else if child.is_object() {
+                validate_schema_shape(child, depth + 1)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Bounded JSON-Schema subset: type (string or list), enum, const,
+/// required, properties, additionalProperties:false, items, minItems/
+/// maxItems, minLength/maxLength, minimum/maximum. Unknown keywords
+/// (e.g. pattern) are ignored rather than silently enforced wrong.
+fn validate_against_schema(
+    value: &serde_json::Value,
+    schema: &serde_json::Value,
+    path: &str,
+) -> Result<(), String> {
+    let Some(schema) = schema.as_object() else { return Ok(()) };
+    if let Some(expected) = schema.get("const") {
+        if value != expected {
+            return Err(format!("{path} must equal {expected}"));
+        }
+    }
+    if let Some(options) = schema.get("enum").and_then(|v| v.as_array()) {
+        if !options.contains(value) {
+            return Err(format!("{path} is not one of the allowed values {options:?}"));
+        }
+    }
+    let type_matches = |kind: &str| match kind {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_string(),
+        "number" => value.is_number(),
+        "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
+        "boolean" => value.is_boolean(),
+        "null" => value.is_null(),
+        _ => false,
+    };
+    match schema.get("type") {
+        Some(serde_json::Value::String(kind)) if !type_matches(kind) => {
+            return Err(format!("{path} must be of type {kind}"));
+        }
+        Some(serde_json::Value::Array(kinds))
+            if !kinds.iter().filter_map(|v| v.as_str()).any(type_matches) =>
+        {
+            return Err(format!("{path} has the wrong type"));
+        }
+        _ => {}
+    }
+    if let Some(text) = value.as_str() {
+        if let Some(min) = schema.get("minLength").and_then(|v| v.as_u64()) {
+            if (text.chars().count() as u64) < min {
+                return Err(format!("{path} is shorter than minLength {min}"));
+            }
+        }
+        if let Some(max) = schema.get("maxLength").and_then(|v| v.as_u64()) {
+            if (text.chars().count() as u64) > max {
+                return Err(format!("{path} exceeds maxLength {max}"));
+            }
+        }
+    }
+    if let Some(number) = value.as_f64() {
+        if let Some(min) = schema.get("minimum").and_then(|v| v.as_f64()) {
+            if number < min {
+                return Err(format!("{path} is below minimum {min}"));
+            }
+        }
+        if let Some(max) = schema.get("maximum").and_then(|v| v.as_f64()) {
+            if number > max {
+                return Err(format!("{path} exceeds maximum {max}"));
+            }
+        }
+    }
+    if let Some(items) = value.as_array() {
+        if let Some(min) = schema.get("minItems").and_then(|v| v.as_u64()) {
+            if (items.len() as u64) < min {
+                return Err(format!("{path} has fewer than minItems {min}"));
+            }
+        }
+        if let Some(max) = schema.get("maxItems").and_then(|v| v.as_u64()) {
+            if (items.len() as u64) > max {
+                return Err(format!("{path} exceeds maxItems {max}"));
+            }
+        }
+        if let Some(item_schema) = schema.get("items") {
+            for (index, item) in items.iter().enumerate() {
+                validate_against_schema(item, item_schema, &format!("{path}[{index}]"))?;
+            }
+        }
+    }
+    if let Some(object) = value.as_object() {
+        if let Some(required) = schema.get("required").and_then(|v| v.as_array()) {
+            for key in required.iter().filter_map(|v| v.as_str()) {
+                if !object.contains_key(key) {
+                    return Err(format!("{path} is missing required field \"{key}\""));
+                }
+            }
+        }
+        if let Some(properties) = schema.get("properties").and_then(|v| v.as_object()) {
+            for (key, prop_schema) in properties {
+                if let Some(prop) = object.get(key) {
+                    validate_against_schema(prop, prop_schema, &format!("{path}.{key}"))?;
+                }
+            }
+            if schema.get("additionalProperties") == Some(&serde_json::Value::Bool(false)) {
+                for key in object.keys() {
+                    if !properties.contains_key(key) {
+                        return Err(format!("{path} has unexpected field \"{key}\""));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -715,6 +959,45 @@ mod tests {
             .await
             .unwrap();
         (agent, backend, store, fs)
+    }
+    #[test]
+    fn structured_output_flag_and_schema_validation() {
+        let plain = StructuredOutput::default();
+        assert!(!plain.active());
+        let verdict = StructuredOutput {
+            json: true,
+            schema: Some(json!({
+                "type": "object",
+                "required": ["role", "vote", "evidence_ids"],
+                "additionalProperties": false,
+                "properties": {
+                    "role": {"type": "string", "minLength": 1},
+                    "vote": {"type": "string",
+                        "enum": ["approve", "conditional", "reject", "insufficient_data"]},
+                    "evidence_ids": {"type": "array", "minItems": 1, "maxItems": 3,
+                        "items": {"type": "string"}}
+                }
+            })),
+        };
+        verdict.validate_contract().unwrap();
+        assert!(verdict.check(
+            "{\"role\":\"procurement\",\"vote\":\"approve\",\"evidence_ids\":[\"EV-1\"]}"
+        ).is_ok());
+        for bad in [
+            "{\"role\":\"x\",\"vote\":\"approve|conditional|reject\",\"evidence_ids\":[\"EV-1\"]}",
+            "Based on the conversation history, summary follows.",
+            "{\"role\":\"x\",\"vote\":\"approve\",\"evidence_ids\":[\"EV-1\"]} extra prose",
+            "{\"role\":\"x\",\"vote\":\"maybe\",\"evidence_ids\":[\"EV-1\"]}",
+            "{\"role\":\"x\",\"vote\":\"approve\"}",
+            "{\"role\":\"x\",\"vote\":\"approve\",\"evidence_ids\":[]}",
+            "{\"role\":\"x\",\"vote\":\"approve\",\"evidence_ids\":[\"EV-1\"],\"extra\":1}",
+        ] {
+            assert!(verdict.check(bad).is_err(), "must reject: {bad}");
+        }
+        assert!(StructuredOutput { json: true, schema: Some(json!("nope")) }
+            .validate_contract().is_err());
+        assert!(StructuredOutput { json: true, schema: Some(json!({"type": "funky"})) }
+            .validate_contract().is_err());
     }
     #[tokio::test]
     async fn native_goose_subagent_returns_result_with_separate_history_and_model() {

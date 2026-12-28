@@ -196,12 +196,12 @@ impl TicketApprover {
                     }
                 }
             }
-            "remember" | "forget" | "propose_memory" => {
+            "remember" | "forget" | "propose_memory" | "knowledge_write" => {
                 if self.scope.memory != "readwrite" {
                     return deny("memory write not in ticket scope");
                 }
             }
-            "retrieve" | "chatrecall" => {
+            "retrieve" | "chatrecall" | "knowledge_search" => {
                 if self.scope.memory == "none" || self.scope.memory.is_empty() {
                     return deny("memory read not in ticket scope");
                 }

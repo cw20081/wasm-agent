@@ -24,7 +24,10 @@ export function WorkspaceSettings({request, remoteSession, acpServer, insertComm
     ],
     extensions: [
       ['MCP', () => scoped(<LocalMcp {...{request,tr,companions}}/>, <RemoteWorkspace key={acpServer?.id} {...{request,tr}} kind="mcp"/>)],
-      [tr('ui.settings.extension_skills'), () => scoped(local('plugin'), remoteSession ? <RemoteExtensions key={remoteSession} {...{request,tr,remoteSession}}/> : needSession)],
+      // Goose native extensions exist only on a remote ACP server; there is
+      // no local "extension package" concept. Local plugin-pack skills are
+      // ordinary skills and live in the prompts skill editor.
+      ...(acpServer ? [[tr('ui.settings.remote_extensions'), () => remoteSession ? <RemoteExtensions key={remoteSession} {...{request,tr,remoteSession}}/> : needSession]] : []),
     ],
     agent: [
       [tr('ui.memory.c3963aed'), () => settingsOpen && <><MemoryReviewToggle {...{request,tr}}/><Memory {...{request,tr}}/></>],
@@ -74,7 +77,7 @@ function LocalWorkspace({request, tr, insertCommand, kind}) {
   const {busy, notice, setNotice, run} = useOperation(tr);
   const [catalog, setCatalog] = useState({skills:[], recipes:[]});
   const [catalogLoading, setCatalogLoading] = useState(false);
-  const templates={skill:'.agents/skills/example/SKILL.md',recipe:'.goose/recipes/example.yaml',plugin:'.agents/plugins/example/skills/example/SKILL.md',hook:'.goose/browser-hooks.json',workspace:'AGENTS.md'};
+  const templates={skill:'.agents/skills/example/SKILL.md',recipe:'.goose/recipes/example.yaml',hook:'.goose/browser-hooks.json',workspace:'AGENTS.md'};
   const [path, setPath] = useState(templates[kind]);
   const [opened, setOpened] = useState(null);
   const [content, setContent] = useState('');
@@ -89,7 +92,7 @@ function LocalWorkspace({request, tr, insertCommand, kind}) {
   };
   useEffect(() => { run(list); },[run,list]);
   const entries = [
-    ...catalog.skills.filter(item => kind === 'plugin' ? item.path.startsWith('.agents/plugins/') : kind === 'skill' && !item.path.startsWith('.agents/plugins/')).map(item => ({value:item.path,label:item.path})),
+    ...(kind === 'skill' ? catalog.skills : []).map(item => ({value:item.path,label:item.name+' · '+item.path})),
     ...(kind === 'recipe' ? catalog.recipes : []).map(value => ({value,label:value})),
     ...(catalog.files || []).filter(value => ({workspace:['AGENTS.md','.goosehints'],hook:['.goose/browser-hooks.json'],recipe:['.goose/slash-commands.yaml']}[kind] || []).includes(value))
       .map(value => ({value,label:value})),
@@ -163,7 +166,7 @@ function MemoryReviewToggle({request,tr}) {
 function Memory({request, tr}) {
   const {busy, notice, setNotice, run} = useOperation(tr);
   const [overview, setOverview] = useState(null);
-  const {entries={},metadata={},referenced=[],scope,candidates=[],undo=[]} = overview || {};
+  const {entries={},metadata={},referenced=[],scope,candidates=[],undo=[],knowledge=[]} = overview || {};
   const [key, setKey] = useState(''), [value, setValue] = useState('');
   const [selected,setSelected] = useState(null);
   const load = useCallback(async () => {
@@ -212,7 +215,7 @@ function Memory({request, tr}) {
     <Text fw={600}>{tr('ui.memory.candidates')}</Text>
     {overview && candidates.length === 0 && <Text size="sm" c="dimmed">{tr('ui.memory.no_candidates')}</Text>}
     {candidates.map(candidate=><Stack key={candidate.id} gap={4}>
-      <Text fw={500}>{candidate.key} · {tr(candidate.kind === 'workflow' ? 'ui.memory.kind_workflow' : 'ui.memory.kind_preference')}</Text>
+      <Text fw={500}>{candidate.key} · {tr(candidate.kind === 'workflow' ? 'ui.memory.kind_workflow' : candidate.kind === 'knowledge' ? 'ui.memory.kind_knowledge' : 'ui.memory.kind_preference')}</Text>
       <Text size="xs" c="dimmed">{tr('ui.memory.source',{session:candidate.session,turn:candidate.turn})}</Text>
       <Code block>{candidate.content}</Code>
       {Object.hasOwn(entries,candidate.key) && <Text size="sm">{tr('ui.memory.replace')} · {entries[candidate.key]}</Text>}
@@ -221,6 +224,16 @@ function Memory({request, tr}) {
         <Button variant="default" disabled={busy || candidate.stale} onClick={()=>review('accept',candidate.id)}>{tr('ui.memory.accept')}</Button>
         <Button variant="subtle" disabled={busy} onClick={()=>review('dismiss',candidate.id)}>{tr('ui.memory.dismiss')}</Button>
       </Group>
+    </Stack>)}
+    <Text fw={600}>{tr('ui.memory.knowledge')}</Text>
+    <Text size="sm" c="dimmed">{tr('ui.memory.knowledge_description')}</Text>
+    {overview && knowledge.length === 0 && <Text size="sm" c="dimmed">{tr('ui.memory.knowledge_empty')}</Text>}
+    {knowledge.map(note=><Stack key={note.id} gap={2} style={{border:'1px solid var(--mantine-color-default-border)',borderRadius:8,padding:8}}>
+      <Text fw={500}>{note.title}</Text>
+      <Text size="xs" c="dimmed">{note.kind} · {note.status}{note.verified ? ' · verified' : ''}{note.superseded_by ? ` · superseded_by ${note.superseded_by}` : ''}</Text>
+      <Text size="sm">{String(note.content||'').slice(0,240)}</Text>
+      {(note.sources||[]).length>0 && <Text size="xs" c="dimmed">{note.sources.join(' · ')}</Text>}
+      <Group><Button variant="subtle" color="red" size="xs" disabled={busy} onClick={()=>{if(confirm(tr('ui.memory.knowledge_delete_confirm')))run(async()=>{await request(MEMORY,{action:'knowledge-forget',key:note.id});await load();});}}>{tr('ui.delete.3c8f5b36')}</Button></Group>
     </Stack>)}
     <Text size="sm" role="status">{tr(notice)}</Text>
   </Stack>;
@@ -416,8 +429,8 @@ function RemoteExtensions({request,tr,remoteSession}) {
   const call=useCallback((action,key)=>request('_wasm_agent/settings/remote-extensions',{action,key,sessionId:remoteSession}),[remoteSession,request]);
   const load=useCallback(async()=>setCatalog(await call('list')),[call]);
   useEffect(()=>{run(load);},[remoteSession,run,load]);
-  return <Stack gap="sm" mt="lg">
-    <Text fw={600}>{tr('ui.remote_session_extensions.6b1c5e47')}</Text>
+  return <Stack gap="sm">
+    <Text size="sm" c="dimmed">{tr('ui.settings.remote_extensions_description')}</Text>
     <Button variant="default" disabled={busy} onClick={()=>run(load)}>{tr('ui.load_native_extensions.fe4e2796')}</Button>
     {catalog && <>
       <Group align="end">

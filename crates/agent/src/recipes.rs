@@ -33,12 +33,47 @@ pub struct RecipeScript {
     pub input: serde_json::Value,
 }
 
+/// Goose recipe `settings:` — the recipe's own provider/model choice.
+/// It wins over task-type routing for that turn; resolving the provider
+/// name to a saved profile (and failing closed when it matches none or
+/// several) is the broker's job, since only it holds credentials.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RecipeSettings {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub temperature: Option<f32>,
+    pub max_turns: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreparedRecipe {
+    pub text: String,
+    pub script: Option<RecipeScript>,
+    pub settings: RecipeSettings,
+}
+
 pub async fn prepare(fs: &dyn Fs, path: &str, values: &str) -> Result<String, String> {
-    Ok(prepare_with(fs, path, values, None).await?.0)
+    Ok(prepare_with(fs, path, values, None).await?.text)
 }
 
 pub async fn prepare_shortcut(fs: &dyn Fs, path: &str, value: &str) -> Result<String, String> {
-    Ok(prepare_with(fs, path, "", Some(value)).await?.0)
+    Ok(prepare_with(fs, path, "", Some(value)).await?.text)
+}
+
+pub async fn prepare_full(
+    fs: &dyn Fs,
+    path: &str,
+    values: &str,
+) -> Result<PreparedRecipe, String> {
+    prepare_with(fs, path, values, None).await
+}
+
+pub async fn prepare_full_shortcut(
+    fs: &dyn Fs,
+    path: &str,
+    value: &str,
+) -> Result<PreparedRecipe, String> {
+    prepare_with(fs, path, "", Some(value)).await
 }
 
 /// The recipe's JavaScript block if it has one. Foreground callers run
@@ -48,7 +83,7 @@ pub async fn prepare_script(
     path: &str,
     values: &str,
 ) -> Result<Option<RecipeScript>, String> {
-    Ok(prepare_with(fs, path, values, None).await?.1)
+    Ok(prepare_with(fs, path, values, None).await?.script)
 }
 
 pub async fn prepare_script_shortcut(
@@ -56,7 +91,7 @@ pub async fn prepare_script_shortcut(
     path: &str,
     value: &str,
 ) -> Result<Option<RecipeScript>, String> {
-    Ok(prepare_with(fs, path, "", Some(value)).await?.1)
+    Ok(prepare_with(fs, path, "", Some(value)).await?.script)
 }
 
 /// Extract the single ```javascript / ```js fenced block from recipe
@@ -79,7 +114,7 @@ fn extract_script(text: &str) -> Result<(String, Option<String>), String> {
             continue;
         }
         if code.is_some() {
-            return Err("recipe 只能有一個 javascript 區塊".into());
+            return Err(ui_i18n::t("ui.recipe.err_one_block").into());
         }
         let mut body = String::new();
         let mut closed = false;
@@ -92,13 +127,13 @@ fn extract_script(text: &str) -> Result<(String, Option<String>), String> {
             body.push('\n');
         }
         if !closed {
-            return Err("recipe javascript 區塊未關閉（缺少 ```）".into());
+            return Err(ui_i18n::t("ui.recipe.err_unclosed").into());
         }
         if body.trim().is_empty() {
-            return Err("recipe javascript 區塊是空的".into());
+            return Err(ui_i18n::t("ui.recipe.err_empty").into());
         }
         if body.len() > 64 * 1024 {
-            return Err("recipe javascript 區塊超過 64 KiB".into());
+            return Err(ui_i18n::t("ui.recipe.err_block_big").into());
         }
         code = Some(wrap_iife(body.trim()));
         out.push_str("[JavaScript block: executed via run_javascript; parameters are the `input` object, tools are `tools.<name>(args)`]\n");
@@ -138,6 +173,42 @@ fn wrap_iife(code: &str) -> String {
     format!("return await ({expression})();")
 }
 
+fn validate_settings(
+    settings: Option<&goose_sdk_types::custom_requests::RecipeSettingsDto>,
+) -> Result<RecipeSettings, String> {
+    let invalid = |reason: &str| {
+        ui_i18n::f("ui.recipe.settings_invalid", &[("reason", reason.into())])
+    };
+    let Some(settings) = settings else {
+        return Ok(RecipeSettings::default());
+    };
+    let clean = |value: &Option<String>| -> Result<Option<String>, String> {
+        match value.as_deref().map(str::trim) {
+            None | Some("") => Ok(None),
+            Some(v) if v.len() <= 256 && !v.chars().any(char::is_control) => {
+                Ok(Some(v.to_owned()))
+            }
+            Some(_) => Err(invalid("provider/model")),
+        }
+    };
+    if let Some(t) = settings.temperature {
+        if !t.is_finite() || !(0.0..=2.0).contains(&t) {
+            return Err(invalid("temperature"));
+        }
+    }
+    if let Some(n) = settings.max_turns {
+        if n == 0 || n > 200 {
+            return Err(invalid("max_turns"));
+        }
+    }
+    Ok(RecipeSettings {
+        provider: clean(&settings.goose_provider)?,
+        model: clean(&settings.goose_model)?,
+        temperature: settings.temperature,
+        max_turns: settings.max_turns,
+    })
+}
+
 pub(crate) fn metadata(path: &str, text: &str) -> Result<serde_json::Value, String> {
     let recipe: RecipeDto = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
     let script = extract_script(recipe.prompt.as_deref().unwrap_or_default())?
@@ -157,7 +228,8 @@ pub(crate) async fn preview(
     path: &str,
     values: &str,
 ) -> Result<serde_json::Value, String> {
-    let (prompt, script) = prepare_with(fs, path, values, None).await?;
+    let PreparedRecipe { text: prompt, script, .. } =
+        prepare_with(fs, path, values, None).await?;
     if let Some(script) = script {
         crate::optimize::verify_pin(fs, path).await?;
         Ok(serde_json::json!({"code":script.code,"input":script.input}))
@@ -171,29 +243,28 @@ async fn prepare_with(
     path: &str,
     values: &str,
     shortcut: Option<&str>,
-) -> Result<(String, Option<RecipeScript>), String> {
+) -> Result<PreparedRecipe, String> {
     let path = crate::clean_path(path)?;
     let text = fs
         .read(&path)
         .await?
-        .ok_or_else(|| format!("找不到 recipe：{path}"))?;
+        .ok_or_else(|| ui_i18n::f("ui.recipe.err_not_found", &[("path", path.clone())]))?;
     if text.len() > 128 * 1024 {
-        return Err("recipe 超過 128 KiB".into());
+        return Err(ui_i18n::t("ui.recipe.err_big").into());
     }
-    let recipe: RecipeDto = serde_yaml::from_str(&text).map_err(|e| format!("recipe YAML：{e}"))?;
+    let recipe: RecipeDto = serde_yaml::from_str(&text).map_err(|e| ui_i18n::f("ui.recipe.err_yaml", &[("error", e.to_string())]))?;
     // Never silently ignore execution-changing options. These require the remote-extension /
     // child-session runners, not prompt text that merely claims to enable them.
     if recipe.sub_recipes.as_ref().is_some_and(|v| !v.is_empty()) {
-        return Err("此 recipe 的 sub_recipes 尚未接至現有子代理 runner".into());
+        return Err(ui_i18n::t("ui.recipe.err_sub").into());
     }
     if recipe.response.is_some() {
-        return Err("此 recipe 需要 response schema 驗證，目前尚未接上".into());
+        return Err(ui_i18n::t("ui.recipe.err_response").into());
     }
-    if recipe.retry.is_some() || recipe.settings.is_some() {
-        return Err(
-            "此 recipe 含 retry/settings 執行設定，目前尚未支援；不會忽略後直接執行".into(),
-        );
+    if recipe.retry.is_some() {
+        return Err(ui_i18n::t("ui.recipe.err_retry").into());
     }
+    let settings = validate_settings(recipe.settings.as_ref())?;
     for extension in recipe.extensions.as_deref().unwrap_or_default() {
         match extension {
             RecipeExtensionDto::Builtin {
@@ -208,13 +279,13 @@ async fn prepare_with(
             } if ["developer-web", "todo", "memory", "chatrecall", "skills"]
                 .contains(&name.as_str())
                 && available_tools.is_none() => {}
-            _ => return Err("recipe 指定的 extension 或工具限制尚未支援，未開始執行".into()),
+            _ => return Err(ui_i18n::t("ui.recipe.err_extension").into()),
         }
     }
     let mut supplied: BTreeMap<String, serde_json::Value> = if values.trim().is_empty() {
         BTreeMap::new()
     } else {
-        serde_json::from_str(values).map_err(|e| format!("recipe 參數需為 JSON object：{e}"))?
+        serde_json::from_str(values).map_err(|e| ui_i18n::f("ui.recipe.err_params_json", &[("error", e.to_string())]))?
     };
     if let Some(value) = shortcut.filter(|v| !v.is_empty()) {
         let parameters = recipe.parameters.as_deref().unwrap_or_default();
@@ -241,24 +312,24 @@ async fn prepare_with(
                 context.insert(p.key.clone(), serde_json::Value::String(String::new()));
                 continue;
             }
-            return Err(format!("recipe 缺少參數：{}（{}）", p.key, p.description));
+            return Err(ui_i18n::f("ui.recipe.err_missing_param", &[("key", p.key.clone()), ("description", p.description.clone())]));
         };
         let raw = match &v {
             serde_json::Value::String(s) => s.clone(),
             serde_json::Value::Number(n) => n.to_string(),
             serde_json::Value::Bool(b) => b.to_string(),
-            _ => return Err(format!("參數 {} 必須為字串、數字或布林值", p.key)),
+            _ => return Err(ui_i18n::f("ui.recipe.err_param_type", &[("key", p.key.clone())])),
         };
         let v = match p.input_type {
             RecipeParameterInputTypeDto::Number => serde_json::from_str::<serde_json::Number>(&raw)
                 .map(serde_json::Value::Number)
-                .map_err(|_| format!("{} 必須為數字", p.key))?,
+                .map_err(|_| ui_i18n::f("ui.recipe.err_param_number", &[("key", p.key.clone())]))?,
             RecipeParameterInputTypeDto::Boolean => serde_json::from_str::<bool>(&raw)
                 .map(serde_json::Value::Bool)
-                .map_err(|_| format!("{} 必須為 true/false", p.key))?,
+                .map_err(|_| ui_i18n::f("ui.recipe.err_param_bool", &[("key", p.key.clone())]))?,
             RecipeParameterInputTypeDto::Select => {
                 if !p.options.as_ref().is_some_and(|o| o.contains(&raw)) {
-                    return Err(format!("{} 不在 options 中", p.key));
+                    return Err(ui_i18n::f("ui.recipe.err_param_option", &[("key", p.key.clone())]));
                 }
                 serde_json::Value::String(raw)
             }
@@ -266,9 +337,9 @@ async fn prepare_with(
                 let value = fs
                     .read(&crate::clean_path(&raw)?)
                     .await?
-                    .ok_or_else(|| format!("找不到參數檔案 {raw}"))?;
+                    .ok_or_else(|| ui_i18n::f("ui.recipe.err_param_file", &[("path", raw.clone())]))?;
                 if value.len() > 128 * 1024 {
-                    return Err("recipe file 參數超過 128 KiB".into());
+                    return Err(ui_i18n::t("ui.recipe.err_param_file_big").into());
                 }
                 serde_json::Value::String(value)
             }
@@ -277,15 +348,12 @@ async fn prepare_with(
         context.insert(p.key.clone(), v);
     }
     if !supplied.is_empty() {
-        return Err(format!(
-            "未宣告的 recipe 參數：{}",
-            supplied.keys().cloned().collect::<Vec<_>>().join(", ")
-        ));
+        return Err(ui_i18n::f("ui.recipe.err_undeclared", &[("keys", supplied.keys().cloned().collect::<Vec<_>>().join(", "))]));
     }
     let (instructions, script_a) = extract_script(&recipe.instructions.unwrap_or_default())?;
     let (prompt, script_b) = extract_script(&recipe.prompt.unwrap_or_default())?;
     let code = match (script_a, script_b) {
-        (Some(_), Some(_)) => return Err("recipe 只能有一個 javascript 區塊".into()),
+        (Some(_), Some(_)) => return Err(ui_i18n::t("ui.recipe.err_one_block").into()),
         (a, b) => a.or(b),
     };
     let template = format!(
@@ -295,13 +363,13 @@ async fn prepare_with(
     let result = goose_context_management::templates::render(&template, &context)
         .map_err(|e| e.to_string())?;
     if result.len() > 256 * 1024 {
-        return Err("recipe 展開內容超過 256 KiB".into());
+        return Err(ui_i18n::t("ui.recipe.err_expanded_big").into());
     }
     let script = code.map(|code| RecipeScript {
         code,
         input: serde_json::Value::Object(context.into_iter().collect()),
     });
-    Ok((result, script))
+    Ok(PreparedRecipe { text: result, script, settings })
 }
 
 #[cfg(test)]
@@ -363,6 +431,20 @@ mod tests {
         assert!(prepare_script(&fs, "open.yaml", "").await.is_err());
     }
 
+    #[tokio::test]
+    async fn recipe_settings_provider_model_temperature_max_turns_are_carried() {
+        let fs = crate::MemFs::default();
+        fs.write("s.yaml", "title: S\ndescription: S\nprompt: hi\nsettings:\n  goose_provider: anthropic\n  goose_model: claude-x\n  temperature: 0.2\n  max_turns: 7\n").await.unwrap();
+        let prepared = prepare_full(&fs, "s.yaml", "").await.unwrap();
+        assert_eq!(prepared.settings.provider.as_deref(), Some("anthropic"));
+        assert_eq!(prepared.settings.model.as_deref(), Some("claude-x"));
+        assert_eq!(prepared.settings.temperature, Some(0.2));
+        assert_eq!(prepared.settings.max_turns, Some(7));
+        fs.write("bad.yaml", "title: S\ndescription: S\nprompt: hi\nsettings:\n  temperature: 9\n").await.unwrap();
+        assert!(prepare_full(&fs, "bad.yaml", "").await.is_err());
+        fs.write("retry.yaml", "title: S\ndescription: S\nprompt: hi\nretry:\n  max_retries: 2\n").await.unwrap();
+        assert!(prepare_full(&fs, "retry.yaml", "").await.is_err());
+    }
     #[tokio::test]
     async fn goose_recipe_parameters_are_checked_before_rendering() {
         let fs = crate::MemFs::default();

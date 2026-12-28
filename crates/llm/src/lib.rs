@@ -104,6 +104,10 @@ pub struct ProviderConfig {
     pub disable_prompt_cache: bool,
     #[serde(default)]
     pub preserve_thinking: bool,
+    /// Per-turn override only (recipe settings); never persisted by the
+    /// settings UI. Serialized so the worker config can carry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
 }
 
 impl ProviderConfig {
@@ -125,6 +129,7 @@ impl ProviderConfig {
             thinking_budget: None,
             disable_prompt_cache: false,
             preserve_thinking: false,
+            temperature: None,
         }
     }
 
@@ -151,6 +156,11 @@ impl ProviderConfig {
         }
         if self.model.trim().is_empty() {
             return Err(LlmError::EmptyModel);
+        }
+        if let Some(t) = self.temperature {
+            if !t.is_finite() || !(0.0..=2.0).contains(&t) {
+                return Err(LlmError::Parse("invalid temperature"));
+            }
         }
         if self.context_limit == Some(0) {
             return Err(LlmError::Parse("invalid context limit"));
@@ -397,6 +407,24 @@ pub fn build_request(
 ) -> Result<HttpRequest, LlmError> {
     cfg.validate()?;
     cfg.validate_secret(api_key)?;
+    let mut body = text_request_body(cfg, history)?;
+    if cfg.kind != ProviderKind::Google {
+        body["stream"] = false.into();
+        if let Some(body) = body.as_object_mut() {
+            body.remove("stream_options");
+        }
+    }
+    let mut req = build_raw_request(cfg, &body, api_key)?;
+    if cfg.kind == ProviderKind::Google {
+        req.url = req
+            .url
+            .replace(":streamGenerateContent?alt=sse", ":generateContent");
+    }
+    Ok(req)
+}
+
+/// Format a text-only inference request without conversation tools.
+fn text_request_body(cfg: &ProviderConfig, history: &[ChatMessage]) -> Result<Value, LlmError> {
     if !history.iter().any(|m| m.role != Role::System) {
         return Err(LlmError::EmptyHistory);
     }
@@ -424,21 +452,8 @@ pub fn build_request(
         )
         .collect::<Vec<_>>()
         .join("\n\n");
-    let mut body = wire::request(cfg, &system, &messages, &[])
-        .map_err(|_| LlmError::Parse("Goose request formatting failed"))?;
-    if cfg.kind != ProviderKind::Google {
-        body["stream"] = false.into();
-        if let Some(body) = body.as_object_mut() {
-            body.remove("stream_options");
-        }
-    }
-    let mut req = build_raw_request(cfg, &body, api_key)?;
-    if cfg.kind == ProviderKind::Google {
-        req.url = req
-            .url
-            .replace(":streamGenerateContent?alt=sse", ":generateContent");
-    }
-    Ok(req)
+    wire::request(cfg, &system, &messages, &[])
+        .map_err(|_| LlmError::Parse("Goose request formatting failed"))
 }
 
 fn request_base_url(cfg: &ProviderConfig) -> Result<String, LlmError> {

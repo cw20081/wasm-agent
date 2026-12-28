@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         wasm-agent provider bridge
 // @namespace    wasm-agent
-// @version      1.5.10
+// @version      1.5.11
 // @downloadURL  https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @updateURL    https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @description  OAuth and HTTP bridge for the wasm-agent application
@@ -89,11 +89,13 @@ void (async () => {
   });
   const allowedOrigins = await storedOrigins('wasm-agent:allowedOrigins', defaultAllowedOrigins);
   const targetOrigins = await storedOrigins('wasm-agent:targetOrigins', defaultTargetOrigins);
+  const zh = (navigator.language || '').toLowerCase().startsWith('zh');
+  const L = (en, tw) => zh ? tw : en;
   const configureOrigins = async (key, current, label) => {
-    const input = prompt(label + ' (exact origins, comma separated; empty = defaults)', current.join(', '));
+    const input = prompt(label + L(' (exact origins, comma separated; empty = defaults)', '（完整來源，逗號分隔；留空 = 預設值）'), current.join(', '));
     if (input === null) return false;
     const origins = input.split(/[\s,]+/).filter(Boolean);
-    if (!origins.every(validOrigin)) { alert('Invalid origin: use exact https origins (http only for loopback).'); return false; }
+    if (!origins.every(validOrigin)) { alert(L('Invalid origin: use exact https origins (http only for loopback).', '來源格式不正確：請填完整 https 來源（http 僅限本機）。')); return false; }
     await gmSet(key, JSON.stringify(origins));
     return true;
   };
@@ -103,20 +105,20 @@ void (async () => {
   // saved without the user confirming the edit.
   if (location.hash === '#wasm-agent-userscript-config') {
     const savedApp = await configureOrigins('wasm-agent:allowedOrigins', allowedOrigins,
-      'wasm-agent app origins (allowedOrigins)');
+      L('wasm-agent app origins (allowedOrigins)', 'wasm-agent 應用程式來源 (allowedOrigins)'));
     const savedTarget = await configureOrigins('wasm-agent:targetOrigins', targetOrigins,
-      'wasm-agent target origins (targetOrigins, empty = any https)');
-    if (savedApp || savedTarget) alert('Saved. Reload the app and target pages without the config fragment.');
+      L('wasm-agent target origins (targetOrigins, empty = any https)', 'wasm-agent 目標來源 (targetOrigins，留空 = 任意 https)'));
+    if (savedApp || savedTarget) alert(L('Saved. Reload the app and target pages without the config fragment.', '已儲存。請移除設定片段後重新載入應用程式與目標頁面。'));
     return;
   }
   const registerMenu = typeof GM_registerMenuCommand === 'function' ? GM_registerMenuCommand
     : (typeof GM !== 'undefined' && typeof GM.registerMenuCommand === 'function' ? GM.registerMenuCommand.bind(GM) : null);
-  registerMenu?.('wasm-agent: set app origins', () =>
-    void configureOrigins('wasm-agent:allowedOrigins', allowedOrigins, 'wasm-agent app origins (allowedOrigins)')
-      .then(saved => { if (saved) alert('Saved. Reload the app and target pages.'); }));
-  registerMenu?.('wasm-agent: set target origins', () =>
-    void configureOrigins('wasm-agent:targetOrigins', targetOrigins, 'wasm-agent target origins (targetOrigins, empty = any https)')
-      .then(saved => { if (saved) alert('Saved. Reload the app and target pages.'); }));
+  registerMenu?.(L('wasm-agent: set app origins', 'wasm-agent：設定應用程式來源'), () =>
+    void configureOrigins('wasm-agent:allowedOrigins', allowedOrigins, L('wasm-agent app origins (allowedOrigins)', 'wasm-agent 應用程式來源 (allowedOrigins)'))
+      .then(saved => { if (saved) alert(L('Saved. Reload the app and target pages.', '已儲存。請重新載入應用程式與目標頁面。')); }));
+  registerMenu?.(L('wasm-agent: set target origins', 'wasm-agent：設定目標來源'), () =>
+    void configureOrigins('wasm-agent:targetOrigins', targetOrigins, L('wasm-agent target origins (targetOrigins, empty = any https)', 'wasm-agent 目標來源 (targetOrigins，留空 = 任意 https)'))
+      .then(saved => { if (saved) alert(L('Saved. Reload the app and target pages.', '已儲存。請重新載入應用程式與目標頁面。')); }));
   // A target page may redirect to another host (renamed or regional sites, login hops, CDNs). The agent can
   // already navigate to any https site, so following a redirect grants it nothing extra. Redirects are still
   // refused when they downgrade https to http or land on the app itself / OpenAI. Set to false to require
@@ -162,9 +164,9 @@ void (async () => {
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = 'ed8538ab04ea326301dce10938c72cf35279c9ae7fa0cd3d6c3175285a5df256';
+  const companionBuildHash = '8a42d94742aecbf021e09377dfcdfa843e975862daa4b6e8f3560d96c6786a25';
   const companionIdentity = () => ({kind: 'userscript',
-    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.10',
+    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.11',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
   /* BROWSER_BLOCK */
 

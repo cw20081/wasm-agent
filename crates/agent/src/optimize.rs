@@ -664,6 +664,10 @@ pub struct Evidence {
     pub bound_tools: Vec<String>,
     pub intents: Vec<String>,
     pub constraint: String,
+    /// Draft recipe text for the review UI; filled by list_drafts,
+    /// never trusted from the evidence file.
+    #[serde(default, skip_deserializing)]
+    pub content: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -740,6 +744,7 @@ pub async fn review(fs: &dyn Fs, episodes: Vec<Episode>) -> Result<ReviewReport,
             constraint:
                 "只能呼叫綁定工具；每次呼叫仍走一般授權派發（卡片、陌生網域、browser controller 過濾詞）；此約束只能縮小權限"
                     .into(),
+            content: yaml.clone(),
         };
         let existing_yaml = fs.read(&format!("{DRAFTS_DIR}/{slug}.yaml")).await?;
         let existing_evidence = fs
@@ -799,8 +804,12 @@ pub async fn list_drafts(fs: &dyn Fs) -> Result<Vec<Evidence>, String> {
             && let Some(text) = fs
                 .read(&format!("{DRAFTS_DIR}/{slug}.evidence.json"))
                 .await?
-            && let Ok(evidence) = serde_json::from_str::<Evidence>(&text)
+            && let Ok(mut evidence) = serde_json::from_str::<Evidence>(&text)
         {
+            evidence.content = fs
+                .read(&format!("{DRAFTS_DIR}/{slug}.yaml"))
+                .await?
+                .unwrap_or_default();
             out.push(evidence);
         }
     }
@@ -840,6 +849,22 @@ pub async fn enabled_pins(fs: &dyn Fs) -> Result<BTreeMap<String, String>, Strin
             hash.map(|h| (slug, h))
         })
         .collect())
+}
+
+/// Human rejection: delete the pending draft pair. Enabled recipes and
+/// the registry are untouched.
+pub async fn reject(fs: &dyn Fs, slug: &str) -> Result<(), String> {
+    if !valid_slug(slug) {
+        return Err("草稿名稱不合法".into());
+    }
+    let yaml = format!("{DRAFTS_DIR}/{slug}.yaml");
+    let evidence = format!("{DRAFTS_DIR}/{slug}.evidence.json");
+    if fs.read(&evidence).await?.is_none() && fs.read(&yaml).await?.is_none() {
+        return Err(format!("找不到待審草稿：{slug}"));
+    }
+    fs.delete(&yaml).await?;
+    fs.delete(&evidence).await?;
+    Ok(())
 }
 
 /// Human approval: verify the draft still matches its evidence hash
@@ -942,29 +967,68 @@ pub async fn record_observation(fs: &dyn Fs, mark: Observation) -> Result<usize,
     Ok(repeats)
 }
 
+/// Knowledge draft compiled from the same retrospective evidence as a
+/// recipe draft: what the procedure is, why, and its constraint. It is
+/// queued as a memory candidate (kind=knowledge) and only becomes a
+/// searchable fact after human approval — the same review queue as
+/// preferences and recipe drafts, so nothing piles up elsewhere.
+pub fn knowledge_draft(evidence: &Evidence) -> (String, String) {
+    let title = evidence
+        .intents
+        .first()
+        .cloned()
+        .unwrap_or_else(|| evidence.slug.clone());
+    let note = serde_json::json!({
+        "id": format!("sop/{}", evidence.slug),
+        "title": title,
+        "content": format!(
+            "Repeated successful procedure ({} bound tools: {}). Constraint: {}. Evidence intents: {}",
+            evidence.bound_tools.len(),
+            evidence.bound_tools.join(", "),
+            evidence.constraint,
+            evidence.intents.join("; ")
+        ),
+        "kind": "pattern",
+        "aliases": [evidence.slug],
+        "tags": ["retrospective", "sop"],
+        "sources": evidence.sessions.iter().map(|s| format!("session {s}")).collect::<Vec<_>>(),
+        "verified": false,
+        "status": "active",
+        "relations": [],
+    });
+    (evidence.slug.clone(), note.to_string())
+}
 pub fn report_text(report: &ReviewReport) -> String {
-    let mut lines = vec![format!(
-        "自動優化復盤完成：檢查 {} 個 episode，歸類成 {} 種流程。",
-        report.episodes, report.clusters
+    let mut lines = vec![ui_i18n::f(
+        "ui.optimize.report_done",
+        &[
+            ("episodes", report.episodes.to_string()),
+            ("clusters", report.clusters.to_string()),
+        ],
     )];
     if report.drafts.is_empty() {
-        lines.push("沒有流程達到產草稿門檻（同一流程成功至少 3 次），只留觀察。".into());
+        lines.push(ui_i18n::t("ui.optimize.report_none").into());
     }
     for draft in &report.drafts {
-        lines.push(format!(
-            "待審草稿 {}：成功 {}/{} 次、{} 個 session、綁定工具 {}。證據與約束在設定 → 流程配方 → 自動優化待審區；核准前不會生效。可用 /optimize enable {} 啟用。",
-            draft.slug,
-            draft.successes,
-            draft.episodes,
-            draft.sessions.len(),
-            draft.bound_tools.join(", "),
-            draft.slug
+        lines.push(ui_i18n::f(
+            "ui.optimize.report_draft",
+            &[
+                ("slug", draft.slug.clone()),
+                ("successes", draft.successes.to_string()),
+                ("episodes", draft.episodes.to_string()),
+                ("sessions", draft.sessions.len().to_string()),
+                ("tools", draft.bound_tools.join(", ")),
+            ],
         ));
     }
     for observation in &report.observations {
-        lines.push(format!("觀察：{observation}"));
+        lines.push(ui_i18n::f(
+            "ui.optimize.observation",
+            &[("text", observation.clone())],
+        ));
     }
-    lines.join("\n")
+    lines.join("
+")
 }
 
 pub fn drafts_json(drafts: &[Evidence], pins: &BTreeMap<String, String>) -> Value {

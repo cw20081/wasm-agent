@@ -45,8 +45,10 @@ export function NetworkSettings({tr,packages}){
     {registeredProxySchemes().length>0&&<>
       <InfoHeading text={tr('ui.proxy.carrier_title')} hint={tr('ui.proxy.description')}/>
       {registeredProxySchemes().map(row=><Group key={row.scheme}><Text size="sm">{row.scheme}:// → {row.targetScheme}://</Text>
-        {row.plugins.map(plugin=><Button key={plugin.id} variant={row.selected===plugin.id?'filled':'subtle'} size="compact-xs"
-          onClick={()=>selectProxyScheme(row.scheme,plugin.id)}>{plugin.name}</Button>)}
+        {row.plugins.length>1
+          ? row.plugins.map(plugin=><Button key={plugin.id} variant={row.selected===plugin.id?'filled':'subtle'} size="compact-xs"
+              onClick={()=>selectProxyScheme(row.scheme,plugin.id)}>{plugin.name}</Button>)
+          : <Text size="sm" c="dimmed">{row.plugins[0]?.name}</Text>}
       </Group>)}
     </>}
     {grantPlugins.map(pkg=><Paper key={pkg.id} withBorder radius="md" p="sm" data-plugin-block={pkg.id}>

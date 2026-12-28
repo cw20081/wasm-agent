@@ -126,6 +126,10 @@ fn valid_choice(response: &Value, question: &str, options: &[&str]) -> bool {
 }
 
 impl Broker {
+    pub(crate) fn decision_enabled(&self) -> Result<bool, BrokerError> {
+        Ok(self.system_one_settings()?.is_some_and(|settings| settings.enabled))
+    }
+
     fn system_one_settings(&self) -> Result<Option<Settings>, BrokerError> {
         let (file, _) = self.profile_file()?;
         let Some(blob) = file.blobs.get(LABEL) else { return Ok(None) };

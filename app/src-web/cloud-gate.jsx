@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { changeSession, detachSession, linked, sessionStatus } from './cloud-session.js';
 
 export function CloudGate({ gate, prefs }) {
-  const t = (en, zh) => (prefs.locale === 'en' ? en : zh);
+  const t = key => globalThis.wasmAgentTranslate?.(key) ?? key;
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const { client, pending } = gate;
@@ -22,23 +22,11 @@ export function CloudGate({ gate, prefs }) {
   const reason = error || gate.error;
   const message =
     {
-      'Cloud workspace in use': t('Cloud workspace in use', '其他裝置正在使用此雲端工作區'),
-      'Cloud session changed. Reopen the workspace.': t(
-        'Cloud session changed. Reopen the workspace.',
-        '工作階段已更換，請重新開啟工作區。',
-      ),
-      'Open the cloud session to continue.': t(
-        'Open the cloud session to continue.',
-        '請開啟雲端工作階段以繼續。',
-      ),
-      'Close the other workspace tab and retry.': t(
-        'Close the other workspace tab and retry.',
-        '請關閉其他工作區分頁再重試。',
-      ),
-      'ui.maintenance.other_tabs': t(
-        'Close the other workspace tab and retry.',
-        '請關閉其他工作區分頁再重試。',
-      ),
+      'Cloud workspace in use': t('ui.inline.cloud_workspace_in_use.8d27cead'),
+      'Cloud session changed. Reopen the workspace.': t('ui.inline.cloud_session_changed_reopen_the_workspa.f1496294'),
+      'Open the cloud session to continue.': t('ui.inline.open_the_cloud_session_to_continue.33c9b731'),
+      'Close the other workspace tab and retry.': t('ui.inline.close_the_other_workspace_tab_and_retry.b852683e'),
+      'ui.maintenance.other_tabs': t('ui.inline.close_the_other_workspace_tab_and_retry.b852683e'),
     }[reason] || reason;
   const submit = async (event) => {
     event.preventDefault();
@@ -50,7 +38,7 @@ export function CloudGate({ gate, prefs }) {
     try {
       if (action === 'detach') {
         if (
-          !confirm(t('Continue locally without cloud sync?', '確定要解除連結並離線使用本機副本？'))
+          !confirm(t('ui.inline.continue_locally_without_cloud_sync.e97e6e25'))
         )
           return;
         await detachSession(client);
@@ -59,10 +47,7 @@ export function CloudGate({ gate, prefs }) {
           action === 'recover'
             ? () =>
                 confirm(
-                  t(
-                    'Confirm the old device and its background jobs have stopped. Unsynced edits remain on that device. Recover?',
-                    '請確認原裝置和背景任務已停止。未同步的修改會留在原裝置。確定要接管嗎？',
-                  ),
+                  t('ui.inline.confirm_the_old_device_and_its_backgroun.a508359d'),
                 )
             : undefined;
         await changeSession(client, { credentials, recover, release: closing });
@@ -79,11 +64,11 @@ export function CloudGate({ gate, prefs }) {
       id="cloud-gate"
       style={{ maxWidth: 520, margin: '10vh auto', padding: 24, overflow: 'auto' }}
     >
-      <h2>{t('Exclusive cloud session', '獨佔雲端工作階段')}</h2>
-      <p role="status">{waiting ? t('Synchronizing…', '同步中…') : message}</p>
+      <h2>{t('ui.inline.exclusive_cloud_session.ae22e351')}</h2>
+      <p role="status">{waiting ? t('ui.inline.synchronizing.91b9655b') : message}</p>
       {!!status?.conflicts && (
         <p>
-          {t('Conflicts saved separately: ', '已另存衝突版本數量 ')}
+          {t('ui.inline.conflicts_saved_separately.763e6f99')}
           {status.conflicts}
         </p>
       )}
@@ -91,10 +76,10 @@ export function CloudGate({ gate, prefs }) {
         <form onSubmit={submit}>
           <fieldset disabled={waiting}>
             <button id="cloud-open" value="open">
-              {closing ? t('Retry handoff', '重試交接') : t('Open session', '開啟工作階段')}
+              {closing ? t('ui.inline.retry_handoff.96aa95c8') : t('ui.inline.open_session.0e0db177')}
             </button>
             <details>
-              <summary>{t('Renew credentials', '更新連線憑證')}</summary>
+              <summary>{t('ui.inline.renew_credentials.52f41f24')}</summary>
               {(status.kind === 'drive'
                 ? ['token']
                 : ['accessKeyId', 'secretAccessKey', 'sessionToken']
@@ -107,19 +92,19 @@ export function CloudGate({ gate, prefs }) {
             </details>
             {!closing && (
               <button id="cloud-recover" value="recover">
-                {t('Recover stopped device', '接管已停止的裝置')}
+                {t('ui.inline.recover_stopped_device.8cb61f5d')}
               </button>
             )}
             {status.phase === 'standby' && (
               <button id="cloud-detach" value="detach">
-                {t('Disconnect', '解除連結')}
+                {t('ui.inline.disconnect.07e11f32')}
               </button>
             )}
           </fieldset>
         </form>
       )}
       <button disabled={waiting} onClick={() => location.reload()}>
-        {t('Lock', '鎖定')}
+        {t('ui.inline.lock.fffb6140')}
       </button>
     </main>
   );

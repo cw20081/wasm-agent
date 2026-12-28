@@ -46,15 +46,15 @@ export function ProviderDialog({bases,apply,edit,setup, opened, close, save, pro
         {opened&&p.privateMode&&<DiscoverModels {...{p,apply,tr}}/>}
         <SimpleGrid cols={{base:1,sm:2}} spacing="md">
           {!p.privateMode&&<NativeSelect id="provider-transport" label={tr('ui.connection.14970c1f')} description={tr('ui.provider.transport_help')} data={[...(!usable?[{value:'',label:tr('ui.proxy.unavailable'),disabled:true}]:[]),...transports]} value={usable?(p.transport||'direct'):''} onChange={e=>set('transport',e.currentTarget.value)} />}
-          {!p.privateMode&&<NativeSelect id="provider-login" label={tr('ui.chatgpt_login.38f3aa39')} description={tr('ui.provider.login_help')} data={[{value:'callback',label:'OAuth callback'},{value:'device',label:tr('ui.device_code.43578bdf')}]} value={p.login||'callback'} onChange={e=>set('login',e.currentTarget.value)} />}
-          <TextInput id="provider-max" label={tr('ui.maximum_output_tokens.08fe86cc')} type="number" min="1" value={p.max??''} onChange={e=>set('max',e.currentTarget.value)} />
-          <TextInput id="provider-budget" label={tr('ui.thinking_budget.21dd8dc9')} description={tr('ui.provider.budget_help')} type="number" min="0" value={p.budget??''} onChange={e=>set('budget',e.currentTarget.value)} />
+          {!p.privateMode&&kind==='chatgptplan' && <NativeSelect id="provider-login" label={tr('ui.chatgpt_login.38f3aa39')} description={tr('ui.provider.login_help')} data={[{value:'callback',label:'OAuth callback'},{value:'device',label:tr('ui.device_code.43578bdf')}]} value={p.login||'callback'} onChange={e=>set('login',e.currentTarget.value)} />}
+          {kind!=='chatgptplan' && <TextInput id="provider-max" label={tr('ui.maximum_output_tokens.08fe86cc')} type="number" min="1" value={p.max??''} onChange={e=>set('max',e.currentTarget.value)} />}
+          {['anthropic','google'].includes(kind) && <TextInput id="provider-budget" label={tr('ui.thinking_budget.21dd8dc9')} description={tr('ui.provider.budget_help')} type="number" min="0" value={p.budget??''} onChange={e=>set('budget',e.currentTarget.value)} />}
           <TextInput id="provider-context-limit" label={tr('ui.context.limit')} description={tr('ui.context.override_help')} type="number" min="1" value={p.context??''} onChange={e=>set('context',e.currentTarget.value)} />
         </SimpleGrid>
         <Stack gap="xs">
-          <Checkbox id="provider-auth" label={tr('ui.api_key_required.39baee3a')} checked={!!p.auth} onChange={e=>p.privateMode?apply({auth:e.currentTarget.checked,secret:''}):set('auth',e.currentTarget.checked)} />
-          <Checkbox id="provider-cache" label={tr('ui.disable_prompt_cache.e2628405')} checked={!!p.cache} onChange={e=>set('cache',e.currentTarget.checked)} />
-          <Checkbox id="provider-thinking" label={tr('ui.preserve_reasoning_context.951f362d')} checked={!!p.thinking} onChange={e=>set('thinking',e.currentTarget.checked)} />
+          {kind!=='chatgptplan' && <Checkbox id="provider-auth" label={tr('ui.api_key_required.39baee3a')} checked={!!p.auth} onChange={e=>p.privateMode?apply({auth:e.currentTarget.checked,secret:''}):set('auth',e.currentTarget.checked)} />}
+          {['anthropic','openrouter'].includes(kind) && <Checkbox id="provider-cache" label={tr('ui.disable_prompt_cache.e2628405')} checked={!!p.cache} onChange={e=>set('cache',e.currentTarget.checked)} />}
+          {['openai','openrouter'].includes(kind) && <Checkbox id="provider-thinking" label={tr('ui.preserve_reasoning_context.951f362d')} checked={!!p.thinking} onChange={e=>set('thinking',e.currentTarget.checked)} />}
         </Stack>
         {setup&&<Checkbox id="vault-key-only" label={tr('ui.vault.only')} description={tr('ui.vault.warning')} checked={!!p.keyOnly} onChange={e=>set('keyOnly',e.currentTarget.checked)}/>}
         <Group justify="flex-end"><Button id="provider-cancel" variant="default" onClick={close}>{tr('ui.cancel.2cd0f3be')}</Button><Button type="submit" disabled={!usable}>{tr('ui.save.dba44ed3')}</Button></Group>

@@ -1,4 +1,3 @@
-import {Icon} from './icon.jsx';
 import React, { useMemo, useRef, useState } from 'react';
 import { Modal } from '@mantine/core';
 import { amount, maxBytes, readTable, summarize } from './table-report.mjs';
@@ -27,33 +26,6 @@ function Chart({ report }) {
         </div>
       ))}
     </div>
-  );
-}
-
-export function FirstReport({ tr, open }) {
-  const table = readTable(sample(tr));
-  const report = summarize(table, table.group, table.metric);
-  return (
-    <section className="first-report">
-      <small>
-        <b>WASM AGENT</b>　/　{tr('ui.table.local')}
-      </small>
-      <h2>{tr('ui.table.headline')}</h2>
-      <p>{tr('ui.table.intro')}</p>
-      <div className="sample-report">
-        <div>
-          {tr('ui.table.example')}
-          <strong>{amount(report.total)}</strong>
-        </div>
-        <Chart report={report} />
-      </div>
-      <button type="button" className="report-primary" onClick={() => open(sample(tr))}>
-        {tr('ui.table.try')} <Icon name="arrow" size={16}/>
-      </button>
-      <button type="button" onClick={() => open('')}>
-        {tr('ui.table.import')}
-      </button>
-    </section>
   );
 }
 
@@ -95,7 +67,7 @@ function SummaryCopy({ draft, tr }) {
   );
 }
 
-function Analysis({ table, tr, onDraft, setup }) {
+function Analysis({ table, tr, onDraft }) {
   const [masked, setMasked] = useState(false);
   const [group, setGroup] = useState(table.group);
   const [metric, setMetric] = useState(table.metric);
@@ -178,7 +150,6 @@ function Analysis({ table, tr, onDraft, setup }) {
         <SummaryCopy key={draft} draft={draft} tr={tr} />
         {onDraft && (
           <button type="button" onClick={() => onDraft(draft)}>
-            {setup && tr('ui.create_vault.86b2c6d2') + ' · '}
             {tr('ui.table.draft')}
           </button>
         )}
@@ -190,7 +161,7 @@ function Analysis({ table, tr, onDraft, setup }) {
   );
 }
 
-export function ReportDialog({ source, tr, onClose, onDraft, setup }) {
+export function ReportDialog({ source, tr, onClose, onDraft }) {
   const [text, setText] = useState(source);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -231,7 +202,7 @@ export function ReportDialog({ source, tr, onClose, onDraft, setup }) {
         <p>{tr('ui.table.help')}</p>
         {result.table ? (
           <>
-            <Analysis setup={setup} table={result.table} tr={tr} onDraft={onDraft} />
+            <Analysis table={result.table} tr={tr} onDraft={onDraft} />
             <button type="button" onClick={() => setResult({})}>
               {tr('ui.table.edit')}
             </button>

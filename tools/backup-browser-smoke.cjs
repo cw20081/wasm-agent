@@ -52,6 +52,10 @@ const snapshot=page=>page.evaluate(async()=>{
     return;
   }
   browser=await (process.env.KEY_ONLY_FIREFOX?firefox:chromium).launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox']});
+  if(process.env.KNOWLEDGE_ROUTE_E2E){
+    await require('./knowledge-routing-browser-smoke.cjs')({browser,origin:origin+scope,ready,fixture:extra=>fixture(origin,extra)});
+    return;
+  }
   if(process.env.TABLE_E2E){
     await require("./table-browser-smoke.cjs")({browser,origin:origin+scope,ready});
     return;
@@ -74,6 +78,10 @@ const snapshot=page=>page.evaluate(async()=>{
   }
   if(process.env.CAPABILITY_E2E){
     await require('./capability-browser-e2e.cjs')({browser,origin:origin+scope,ready,fix});
+    return;
+  }
+  if(process.env.AGENT_SKILLS_E2E){
+    await require('./agent-skills-browser-smoke.cjs')({browser,origin:origin+scope,ready,fixture:extra=>fixture(origin,extra)});
     return;
   }
   if(process.env.DOCUMENT_E2E){

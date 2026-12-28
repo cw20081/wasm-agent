@@ -111,7 +111,42 @@ pub async fn workspace_shortcuts(fs: &dyn crate::Fs) -> Result<Vec<Shortcut>, St
         .map(Option::unwrap_or_default)
 }
 
-pub const HELP: &str = "/export 匯出目前對話為加密檔（同一 vault 才能開啟）\n/import 工作區路徑：匯入加密檔或 Goose JSON 為新對話（純文字紀錄）\n/clear 清除目前對話\n/context 查看上下文預算估算\n/compact 摘要上下文（會呼叫模型）\n/mode [auto|approve|smart|review|chat] 查看或切換權限\n/worker [模型|inherit] [none|minimal|low|medium|high|xhigh] 查看或切換子代理模型\n/model [模型] [none|minimal|low|medium|high|xhigh] 查看或切換模型與推理強度\n/plan 需求：只產生計畫\n/recipe 路徑 [參數 JSON]\n/skill 名稱 [需求]\n/skills [名稱…] 列出或載入技能\n/prompts [--extension server] 列出 MCP prompts\n/prompt server/name [--info | key=value ... | JSON] 執行 MCP prompt\n/optimize [list | enable 草稿名] 復盤過去對話，歸類重複流程並產生待審 recipe 草稿；enable 核准啟用\n// 送出以 / 開頭的普通訊息";
+/// Plain-language description key per builtin command; the UI renders
+/// it in the current locale next to the command name.
+pub fn description_key(name: &str) -> &'static str {
+    match name {
+        "/help" | "/?" => "ui.command.help",
+        "/clear" => "ui.command.clear",
+        "/compact" => "ui.command.compact",
+        "/context" => "ui.command.context",
+        "/checkpoint" => "ui.command.checkpoint",
+        "/pin" => "ui.command.pin",
+        "/unpin" => "ui.command.unpin",
+        "/mode" => "ui.command.mode",
+        "/model" => "ui.command.model",
+        "/worker" => "ui.command.worker",
+        "/plan" => "ui.command.plan",
+        "/recipe" => "ui.command.recipe",
+        "/skill" => "ui.command.skill",
+        "/skills" => "ui.command.skills",
+        "/prompts" => "ui.command.prompts",
+        "/prompt" => "ui.command.prompt",
+        "/export" => "ui.command.export",
+        "/import" => "ui.command.import",
+        "/optimize" => "ui.command.optimize",
+        _ => "",
+    }
+}
+
+pub fn help_text() -> String {
+    let mut lines: Vec<String> = BUILTINS
+        .iter()
+        .map(|(name, _)| format!("{name} {}", ui_i18n::t(description_key(name))))
+        .collect();
+    lines.push(format!("// {}", ui_i18n::t("ui.command.slash_escape")));
+    lines.join("
+")
+}
 
 pub fn parse(text: &str) -> Result<Command<'_>, String> {
     let text = text.trim();
@@ -127,7 +162,7 @@ pub fn parse(text: &str) -> Result<Command<'_>, String> {
         if rest.is_empty() {
             Ok(())
         } else {
-            Err(format!("{name} 不接受參數"))
+            Err(ui_i18n::f("ui.command.no_args", &[("name", name.into())]))
         }
     };
     Ok(match name {
@@ -152,7 +187,7 @@ pub fn parse(text: &str) -> Result<Command<'_>, String> {
         "/context" => {
             Command::Context(if rest.is_empty(){None}else{
                 Some(rest.parse::<usize>().ok().filter(|p|(40..=95).contains(p))
-                    .ok_or("用法：/context [40–95|summary]")?)
+                    .ok_or_else(|| ui_i18n::t("ui.command.usage_context").to_owned())?)
             })
         }
         "/checkpoint" => {
@@ -162,7 +197,7 @@ pub fn parse(text: &str) -> Result<Command<'_>, String> {
         "/pin" | "/unpin" => {
             let index = if rest.is_empty() { None } else {
                 Some(rest.parse::<usize>().ok().filter(|index| *index > 0)
-                    .ok_or("用法：/pin [使用者訊息編號] 或 /unpin [使用者訊息編號]")?)
+                    .ok_or_else(|| ui_i18n::t("ui.command.usage_pin").to_owned())?)
             };
             Command::PinRequest { index, pinned: name == "/pin" }
         }
@@ -173,7 +208,7 @@ pub fn parse(text: &str) -> Result<Command<'_>, String> {
             "approve" => Some(GooseMode::Approve),
             "smart" | "smart_approve" => Some(GooseMode::SmartApprove),
             "chat" => Some(GooseMode::Chat),
-            _ => return Err("用法：/mode [auto|approve|smart|review|chat]".into()),
+            _ => return Err(ui_i18n::t("ui.command.usage_mode").into()),
         }),
         "/model" | "/worker" => {
             let mut words = rest.split_whitespace();
@@ -184,7 +219,7 @@ pub fn parse(text: &str) -> Result<Command<'_>, String> {
                     !["none", "minimal", "low", "medium", "high", "xhigh"].contains(&e)
                 })
             {
-                return Err("用法：/worker [模型|inherit] [none|minimal|low|medium|high|xhigh] 查看或切換子代理模型\n/model [模型] [none|minimal|low|medium|high|xhigh]".into());
+                return Err(ui_i18n::t("ui.command.usage_model").into());
             }
             if text.starts_with("/worker") {
                 Command::Worker { name, effort }
@@ -193,7 +228,7 @@ pub fn parse(text: &str) -> Result<Command<'_>, String> {
             }
         }
         "/plan" | "/recipe" | "/skill" | "/prompt" if rest.is_empty() => {
-            return Err(format!("{name} 需要參數；輸入 /help 查看用法"));
+            return Err(ui_i18n::f("ui.command.needs_args", &[("name", name.into())]));
         }
         "/plan" => Command::Plan(rest),
         "/recipe" => Command::Recipe(rest),
@@ -203,9 +238,7 @@ pub fn parse(text: &str) -> Result<Command<'_>, String> {
         "/prompt" => Command::Prompt(rest),
         "/optimize" => Command::Optimize(rest),
         _ => {
-            return Err(format!(
-                "未知指令 {name}；輸入 /help 查看指令，或以 // 傳送普通訊息"
-            ));
+            return Err(ui_i18n::f("ui.command.unknown", &[("name", name.into())]));
         }
     })
 }
