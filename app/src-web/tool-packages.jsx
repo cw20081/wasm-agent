@@ -1,6 +1,6 @@
 import React,{useEffect,useLayoutEffect,useState} from 'react';
 import {Button,FileButton,Group,Paper,Progress,Stack,Switch,Text,Textarea,TextInput} from '@mantine/core';
-import {InfoHeading,InfoLabel,InfoTip} from './info-tip.jsx';
+import {InfoHeading} from './info-tip.jsx';
 import {PluginSchemeSettings} from './scheme-settings.jsx';
 import {bindPluginVault,changePackage,installPackage,installPackageSource,isSupportedPlugin,packages,pluginCapabilities,secretReferences,watchPackages,updateWorkspaceManifest,setPackageSandbox} from './tool-registry.js';
 import {clipboardGranted,networkGrants,revokeClipboardGrant,revokeNetworkGrant} from './plugin-network.js';
@@ -126,13 +126,9 @@ export function ToolPackages({tr,rows,client,onLaunchChange,runningIds=[],onForc
               perform(()=>changePackage(row.id,null));
           }}>{tr('ui.tools.remove')}</Button>
         </Group>
-        {row.workspaceManifest&&<Stack gap={2}>
-          <Group gap={4} wrap="nowrap">
-            <Switch style={{flexShrink:0}} label={tr('ui.tools.sandbox')} checked={row.sandbox!==false} disabled={busy}
-              onChange={event=>{const enabled=event.currentTarget.checked;perform(()=>setPackageSandbox(row.id,enabled));}}/>
-            <InfoTip text={tr(row.sandbox!==false?'ui.tools.sandbox_on_help':'ui.tools.sandbox_off_help')} label={tr('ui.tools.sandbox')}/>
-          </Group>
-        </Stack>}
+        {row.workspaceManifest&&<Switch label={tr('ui.tools.sandbox')} checked={row.sandbox!==false} disabled={busy}
+          description={tr(row.sandbox!==false?'ui.tools.sandbox_on_help':'ui.tools.sandbox_off_help')}
+          onChange={event=>{const enabled=event.currentTarget.checked;perform(()=>setPackageSandbox(row.id,enabled));}}/>}
         {row.workspaceManifest&&<NetworkGrants id={row.id} tr={tr}/>}
         {row.workspaceManifest&&row.headless&&<PluginSchemeSettings key={'schemes-'+row.id} tr={tr} pkg={row}/>}
         {row.workspaceLaunchDefaults&&client&&<LaunchSettings key={row.revision} pkg={row} client={client}
@@ -150,7 +146,7 @@ function LaunchSettings({pkg,client,tr,busy,perform,onSaved}) {
   },null,2)));
   if(draft===null)return <Button variant="default" disabled={busy} onClick={load}>{tr('ui.tools.launch_settings')}</Button>;
   return <Stack gap="xs">
-    <Textarea label={<InfoLabel text={tr('ui.tools.launch_settings')} hint={tr('ui.tools.launch_settings_help')}/>}
+    <Textarea label={tr('ui.tools.launch_settings')} description={tr('ui.tools.launch_settings_help')}
       value={draft} onChange={event=>setDraft(event.currentTarget.value)} autosize minRows={4} maxRows={16}
       spellCheck={false} styles={{input:{fontFamily:'monospace'}}}/>
     <Group gap="xs">

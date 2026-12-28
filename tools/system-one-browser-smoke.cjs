@@ -341,9 +341,47 @@ async function main() {
     const settingsTabs = page.locator('#settings').getByRole('tab');
     for (const tab of await settingsTabs.all()) {
       await tab.click();
-      const helpButtons = page.locator('#settings [data-info-tip]');
-      for (const helpButton of await helpButtons.all())
-        assert.equal(await helpButton.locator('svg[aria-hidden]').count(), 1);
+      const panel = page.locator('#settings [role=tabpanel]:visible');
+      if (await panel.locator('#browser-controller-transport').count()) {
+        await page.evaluate(() => dispatchEvent(new CustomEvent('wasm-agent-companions', {
+          detail: {...globalThis.wasmAgentCompanions, extensionBrowser:true},
+        })));
+        await panel.getByLabel(/使用無痕視窗|Use private window/).waitFor({state:'attached'});
+      }
+      // Include controls rendered inside collapsed settings groups.
+      await panel.locator('details').evaluateAll(groups => groups.forEach(group => {
+        if (group.closest('.settings-block')) group.open = true;
+      }));
+      await panel.locator('.settings-block-list > details[open]').evaluateAll(async groups => {
+        if (!groups.length) return;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      const issues = await panel.evaluate(root => {
+        const issues = [];
+        for (const body of root.querySelectorAll('.mantine-Switch-body')) {
+          if (!body.getClientRects().length) continue;
+          const track = body.querySelector('.mantine-Switch-track').getBoundingClientRect();
+          const label = body.querySelector('.mantine-Switch-label');
+          if (!label) continue;
+          const text = label.getBoundingClientRect();
+          if (text.left < track.right - 1 || text.top >= track.bottom)
+            issues.push('Switch label below track: ' + label.textContent);
+        }
+        for (const button of root.querySelectorAll('[data-info-tip]')) {
+          if (!button.getClientRects().length) continue;
+          const heading = button.closest('.info-heading')?.querySelector('h3');
+          if (!heading || !button.querySelector('svg[aria-hidden]')) {
+            issues.push('Detached help: ' + button.getAttribute('aria-label'));
+          } else {
+            const text = heading.getBoundingClientRect();
+            const icon = button.getBoundingClientRect();
+            if (icon.left < text.right - 1 || icon.bottom <= text.top || icon.top >= text.bottom)
+              issues.push('Help outside title row: ' + heading.textContent);
+          }
+        }
+        return issues;
+      });
+      assert.deepEqual(issues, [], 'Settings controls in ' + await tab.innerText());
       assert(await page.locator('#settings .settings-content').evaluate(content =>
         content.scrollWidth <= content.clientWidth + 1), 'Overflow in settings tab ' + await tab.innerText());
     }
