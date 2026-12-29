@@ -14,7 +14,7 @@ function streamReply(route, content) {
 }
 
 module.exports = async ({ browser, origin, ready }) => {
-  const { stages } = await import('../app/src-web/campaign.mjs');
+  const { stages } = await import('../app/projects/campaign/logic.mjs');
   const recovery = process.env.CAMPAIGN_RECOVERY === '1';
   const base = process.env.CAMPAIGN_BASE;
   assert(['127.0.0.1', 'localhost', '[::1]'].includes(new URL(base).hostname));
@@ -60,12 +60,14 @@ module.exports = async ({ browser, origin, ready }) => {
     await page.check('#vault-key-only');
     await page.click('#provider-form button[type=submit]');
     await page.click('#close-recovery');
-    await page.waitForSelector('.team-start');
+    await page.waitForSelector('#empty-state .shelf-open');
     await page.waitForTimeout(800);
     await mark('全新金鑰庫 · 啟動行銷團隊');
-    await page.click('.team-start');
+    await page.click('#empty-state .shelf-open');
+    await page.click('[data-app="campaign"]');
+    const teamFrame=page.frameLocator('.app-window iframe');
     for (const [name, value] of Object.entries({ brief, draft, budget, cta, terms }))
-      await page.fill('.team-form [name=' + name + ']', String(value));
+      await teamFrame.locator('.team-form [name=' + name + ']').fill(String(value));
     await mark('企業試用專案 · 送審文案與預算');
     if (recovery) {
       // Simulate pausing while the first request is in flight, then losing the network once.
@@ -73,12 +75,11 @@ module.exports = async ({ browser, origin, ready }) => {
       await page.route(base + '/chat/completions', async (route) => {
         seen++;
         if (seen === 1) {
-          await page.click('.team-run button');
+          await teamFrame.locator('#pause').click();
           return streamReply(route, 'Request a pilot for document Q&A.');
         }
         if (seen === 2) return route.abort();
         const input = assignmentInput(route.request().postDataJSON());
-        console.log('Agent turn',seen,input.assignment.slice(0,24));
         const content = input.assignment.startsWith('Paid media')
           ? '55'
           : input.assignment.startsWith('Strategist')
@@ -87,25 +88,25 @@ module.exports = async ({ browser, origin, ready }) => {
         return streamReply(route, content);
       });
     }
-    await page.click('.team-form button[type=submit]');
-    await page.getByText(/原稿含禁用詞/).waitFor();
+    await teamFrame.locator('.team-form button[type=submit]').click();
+    await teamFrame.getByText(/原稿含禁用詞/).waitFor();
     if (recovery) {
-      await page.waitForSelector('.team-resume');
+      await teamFrame.locator('.team-resume').waitFor();
       assert.equal(calls.length, 1);
-      assert.equal(await page.locator('.team-run section').count(), 1);
-      await page.click('.team-resume');
-      await page.waitForSelector('.team-resume');
+      assert.equal(await teamFrame.locator('.team-run section').count(), 1);
+      await teamFrame.locator('.team-resume').click();
+      await teamFrame.locator('.team-resume').waitFor();
       assert.equal(calls.length, 2);
-      assert.equal(await page.locator('.team-run section').count(), 1);
-      await page.click('.team-resume');
-      await page.waitForSelector('.team-open', {timeout:150000});
+      assert.equal(await teamFrame.locator('.team-run section').count(), 1);
+      await teamFrame.locator('.team-resume').click();
+      await teamFrame.locator('.team-open').waitFor({timeout:150000});
     }
     const outputs = {};
     let cursor = 0;
     for (const { id, needs, assignment } of stages) {
-      const row = page.locator('.team-run [data-role=' + id + ']');
-      await row.or(page.locator('.team-run [role=alert]')).first().waitFor({ timeout: 940000 });
-      assert.equal(await page.locator('.team-run [role=alert]').count(), 0, 'Rejected stage ' + id);
+      const row = teamFrame.locator('.team-run [data-role=' + id + ']');
+      await row.or(teamFrame.locator('.team-run [role=alert]')).first().waitFor({ timeout: 940000 });
+      assert.equal(await teamFrame.locator('.team-run [role=alert]').count(), 0, 'Rejected stage ' + id);
       const text = await row.locator('p').last().textContent();
       const label = await row.locator('p').first().innerText();
       console.log(id, text);
@@ -146,7 +147,7 @@ module.exports = async ({ browser, origin, ready }) => {
     );
     assert.equal(new Set(channelText).size, channelText.length);
     for (const text of channelText.slice(1)) assert(!text.includes(channelText[0]));
-    await page.click('.team-open');
+    await teamFrame.locator('.team-open').click();
     const frame = page.frameLocator('.app-window iframe');
     await frame.locator('header b').waitFor();
     const result = await frame.locator('body').innerText();
@@ -159,7 +160,7 @@ module.exports = async ({ browser, origin, ready }) => {
     await mark('檢查各渠道文案與投放預算');
     if (dir) {
       const download = page.waitForEvent('download');
-      await page.click('.app-actions button:nth-child(3)');
+      await page.click('.app-actions button:nth-child(4)');
       await (await download).saveAs(path.join(dir, 'campaign.html'));
     }
     await page.click('.app-save');
@@ -168,7 +169,7 @@ module.exports = async ({ browser, origin, ready }) => {
     await page.locator('.app-window [role=status]').filter({ hasText: '已儲存' }).waitFor();
     await page.click('.app-close');
     await page.keyboard.press('Escape');
-    await page.waitForSelector('.team-run', { state: 'detached' });
+    await teamFrame.locator('.team-run').waitFor({ state: 'detached' });
     await page.click('#new-session');
     await page.click('#local-sessions .shelf-open');
     await page.click('.resume-version');

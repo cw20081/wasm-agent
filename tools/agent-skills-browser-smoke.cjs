@@ -66,23 +66,27 @@ module.exports = async ({browser, origin, ready, fixture}) => {
       assert.match(JSON.stringify(payloads[0]), /Loaded Skill: document-qa/);
       await page.keyboard.press('Escape');
       await page.getByRole('button',{name:/^(Files|檔案)$/}).click();
-      await page.click('.composer-framework-popover .report-start');
+      await page.click('.composer-framework-popover .shelf-open');
+      await page.click('[data-app="numeric-report"]');
+      const reportFrame = page.frameLocator('.app-window iframe');
       output = JSON.stringify({title:'Fixture report',label:'Orchid coolant',value:'13',unit:'kg',order:'desc'});
-      await page.fill('.report-form input[name=task]','Compare loads');
-      await page.fill('.report-form input[name=sample]','Orchid coolant 13 kg');
-      await page.click('.report-form button[type=submit]');
-      await page.locator('.app-window iframe').waitFor();
+      await reportFrame.locator('.report-form input[name=task]').fill('Compare loads');
+      await reportFrame.locator('.report-form input[name=sample]').fill('Orchid coolant 13 kg');
+      await reportFrame.locator('.report-form button[type=submit]').click();
+      await page.locator('.app-save').waitFor();
       assert.equal(payloads.length,2);
       assert.match(JSON.stringify(payloads[1]),/blue reference card/);
       assert.match(JSON.stringify(payloads[1]), /Loaded Skill: numeric-report/);
       if (kind === 'google') {
         await page.click('.app-close');
         await page.getByRole('button',{name:/^(Files|檔案)$/}).click();
-        await page.click('.composer-framework-popover .team-start');
-        const {stages} = await import('../app/src-web/campaign.mjs');
+        await page.click('.composer-framework-popover .shelf-open');
+        await page.click('[data-app="campaign"]');
+        const teamFrame = page.frameLocator('.app-window iframe');
+        const {stages} = await import('../app/projects/campaign/logic.mjs');
         const brief = 'Invite IT managers to try document Q&A.';
         for (const [key,value] of Object.entries({brief,cta:'Request a pilot',budget:'321'}))
-          await page.fill('.team-form [name=' + key + ']',value);
+          await teamFrame.locator('.team-form [name=' + key + ']').fill(value);
         let role = 0;
         output = body => {
           const text=body.contents.at(-1).parts[0].text;
@@ -96,10 +100,10 @@ module.exports = async ({browser, origin, ready, fixture}) => {
           if(stage.id === 'strategy') return '1';
           return 'Delivery for ' + stage.id;
         };
-        await page.click('.team-form button[type=submit]');
-        await page.locator('.team-open').waitFor({timeout:150000});
-        await page.click('.team-open');
-        await page.locator('.app-window iframe').waitFor();
+        await teamFrame.locator('.team-form button[type=submit]').click();
+        await teamFrame.locator('.team-open').waitFor({timeout:150000});
+        await teamFrame.locator('.team-open').click();
+        await page.locator('.app-save').waitFor();
         assert.equal(role,stages.length);
         console.log('PASS Gemini campaign completed every role through the same destination');
       }

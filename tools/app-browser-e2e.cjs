@@ -125,6 +125,12 @@ module.exports = async function ({ browser, origin, ready, fix }) {
     await page.goto(origin);
     await unlock();
     await page.click('.app-start');
+    const fields=page.locator('.project-planner textarea:visible');
+    await fields.first().fill('計算總數');
+    await fields.last().fill('輸入\n計算\n顯示結果');
+    assert.equal(await page.locator('.project-flow li').count(),3);
+    await page.click('.project-planner button[type=submit]');
+
     assert((await page.inputValue('#prompt')).includes('網頁'));
     await page.fill('#prompt', '幫我做北倉補貨試算網頁，用滑桿調整目標庫存。現有 150 件，單價 25 元。');
     await page.click('#send');

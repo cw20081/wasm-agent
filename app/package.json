@@ -25,7 +25,7 @@
   },
   "private": true,
   "scripts": {
-    "build": "esbuild src-web/shell.jsx --loader:.md=text --bundle --format=esm --minify --outfile=generated/react-shell.js && esbuild src-web/plugin-binary-worker.js --bundle --format=iife --minify --outfile=generated/plugin-binary-worker.js && esbuild src-web/plugin-frame.js --loader:.txt=text --bundle --format=iife --minify --outfile=generated/plugin-frame.js && node ../tools/build-plugin-frame.mjs && esbuild src-web/code-editor.js --bundle --format=esm --minify --outfile=generated/code-editor.js"
+    "build": "node build-app-projects.mjs && esbuild src-web/shell.jsx --bundle --format=esm --minify --outfile=generated/react-shell.js && esbuild src-web/plugin-binary-worker.js --bundle --format=iife --minify --outfile=generated/plugin-binary-worker.js && esbuild src-web/plugin-frame.js --loader:.txt=text --bundle --format=iife --minify --outfile=generated/plugin-frame.js && node ../tools/build-plugin-frame.mjs && esbuild src-web/code-editor.js --bundle --format=esm --minify --outfile=generated/code-editor.js"
   },
   "devDependencies": {
     "@bytecodealliance/jco": "1.42.0"

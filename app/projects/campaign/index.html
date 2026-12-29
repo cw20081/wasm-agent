@@ -1,0 +1,24 @@
+<!doctype html><html><body>
+<h1 data-label="title"></h1>
+<form class="team-form">
+<p data-label="hint"></p>
+<label><span data-label="brief"></span><textarea required name="brief" rows="3" maxlength="1500"></textarea></label>
+<div class="pair">
+<label><span data-label="cta"></span><input name="cta" required maxlength="100"></label>
+<label><span data-label="budget"></span><input type="number" required name="budget" min="1" max="1000000000"></label>
+</div>
+<label><span data-label="draft"></span><textarea rows="2" name="draft" maxlength="500"></textarea></label>
+<label><span data-label="terms"></span><input name="terms" maxlength="200"></label>
+<details><summary data-label="route"></summary><div id="route"></div></details>
+<p id="privacy"></p>
+<button type="submit" id="submit" data-label="start"></button></form>
+<div class="team-run" hidden>
+<strong id="status" role="status"></strong><progress id="progress"></progress>
+<p id="rejected" data-label="rejected" hidden></p>
+<div id="outputs"></div>
+<button id="pause" data-label="pause"></button>
+<button id="resume" class="team-resume" data-label="resume" hidden></button>
+<button id="open" class="team-open" data-label="open" hidden></button>
+</div>
+<p id="error" role="alert"></p>
+</body></html>

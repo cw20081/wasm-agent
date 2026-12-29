@@ -410,6 +410,36 @@ const server = http.createServer(async (req,res) => {
     assert.deepEqual(fresh.verbatimRequests,[]);
     assert.equal(fresh.task,'Fresh task');
     console.log('PASS failed summary stops ACP dispatch, fresh chat makes no model call');
+    await page.evaluate(async()=>{
+      let dir=await navigator.storage.getDirectory();
+      for(const part of ['wasm-agent','workspace','apps','handoff'])
+        dir=await dir.getDirectoryHandle(part,{create:true});
+      const files={
+        'APP.md':'# Review\n~~~actions\n{"inspect":{"acp":"Third"}}\n~~~\n{{include index.html}}',
+        'index.html':`<html><body><button>Review</button><output></output><script>
+          document.querySelector('button').onclick=async()=>{
+            document.querySelector('output').textContent=await wasmAgentApp.run('inspect','Review the acceptance criteria');
+          };
+        </script></body></html>`,
+      };
+      for(const [file,text] of Object.entries(files)){
+        const writer=await (await dir.getFileHandle(file,{create:true})).createWritable();
+        await writer.write(text);
+        await writer.close();
+      }
+    });
+    await page.click('#new-session');
+    await page.locator('#empty-state .shelf-open').click();
+    await page.click('[data-app="apps/handoff/APP.md"]');
+    const handoff=page.frameLocator('.app-window iframe');
+    await handoff.locator('button').click();
+    const beforeReview=delegations.length;
+    await page.locator('.project-review button').last().click();
+    await handoff.locator('output').filter({hasText:'DELEGATED_three'}).waitFor();
+    assert.equal(delegations.length,beforeReview+1);
+    assert.equal(delegations.at(-1)[0],'three');
+    await page.click('.app-close');
+    console.log('PASS workspace app delegates to named ACP and receives result');
     await page.reload();
     await unlock();
     await connect();
@@ -437,27 +467,30 @@ const server = http.createServer(async (req,res) => {
     const menu=page.getByRole('button',{name:/^(Files|檔案)$/});
     const taskStart=delegations.length;
     await menu.click();
-    await page.click('.composer-framework-popover .report-start');
-    await page.fill('.report-form input[name=task]','Compare loads');
-    await page.fill('.report-form input[name=sample]','Orchid 13 kg');
-    await page.click('.report-form button[type=submit]');
-    await page.locator('.app-window iframe').waitFor();
+    await page.click('.composer-framework-popover .shelf-open');
+    await page.click('[data-app="numeric-report"]');
+    const reportFrame=page.frameLocator('.app-window iframe');
+    await reportFrame.locator('.report-form input[name=task]').fill('Compare loads');
+    await reportFrame.locator('.report-form input[name=sample]').fill('Orchid 13 kg');
+    await reportFrame.locator('.report-form button[type=submit]').click();
+    await page.locator('.app-save').waitFor();
     await page.click('.app-close');
     await menu.click();
-    await page.click('.composer-framework-popover .team-start');
+    await page.click('.composer-framework-popover .shelf-open');
+    await page.click('[data-app="campaign"]');
+    const teamFrame=page.frameLocator('.app-window iframe');
     for(const [key,value] of Object.entries({brief:'Invite IT managers to try document Q&A.',cta:'Request a pilot',budget:'321'}))
-      await page.fill('.team-form [name='+key+']',value);
-    await page.click('.team-form button[type=submit]');
-    await page.locator('.team-open').waitFor({timeout:90000});
-    const {stages}=await import('../app/src-web/campaign.mjs');
+      await teamFrame.locator('.team-form [name='+key+']').fill(value);
+    await teamFrame.locator('.team-form button[type=submit]').click();
+    await teamFrame.locator('.team-open').waitFor({timeout:90000});
+    const {stages}=await import('../app/projects/campaign/logic.mjs');
     assert.equal(delegations.length-taskStart,1+stages.length);
     for(const [server,session] of delegations.slice(taskStart)){
       assert.equal(server,'one');
       assert.equal(session,'same-id');
     }
     assert.equal(providerRequests.length,localCount);
-    await page.keyboard.press('Escape');
-    await page.locator('.team-open').waitFor({state:'hidden'});
+    await page.click('.app-close');
     assert.equal(await page.inputValue('#prompt'),'keep this draft');
     console.log('PASS ACP report and campaign share active remote session, preserve draft and skip local inference');
     await agentSettings();

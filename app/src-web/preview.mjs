@@ -6,7 +6,7 @@
 // WebSocket, beacons, external scripts/styles/images) and nested frames.
 // The meta is inserted before any other markup (right after the doctype)
 // so no element in the file can load or run before the policy applies,
-// and the parent installs no message listener for the preview frame.
+// and only projects with declared actions receive the application bridge.
 export const PREVIEW_SANDBOX = 'allow-scripts';
 export const PREVIEW_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
@@ -29,6 +29,7 @@ export function appPaths(events, activity) {
   const accept = (text) => {
     if (typeof text !== 'string') return;
     const path = text.replace(/^\/workspace\//, '');
+    if (/^apps\/[a-z0-9_-]+\/APP\.md$/i.test(path)) paths.add(path);
     if (/^apps\/[\p{L}\p{N}_-][\p{L}\p{N}_. -]*\.html?$/iu.test(path) && path.length <= 500)
       paths.add(path);
   };
@@ -40,7 +41,7 @@ export function appPaths(events, activity) {
     if (op === 'code' || op === 'link') accept(value);
     if (op === 'text')
       for (const hit of value.matchAll(
-        /(?:^|[\s（(：:])((?:\/workspace\/)?apps\/[\p{L}\p{N}_.-]+?\.html?)(?=$|[\s。，,）).!])/giu,
+        /(?:^|[\s（(：:])((?:\/workspace\/)?apps\/(?:[a-z0-9_-]+\/APP\.md|[\p{L}\p{N}_.-]+?\.html?))(?=$|[\s。，,）).!])/giu,
       ))
         accept(hit[1]);
   }

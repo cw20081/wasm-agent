@@ -72,6 +72,10 @@ const snapshot=page=>page.evaluate(async()=>{
     await require("./live-app-e2e.cjs")({browser,origin:origin+scope,ready});
     return;
   }
+  if(process.env.PROJECT_E2E){
+    await require("./project-browser-e2e.cjs")({browser,origin:origin+scope,ready,fix});
+    return;
+  }
   if(process.env.APP_PREVIEW_E2E){
     await require('./app-browser-e2e.cjs')({browser,origin:origin+scope,ready,fix});
     return;

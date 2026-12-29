@@ -1,11 +1,12 @@
+import {ProjectPlanner} from './project-plan.jsx';
 import {taskPrompt} from './task-skills.js';
 import {Icon} from './icon.jsx';
-import {CampaignDialog} from './campaign-dialog.jsx';
+import {ProjectContext} from './project-runtime.jsx';
 import {SavedApps} from './app-preview.jsx';
 import {appStream} from './preview.mjs';
 import {commandInfo} from './review.mjs';
 import {CapabilityDialog} from './capability-dialog.jsx';
-import {ReportDialog} from './report-dialog.jsx';
+
 import {DocumentDialog} from './document-dialog.jsx';
 import { changeSession, linked, verifySession } from './cloud-session.js';
 import { CloudGate } from './cloud-gate.jsx';
@@ -633,32 +634,22 @@ export function HtmlApp({AcpClient, i18n}) {
     window.addEventListener('keydown',shortcut);
     return ()=>window.removeEventListener('keydown',shortcut);
   },[canBrowse,data.dialog,update]);
-  const taskProps = () => {
-    const remote = s.backend === 'goose';
-    const bases = JSON.parse(AcpClient.documentBases());
-    const target = remote
-      ? bases
-        ? null
-        : ['ACP', acpServer?.name || 'ACP']
-      : JSON.parse(data.client.documentTarget());
-    return {
-      client: data.client,
-      tr,
-      target,
-      bases,
-      suspended: !!data.pending.length,
-      close: () => update({ dialog: '' }),
-      ask: async (input) => {
-        if (!target || !s.active) throw Error();
-        const answer = await sendTurn({
-          client: data.client,
-          id: s.active,
-          text: taskPrompt(data.dialog, input, remote),
-        });
-        if (!answer) throw Error();
-        return answer;
-      },
-    };
+  const remote = s.backend==='goose';
+  const bases = JSON.parse(AcpClient.documentBases());
+  const target = !active ? null : remote ? (bases ? null : ['ACP',acpServer?.name||'ACP'])
+    : data.dialog==='documents'||data.dialog==='shelf' ? JSON.parse(data.client.documentTarget()) : null;
+  const projectRuntime={
+    remote,servers:data.acp.servers,suspended:!!data.pending.length,
+    available:!!s.active && !busy && !data.cloudClosing,
+    skill:(name,input)=>{
+      if(!target)throw Error();
+      return taskPrompt(name,input,remote);
+    },
+    send:async text=>{
+      const answer=await sendTurn({client:data.client,id:s.active,text});
+      if(!answer)throw Error();
+      return answer;
+    },
   };
   const appDraft=({path,source}={})=>{
     if(data.prompt.trim()&&!confirm(tr('ui.cap.replace')))return false;
@@ -670,10 +661,8 @@ export function HtmlApp({AcpClient, i18n}) {
     onClick={()=>update({dialog:'capabilities'})}><Icon name="sparkle"/>{tr('ui.cap.title')} <kbd>{/Mac|iPhone|iPad/.test(navigator.platform)?'⌘':'Ctrl'} K</kbd></button>;
   const documentsButton = <button type="button" className="open-documents" disabled={busy||!!data.cloudClosing}
     onClick={()=>update({dialog:'documents'})}>{tr('ui.docs.title')}</button>;
-  const taskButtons=<>
-      <button className="team-start" onClick={()=>update({dialog:'team'})} disabled={busy||!!data.cloudClosing}>{tr('ui.team.title')}</button>
-      <button className="report-start" onClick={()=>update({dialog:'report'})} disabled={busy||!!data.cloudClosing}>{tr('ui.report.title')}</button>
-  </>;
+  const shelfButton=<button className="shelf-open" disabled={!projectRuntime.available}
+    onClick={()=>update({dialog:'shelf'})}>{tr('ui.shelf.title')}</button>;
   const openReport=source=>update({reportSource:source});
   const reportButton=<button type="button" className="report-open" onClick={()=>openReport('')}>{tr('ui.table.import')}</button>;
   useLayoutEffect(()=>{
@@ -775,9 +764,8 @@ export function HtmlApp({AcpClient, i18n}) {
         {React.cloneElement(capabilitiesButton, {}, <>{capabilitiesButton.props.children}<small>{tr('ui.review.capHint')}</small></>)}
         {React.cloneElement(documentsButton, {}, <><Icon name="file"/>{documentsButton.props.children}<small>{tr('ui.review.docHint')}</small></>)}
       </div>
-      <button className="shelf-open" onClick={()=>update({dialog:'shelf'})}>{tr('ui.shelf.title')}</button>
-      {taskButtons}
-      <button className="app-start" onClick={()=>appDraft()} disabled={!canBrowse}><Icon name="plus"/> {tr('ui.cap.skill.mini_app')}</button>
+      {shelfButton}
+      <button className="app-start" onClick={()=>update({dialog:'planner'})} disabled={!canBrowse}><Icon name="plus"/> {tr('ui.cap.skill.mini_app')}</button>
     </>;
     if(node.props.id==='auth'){
       // Anti-phishing: show the exact origin, put Passkey (origin-bound)
@@ -906,7 +894,7 @@ export function HtmlApp({AcpClient, i18n}) {
     if(node.props.className==='controls'){
       const list=React.Children.toArray(node.props.children);
       const pick=(ids)=>list.filter(n=>React.isValidElement(n)&&ids.includes(n.props.id||n.props.htmlFor)).map(decorate);
-      children=<><Popover position="top-start" withArrow shadow="md"><Popover.Target><ActionIcon variant="light" radius="xl" size="lg" aria-label={tr('ui.files.a11ac5ef')}><Icon name="plus"/></ActionIcon></Popover.Target><Popover.Dropdown className="composer-framework-popover">{documentsButton}{taskButtons}{s.backend==='goose'?<>
+      children=<><Popover position="top-start" withArrow shadow="md"><Popover.Target><ActionIcon variant="light" radius="xl" size="lg" aria-label={tr('ui.files.a11ac5ef')}><Icon name="plus"/></ActionIcon></Popover.Target><Popover.Dropdown className="composer-framework-popover">{documentsButton}{shelfButton}{s.backend==='goose'?<>
         {[
           ['attach',tr('ui.attach_to_remote_message.ed96fc00')],
           ['upload',tr('ui.upload_files_to_remote_workspace.fef11d27')],
@@ -960,8 +948,13 @@ export function HtmlApp({AcpClient, i18n}) {
     return React.cloneElement(node,props,children);
   }
   if(data.cloudGate)return <CloudGate gate={data.cloudGate} prefs={data.prefs}/>;
-  return <MantineProvider forceColorScheme={data.prefs.light?'light':'dark'}>{data.cloudClosing&&<div id="cloud-draining" role="status" style={{position:'fixed',top:0,zIndex:9999}}>{tr('ui.inline.waiting_for_current_task.58796293')}</div>}{decorate(HtmlView())}
-    {data.dialog==='shelf'&&active&&<SavedApps key={s.active} client={data.client} tr={tr} close={()=>update({dialog:''})}/>}
+  return <ProjectContext.Provider value={projectRuntime}><MantineProvider forceColorScheme={data.prefs.light?'light':'dark'}>{data.cloudClosing&&<div id="cloud-draining" role="status" style={{position:'fixed',top:0,zIndex:9999}}>{tr('ui.inline.waiting_for_current_task.58796293')}</div>}{decorate(HtmlView())}
+    {data.dialog==='planner'&&active&&<ProjectPlanner tr={tr} close={()=>update({dialog:''})} draft={plan=>{
+      if(data.prompt.trim()&&!confirm(tr('ui.cap.replace')))return;
+      insertCommand(plan);
+      update({dialog:''});
+    }}/>}
+    {data.dialog==='shelf'&&active&&<SavedApps target={target} remote={remote} create={()=>update({dialog:'planner'})} key={s.active} client={data.client} tr={tr} close={()=>update({dialog:''})}/>}
     {data.dialog==='capabilities'&&data.client&&s.backend==='local'&&<CapabilityDialog key={s.active} searchTerms={i18n.searchTerms}
       tr={tr} request={settingsRequest} plugins={tools} draft={data.prompt}
       submit={attachments[s.active]?.length ? null : command=>{
@@ -976,9 +969,9 @@ export function HtmlApp({AcpClient, i18n}) {
         setEditorOpen(true);
         update({dialog:''});
       }}/>}
-    {data.dialog==='team'&&active&&<CampaignDialog key={s.backend+':'+s.active} {...taskProps()}/>}
-    {data.dialog==='report'&&active&&<ReportDialog key={s.backend+':'+s.active} {...taskProps()}/>}
-    {data.dialog==='documents'&&active&&<DocumentDialog key={s.backend+':'+s.active} {...taskProps()}
+    {data.dialog==='documents'&&active&&<DocumentDialog key={s.backend+':'+s.active}
+      target={target} bases={bases} tr={tr} suspended={projectRuntime.suspended} close={()=>update({dialog:''})}
+      ask={input=>projectRuntime.send(projectRuntime.skill('document-qa',input))}
       append={answer=>insertCommand([data.prompt,tr('ui.docs.answer')+'\n'+answer].filter(Boolean).join('\n\n'))}/>}
     {!locked&&data.reportSource!=null&&<TableReportDialog tr={tr} source={data.reportSource} onClose={()=>update({reportSource:null})}
       onDraft={busy||data.cloudClosing?null:s.backend==='local'?summary=>{
@@ -993,7 +986,7 @@ export function HtmlApp({AcpClient, i18n}) {
       {search.results.map((item,index)=><button className="search-result" key={index} onClick={()=>openResult(item)}><strong>{item.title||item.session_id}</strong><span>{item.text}</span></button>)}
     </Modal>
 
-  </MantineProvider>;
+  </MantineProvider></ProjectContext.Provider>;
 }
 
 function VoiceButtons({tr,disabled,listening,speaking,onToggleListen,onToggleSpeak}) {
