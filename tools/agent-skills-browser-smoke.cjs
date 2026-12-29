@@ -75,7 +75,7 @@ module.exports = async ({browser, origin, ready, fixture}) => {
       await reportFrame.locator('.report-form button[type=submit]').click();
       await page.locator('.app-save').waitFor();
       assert.equal(payloads.length,2);
-      assert.match(JSON.stringify(payloads[1]),/blue reference card/);
+      assert.doesNotMatch(JSON.stringify(payloads[1]),/blue reference card/);
       assert.match(JSON.stringify(payloads[1]), /Loaded Skill: numeric-report/);
       if (kind === 'google') {
         await page.click('.app-close');
@@ -95,7 +95,7 @@ module.exports = async ({browser, origin, ready, fixture}) => {
           assert.equal(input.brief,brief);
           assert.equal(input.assignment,stage.assignment);
           assert.match(text, /Loaded Skill: campaign-role/);
-          assert.match(JSON.stringify(body),/blue reference card|Orchid coolant/);
+          assert.doesNotMatch(JSON.stringify(body),/blue reference card|Orchid coolant/);
           if(stage.id === 'media') return '50';
           if(stage.id === 'strategy') return '1';
           return 'Delivery for ' + stage.id;
@@ -107,7 +107,7 @@ module.exports = async ({browser, origin, ready, fixture}) => {
         assert.equal(role,stages.length);
         console.log('PASS Gemini campaign completed every role through the same destination');
       }
-      console.log('PASS',kind,'document and numeric report via Agent with shared history and skills');
+      console.log('PASS',kind,'document and numeric report via Agent with isolated app history and skills');
     } finally {
       await page.close();
     }
@@ -143,7 +143,7 @@ module.exports = async ({browser, origin, ready, fixture}) => {
       await page.click('#doc-send');
       await page.locator('.doc-answer').waitFor();
       assert.match(await page.locator('.doc-answer').innerText(), /ORCHID/);
-      assert.equal(sends.length,1);
+      assert.equal(sends.length,1,JSON.stringify(sends.map(({id,operation,payload})=>[id,operation,payload.url])));
       const [{id,operation,payload}] = sends;
       assert.equal(id,carrier === 'userscript' ? 'userscript' : 'auto');
       assert.equal(operation,'http');

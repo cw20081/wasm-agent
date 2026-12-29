@@ -47,6 +47,10 @@ const snapshot=page=>page.evaluate(async()=>{
 (async()=>{let browser;await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin='http://localhost:'+server.address().port;
  const fix=fixture(origin);
  try{
+  if(process.env.APP_SESSION_E2E){
+    await require("./app-session-e2e.cjs")({chromium,origin:origin+scope,ready,fix});
+    return;
+  }
   if(process.env.CONNECTOR_E2E){
     await require('./connector-browser-smoke.cjs')({chromium,origin,ready,fix});
     return;

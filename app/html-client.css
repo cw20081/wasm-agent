@@ -605,3 +605,50 @@ html[data-ui="html"] #settings .settings-content label.mantine-Switch-body {
 .project-flow{display:flex;flex-wrap:wrap;gap:.55rem;align-items:center;list-style:none;padding:0}
 .project-flow li{display:flex;align-items:center;gap:.6rem;padding:.55rem .85rem;border:1px solid var(--line);border-radius:.65rem;overflow-wrap:anywhere;max-width:100%}
 .project-flow li+li:before{content:'→';color:var(--mint)}
+
+/* The library, studio and live run share the conversation's main pane. */
+html[data-ui="html"] :is(.app-library,.app-studio) {
+  width:min(100%,62rem);margin:0 auto;padding:clamp(1rem,4vw,3rem);overflow:auto;min-height:0;
+}
+:is(.app-library,.app-studio) .app-head{padding:0;justify-content:space-between}
+:is(.app-library,.app-studio) h1{font-size:1.65rem;letter-spacing:-.025em;margin:0}
+:is(.app-library,.app-studio)>p{color:var(--dim);margin:.65rem 0 1.7rem;line-height:1.65}
+:is(.app-studio,.app-library) .app-head button,.app-run .app-head button{font-size:.9rem}
+.library-search,.studio-controls,.studio-tabs{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;margin-block:1rem}
+.library-search input{flex:1 1 12rem;min-width:0}
+html[data-ui="html"] .app-library .project-group button {
+  display:flex;align-items:center;gap:.7rem;border-radius:1rem;border:1px solid var(--line);background:var(--panel);padding:1.25rem;
+}
+.project-group span{flex:1}
+.project-group svg,.app-library .project-create svg,.app-run .run-edit svg{vertical-align:middle;color:var(--mint);flex-shrink:0}
+html[data-ui="html"] .app-library .project-group button:hover{border-color:var(--mint)}
+.app-library .project-group{margin:1.75rem 0}
+.app-library .version-list>div{background:var(--panel)}
+.app-library small,.app-library .version-list p{color:var(--dim)}
+html[data-ui="html"] :is(.project-create,.app-return,.studio-tabs [aria-pressed=true],.run-edit,.studio-launch){color:var(--mint);background:var(--wash);border-radius:.75rem;padding:.7rem 1rem}
+.app-library .project-create svg,.run-edit svg{margin-inline-end:.45rem}
+.studio-controls{justify-content:flex-end}
+.project-planner,.studio-editor{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(19rem,100%),1fr));gap:1.25rem}
+.project-planner aside,.studio-editor .project-outline{min-width:0;border-radius:1rem;padding:1.2rem;background:var(--panel);overflow-wrap:anywhere}
+.studio-editor textarea{min-height:47dvh;font: .88rem/1.6 monospace;resize:vertical;width:100%}
+.studio-tabs button{overflow-wrap:anywhere}
+.app-run{display:flex;flex:1 1 0;flex-direction:column;min-height:0;min-width:0;overflow:hidden}
+.app-run .app-head{padding-inline-end:3rem}
+.app-run .app-head strong{min-width:0}
+.app-run + #permissions{max-height:50dvh;overflow:auto;flex-shrink:1}
+.app-run .run-warning{padding:.65rem;color:var(--warning);background:var(--panel)}
+.app-run .app-actions{padding:.3rem .7rem}
+.app-run .app-actions button{font-size:.85rem}
+.app-run small{padding:.4rem .8rem}
+@media(max-width:800px){
+  html[data-ui="html"] :is(.app-library,.app-studio,.app-run){padding-top:3.2rem}
+  .app-run .app-head{padding-inline-end:.6rem;flex-wrap:wrap}
+  .app-run .app-head strong{flex-basis:100%}
+  .app-run .app-head button{font-size:.85rem}
+  .app-run .app-close{margin-inline-start:auto}
+  .app-return{margin-top:3rem}
+}
+.app-studio .app-head,.app-studio .app-head>div{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+.app-studio .app-head small{font-size:.8rem;color:var(--dim)}
+.app-studio .studio-editor .project-outline{min-height:0;max-height:55dvh}
+.app-run .app-head .app-close{display:flex;align-items:center;justify-content:center}

@@ -8,3 +8,16 @@ export function setup(prefix) {
   get('submit').disabled = !target;
   return t;
 }
+
+// Only the fields deliberately included in these templates are resumable.
+export function resumeForm(form) {
+  const saved = window.wasmAgentState.load();
+  for (const [name, value] of Object.entries(saved?.fields || {})) {
+    const control = form.elements.namedItem(name);
+    if (control) control.value = value;
+  }
+  form.addEventListener('input', () =>
+    window.wasmAgentState.save({ fields: Object.fromEntries(new FormData(form)) }),
+  );
+  return saved;
+}

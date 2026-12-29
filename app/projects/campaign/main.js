@@ -1,9 +1,10 @@
 import { campaignPage, prohibited, runCampaign, stages } from './logic.mjs';
-import { get, present, run, setup, tr } from '../shared.js';
+import { get, present, run, setup, tr, resumeForm } from '../shared.js';
 const t = setup('team');
 const form = document.querySelector('form');
-const done = [];
-let input;
+const saved = resumeForm(form);
+const done = saved?.done || [];
+let input = saved?.input;
 const line = (parent, label, text) => {
   const section = document.createElement('section');
   const name = document.createElement('p'),
@@ -31,20 +32,13 @@ async function start() {
         get('status').textContent = t(step.id) + ' · ' + done.length + ' / ' + stages.length;
         if (!step.text) return;
         done.push(step);
-        get('progress').value = done.length;
-        const money = step.id === 'media' && JSON.parse(step.text);
-        line(
-          'outputs',
-          step.id,
-          money ? t('search') + ' ' + money.search + ' · LinkedIn ' + money.linkedin : step.text,
-        );
+        window.wasmAgentState.save({ input, done });
+        draw(step);
         get('pause').scrollIntoView({ block: 'nearest' });
       },
       controller.signal,
     );
-    get('status').textContent = t('internal') + ' · ' + done.length + ' / ' + stages.length;
-    get('open').hidden = false;
-    get('open').onclick = () => present(campaignPage(input, done, tr));
+    finish();
   } catch {
     get('error').textContent = t(controller.signal.aborted ? 'paused' : 'failed');
     get('resume').hidden = false;
@@ -71,8 +65,36 @@ get('submit').onclick = (event) => {
     get('error').textContent = t('invalid');
     return;
   }
+  window.wasmAgentState.save({ input, done });
+  showRun();
+  start();
+};
+function draw(step) {
+  get('progress').value = done.length;
+  const money = step.id === 'media' && JSON.parse(step.text);
+  line(
+    'outputs',
+    step.id,
+    money ? t('search') + ' ' + money.search + ' · LinkedIn ' + money.linkedin : step.text,
+  );
+}
+function finish() {
+  get('status').textContent = t('internal') + ' · ' + done.length + ' / ' + stages.length;
+  get('open').hidden = false;
+  get('open').onclick = () => present(campaignPage(input, done, tr));
+}
+function showRun() {
   form.hidden = true;
   document.querySelector('.team-run').hidden = false;
   get('rejected').hidden = !prohibited(input.draft, input.terms).length;
-  start();
-};
+}
+if (input) {
+  showRun();
+  done.forEach(draw);
+  get('pause').hidden = true;
+  if (done.length === stages.length) finish();
+  else {
+    get('resume').hidden = false;
+    get('status').textContent = t('paused') + ' · ' + done.length + ' / ' + stages.length;
+  }
+}

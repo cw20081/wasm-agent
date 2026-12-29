@@ -64,3 +64,30 @@ test('project cards only recognize the project entry, and actions cannot add rec
   assert.throws(() => actionCommand(path, acp, 'review', []));
   assert.equal(actionCommand(path, acp, 'review', [{ name: acp.value }]), '@"Code review" review');
 });
+
+test('standalone copies cannot borrow a recipe from an arbitrary workspace folder', () => {
+  assert.throws(() => actionCommand(undefined, { kind: 'recipe', value: 'process.yaml' }, {}, []));
+  assert.equal(
+    actionCommand(undefined, { kind: 'recipe', value: '.goose/recipes/process.yaml' }, {}, []),
+    '/recipe .goose/recipes/process.yaml {}',
+  );
+  assert.equal(
+    actionCommand(undefined, { kind: 'skill', value: 'delegation' }, 'Review', []),
+    '/skill delegation\nReview',
+  );
+});
+
+test('app checkpoints reject malformed and oversized data and preserve JSON', async () => {
+  const { decodeState } = await import('../../app/src-web/app-shelf.mjs');
+  const progress = { custom: JSON.stringify({ stage: 3, done: ['A', 'B'] }) };
+  assert.deepEqual(decodeState(JSON.stringify(progress)), progress);
+  assert.equal(decodeState('{"fields":[]}'), null);
+  for (const bad of [
+    null,
+    '{}',
+    '{"custom":"!"}',
+    JSON.stringify({ custom: JSON.stringify('字'.repeat(30000)) }),
+  ]) {
+    assert.throws(() => decodeState(bad));
+  }
+});

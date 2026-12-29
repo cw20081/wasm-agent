@@ -1,7 +1,8 @@
 import { designReport, reportPage } from './logic.mjs';
-import { get, present, run, setup, tr } from '../shared.js';
+import { get, present, run, setup, tr, resumeForm } from '../shared.js';
 const t = setup('report');
 const form = document.querySelector('form');
+resumeForm(form);
 get('submit').onclick = async (event) => {
   event.preventDefault();
   if (!form.reportValidity()) return;

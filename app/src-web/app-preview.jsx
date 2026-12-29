@@ -1,9 +1,10 @@
+import { materialize } from './app-session.mjs';
 import { ProjectPlan } from './project-plan.jsx';
 import { ProjectContext, ProjectActions, projectScript } from './project-runtime.jsx';
 import { readProject, isProject } from './app-project.mjs';
 import { Icon } from './icon.jsx';
-import { stateScript } from './app-shelf.mjs';
-import { SaveSheet, AppShelf } from './app-shelf.jsx';
+import { stateScript, decodeState } from './app-shelf.mjs';
+import { SaveSheet } from './app-shelf.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { PREVIEW_SANDBOX, previewDocument } from './preview.mjs';
@@ -19,9 +20,33 @@ function download(source, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
-export function AppWindow({ app, title, tr, close, revise }) {
+export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
   const runtime = React.useContext(ProjectContext);
-  const [output, setOutput] = useState('');
+  const { run } = app;
+  const [output, setOutput] = useState(run?.progress.output || '');
+  const [status, setStatus] = useState('saved');
+  const [blocked, setBlocked] = useState(!!run?.progress.pending);
+  const [working, setWorking] = useState(false);
+  const seq = useRef(0);
+  const checkpoint = React.useCallback(
+    async (patch) => {
+      if (!run) return;
+      const ticket = ++seq.current;
+      setStatus('saving');
+      try {
+        await run.save(patch);
+        if (ticket === seq.current) setStatus('saved');
+      } catch (error) {
+        setStatus('failed');
+        throw error;
+      }
+    },
+    [run],
+  );
+  const showOutput = (html) => {
+    setOutput(html);
+    checkpoint({ output: html, outputState: null }).catch(() => {});
+  };
   const [plan, setPlan] = useState(false);
   const dialog = useRef(null);
   const frame = useRef(null);
@@ -37,6 +62,7 @@ export function AppWindow({ app, title, tr, close, revise }) {
   const [loaded, setLoaded] = useState(null);
   useEffect(() => {
     const el = dialog.current;
+    if (!el) return;
     if (!runtime?.suspended) el.showModal();
     return () => el.close();
   }, [runtime?.suspended]);
@@ -66,15 +92,73 @@ export function AppWindow({ app, title, tr, close, revise }) {
   const project = app.project || (isProject(app.path) ? loaded : null);
   const source = output || project?.source || (app.path ? loaded?.source : app.source);
   const interactive = project?.actions?.size > 0 && !output;
-  const bootstrap = stateScript(app.state) + (interactive ? projectScript(app.config || {}) : '');
-  return createPortal(
-    <dialog className="app-window" ref={dialog} onCancel={close} aria-label={title}>
+  // Updating srcDoc would reset the running document. Only re-seed it on a
+  // deliberate restore, output transition or a different run.
+  const seed = React.useMemo(
+    () => (run ? run.progress[output ? 'outputState' : 'state'] : app.state),
+    [run, version, output, app.state],
+  );
+  const bootstrap = stateScript(seed, !!run) + (interactive ? projectScript(app.config || {}) : '');
+  useEffect(() => {
+    if (!run || !source) return;
+    const change = (event) => {
+      if (
+        event.source !== frame.current?.contentWindow ||
+        event.origin !== 'null' ||
+        event.data?.type !== 'app-progress-v1'
+      )
+        return;
+      try {
+        const state = decodeState(event.data.state);
+        checkpoint({ [output ? 'outputState' : 'state']: state }).catch(() => {});
+      } catch {
+        setStatus('failed');
+      }
+    };
+    window.addEventListener('message', change);
+    return () => window.removeEventListener('message', change);
+  }, [run, source, output, version, checkpoint]);
+  const busy = working || !!runtime?.suspended || status === 'saving';
+  const contents = (
+    <>
       <div className="app-head">
         <strong>{title}</strong>
-        <button className="app-close" onClick={close} aria-label={tr('ui.close.c7fdddf7')}>
+        {run && (
+          <>
+            <button className="run-chat" disabled={busy} onClick={chat}>
+              {tr('ui.project.chat')}
+            </button>
+            <button className="run-edit" disabled={busy} onClick={edit}>
+              <Icon name="tool" />
+              {tr('ui.project.edit')}
+            </button>
+          </>
+        )}
+        <button
+          className="app-close"
+          disabled={busy}
+          onClick={close}
+          aria-label={tr('ui.close.c7fdddf7')}
+        >
           <Icon name="close" />
         </button>
       </div>
+      {app.test && <small>{tr('ui.project.testHint')}</small>}
+      {blocked && (
+        <div className="run-warning" role="alert">
+          {tr('ui.project.pending')}
+          <button
+            onClick={async () => {
+              try {
+                await checkpoint({ pending: null });
+                setBlocked(false);
+              } catch {}
+            }}
+          >
+            {tr('ui.project.checked')}
+          </button>
+        </div>
+      )}
       <div className="app-actions">
         {project && (
           <button
@@ -98,8 +182,9 @@ export function AppWindow({ app, title, tr, close, revise }) {
         </button>
         <button
           className="app-restart"
+          disabled={busy}
           onClick={() => {
-            setOutput('');
+            if (!run || output) showOutput('');
             setPlan(false);
             setSaved(false);
             setCode(false);
@@ -107,9 +192,10 @@ export function AppWindow({ app, title, tr, close, revise }) {
             setVersion((v) => v + 1);
           }}
         >
-          {tr('ui.app.restart')}
+          {tr(!run ? 'ui.app.restart' : output ? 'ui.project.finish' : 'ui.project.reload')}
         </button>
         <button
+          hidden={!!run && interactive}
           disabled={!source || interactive}
           onClick={() =>
             download(source, project ? 'app.html' : app.path?.split('/').pop() || 'app.html')
@@ -129,8 +215,32 @@ export function AppWindow({ app, title, tr, close, revise }) {
             {tr('ui.shelf.save')}
           </button>
         )}
+        {revise && source && !output && (
+          <button
+            className="launch-run"
+            disabled={busy || !runtime.available}
+            onClick={async () => {
+              try {
+                setWorking(true);
+                const definition = await materialize(app.client, {
+                  title: app.path?.split('/')[1] || title,
+                  files: project?.files,
+                  path: app.path,
+                  source,
+                });
+                await runtime.launch(definition, null, '');
+              } catch {
+                setStatus('failed');
+              } finally {
+                setWorking(false);
+              }
+            }}
+          >
+            {tr('ui.project.run')}
+          </button>
+        )}
         {revise && (
-          <button className="app-revise" onClick={() => revise(app)}>
+          <button className="app-revise" disabled={busy} onClick={() => revise(app)}>
             {tr('ui.app.revise')}
           </button>
         )}
@@ -147,7 +257,16 @@ export function AppWindow({ app, title, tr, close, revise }) {
             srcDoc={previewDocument(source, bootstrap)}
           />
           {interactive && (
-            <ProjectActions frame={frame} project={project} app={app} present={setOutput} tr={tr} />
+            <ProjectActions
+              frame={frame}
+              project={project}
+              app={app}
+              present={showOutput}
+              tr={tr}
+              checkpoint={checkpoint}
+              blocked={blocked}
+              working={setWorking}
+            />
           )}
           {plan && <ProjectPlan source={project.plan} tr={tr} />}
           {code && <pre tabIndex={0}>{source}</pre>}
@@ -170,9 +289,42 @@ export function AppWindow({ app, title, tr, close, revise }) {
           }}
         />
       )}
-      <small role="status">
-        {tr(saved ? 'ui.shelf.saved' : interactive ? 'ui.project.notice' : 'ui.app.notice')}
+      <small
+        role={status === 'failed' ? 'alert' : 'status'}
+        data-progress={status}
+        title={run ? tr('ui.project.binding') : undefined}
+      >
+        {tr(
+          status === 'failed'
+            ? 'ui.shelf.failed'
+            : saved
+              ? 'ui.shelf.saved'
+              : run
+                ? 'ui.project.' + status
+                : interactive
+                  ? 'ui.project.notice'
+                  : 'ui.app.notice',
+        )}
       </small>
+    </>
+  );
+  if (run)
+    return (
+      <section className="app-window app-run" data-session={run.id} aria-label={title}>
+        {contents}
+      </section>
+    );
+  return createPortal(
+    <dialog
+      className="app-window"
+      ref={dialog}
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!busy) close();
+      }}
+      aria-label={title}
+    >
+      {contents}
     </dialog>,
     document.body,
   );
@@ -201,17 +353,5 @@ export function AppCard({ path, source, client, tr, revise }) {
         />
       )}
     </div>
-  );
-}
-
-export function SavedApps({ client, tr, close, ...props }) {
-  return (
-    <AppShelf
-      {...props}
-      client={client}
-      tr={tr}
-      close={close}
-      renderApp={(app, dismiss) => <AppWindow app={app} title={app.title} tr={tr} close={dismiss} />}
-    />
   );
 }

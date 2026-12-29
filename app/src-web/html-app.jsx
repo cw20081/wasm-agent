@@ -1,8 +1,9 @@
-import {ProjectPlanner} from './project-plan.jsx';
+import {AppWorkspace,useAppWorkspace} from './app-workspace.jsx';
+import {removeRun} from './app-session.mjs';
 import {taskPrompt} from './task-skills.js';
 import {Icon} from './icon.jsx';
 import {ProjectContext} from './project-runtime.jsx';
-import {SavedApps} from './app-preview.jsx';
+
 import {appStream} from './preview.mjs';
 import {commandInfo} from './review.mjs';
 import {CapabilityDialog} from './capability-dialog.jsx';
@@ -233,6 +234,20 @@ export function HtmlApp({AcpClient, i18n}) {
   const refresh=useCallback(()=>{if(!ref.current.client)return;const snapshot=state();update({snapshot,status:snapshot.warning||tr('ui.unlocked_state.368ce5a9',{state:tr(snapshot.running?'ui.running.60850418':'ui.ready.68ddad7f')})});},[state,update,tr]);
   const request=useCallback((method,params={})=>ref.current.client.request(method,JSON.stringify(params)),[]);
   const scoped=async fn=>{if(ref.current.busy||ref.current.cloudClosing)return;update({busy:true});try{await fn();}finally{if(ref.current.client)update({busy:!!state().running});else update({busy:false});}};
+  const apps=useAppWorkspace({client:data.client,id:data.snapshot?.active,remote:data.snapshot?.backend==='goose',request,refresh,scoped,state,update,report});
+  // App chat is scoped to its own run. Never bring a draft from the source
+  // conversation into an app session (or send it with a workflow action).
+  const appDrafts=useRef(new Map()), draftOwner=useRef('');
+  useLayoutEffect(()=>{
+    if(!data.client){appDrafts.current.clear();draftOwner.current='';return}
+    if(apps.loading)return;
+    const owner=apps.run?.id||'';
+    if(draftOwner.current===owner)return;
+    const {prompt,compact}=ref.current;
+    appDrafts.current.set(draftOwner.current,{prompt,compact});
+    draftOwner.current=owner;
+    update(appDrafts.current.get(owner)||{prompt:'',compact:false});
+  },[apps.loading,apps.run,data.client,update]);
   const [jobToOpen,setJobToOpen]=useState(()=>new URLSearchParams(location.hash.slice(1)).get('background'));
   const openBackground=useCallback(async (id,original=false)=>{
     await request('_wasm_agent/background/open',{
@@ -497,7 +512,7 @@ export function HtmlApp({AcpClient, i18n}) {
     const observer=new ResizeObserver(updateHeight);
     observer.observe(dock);updateHeight();
     return()=>{observer.disconnect();main.style.removeProperty('--composer-dock-height');};
-  },[data.client]);
+  },[data.client,apps.show,apps.page,apps.loading]);
   useEffect(()=>{update({catalog:[],modelQuery:'',catalogError:''});},[data.snapshot?.backend,data.snapshot?.active,update]);
   useEffect(()=>{if(data.snapshot?.backend==='goose')update({model:data.snapshot.models?.currentModelId||'',appliedModel:data.snapshot.models?.currentModelId||''});},[data.snapshot?.backend,data.snapshot?.active,data.snapshot?.models?.currentModelId,update]);
   const loadModels=async()=>{const x=ref.current;if(!x.client||catalogLoading.current)return;if(x.snapshot?.backend==='goose'){update({catalog:(x.snapshot.models?.availableModels||[]).map(m=>({id:m.modelId,name:m.name||m.modelId})),catalogLoading:false});return;}catalogLoading.current=true;const c=x.client,active=x.snapshot?.active;update({catalogLoading:true});try{const models=JSON.parse(await c.modelCatalog());if(ref.current.client===c&&ref.current.snapshot?.active===active)update({catalog:models.map(m=>({id:m.name,name:m.name})),catalogError:''});}catch(e){if(ref.current.client===c&&ref.current.snapshot?.active===active){update({catalogError:String(e?.message||e)});report(e);}}finally{catalogLoading.current=false;if(ref.current.client===c)update({catalogLoading:false});}};
@@ -607,8 +622,9 @@ export function HtmlApp({AcpClient, i18n}) {
   const acpServer=data.acp.servers.find(server=>server.id===data.acp.selected);
   const pendingMessage=data.optimistic[s.active], transcript=s.transcript||[];
   const showPending=pendingMessage?.text&&!transcript.slice(pendingMessage.base).some(([user,text])=>user&&text===pendingMessage.text);
+
   const sessionLabels={newChat:tr('ui.new_chat.a09bb84d'),options:tr('ui.conversation_options.5b12342a'),rename:tr('ui.rename.a605609f'),delete:tr('ui.delete.3c8f5b36')};
-  const sessionProps={labels:sessionLabels,remoteCanDelete:s.remote_can_delete,onSelect:item=>{update({sidebar:false});if(!item.active)doSession('session/load',{sessionId:item.id,cwd:'/workspace',mcpServers:[]});},onRename:item=>run(async()=>{const title=window.prompt(tr('ui.chat_title.2bdacec2'),item.title);if(title?.trim()){await request('_wasm_agent/session/rename',{sessionId:item.id,title:title.trim()});refresh();}}),onDelete:item=>run(async()=>{if(confirm(tr('ui.delete_this_conversation.f8edf104'))){await request('_wasm_agent/session/delete',{sessionId:item.id});refresh();}})};
+  const sessionProps={labels:sessionLabels,remoteCanDelete:s.remote_can_delete,onSelect:item=>{apps.home();if(!item.active)doSession('session/load',{sessionId:item.id,cwd:'/workspace',mcpServers:[]});},onRename:item=>run(async()=>{const title=window.prompt(tr('ui.chat_title.2bdacec2'),item.title);if(title?.trim()){await request('_wasm_agent/session/rename',{sessionId:item.id,title:title.trim()});refresh();}}),onDelete:item=>run(async()=>{if(confirm(tr('ui.delete_this_conversation.f8edf104'))){await request('_wasm_agent/session/delete',{sessionId:item.id});refresh();await removeRun(item.id);}})};
   const snapshotMode=s.backend==='goose'?(s.modes||[]):[{id:'review',name:tr('ui.review_for_me')},{id:'smart',name:tr('ui.ask_before_changes.a8d65832')},{id:'approve',name:tr('ui.ask_every_time.cf7aef73')},{id:'auto',name:tr('ui.run_automatically.b1360bce')},{id:'chat',name:tr('ui.chat_only.585bf7c5')}];
   const copy=text=>run(()=>navigator.clipboard.writeText(text));
   const language=id=><label className="language-setting">{tr('ui.language.df028fd6')} <select id={id} value={data.prefs.locale} onChange={e=>{if(!discardEditor())return;closeToolPanel();const prefs={...ref.current.prefs,locale:e.target.value};i18n.setLocale(prefs.locale);explicitLocale.current=!ref.current.client;if(ref.current.client)ref.current.client.savePreferences(JSON.stringify(prefs));update({prefs});}}><option value="zh-Hant">正體中文</option><option value="en">English</option></select></label>;
@@ -637,9 +653,9 @@ export function HtmlApp({AcpClient, i18n}) {
   const remote = s.backend==='goose';
   const bases = JSON.parse(AcpClient.documentBases());
   const target = !active ? null : remote ? (bases ? null : ['ACP',acpServer?.name||'ACP'])
-    : data.dialog==='documents'||data.dialog==='shelf' ? JSON.parse(data.client.documentTarget()) : null;
+    : data.dialog==='documents'||apps.show ? JSON.parse(data.client.documentTarget()) : null;
   const projectRuntime={
-    remote,servers:data.acp.servers,suspended:!!data.pending.length,
+    launch:apps.launch,remote,servers:data.acp.servers,suspended:!!data.pending.length,
     available:!!s.active && !busy && !data.cloudClosing,
     skill:(name,input)=>{
       if(!target)throw Error();
@@ -662,7 +678,7 @@ export function HtmlApp({AcpClient, i18n}) {
   const documentsButton = <button type="button" className="open-documents" disabled={busy||!!data.cloudClosing}
     onClick={()=>update({dialog:'documents'})}>{tr('ui.docs.title')}</button>;
   const shelfButton=<button className="shelf-open" disabled={!projectRuntime.available}
-    onClick={()=>update({dialog:'shelf'})}>{tr('ui.shelf.title')}</button>;
+    onClick={()=>apps.go('library')}>{tr('ui.shelf.title')}</button>;
   const openReport=source=>update({reportSource:source});
   const reportButton=<button type="button" className="report-open" onClick={()=>openReport('')}>{tr('ui.table.import')}</button>;
   useLayoutEffect(()=>{
@@ -684,7 +700,7 @@ export function HtmlApp({AcpClient, i18n}) {
     const observer=new ResizeObserver(resize);
     observer.observe(input.parentElement);
     return ()=>observer.disconnect();
-  },[data.prompt,data.compact,data.client,s.active]);
+  },[data.prompt,data.compact,data.client,s.active,apps.show,apps.page,apps.loading]);
   const controls={
     'auth':{hidden:!locked},'workspace':{hidden:locked},'empty-state':{hidden:!active||!!s.transcript?.length||s.running},
     'remote-sessions':{hidden:!acpServer,'data-connected':!!s.remote_connected},'refresh-sessions':{hidden:!acpServer,disabled:busy||s.sessions_loading,children:tr(s.remote_connected?'ui.refresh_sessions.ab49ae88':'ui.acp.connect'),onClick:()=>doSession(s.remote_connected?'session/list':'_wasm_agent/server/connect',{})},
@@ -765,7 +781,7 @@ export function HtmlApp({AcpClient, i18n}) {
         {React.cloneElement(documentsButton, {}, <><Icon name="file"/>{documentsButton.props.children}<small>{tr('ui.review.docHint')}</small></>)}
       </div>
       {shelfButton}
-      <button className="app-start" onClick={()=>update({dialog:'planner'})} disabled={!canBrowse}><Icon name="plus"/> {tr('ui.cap.skill.mini_app')}</button>
+      <button className="app-start" onClick={()=>apps.go('planner')} disabled={!canBrowse}><Icon name="plus"/> {tr('ui.cap.skill.mini_app')}</button>
     </>;
     if(node.props.id==='auth'){
       // Anti-phishing: show the exact origin, put Passkey (origin-bound)
@@ -883,13 +899,28 @@ export function HtmlApp({AcpClient, i18n}) {
         {!s.remote_connected&&s.warning&&<p className="acp-connection-warning" role="status">{tr(s.warning)}</p>}
         {rows}</>;
     }
-    if(node.props.id==='local-sessions')children=<>{s.backend==='local'&&<Button className="shelf-open" variant="subtle" onClick={()=>update({dialog:'shelf',sidebar:false})}>{tr('ui.shelf.title')}</Button>}<Button variant="subtle" onClick={()=>setSearch(x=>({...x,open:true}))}>{tr('ui.search_local_sessions.4053fbbb')}</Button>{children}</>;
+    if(node.props.id==='local-sessions')children=<>{s.backend==='local'&&<Button className="shelf-open" variant="subtle" disabled={busy} onClick={()=>apps.go('library')}>{tr('ui.shelf.title')}</Button>}<Button variant="subtle" onClick={()=>setSearch(x=>({...x,open:true}))}>{tr('ui.search_local_sessions.4053fbbb')}</Button>{children}</>;
     if(node.props.id==='session-sidebar')children=<><div className="sidebar-heading"><strong className="sidebar-brand">WASM AGENT</strong><ActionIcon className="sidebar-collapse" aria-label={tr(sidebarCollapsed?'ui.sidebar.expand':'ui.sidebar.collapse')} title={tr(sidebarCollapsed?'ui.sidebar.expand':'ui.sidebar.collapse')} aria-expanded={!sidebarCollapsed} variant="subtle" onClick={()=>setSidebarCollapsed(value=>!value)}><Icon name="panel"/></ActionIcon></div><div className="sidebar-content">{children}</div><div className="sidebar-actions"><ActionIcon id="settings-toggle" aria-expanded={data.dialog==='settings'} aria-label={tr('ui.settings.0d8619aa')} title={tr('ui.settings.0d8619aa')} variant="subtle" onClick={()=>{profiles();update({dialog:'settings',sidebar:false});}}><Icon name="settings"/></ActionIcon><ActionIcon id="lock" aria-label={tr('ui.lock.f0dcdd26')} title={tr('ui.lock.f0dcdd26')} variant="subtle" onClick={()=>run(manualLock)}><Icon name="lock"/></ActionIcon></div></>;
     if(node.type==='main'){
       const nodes=React.Children.toArray(node.props.children);
       const composer=nodes.find(child=>React.isValidElement(child)&&child.props.className==='composer');
       const conversation=nodes.filter(child=>child!==composer);
       children=<><div className="conversation-scroll" onScroll={e=>{const el=e.currentTarget;scroll.current.follow=el.scrollHeight-el.scrollTop-el.clientHeight<60;}}>{conversation.map(decorate)}{(s.running||!!data.optimistic[s.active])&&<div className="agent-running" role="status" aria-live="polite"><span>{tr(data.pending.length?'ui.running.waiting_approval':(s.details||[]).some(d=>d.status==='running'&&d.kind==='tool')?'ui.running.tool':'ui.running.waiting_model')}</span><span className="agent-running-dots" aria-hidden="true"><i/><i/><i/></span></div>}</div><div className="composer-dock">{decorate(composer)}</div></>;
+
+      if(active && apps.loading)children=<p role="status">{tr('ui.cap.loading')}</p>;
+      else if(active && apps.show) {
+        const permission=conversation.find(child=>child?.props?.id==='permissions');
+        children=<>
+          <AppWorkspace key={s.active} workspace={apps} client={data.client} tr={tr} remote={remote} target={target} draft={plan=>{
+            if(data.prompt.trim()&&!confirm(tr('ui.cap.replace')))return;
+            apps.go(apps.run?'chat':'');
+            insertCommand(plan);
+          }}/>
+          {permission&&decorate(permission)}
+        </>;
+      } else if(active && apps.run){
+        children=<><button className="app-return" onClick={apps.home}>{tr('ui.project.resume')} · {apps.run.definition.title}</button>{children}</>;
+      } else if(apps.current?.error)children=<><p role="alert">{tr('ui.shelf.failed')}</p>{children}</>;
     }
     if(node.props.className==='controls'){
       const list=React.Children.toArray(node.props.children);
@@ -949,12 +980,6 @@ export function HtmlApp({AcpClient, i18n}) {
   }
   if(data.cloudGate)return <CloudGate gate={data.cloudGate} prefs={data.prefs}/>;
   return <ProjectContext.Provider value={projectRuntime}><MantineProvider forceColorScheme={data.prefs.light?'light':'dark'}>{data.cloudClosing&&<div id="cloud-draining" role="status" style={{position:'fixed',top:0,zIndex:9999}}>{tr('ui.inline.waiting_for_current_task.58796293')}</div>}{decorate(HtmlView())}
-    {data.dialog==='planner'&&active&&<ProjectPlanner tr={tr} close={()=>update({dialog:''})} draft={plan=>{
-      if(data.prompt.trim()&&!confirm(tr('ui.cap.replace')))return;
-      insertCommand(plan);
-      update({dialog:''});
-    }}/>}
-    {data.dialog==='shelf'&&active&&<SavedApps target={target} remote={remote} create={()=>update({dialog:'planner'})} key={s.active} client={data.client} tr={tr} close={()=>update({dialog:''})}/>}
     {data.dialog==='capabilities'&&data.client&&s.backend==='local'&&<CapabilityDialog key={s.active} searchTerms={i18n.searchTerms}
       tr={tr} request={settingsRequest} plugins={tools} draft={data.prompt}
       submit={attachments[s.active]?.length ? null : command=>{

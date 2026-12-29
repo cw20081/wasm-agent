@@ -92,7 +92,9 @@ module.exports = async ({ browser, origin, ready, fix }) => {
       ][turn];
       if (!delta) return route.abort();
     }
-    const event = { choices: [{ index: 0, delta, finish_reason: delta.tool_calls ? 'tool_calls' : 'stop' }] };
+    const event = {
+      choices: [{ index: 0, delta, finish_reason: delta.tool_calls ? 'tool_calls' : 'stop' }],
+    };
     return route.fulfill({
       contentType: 'text/event-stream',
       body: 'data: ' + JSON.stringify(event) + '\n\ndata: [DONE]\n\n',
@@ -140,7 +142,12 @@ module.exports = async ({ browser, origin, ready, fix }) => {
     await frame.locator('#go').click();
     await page.locator('.project-review button').first().click();
     await frame.getByText('denied').waitFor();
+    await page.click('.launch-run');
+    await page.locator('.app-run').waitFor();
+    assert.equal(await page.locator('dialog.app-window').count(), 0);
+    await frame.locator('#go').waitFor();
     await page.click('.app-close');
+    await page.waitForSelector('#prompt');
     await page.reload();
     await unlock();
     await page.fill('#prompt', '/mode approve');
@@ -179,7 +186,12 @@ module.exports = async ({ browser, origin, ready, fix }) => {
     await page.click('[data-app="' + path + '"]');
     await frame.locator('#inspect').click();
     await page.locator('.project-review button').last().click();
-    await frame.getByText('VERIFIED_42').waitFor({ timeout: 30000 });
+    // The parent chat's /mode auto must not grant permissions to a new run.
+    await allow.click();
+    const verified = frame.getByText('VERIFIED_42');
+    await Promise.race([verified.waitFor(), allow.waitFor()]);
+    if (await allow.isVisible()) await allow.click();
+    await verified.waitFor({ timeout: 30000 });
     assert.equal(calls.length, 10);
     assert.match(JSON.stringify(calls[6].messages), /Loaded Skill: delegation/);
     assert.match(JSON.stringify(calls[7].messages), /Read result.txt and report/);

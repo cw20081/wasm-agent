@@ -29,11 +29,14 @@ export async function readProject(client, path) {
   if (!isProject(path)) throw Error();
   const base = path.slice(0, path.lastIndexOf('/') + 1);
   const main = await editor(client, 'read', path);
-  return assemble(main.content, async (file) => {
+  const files = { 'APP.md': main.content };
+  const project = await assemble(main.content, async (file) => {
     const part = await editor(client, 'read', base + file);
     if (part.context !== main.context) throw Error();
+    files[file] = part.content;
     return part.content;
   });
+  return { ...project, files };
 }
 
 function check(value) {
@@ -115,8 +118,8 @@ export async function assemble(markdown, read) {
 }
 
 export function actionCommand(path, { kind, value }, input, servers) {
-  check(isProject(path));
   if (kind === 'recipe') {
+    check(installedRecipe.test(value) || isProject(path));
     check(input && typeof input === 'object' && !Array.isArray(input));
     const recipe = installedRecipe.test(value)
       ? value

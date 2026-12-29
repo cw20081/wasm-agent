@@ -28,7 +28,7 @@ export function projectScript(config) {
   );
 }
 
-export function ProjectActions({ app, project, frame, present, tr }) {
+export function ProjectActions({ app, project, frame, present, tr, checkpoint, blocked, working }) {
   const runtime = useContext(ProjectContext);
   const [review, setReview] = useState(null);
   const [running, setRunning] = useState(false);
@@ -40,7 +40,7 @@ export function ProjectActions({ app, project, frame, present, tr }) {
       const { type, name, input, html } = event.data || {};
       if (
         type === 'app-output-v1' &&
-        app.builtin &&
+        !blocked &&
         !pending.current &&
         typeof html === 'string' &&
         html.length <= 2097152
@@ -51,27 +51,33 @@ export function ProjectActions({ app, project, frame, present, tr }) {
       const port = event.ports[0];
       if (!port || type !== 'app-action-v1') return;
       const action = project.actions.get(name);
-      if (!action || pending.current) {
+      if (!action || pending.current || blocked) {
         port.postMessage({ error: 'Unavailable' });
         port.close();
         return;
       }
       pending.current = true;
+      working(true);
       try {
         if (JSON.stringify(input).length > 65536) throw Error();
         let command;
-        if (app.builtin) {
+        if (app.trustedTemplate) {
           command = runtime.skill(action.value, input);
         } else {
-          command = actionCommand(app.path, action, input, runtime.servers);
+          command =
+            runtime.remote && action.kind === 'skill'
+              ? runtime.skill(action.value, input)
+              : actionCommand(app.origin || app.path, action, input, runtime.servers);
           const approved = await new Promise((resolve) => setReview({ command, resolve }));
           if (!approved) throw Error();
         }
         setRunning(true);
+        await checkpoint({ pending: name });
         const answer = await runtime.send(command);
         const result = action.kind === 'recipe' && workflowReply(answer);
         if (result?.error) throw Error();
         const value = result?.code ? JSON.parse(result.code.slice(8, -4)) : answer;
+        await checkpoint({ pending: null });
         port.postMessage({ value });
       } catch {
         port.postMessage({ error: tr('ui.docs.failed') });
@@ -79,11 +85,12 @@ export function ProjectActions({ app, project, frame, present, tr }) {
         port.close();
         pending.current = false;
         setRunning(false);
+        working(false);
       }
     };
     window.addEventListener('message', receive);
     return () => window.removeEventListener('message', receive);
-  }, [runtime, app, project, frame, present, tr]);
+  }, [runtime, app, project, frame, present, tr, checkpoint, blocked, working]);
   if (running) return <small role="status">{tr('ui.docs.working')}</small>;
   if (!review) return null;
   const answer = (ok) => {

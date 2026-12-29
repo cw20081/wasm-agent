@@ -9,6 +9,7 @@ const dist = path.resolve(process.env.DIST || 'app/dist');
 const base = process.env.APP_TEST_SCOPE || '/';
 const types = {'.html':'text/html','.js':'text/javascript','.json':'application/json','.css':'text/css','.wasm':'application/wasm'};
 const loads = [];
+let appSession = 0;
 const delegations = [];
 const providerRequests = [];
 const rpcRoutes = [];
@@ -113,7 +114,7 @@ const server = http.createServer(async (req,res) => {
   }
   if (method === 'session/new') {
     assert.equal(params.cwd,'/test');
-    return answer({sessionId:'delegate-id'});
+    return answer({sessionId: serverName==='one'?'app-'+(++appSession):'delegate-id'});
   }
   if (method === 'session/prompt') {
     delegations.push([serverName,params.sessionId,params.prompt]);
@@ -401,7 +402,7 @@ const server = http.createServer(async (req,res) => {
     assert.equal(providerRequests.length,attempts+1);
     assert.equal(delegations.length,previous);
     await page.click('#new-session');
-    await page.waitForFunction(()=>!document.querySelector('#history').textContent.includes('DELEGATED_three'));
+    await page.waitForFunction(()=>document.querySelector('#history') && !document.querySelector('#history').textContent.includes('DELEGATED_three'));
     await send('@Third Fresh task','DELEGATED_three');
     assert.equal(delegations.length,previous+1);
     assert.equal(providerRequests.length,attempts+1);
@@ -440,6 +441,7 @@ const server = http.createServer(async (req,res) => {
     assert.equal(delegations.at(-1)[0],'three');
     await page.click('.app-close');
     console.log('PASS workspace app delegates to named ACP and receives result');
+    await page.waitForSelector('#prompt');
     await page.reload();
     await unlock();
     await connect();
@@ -487,12 +489,14 @@ const server = http.createServer(async (req,res) => {
     assert.equal(delegations.length-taskStart,1+stages.length);
     for(const [server,session] of delegations.slice(taskStart)){
       assert.equal(server,'one');
-      assert.equal(session,'same-id');
+      assert.notEqual(session,'same-id');
     }
+    assert.notEqual(delegations[taskStart][1],delegations[taskStart+1][1]);
+    assert.equal(new Set(delegations.slice(taskStart+1).map(row=>row[1])).size,1);
     assert.equal(providerRequests.length,localCount);
     await page.click('.app-close');
     assert.equal(await page.inputValue('#prompt'),'keep this draft');
-    console.log('PASS ACP report and campaign share active remote session, preserve draft and skip local inference');
+    console.log('PASS ACP report and campaign use separate remote sessions, preserve draft and skip local inference');
     await agentSettings();
     const memory=settings.locator('details').filter({has:page.locator('summary').getByText('記憶',{exact:true})});
     await memory.locator('summary').click();
@@ -520,7 +524,7 @@ const server = http.createServer(async (req,res) => {
     console.error('App alerts:',await page?.locator('.ui-error').allTextContents());
     console.error('Unlock alerts:',await page?.locator('#auth [role=alert]').allTextContents());
     console.error('Pending approvals:',await page?.locator('#permissions:not([hidden])').allTextContents());
-    console.error('Transcript:',await page?.locator('#history').innerText());
+    console.error('Active view:',await page?.locator('main').innerText());
     throw error;
   } finally {
     await browser?.close();

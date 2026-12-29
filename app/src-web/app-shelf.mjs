@@ -1,8 +1,8 @@
 const LIMIT = 65536;
 
 // This function is serialized into the opaque preview. It has no host bindings.
-// The parent initiates a single read using a fresh, private reply port.
-function sandboxState(initial, limit) {
+// Interactive runs push changes. Explicit snapshots use a private response port.
+function sandboxState(initial, limit, autosave) {
   let staged = initial?.custom;
   let oversized = false;
   const controls = () =>
@@ -20,11 +20,43 @@ function sandboxState(initial, limit) {
       save: (data) => {
         const encoded = JSON.stringify(data);
         oversized = !encoded || new TextEncoder().encode(encoded).length > limit;
-        if (oversized) throw new RangeError('64 KiB');
+        if (oversized) {
+          notify();
+          throw new RangeError('64 KiB');
+        }
         staged = encoded;
+        notify();
       },
     }),
   });
+  const state = () =>
+    staged !== undefined
+      ? { custom: staged }
+      : {
+          fields: controls().map((el) => ({
+            id: el.id,
+            name: el.name,
+            type: el.type,
+            value: checked(el) ? el.checked : el.value,
+          })),
+        };
+  const notify = () => {
+    if (autosave)
+      parent.postMessage(
+        { type: 'app-progress-v1', state: oversized ? null : JSON.stringify(state()) },
+        '*',
+      );
+  };
+  if (autosave) {
+    for (const event of ['input', 'change'])
+      document.addEventListener(
+        event,
+        (e) => {
+          if (e.isTrusted && controls().includes(e.target)) notify();
+        },
+        true,
+      );
+  }
   if (initial?.fields)
     window.addEventListener(
       'load',
@@ -49,27 +81,31 @@ function sandboxState(initial, limit) {
     (e) => {
       if (e.source !== parent || e.data !== 'app-snapshot-v1' || !e.ports[0]) return;
       e.stopImmediatePropagation();
-      const state =
-        staged !== undefined
-          ? { custom: staged }
-          : {
-              fields: controls().map((el) => ({
-                id: el.id,
-                name: el.name,
-                type: el.type,
-                value: checked(el) ? el.checked : el.value,
-              })),
-            };
-      e.ports[0].postMessage(oversized ? null : JSON.stringify(state));
+      e.ports[0].postMessage(oversized ? null : JSON.stringify(state()));
       e.ports[0].close();
     },
     true,
   );
 }
 
-export function stateScript(state) {
+export function stateScript(state, autosave = false) {
   const json = JSON.stringify(state ?? null).replaceAll('<', '\\u003c');
-  return '<script>(' + sandboxState.toString() + ')(' + json + ',' + LIMIT + ')</script>';
+  return (
+    '<script>(' + sandboxState.toString() + ')(' + json + ',' + LIMIT + ',' + autosave + ')</script>'
+  );
+}
+
+export function decodeState(data) {
+  if (typeof data !== 'string' || data.length > LIMIT * 6 + 128) throw Error();
+  const state = JSON.parse(data);
+  if (typeof state.custom === 'string') {
+    if (new TextEncoder().encode(state.custom).length > LIMIT) throw Error();
+    JSON.parse(state.custom);
+    return { custom: state.custom };
+  } else {
+    if (!Array.isArray(state.fields) || new TextEncoder().encode(data).length > LIMIT) throw Error();
+    return state.fields.length ? { fields: state.fields } : null;
+  }
 }
 
 export function captureState(frame) {
@@ -86,17 +122,7 @@ export function captureState(frame) {
     port1.onmessage = ({ data }) => {
       finish();
       try {
-        if (typeof data !== 'string' || data.length > LIMIT * 6 + 128) throw Error();
-        const state = JSON.parse(data);
-        if (typeof state.custom === 'string') {
-          if (new TextEncoder().encode(state.custom).length > LIMIT) throw Error();
-          JSON.parse(state.custom);
-          resolve({ custom: state.custom });
-        } else {
-          if (!Array.isArray(state.fields) || new TextEncoder().encode(data).length > LIMIT)
-            throw Error();
-          resolve(state.fields.length ? { fields: state.fields } : null);
-        }
+        resolve(decodeState(data));
       } catch (error) {
         reject(error);
       }
@@ -117,11 +143,11 @@ async function directory(create = false) {
 }
 
 // One atomic OPFS file per immutable version. Listing only reads the header.
-export async function saveVersion(client, title, origin, source, state) {
+export async function saveVersion(client, title, origin, source, state, definition) {
   const id = crypto.randomUUID().replaceAll('-', '');
   const seal = (meta, data) => client.appSnapshot(id, meta, JSON.stringify(data), true);
   const header = seal(true, { title, origin, created: Date.now(), progress: !!state });
-  const body = seal(false, { source, state });
+  const body = seal(false, { source, state, definition });
   const file = await (await directory(true)).getFileHandle(id, { create: true });
   const writer = await file.createWritable();
   try {

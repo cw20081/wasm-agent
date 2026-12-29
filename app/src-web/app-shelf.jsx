@@ -1,6 +1,6 @@
 import projects from '../generated/projects.json';
-import labels from '../../crates/ui-i18n/locales/en.json';
-import { assemble, workspaceProjects } from './app-project.mjs';
+import { materialize } from './app-session.mjs';
+import { workspaceProjects } from './app-project.mjs';
 import { Icon } from './icon.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -133,11 +133,10 @@ export function SaveSheet({ app, source, frame, title, tr, close }) {
   );
 }
 
-export function AppShelf({ client, tr, close, renderApp, remote, target, create }) {
+export function AppShelf({ client, tr, close, launch, remote, create, initialQuery }) {
   const [workspace, setWorkspace] = useState([]);
   const [listing, setListing] = useState(null);
-  const [query, setQuery] = useState('');
-  const [opened, setOpened] = useState(null);
+  const [query, setQuery] = useState(initialQuery || '');
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -173,56 +172,33 @@ export function AppShelf({ client, tr, close, renderApp, remote, target, create 
       if (remove) {
         await removeVersion(item);
         setRefresh((n) => n + 1);
-      } else
-        setOpened({
-          ...(await readVersion(client, item)),
-          title: item.title,
-          origin: item.origin,
-          client,
-        });
-    } catch {
-      setError(true);
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function launch(item) {
-    setBusy(true);
-    try {
-      if (item.path) {
-        setOpened({ ...item, client });
-        return;
+      } else {
+        const saved = await readVersion(client, item);
+        await launch(
+          await materialize(client, saved.definition || { source: saved.source, title: item.title }),
+          saved.state,
+          query,
+        );
       }
-      const project = await assemble(item.files['APP.md'], (file) => item.files[file]);
-      const translations = Object.fromEntries(
-        Object.keys(labels)
-          .filter((k) => k.startsWith('ui.'))
-          .map((k) => [k, tr(k)]),
-      );
-      setOpened({
-        title: item.title,
-        builtin: true,
-        project,
-        client,
-        config: { labels: translations, target: target?.join(' · ') },
-      });
     } catch {
       setError(true);
     } finally {
       setBusy(false);
     }
   }
-  if (opened)
-    return renderApp(
-      opened,
-      opened.path || opened.builtin
-        ? close
-        : () => {
-            setOpened(null);
-            setRefresh((n) => n + 1);
-          },
-    );
-  const builtins = Object.entries(projects).map(([id, files]) => ({
+  async function start({ id, title, path, files }) {
+    if (busy) return;
+    setBusy(true);
+    setError(false);
+    try {
+      await launch(await materialize(client, { title, path, files, template: id }), null, query);
+    } catch {
+      setError(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const templates = Object.entries(projects).map(([id, files]) => ({
     id,
     files,
     title: tr(files['APP.md'].match(/^# (.+)/m)[1]),
@@ -238,9 +214,11 @@ export function AppShelf({ client, tr, close, renderApp, remote, target, create 
               key={item.id || item.path}
               disabled={busy}
               data-app={item.id || item.path}
-              onClick={() => launch(item)}
+              onClick={() => start(item)}
             >
-              {item.title}
+              <Icon name={item.path ? 'file' : 'panel'} />
+              <span>{item.title}</span>
+              <Icon name="arrow" />
             </button>
           ))}
         </div>
@@ -250,23 +228,33 @@ export function AppShelf({ client, tr, close, renderApp, remote, target, create 
     (item.title + ' ' + item.origin).toLowerCase().includes(query.trim().toLowerCase()),
   );
   return (
-    <Sheet tr={tr} title={t('title')} close={close}>
-      <input
-        type="search"
-        aria-label={t('search')}
-        placeholder={t('search')}
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-      />
-      {error && <p role="alert">{t('failed')}</p>}
-      {listing?.skipped && <p role="status">{t('skip')}</p>}
-      {!remote && (
-        <button className="project-create" onClick={create}>
-          {tr('ui.project.create')}
+    <section className="app-sheet app-library">
+      <div className="app-head">
+        <h1>{t('title')}</h1>
+        <button className="sheet-close" disabled={busy} onClick={close}>
+          {tr('ui.project.back')}
         </button>
-      )}
+      </div>
+      <p>{tr('ui.project.libraryHint')}</p>
+      <div className="library-search">
+        <input
+          type="search"
+          aria-label={t('search')}
+          placeholder={t('search')}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        {error && <p role="alert">{t('failed')}</p>}
+        {listing?.skipped && <p role="status">{t('skip')}</p>}
+        {!remote && (
+          <button disabled={busy} className="project-create" onClick={create}>
+            <Icon name="plus" />
+            {tr('ui.project.create')}
+          </button>
+        )}
+      </div>
       {group('workspace', workspace)}
-      {group('builtins', builtins)}
+      {group('templates', templates)}
       <strong>{tr('ui.project.versions')}</strong>
       <div className="version-list">
         {!listing && !error && <p>{tr('ui.cap.loading')}</p>}
@@ -294,6 +282,6 @@ export function AppShelf({ client, tr, close, renderApp, remote, target, create 
         ))}
       </div>
       <small>{tr('ui.project.storage')}</small>
-    </Sheet>
+    </section>
   );
 }
