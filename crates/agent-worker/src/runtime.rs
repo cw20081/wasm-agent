@@ -1633,7 +1633,6 @@ impl Runtime {
         // Task-type / recipe model routing for this turn only. Recipe
         // settings win, then the user's task-type route, then the active
         // provider. The saved default is never changed.
-        let category = agent::routing::classify_task(text, plan, attachments);
         let saved_config = self.config.borrow().clone();
         let saved_profile = self.profile.borrow().clone();
         let apply_route = |runtime: &Self, resolved: &Value| {
@@ -1652,23 +1651,38 @@ impl Runtime {
                 json!({
                     "profileName": resolved["profileName"],
                     "model": resolved["config"]["model"],
-                    "category": if recipe_settings.provider.is_some() || recipe_settings.model.is_some() { "recipe" } else { category },
+                    "category": resolved["category"],
                     "source": resolved["source"],
+                    "demand": resolved["demand"],
+                    "ratings": resolved["ratings"],
                 }),
             );
         };
+        let (used_context, _, _, _) = agent.context_budget();
+        // Approximate current history plus new prompt and a model output/
+        // tool overhead reserve. Exact tokenizer use remains provider-specific.
+        let required_context = agent.estimated_input_tokens(used_context).unwrap_or(used_context)
+            .saturating_add(text.len()/3).saturating_add(4096);
         let resolved = self
             .remote
             .call(
                 "_wasm_agent/model/route",
                 json!({
-                    "category": category,
+                    "task": text,
+                    "plan": plan,
+                    "attachments": attachments,
+                    "contextTokens": required_context,
                     "provider": recipe_settings.provider,
                     "model": recipe_settings.model,
                 }),
             )
             .await
             .map_err(|e| err(localize_route_error(&e)))?;
+        let auto_route_category = (resolved["source"] == "route")
+            .then(|| resolved["category"].as_str().map(str::to_owned))
+            .flatten();
+        let route_revision = resolved["routeRevision"].as_str().map(str::to_owned);
+        let route_demand = resolved["demand"].clone();
         if !resolved.is_null() {
             apply_route(self, &resolved);
         } else if recipe_settings.temperature.is_some() {
@@ -1738,13 +1752,17 @@ impl Runtime {
                 .as_ref()
                 .err()
                 .is_some_and(|e| e.downcast_ref::<agent::TurnCancelled>().is_some());
-            if outcome.is_err() && attempt == 0 && !output_seen.get() && !cancelled {
+            if outcome.is_err() && attempt == 0 && !output_seen.get() && !cancelled
+                && auto_route_category.is_some() {
                 let failed_profile = self.profile.borrow().clone();
                 let failed_model = self.config.borrow().model.clone();
                 if let Ok(fallback) = self
                     .remote
                     .call("_wasm_agent/model/route", json!({
                         "fallback": true,
+                        "category": auto_route_category.as_deref(),
+                        "routeRevision": route_revision.as_deref(),
+                        "demand": route_demand,
                         "failedProfile": failed_profile,
                         "failedModel": failed_model,
                     }))

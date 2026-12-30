@@ -10,8 +10,20 @@
 export const PREVIEW_SANDBOX = 'allow-scripts';
 export const PREVIEW_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
-export function previewDocument(source, bootstrap = '') {
-  const meta = '<meta http-equiv="Content-Security-Policy" content="' + PREVIEW_CSP + '">' + bootstrap;
+// Only explicit host-side false opts into trusted same-origin execution.
+// The outer site CSP and browser permission policy still apply.
+export const PREVIEW_ALLOW = "camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'";
+export function appFramePolicy(sandboxEnabled = true) {
+  return sandboxEnabled === false
+    ? { sandbox: undefined, allow: undefined }
+    : { sandbox: PREVIEW_SANDBOX, allow: PREVIEW_ALLOW };
+}
+export function appFrameMessage(event, frame, sandboxEnabled = true, hostOrigin = location.origin) {
+  return !!frame && event.source === frame.contentWindow &&
+    event.origin === (sandboxEnabled === false ? hostOrigin : 'null');
+}
+export function previewDocument(source, bootstrap = '', sandboxEnabled = true) {
+  const meta = (sandboxEnabled === false ? '' : '<meta http-equiv="Content-Security-Policy" content="' + PREVIEW_CSP + '">') + bootstrap;
   const doctype = /^\s*<!doctype[^>]*>/i.exec(source);
   return doctype
     ? source.slice(0, doctype[0].length) + meta + source.slice(doctype[0].length)

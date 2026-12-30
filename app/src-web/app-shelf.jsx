@@ -35,7 +35,7 @@ function Sheet({ title, close, children, tr }) {
   );
 }
 
-export function SaveSheet({ app, source, frame, title, tr, close }) {
+export function SaveSheet({ app, source, frame, sandboxEnabled = true, title, tr, close }) {
   const [state, setState] = useState(undefined);
   const [codeOnly, setCodeOnly] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -43,7 +43,7 @@ export function SaveSheet({ app, source, frame, title, tr, close }) {
   const t = (key, args) => tr('ui.shelf.' + key, args);
   useEffect(() => {
     let active = true;
-    captureState(frame.current).then(
+    captureState(frame.current, sandboxEnabled).then(
       (data) => {
         if (active) setState(data);
       },
@@ -57,7 +57,7 @@ export function SaveSheet({ app, source, frame, title, tr, close }) {
     return () => {
       active = false;
     };
-  }, [frame]);
+  }, [frame, sandboxEnabled]);
   async function save(event) {
     event.preventDefault();
     const name = event.currentTarget.elements.versionName.value.trim();

@@ -444,7 +444,12 @@ impl Host {
                 if self.closing.get() {
                     return Err(error("host locked"));
                 }
-                broker.resolve_model_route(&p).map_err(error)
+                let (abort, registration) = futures::future::AbortHandle::new_pair();
+                let key = id.key();
+                self.reads.borrow_mut().insert(key.clone(), abort);
+                let result = futures::future::Abortable::new(broker.resolve_model_route(&p), registration).await;
+                self.reads.borrow_mut().remove(&key);
+                result.unwrap_or(Err(BrokerError::Cancelled)).map_err(error)
             }
             "_wasm_agent/model/open" => {
                 if self.closing.get() {

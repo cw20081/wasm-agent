@@ -8,7 +8,7 @@ import { stateScript, decodeState } from './app-shelf.mjs';
 import { SaveSheet } from './app-shelf.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { PREVIEW_SANDBOX, previewDocument } from './preview.mjs';
+import { appFramePolicy, appFrameMessage, previewDocument } from './preview.mjs';
 
 function download(source, filename) {
   const url = URL.createObjectURL(new Blob([source], { type: 'text/html;charset=utf-8' }));
@@ -102,19 +102,33 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
   const project = app.project || (isProject(app.path) ? loaded : null);
   const source = output || project?.source || (app.path ? loaded?.source : app.source);
   const interactive = project?.actions?.size > 0 && !output;
-  // Updating srcDoc would reset the running document. Only re-seed it on a
-  // deliberate restore, output transition or a different run.
+  // Never inherit trust from guest state, imported versions, or another app.
+  // Persisted opt-out belongs only to this verified pinned run revision.
+  const [previewTrust, setPreviewTrust] = useState(null);
+  const [runSandbox, setRunSandbox] = useState(run?.progress.sandboxEnabled !== false);
+  const sandboxEnabled = !!output || (run ? runSandbox : !source || previewTrust !== source);
+  const changeSandbox = async enabled => {
+    if (!enabled && !confirm(tr('ui.project.sandboxConfirm'))) return;
+    if (enabled) { setRunSandbox(true); setPreviewTrust(null); }
+    if (run) {
+      try {
+        await checkpoint({sandboxEnabled:enabled});
+        setRunSandbox(enabled);
+      } catch { /* checkpoint displays failure; never grant trust on failed write */ }
+    } else setPreviewTrust(enabled ? null : source);
+  };
+  // A mode change remounts the document with its current stored state.
   const seed = React.useMemo(
     () => (run ? run.progress[output ? 'outputState' : 'state'] : app.state),
-    [run, version, output, app.state],
+    [run, version, output, app.state, sandboxEnabled],
   );
-  const bootstrap = stateScript(seed, !!run) + (interactive ? projectScript(app.config || {}) : '');
+  const bootstrap = stateScript(seed, !!run) +
+    (interactive ? projectScript(app.config || {}) : '');
   useEffect(() => {
     if (!run || !source) return;
     const change = (event) => {
       if (
-        event.source !== frame.current?.contentWindow ||
-        event.origin !== 'null' ||
+        !appFrameMessage(event, frame.current, sandboxEnabled) ||
         event.data?.type !== 'app-progress-v1'
       )
         return;
@@ -127,7 +141,7 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
     };
     window.addEventListener('message', change);
     return () => window.removeEventListener('message', change);
-  }, [run, source, output, version, checkpoint]);
+  }, [run, source, output, version, sandboxEnabled, checkpoint]);
   const busy = working || !!runtime?.suspended || status === 'saving';
   const contents = (
     <>
@@ -270,20 +284,30 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
           </button>
         )}
       </div>
+      {source && !output && <div className="app-security">
+        <label title={tr(sandboxEnabled ? 'ui.project.sandboxOnHint' : 'ui.project.sandboxOffHint')}>
+          <input type="checkbox" className="app-sandbox" checked={sandboxEnabled}
+            disabled={busy || (blocked && sandboxEnabled)} onChange={e=>changeSandbox(e.currentTarget.checked)} />
+          {tr('ui.project.sandbox')}
+        </label>
+        {!sandboxEnabled && <p role="note">{tr('ui.project.sandboxOffHint')}</p>}
+      </div>}
+      {source && output && <small>{tr('ui.project.sandboxOn')}</small>}
       {source ? (
         <>
           <iframe
             ref={frame}
-            key={version + ':' + !!output}
-            sandbox={PREVIEW_SANDBOX}
+            key={version + ':' + !!output + ':' + sandboxEnabled}
+            {...appFramePolicy(sandboxEnabled)}
             referrerPolicy="no-referrer"
             title={title}
             hidden={code || plan}
-            srcDoc={previewDocument(source, bootstrap)}
+            srcDoc={previewDocument(source, bootstrap, sandboxEnabled)}
           />
           {interactive && (
             <ProjectActions
               frame={frame}
+              sandboxEnabled={sandboxEnabled}
               project={project}
               app={app}
               present={showOutput}
@@ -313,6 +337,7 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
           app={app}
           source={source}
           frame={frame}
+          sandboxEnabled={sandboxEnabled}
           title={title}
           tr={tr}
           close={(ok) => {

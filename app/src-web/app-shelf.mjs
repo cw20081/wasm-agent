@@ -108,7 +108,7 @@ export function decodeState(data) {
   }
 }
 
-export function captureState(frame) {
+export function captureState(frame, sandboxEnabled = true) {
   return new Promise((resolve, reject) => {
     const { port1, port2 } = new MessageChannel();
     const finish = () => {
@@ -128,7 +128,7 @@ export function captureState(frame) {
       }
     };
     try {
-      frame.contentWindow.postMessage('app-snapshot-v1', '*', [port2]);
+      frame.contentWindow.postMessage('app-snapshot-v1', sandboxEnabled === false ? location.origin : '*', [port2]);
     } catch (error) {
       finish();
       reject(error);

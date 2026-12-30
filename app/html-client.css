@@ -499,6 +499,10 @@ html[data-ui="html"] .app-window::backdrop {background:#080d13ba;backdrop-filter
 .app-head strong {flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .app-head button {font-size:1.4rem}
 .app-actions {border-block:1px solid var(--line);flex-wrap:wrap}
+.app-security {padding:.35rem .9rem;border-bottom:1px solid var(--line);flex-shrink:0;max-height:32dvh;overflow:auto;font-size:.82rem}
+.app-window .app-security p {padding:.35rem 0;margin:0;font-size:.82rem}
+.app-security label {display:flex;align-items:center;gap:.4rem;font-weight:600;color:var(--mint)}
+.app-security label input {width:auto}
 .app-actions .app-revise {margin-inline-start:auto}
 .app-window small,.app-window p {padding:.65rem 1rem;color:var(--dim)}
 @media(max-width:600px) {
@@ -666,11 +670,16 @@ html[data-ui="html"] .app-designer>header{height:auto;min-height:2.75rem;display
 .design-log p{margin:.5rem 0 1.25rem}
 .design-request,.design-reply{white-space:pre-wrap;margin:1rem 0;font-size:.95rem}
 .design-request{width:fit-content;margin-inline-start:auto;background:var(--wash);padding:.7rem 1rem;border-radius:1.1rem 1.1rem .3rem 1.1rem}
-.design-discussion form,.design-view,.design-empty{background:var(--panel);border:1px solid var(--line);border-radius:1rem}
-.design-discussion form{margin-top:.75rem;padding:.55rem;display:grid;gap:.4rem}
-.design-discussion form>div:last-child{text-align:end}
+.design-view,.design-empty{background:var(--panel);border:1px solid var(--line);border-radius:1rem}
+.design-composer{margin-top:.55rem;min-width:0;flex:none}
+html[data-ui="html"] .design-composer .composer{width:100%;margin:0;padding:.55rem;min-width:0}
+html[data-ui="html"] .design-composer .controls{flex-wrap:wrap;row-gap:.3rem}
+html[data-ui="html"] .design-composer .model-menu-trigger{max-width:10rem}
+html[data-ui="html"] .design-composer .controls button{padding:.35rem .5rem;min-height:2rem}
+html[data-ui="html"] .design-composer .controls #mode{max-width:100%;min-width:0;flex:0 1 auto}
+html[data-ui="html"] .design-composer .design-focus{width:100%;margin-bottom:.3rem}
+html[data-ui="html"] .design-composer .composer:focus-within{border-color:var(--mint)}
 html[data-ui="html"] .design-discussion textarea{background:transparent;border:none;box-shadow:none;line-height:1.6;font-size:1rem;resize:none}
-.design-discussion form:focus-within{border-color:var(--mint)}
 html[data-ui="html"] .app-designer button{border-radius:.7rem;padding:.55rem .85rem;min-height:2.6rem}
 html[data-ui="html"] .app-designer :is(.design-send,.design-launch):enabled{background:var(--mint);color:var(--bg);font-weight:600}
 .design-view{overflow:hidden}
@@ -700,9 +709,8 @@ html[data-ui="html"] .design-view nav button[aria-pressed=true]{background:var(-
  .design-view{grid-row:1}
  html[data-ui="html"] .app-designer>header{gap:.35rem}
  .app-designer h1{flex-basis:100%;order:-1;font-size:1rem}
- .design-discussion form{margin:0;display:flex;align-items:end}
- .design-discussion form>div:first-child{flex:1}
- .design-discussion textarea{max-height:15dvh}
+ .design-composer{margin:0}
+ html[data-ui="html"] .design-composer textarea{max-height:15dvh;overflow-y:auto!important}
  .design-view nav{padding:.15rem}
  .workflow-map{padding:.3rem .7rem}
 }
@@ -716,7 +724,6 @@ html[data-ui="html"] .workflow-map .step-select:is(:hover,:focus-visible,[aria-p
 html[data-ui="html"] .design-focus{display:flex;align-items:center;justify-content:space-between;gap:.4rem;color:var(--mint);background:var(--wash);min-width:0;max-width:100%}
 .design-focus span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .design-focus svg{flex:none}
-@container (max-width: 700px){.design-discussion form:has(.design-focus){display:grid;grid-template-columns:minmax(0,1fr) auto}.design-focus{grid-column:1/-1}}
 
 /* Diagram geometry is deterministic; scroll horizontally on small screens.
    The SVG is decorative and all cards/steps remain keyboard/text accessible. */

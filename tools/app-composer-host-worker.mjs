@@ -1,0 +1,16 @@
+import {parentPort,workerData} from 'node:worker_threads';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {pathToFileURL} from 'node:url';
+const scope=new EventTarget();
+globalThis.self=globalThis;
+globalThis.DedicatedWorkerGlobalScope=class {static [Symbol.hasInstance](o){return o===globalThis;}};
+globalThis.addEventListener=scope.addEventListener.bind(scope);
+globalThis.removeEventListener=scope.removeEventListener.bind(scope);
+globalThis.dispatchEvent=scope.dispatchEvent.bind(scope);
+globalThis.postMessage=data=>parentPort.postMessage(data);
+globalThis.close=()=>parentPort.close();
+globalThis.location=new URL('http://127.0.0.1/runtime/worker.js');
+const {default:init}=await import(pathToFileURL(path.join(workerData.dist,'runtime/agent_runtime.js')).href);
+await init({module_or_path:await fs.readFile(path.join(workerData.dist,'runtime/agent_runtime_bg.wasm'))});
+parentPort.on('message',data=>scope.dispatchEvent(new MessageEvent('message',{data})));

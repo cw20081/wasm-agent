@@ -118,10 +118,13 @@ fn main() {
         let mut cheap = llm::ProviderConfig::new(llm::ProviderKind::OpenAi, "cheap-model");
         cheap.base_url = format!("{origin}/cheap/v1");
         cheap.context_limit = Some(128000);
+        let mut decision = llm::ProviderConfig::new(llm::ProviderKind::OpenAi, "decision-model");
+        decision.base_url = format!("{origin}/decision/systemone");
         let entries = [
             ("default", "Main", cfg.clone(), "p5-fake-api-key"),
             ("strong", "Strong", strong, "strong-fake-key"),
             ("cheap", "Cheap", cheap, "cheap-fake-key"),
+            ("decision", "Decision", decision, "decision-fake-key"),
         ];
         for (id, _name, profile_cfg, key) in &entries {
             file.blobs.insert(
@@ -154,12 +157,11 @@ fn main() {
                 .unwrap(),
         );
         let routes = serde_json::json!({
-            "enabled": true,
-            "routes": {
-                "high": {"profile": "strong", "model": "strong-model"},
-                "low": {"profile": "cheap", "model": "cheap-model"},
-            },
-            "fallback": {"profile": "cheap", "model": "cheap-model"},
+            "candidates": [
+                {"profile":"strong","model":"strong-model","capabilities":{"toolCalling":true,"reasoning":true,"contextTokens":128000},"ratings":{"general":4,"coding":5,"reasoning":5,"cost":5,"latency":4}},
+                {"profile":"cheap","model":"cheap-primary","capabilities":{"toolCalling":true,"contextTokens":128000},"ratings":{"general":2,"coding":2,"reasoning":1,"cost":1,"latency":1}},
+                {"profile":"cheap","model":"cheap-model","capabilities":{"toolCalling":true,"contextTokens":128000},"ratings":{"general":3,"coding":3,"reasoning":2,"cost":2,"latency":2}},
+            ]
         });
         file.blobs.insert(
             "model_routes".into(),
@@ -167,6 +169,8 @@ fn main() {
                 .seal("model_routes", &serde_json::to_vec(&routes).unwrap())
                 .unwrap(),
         );
+        let system_one = serde_json::json!({"enabled":true,"profile":"decision","model":"decision-model"});
+        file.blobs.insert("system_one".into(),vault.seal("system_one",&serde_json::to_vec(&system_one).unwrap()).unwrap());
     }
     if std::env::args().any(|arg| arg == "--locale=en") {
         let prefs = serde_json::json!({"locale": "en", "light": false, "idle_minutes": 15});

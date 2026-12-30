@@ -16,6 +16,21 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
   await page.fill('#key', fix.recovery);
   await page.click('#recovery');
   await page.waitForSelector('#prompt');
+  const modelDecisions = [];
+  await page.route('**/decision/systemone', async route => {
+    const request=route.request(), body=request.postDataJSON();
+    assert.equal(body.model,'decision-model');
+    assert.equal(request.headers().authorization,'Bearer decision-fake-key');
+    const answers={};
+    for(const [name,question] of Object.entries(body.questions)){
+      const options=Object.keys(question.criteria);
+      const choose=name==='task_demand'?(String(body.state).includes('Analyze')?'reasoning_complex':'general_basic'):name==='priority'?'cost':name==='requirements'?'none':'system2';
+      const choice=options.includes(choose)?choose:options[0];
+      answers[name]={choice,probabilities:Object.fromEntries(options.map(option=>[option,option===choice?1:0]))};
+      if(name==='task_demand') modelDecisions.push(choice);
+    }
+    return route.fulfill({json:{answers}});
+  });
   await page.route('**/v1/chat/completions', async route => {
     const request = route.request();
     const body = request.postDataJSON();
@@ -49,16 +64,22 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
   });
   await page.click('#settings-toggle');
   await page.getByRole('tab', { name: 'Models' }).click();
-  const settings = page.locator('.settings-block').filter({
-    has: page.getByRole('heading', { name: 'Choose models by task type (across providers)' }),
-  });
-  const lowProfile = settings.getByLabel(/Low-end tasks/);
-  const lowModel = settings.getByLabel('Model', {exact:true}).nth(1);
+  const settings=page.locator('.system-one-model-inventory');
+  await settings.getByRole('button',{name:/cheap-primary/}).click();
+  const lowProfile=settings.getByLabel('Provider profile',{exact:true});
+  const lowModel=settings.getByLabel(/Model ID/);
   await lowProfile.selectOption('strong');
-  assert.equal(await lowModel.inputValue(), '', 'Changing profiles must clear the previous model override');
+  assert.equal(await lowModel.inputValue(),'strong-model','Selecting a profile explicitly fills its saved model ID');
   await lowProfile.selectOption('cheap');
   await lowModel.fill('unavailable-model');
-  await settings.getByRole('button', { name: 'Save', exact: true }).click();
+  await settings.getByRole('checkbox',{name:'Tool calling',exact:true}).check();
+  await settings.getByLabel('Context token limit (optional)').fill('128000');
+  await settings.getByLabel('General / writing',{exact:true}).selectOption('2');
+  await settings.getByLabel('Coding',{exact:true}).selectOption('2');
+  await settings.getByLabel('Reasoning / analysis',{exact:true}).selectOption('1');
+  await settings.getByLabel('Relative cost',{exact:true}).selectOption('1');
+  await settings.getByLabel('Relative latency',{exact:true}).selectOption('1');
+  await settings.getByRole('button',{name:'Save',exact:true}).click();
   await settings.getByText('Task model settings saved.').waitFor();
   await page.keyboard.press('Escape');
   async function send(prompt) {
@@ -76,7 +97,8 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
     {path:'/cheap/v1/chat/completions',model:'unavailable-model',authorization:'Bearer cheap-fake-key'},
     {path:'/cheap/v1/chat/completions',model:'cheap-model',authorization:'Bearer cheap-fake-key'},
   ]);
-  console.log('PASS route selection, provider credentials and same-provider model fallback');
+  assert.deepEqual(modelDecisions.slice(0,2),['reasoning_complex','general_basic']);
+  console.log('PASS System 1 route selection, exact models, provider credentials and same-provider model fallback');
 
   await page.evaluate(async () => {
     const root = await navigator.storage.getDirectory();
