@@ -1203,6 +1203,7 @@ impl Drop for RuntimeClient {
 include!("remote_client.rs");
 include!("session_client.rs");
 include!("acp_settings.rs");
+include!("voice.rs");
 #[wasm_bindgen]
 pub struct AcpClient {
     inner: Rc<SessionClient>,

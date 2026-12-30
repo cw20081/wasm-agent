@@ -1,0 +1,133 @@
+{
+  "id": "tinyasr",
+  "name": "TinyASR offline STT",
+  "version": "1.0.0",
+  "manifestVersion": 2,
+  "componentWorld": "wasm-agent:ui-plugin/plugin@1.0.0",
+  "bridge": "javascript",
+  "headless": true,
+  "view": "index.html",
+  "tools": [
+    {
+      "name": "js_transcribe",
+      "description": "Transcribe up to 20 seconds of 16 kHz mono PCM16 WAV locally. Returns text and word timestamps, not pronunciation scores.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "audioBase64": {
+            "type": "string",
+            "maxLength": 858796
+          },
+          "mimeType": {
+            "type": "string",
+            "enum": [
+              "audio/wav"
+            ]
+          },
+          "language": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "audioBase64",
+          "mimeType",
+          "language"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "words": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "start": {
+                  "type": "number"
+                },
+                "end": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "text",
+                "start",
+                "end"
+              ]
+            }
+          }
+        },
+        "required": [
+          "text",
+          "language",
+          "words"
+        ]
+      }
+    }
+  ],
+  "workspaceMethods": {
+    "js_transcribe": {
+      "path": [
+        "tinyasr",
+        "transcribe"
+      ],
+      "arguments": [
+        "audioBase64",
+        "mimeType",
+        "language"
+      ]
+    }
+  },
+  "workspaceAssets": [
+    {
+      "path": "index.html",
+      "url": "index.html",
+      "sha256": "f3ce083a7346f0e6dca28cf3f8dba92de43ac315e84c84ed79092b271075abf8"
+    },
+    {
+      "path": "app.js",
+      "url": "app.js",
+      "sha256": "ec92263a7e614f14e3e0b033b2afbb80c8b49e97f776abb43f71c633b88a4a61"
+    },
+    {
+      "path": "worker.js",
+      "url": "worker.js",
+      "sha256": "ab49c8e3f0897d4b934a96e8a5e78fd19d02c7aa713c7c2b8029270537019b7b"
+    },
+    {
+      "path": "LICENSE-TinyASR.txt",
+      "url": "LICENSE-TinyASR.txt",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "path": "LICENSE-Silero.txt",
+      "url": "LICENSE-Silero.txt",
+      "sha256": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b"
+    },
+    {
+      "path": "tinyasr.wasm",
+      "url": "https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/web/tinyasr.wasm",
+      "sha256": "feaf674f85b66ff80243397f3c10f103d5eef92ffae277490601ea45af2eb0e7"
+    },
+    {
+      "path": "zh.tzf.gz",
+      "url": "https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/zh.tzf.gz",
+      "sha256": "5c381dab6ed388ac485c957835e3fe0d67edaebf00c98163b0666dabab478eea"
+    },
+    {
+      "path": "silero_vad.onnx.gz",
+      "url": "https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models/silero_vad.onnx.gz",
+      "sha256": "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"
+    }
+  ]
+}

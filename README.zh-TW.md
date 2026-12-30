@@ -19,6 +19,7 @@ userscript）補上跨來源代理、網頁控制，以及關閉分頁後繼續�
 | 項目 | 說明 |
 | --- | --- |
 | 與模型對話 | OpenAI 相容 API、Anthropic、Gemini、Goose provider profile，或 ChatGPT 訂閱登入（經 companion 的 OAuth callback／裝置碼）。串流、附件、斜線指令、歷史搜尋。 |
+| 語音 | 設定 → LLM Provider 分別選擇 STT、TTS，預設為瀏覽器 API，也可設定相容的遠端語音服務或已安裝的語音插件，例如本機辨識 [TinyASR](examples/tinyasr/README.md)。對話與執行中的 App 共用設定。 |
 | 給它工具 | Skill、recipe、子代理、Streamable HTTP MCP 工具、`run_javascript` 沙盒、經你審核的長期記憶。 |
 | 工作區 | OPFS 或授權資料夾的檔案，在內建 CodeMirror 面板編輯。 |
 | 安裝 WASM 插件 | Core WASM、WASI Preview 1、WIT Component、Extism、Web UI 套件——含 Linux VM（[unkernel](examples/unkernel-workspace/README.md)）、Tailscale 節點，以及 PhotoCraft／DeckCraft 原介面 + agent 工具操作同一文件。 |
@@ -174,7 +175,7 @@ flowchart TB
   Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose 迴圈 (GDK 0.1.0-alpha.13)"]
   Client --> Vault[("Vault：加密<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI 插件<br/>Worker / sandbox iframe"]
-  Client <-->|"origin allowlist"| Ext["Extension 0.7.21<br/>代理 / 網頁控制 / tier A 背景"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.22<br/>代理 / 網頁控制 / tier A 背景"]
   Client <-->|"GM 信箱"| US["Userscript 1.5.12<br/>代理 / 網頁控制 / guest-http"]
   Client --> Provider["模型 / MCP / ACP<br/>直連，受 CORS 約束"]
   Ext --> Provider

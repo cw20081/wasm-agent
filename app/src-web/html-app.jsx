@@ -39,7 +39,8 @@ import {WorkspaceSettings} from './workspace-settings.jsx';
 import {ProviderDialog} from './provider-dialog.jsx';
 import {ReportDialog as TableReportDialog} from './table-report.jsx';
 import {Sessions, Transcript, Activity, Permission, TaskPlan} from './conversation.jsx';
-import {recognitionCtor, startRecognition, speak, stopSpeaking, synthesisSupported} from './voice.js';
+import {bindVoiceCatalog,createVoiceController,stripMarkdown} from './voice-controller.mjs';
+import {VoiceSettings} from './voice-settings.jsx';
 import {InfoHeading} from './info-tip.jsx';
 
 const defaults={openai:'https://api.openai.com/v1',anthropic:'https://api.anthropic.com',chatgptplan:'https://api.openai.com/v1',google:'https://generativelanguage.googleapis.com/v1beta',openrouter:'https://openrouter.ai/api/v1',responses:'https://api.openai.com/v1',cloudflaredecision:'https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1'};
@@ -109,17 +110,18 @@ function OptimizePanel({request,tr,busy}) {
   </div>;
 }
 
+bindVoiceCatalog(packages);
+
 export function HtmlApp({AcpClient, i18n}) {
   const [data,setData]=useState(initial), ref=useRef(data), activity=useRef(Date.now()), history=useRef([]), historyIndex=useRef(-1), draft=useRef(''), scroll=useRef({follow:true,loading:false}), explicitLocale=useRef(false), dialogs=useRef({});
   const recoveryInput=useRef(null);
   const availableCompanions=useCompanions();
   const [editorOpen,setEditorOpen]=useState(false),editorDirty=useRef(false);
   const [sidebarCollapsed,setSidebarCollapsed]=useState(false);
-  const [listening,setListening]=useState(false),[speaking,setSpeaking]=useState(false),recognition=useRef(null);
-  useEffect(()=>{
-    recognition.current?.stop();recognition.current=null;setListening(false);
-    stopSpeaking();setSpeaking(false);
-  },[data.snapshot?.active,data.client]);
+  const [listening,setListening]=useState(false),[speaking,setSpeaking]=useState(false);
+  const voiceJob=useRef(null), [voiceEpoch,bumpVoice]=useState(0);
+  const voice=React.useMemo(()=>createVoiceController(data.client),[data.client]);
+  const cancelVoice=useCallback(()=>{const job=voiceJob.current;voiceJob.current=null;job?.cancel();setListening(false);setSpeaking(false);},[]);
   const [panelRatio,setPanelRatio]=useState(0.48);
   const [resizing,setResizing]=useState(false);
   const layoutRef=useRef(null);
@@ -232,6 +234,46 @@ export function HtmlApp({AcpClient, i18n}) {
   // App chat is scoped to its own run. Never bring a draft from the source
   // conversation into an app session (or send it with a workflow action).
   const appDrafts=useRef(new Map()), draftOwner=useRef('');
+  useEffect(()=>{const onChange=()=>{
+    const job=voiceJob.current;
+    if(job){try{if(voice.route(job.lane).key!==job.key || !voice.available(job.lane))cancelVoice();}catch{cancelVoice();}}
+    bumpVoice(n=>n+1);
+  };
+    const visibility=()=>{if(document.hidden&&voiceJob.current?.lane==='stt')cancelVoice();};
+    document.addEventListener('visibilitychange',visibility);
+    const storage=e=>{if(!e.key||e.key==='wasm-agent/vault/v1'||e.key==='wasm-agent-ui-tools-v1')onChange();};
+    addEventListener('wasm-agent-voice-settings-changed',onChange);addEventListener('wasm-agent-tool-registry',onChange);
+    addEventListener('storage',storage);addEventListener('pagehide',cancelVoice);
+    return ()=>{document.removeEventListener('visibilitychange',visibility);removeEventListener('wasm-agent-voice-settings-changed',onChange);removeEventListener('wasm-agent-tool-registry',onChange);
+      removeEventListener('storage',storage);removeEventListener('pagehide',cancelVoice);};
+  },[voice,cancelVoice]);
+  const voiceCan=React.useMemo(()=>({stt:voice.available('stt'),tts:voice.available('tts')}),[voice,voiceEpoch,tools,availableCompanions]);
+  useLayoutEffect(()=>{cancelVoice();return cancelVoice;},[cancelVoice,data.client,data.snapshot?.active,apps.id,!!apps.show,!!apps.current?.design]);
+  const onVoice=(lane,raw)=>{
+    const activeJob=voiceJob.current;
+    if(activeJob){if(activeJob.lane===lane){if(lane==='stt'&&!activeJob.processing){activeJob.stop?.();activeJob.processing=true;setListening('processing');}else cancelVoice();}return;}
+    const client=data.client,id=state().active,owner=draftOwner.current,lang=data.prefs.locale==='en'?'en-US':'zh-TW';
+    const text=lane==='tts'?stripMarkdown(raw):'';
+    if(!client || lane==='tts'&&!text)return;
+    const ctl=new AbortController(),job={lane,cancel:()=>ctl.abort()};
+    const done=e=>{
+      if(voiceJob.current!==job)return;
+      voiceJob.current=null;setListening(false);setSpeaking(false);
+      if(!e||e.name==='AbortError'||ref.current.client!==client)return;
+      const key=String(e?.message||e);
+      update({error:key.startsWith('ui.voice.')&&/^ui\.voice\.[a-z_]+$/.test(key)?key:e.name==='NotAllowedError'?'ui.voice.mic_denied':'ui.voice.operation_failed'});
+    };
+    voiceJob.current=job;
+    try{
+      job.key=voice.route(lane).key;
+      const opts={fallbackLang:lang,signal:ctl.signal,expectedRouteKey:job.key};
+      if(lane==='stt'){
+        const rec=voice.listen({...opts,onProcessing:()=>{if(voiceJob.current===job){job.processing=true;setListening('processing');}}});job.stop=rec.stop;setListening(true);
+        rec.result.then(text=>{if(voiceJob.current===job&&ref.current.client===client&&state().active===id&&draftOwner.current===owner)
+          update(x=>({prompt:x.prompt?x.prompt+' '+text:text}));done();},done);
+      }else{setSpeaking(true);voice.speak({...opts,text}).then(()=>done(),done);}
+    }catch(e){done(e);}
+  };
   const designerSubmit=useRef(null);
   useLayoutEffect(()=>{
     if(!data.client){appDrafts.current.clear();draftOwner.current='';return}
@@ -295,7 +337,7 @@ export function HtmlApp({AcpClient, i18n}) {
   const security=()=>update({passkeys:JSON.parse(ref.current.client.passkeys()),backupPending:ref.current.client.backupPending()});
   const profiles=()=>update({profiles:JSON.parse(ref.current.client.profiles())});
   const stopForMaintenance=async()=>{const c=ref.current.client;closeToolPanel();if(c){update({...initial,prefs:ref.current.prefs});await c.close();c.free();}};
-  const lock=useCallback(async destination=>{if(!discardEditor())return;closeToolPanel();const c=ref.current.client;if(!c)return;update({...initial,prefs:ref.current.prefs,busy:true});history.current=[];setAttachments({});await c.close();c.free();if(destination)location.assign(destination);else location.reload();},[discardEditor,closeToolPanel,update]);
+  const lock=useCallback(async destination=>{if(!discardEditor())return;closeToolPanel();cancelVoice();const c=ref.current.client;if(!c)return;update({...initial,prefs:ref.current.prefs,busy:true});history.current=[];setAttachments({});await c.close();c.free();if(destination)location.assign(destination);else location.reload();},[discardEditor,closeToolPanel,cancelVoice,update]);
   // Background jobs hold signed tickets, not credential snapshots: tier-A
   // credentials stay sealed in the extension custodian and such jobs keep
   // running while locked by design; secret jobs on this site wait for the
@@ -913,7 +955,8 @@ export function HtmlApp({AcpClient, i18n}) {
       ];
       children=<Tabs defaultValue="models" keepMounted={false}>
         <Tabs.List>{tabs.map(([value,label])=><Tabs.Tab key={value} value={value}>{tr(label)}</Tabs.Tab>)}</Tabs.List>
-        <Tabs.Panel value="models"><h3>{tr('ui.system_one.system2_title')}</h3>{field('settings-models')}{data.client&&<ProviderBudget client={data.client} locale={data.prefs.locale}/>}{data.client&&<SystemOneRoutingSettings key={data.providerRevision||0} request={settingsRequest} tr={tr}/>}</Tabs.Panel>
+        <Tabs.Panel value="models"><h3>{tr('ui.system_one.system2_title')}</h3>{field('settings-models')}{data.client&&<ProviderBudget client={data.client} locale={data.prefs.locale}/>}{data.client&&<SystemOneRoutingSettings key={data.providerRevision||0} request={settingsRequest} tr={tr}/>}
+          {data.client&&<VoiceSettings client={data.client} plugins={tools} companions={availableCompanions} tr={tr}/>}</Tabs.Panel>
         <Tabs.Panel value="chat"><section className="settings-block">
           <Select label={tr('ui.permissions.2133803e')} value={s.mode||'smart'} comboboxProps={{withinPortal:false}}
             data={snapshotMode.map(mode=>({value:mode.id,label:tr(mode.name)}))}
@@ -1035,7 +1078,7 @@ export function HtmlApp({AcpClient, i18n}) {
           <input type="file" hidden multiple webkitdirectory={kind==='directory'?'':undefined}
             onChange={e=>{remoteFiles([...e.currentTarget.files],kind);e.currentTarget.value='';}}/>
         </label>)}
-      </>:<>{actionButton(capabilitiesButton)}{actionButton(reportButton)}{pick(['upload','upload-directory'])}</>}</Popover.Dropdown></Popover><Popover position="top-start" withArrow shadow="md" onChange={opened=>{if(opened){update({modelQuery:''});loadModels();}else modelCombo.closeDropdown();}}><Popover.Target><Button variant="subtle" disabled={blocked} className="model-menu-trigger" size="xs" rightSection={<Icon name="chevron"/>}>{data.model||tr('ui.model.c98e118e')}</Button></Popover.Target><Popover.Dropdown className="composer-framework-popover"><Combobox store={modelCombo} withinPortal={false} onDropdownOpen={()=>{if(!ref.current.catalog.length)loadModels();}} onOptionSubmit={value=>{modelCombo.closeDropdown();update({model:value});applyModel(value,ref.current.effort);}}><Combobox.Target><TextInput id="model" label={tr('ui.model.c98e118e')} value={data.model} disabled={locked||busy||blocked} autoComplete="off" rightSection={data.catalogLoading?<Loader size="xs"/>:<Combobox.Chevron/>} onFocus={()=>modelCombo.openDropdown()} onClick={()=>modelCombo.openDropdown()} onChange={e=>{update({model:e.currentTarget.value,modelQuery:e.currentTarget.value});modelCombo.openDropdown();}} onKeyDown={e=>{if(e.key==='Enter'&&(!modelCombo.dropdownOpened||modelCombo.getSelectedOptionIndex()<0)){e.preventDefault();modelCombo.closeDropdown();applyModel(ref.current.model,ref.current.effort);}}}/></Combobox.Target><Combobox.Dropdown><Combobox.Options>{data.catalog.filter(m=>!data.modelQuery||m.name.toLowerCase().includes(data.modelQuery.toLowerCase())||m.id.toLowerCase().includes(data.modelQuery.toLowerCase())).map(m=><Combobox.Option value={m.id} key={m.id}>{m.name}</Combobox.Option>)}{!data.catalog.length&&<Combobox.Empty>{data.catalogLoading?tr('ui.loading.1145661d'):data.catalogError||tr('ui.no_models_available.354792fa')}</Combobox.Empty>}</Combobox.Options></Combobox.Dropdown></Combobox>{pick(['effort'])}</Popover.Dropdown></Popover><div className="composer-spacer"/><VoiceButtons tr={tr} locale={data.prefs.locale} disabled={locked||blocked} listening={listening} speaking={speaking} onToggleListen={()=>{if(listening){recognition.current?.stop();setListening(false);return;}const client=data.client,id=s.active;const handle=startRecognition({lang:data.prefs.locale==='en'?'en-US':'zh-TW',onText:text=>{if(ref.current.client===client&&state().active===id)update(x=>({prompt:x.prompt?x.prompt+' '+text:text}));},onError:()=>setListening(false),onEnd:()=>setListening(false)});if(handle){recognition.current=handle;setListening(true);}}} onToggleSpeak={()=>{if(speaking){stopSpeaking();setSpeaking(false);return;}const last=[...(s.transcript||[])].reverse().find(([user])=>!user)?.[1]||data.stream;if(speak(last,{lang:data.prefs.locale==='en'?'en-US':'zh-TW',onEnd:()=>setSpeaking(false)}))setSpeaking(true);}}/>{pick(['mode','cancel','send'])}</>;
+      </>:<>{actionButton(capabilitiesButton)}{actionButton(reportButton)}{pick(['upload','upload-directory'])}</>}</Popover.Dropdown></Popover><Popover position="top-start" withArrow shadow="md" onChange={opened=>{if(opened){update({modelQuery:''});loadModels();}else modelCombo.closeDropdown();}}><Popover.Target><Button variant="subtle" disabled={blocked} className="model-menu-trigger" size="xs" rightSection={<Icon name="chevron"/>}>{data.model||tr('ui.model.c98e118e')}</Button></Popover.Target><Popover.Dropdown className="composer-framework-popover"><Combobox store={modelCombo} withinPortal={false} onDropdownOpen={()=>{if(!ref.current.catalog.length)loadModels();}} onOptionSubmit={value=>{modelCombo.closeDropdown();update({model:value});applyModel(value,ref.current.effort);}}><Combobox.Target><TextInput id="model" label={tr('ui.model.c98e118e')} value={data.model} disabled={locked||busy||blocked} autoComplete="off" rightSection={data.catalogLoading?<Loader size="xs"/>:<Combobox.Chevron/>} onFocus={()=>modelCombo.openDropdown()} onClick={()=>modelCombo.openDropdown()} onChange={e=>{update({model:e.currentTarget.value,modelQuery:e.currentTarget.value});modelCombo.openDropdown();}} onKeyDown={e=>{if(e.key==='Enter'&&(!modelCombo.dropdownOpened||modelCombo.getSelectedOptionIndex()<0)){e.preventDefault();modelCombo.closeDropdown();applyModel(ref.current.model,ref.current.effort);}}}/></Combobox.Target><Combobox.Dropdown><Combobox.Options>{data.catalog.filter(m=>!data.modelQuery||m.name.toLowerCase().includes(data.modelQuery.toLowerCase())||m.id.toLowerCase().includes(data.modelQuery.toLowerCase())).map(m=><Combobox.Option value={m.id} key={m.id}>{m.name}</Combobox.Option>)}{!data.catalog.length&&<Combobox.Empty>{data.catalogLoading?tr('ui.loading.1145661d'):data.catalogError||tr('ui.no_models_available.354792fa')}</Combobox.Empty>}</Combobox.Options></Combobox.Dropdown></Combobox>{pick(['effort'])}</Popover.Dropdown></Popover><div className="composer-spacer"/><VoiceButtons tr={tr} canListen={voiceCan.stt&&!speaking} canSpeak={voiceCan.tts&&!listening} disabled={locked||blocked} listening={listening} speaking={speaking} onToggleListen={()=>onVoice('stt')} onToggleSpeak={()=>onVoice('tts',composerOptions?.designer?[...(apps.current?.design?.history||[])].reverse().find(row=>!row.user)?.text:([...(s.transcript||[])].reverse().find(([user])=>!user)?.[1]||data.stream))}/>{pick(['mode','cancel','send'])}</>;
     }
     if(node.props.className==='composer'){
       const queued=attachments[s.active]||[];
@@ -1122,13 +1165,12 @@ export function HtmlApp({AcpClient, i18n}) {
   </MantineProvider></ProjectContext.Provider>;
 }
 
-function VoiceButtons({tr,disabled,listening,speaking,onToggleListen,onToggleSpeak}) {
-  const canListen=!!recognitionCtor(), canSpeak=synthesisSupported();
+function VoiceButtons({tr,disabled,listening,speaking,canListen,canSpeak,onToggleListen,onToggleSpeak}) {
   if(!canListen&&!canSpeak)return null;
   return <>
     <ActionIcon className="voice-button" variant={listening?'filled':'subtle'} radius="xl" size="lg" disabled={disabled||!canListen}
-      aria-label={tr(listening?'ui.voice.listening':'ui.voice.input')}
-      title={tr(canListen?(listening?'ui.voice.listening':'ui.voice.input'):'ui.voice.unsupported')}
+      aria-label={tr(listening==='processing'?'ui.voice.processing':listening?'ui.voice.listening':'ui.voice.input')}
+      title={tr(canListen?(listening==='processing'?'ui.voice.processing':listening?'ui.voice.listening':'ui.voice.input'):'ui.voice.unavailable')}
       onClick={onToggleListen}><Icon name="mic"/></ActionIcon>
     <ActionIcon className="voice-button" variant={speaking?'filled':'subtle'} radius="xl" size="lg" disabled={disabled||!canSpeak}
       aria-label={tr(speaking?'ui.voice.stop':'ui.voice.speak')}

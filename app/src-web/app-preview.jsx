@@ -5,6 +5,8 @@ import { ProjectContext, ProjectActions, projectScript } from './project-runtime
 import { readProject, isProject, activeActionGrants } from './app-project.mjs';
 import { Icon } from './icon.jsx';
 import { stateScript, decodeState } from './app-shelf.mjs';
+import { AppSpeech } from './app-voice.jsx';
+import { appVoiceScript } from './app-voice.mjs';
 import { SaveSheet } from './app-shelf.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -122,7 +124,14 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
     () => (run ? run.progress[output ? 'outputState' : 'state'] : app.state),
     [run, version, output, app.state, sandboxEnabled],
   );
+  // Give explicit Test and the pinned App its basic speech API, even when
+  // it has no recipes. Generated output, inline previews, and chat cards
+  // never receive this capability. Rotate its binding on document changes.
+  const voiceEnabled = !!(app.client && !output && (run || app.test) && source);
+  const voiceToken = React.useMemo(() => crypto.randomUUID(), [app.client, run?.id, run?.definition?.revision,
+    source, version, sandboxEnabled, output]);
   const bootstrap = stateScript(seed, !!run, sandboxEnabled) +
+    (voiceEnabled ? appVoiceScript(sandboxEnabled, voiceToken) : '') +
     (interactive ? projectScript(app.config || {}, sandboxEnabled) : '');
   useEffect(() => {
     if (!run || !source) return;
@@ -303,6 +312,11 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
             hidden={code || plan}
             srcDoc={sandboxEnabled ? previewWrapper(previewDocument(source, bootstrap),title) : previewDocument(source, bootstrap, false)}
           />
+          {voiceEnabled && (
+            <AppSpeech frame={frame} client={app.client} token={voiceToken} tr={tr} sandboxEnabled={sandboxEnabled}
+              enabled={!code && !plan && !blocked && !working && !runtime?.suspended}
+              session={run?.id && run.definition?.revision ? JSON.stringify([run.id,run.definition.revision]) : null} />
+          )}
           {interactive && (
             <ProjectActions
               frame={frame}

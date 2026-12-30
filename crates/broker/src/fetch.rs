@@ -402,3 +402,89 @@ pub async fn rpc_fetch(
         .dyn_into::<js_sys::Promise>()?;
     Ok(JsFuture::from(response).await?.dyn_into()?)
 }
+
+// Speech is a binary transport. The existing companion RPC serializes
+// request.text(), so it must not be used for WAV or synthesized audio.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn dispatch_voice(
+    lane: crate::voice::Lane,
+    config: &crate::voice::Config,
+    secret: Option<&[u8]>,
+    payload: &JsValue,
+    language: &str,
+    signal: &web_sys::AbortSignal,
+    current: &Function,
+) -> Result<Promise, BrokerError> {
+    use crate::voice::Lane;
+    let invalid = || BrokerError::Agent("Invalid speech request".into());
+    if signal.aborted() {
+        return Err(BrokerError::Cancelled);
+    }
+    if language.len() > 64
+        || !language
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err(invalid());
+    }
+    let headers = Headers::new()?;
+    let body: JsValue = match lane {
+        Lane::Stt => {
+            let blob = payload.dyn_ref::<web_sys::Blob>().ok_or_else(invalid)?;
+            if blob.type_() != "audio/wav" || !(1.0..=8_388_608.0).contains(&blob.size()) {
+                return Err(invalid());
+            }
+            let form = web_sys::FormData::new()?;
+            form.append_with_blob_and_filename("file", blob, "speech.wav")?;
+            form.append_with_str("model", &config.model)?;
+            form.append_with_str("response_format", "json")?;
+            if let Some(lang) = language.split('-').next().filter(|s| !s.is_empty()) {
+                form.append_with_str("language", &lang.to_ascii_lowercase())?;
+            }
+            headers.set("Accept", "application/json")?;
+            form.into()
+        }
+        Lane::Tts => {
+            let text = payload.as_string().ok_or_else(invalid)?;
+            if text.trim().is_empty() || text.chars().take(4097).count() > 4096 {
+                return Err(invalid());
+            }
+            headers.set("Content-Type", "application/json")?;
+            headers.set("Accept", "audio/*")?;
+            serde_json::json!({"model":config.model,"voice":config.voice,"input":text,"response_format":"mp3"}).to_string().into()
+        }
+    };
+    if let Some(secret) = secret {
+        let secret = std::str::from_utf8(secret).map_err(|_| invalid())?;
+        let bearer = zeroize::Zeroizing::new(format!("Bearer {secret}"));
+        headers.set("Authorization", &bearer)?;
+    }
+    let init = RequestInit::new();
+    init.set_method("POST");
+    init.set_mode(RequestMode::Cors);
+    init.set_credentials(RequestCredentials::Omit);
+    init.set_referrer_policy(web_sys::ReferrerPolicy::NoReferrer);
+    init.set_cache(RequestCache::NoStore);
+    init.set_redirect(RequestRedirect::Error);
+    init.set_headers(&headers);
+    init.set_body(&body);
+    init.set_signal(Some(signal));
+    let request = Request::new_with_str_and_init(&config.endpoint, &init)?;
+    use crate::voice::Transport;
+    match config.transport {
+        Transport::Direct => global_fetch(&request),
+        transport => {
+            let id = if transport == Transport::Extension {
+                "extension"
+            } else {
+                "userscript"
+            };
+            let global = js_sys::global();
+            let invoke: Function =
+                Reflect::get(&global, &"wasmAgentVoiceCompanionFetch".into())?.dyn_into()?;
+            Ok(invoke
+                .call4(&global, &id.into(), &request, signal, current)?
+                .dyn_into()?)
+        }
+    }
+}
