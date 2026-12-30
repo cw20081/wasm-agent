@@ -9,6 +9,7 @@ const dist = path.resolve(process.env.DIST || 'app/dist');
 const base = process.env.APP_TEST_SCOPE || '/';
 const types = {'.html':'text/html','.js':'text/javascript','.json':'application/json','.css':'text/css','.wasm':'application/wasm'};
 const loads = [];
+let appSession = 0;
 const delegations = [];
 const providerRequests = [];
 const rpcRoutes = [];
@@ -113,7 +114,7 @@ const server = http.createServer(async (req,res) => {
   }
   if (method === 'session/new') {
     assert.equal(params.cwd,'/test');
-    return answer({sessionId:'delegate-id'});
+    return answer({sessionId: serverName==='one'?'app-'+(++appSession):'delegate-id'});
   }
   if (method === 'session/prompt') {
     delegations.push([serverName,params.sessionId,params.prompt]);
@@ -170,8 +171,12 @@ const server = http.createServer(async (req,res) => {
     const fixture=JSON.parse(execFileSync('cargo',['run','--quiet','--offline','-p','broker','--example','ui_fixture','--',
       origin+'/v1','fixture-model','--legacy-acp'],{encoding:'utf8'}));
     browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox']});
-    page=await browser.newPage({viewport:{width:1280,height:900}});
-    page.setDefaultTimeout(20000);
+    const viewport={width:1280,height:900};
+    const video=require('./e2e-video.cjs').recording('campaign',viewport);
+    page=await browser.newPage({viewport,...video.options});
+    const mark=(label,hold)=>video.mark(page,label,hold);
+    await mark('start');
+    page.setDefaultTimeout(process.env.E2E_VIDEO_DIR ? 90000 : 20000);
     const discard=require('../crates/ui-i18n/locales/zh-Hant.json')['ui.team.discard'];
     page.on('dialog',d=>d.message().includes(origin)||d.message()===discard?d.accept():d.dismiss());
     const errors=[];
@@ -366,9 +371,11 @@ const server = http.createServer(async (req,res) => {
       assert(!input.includes('PRIVATE_FILE_BODY'));
       console.log('PASS native Goose ACP received verbatim context and artifact reference');
     }
+    await mark('選取兩個 ACP，先測試名稱檢查與重複派工。',3600);
     await page.fill('#prompt','@"Delegation ACP" @Thi');
     await page.locator('.slash-options[aria-label="ACP"]').getByText('Third').click();
     assert.equal(await page.inputValue('#prompt'),'@"Delegation ACP" @"Third" ');
+    await mark('從選單選取第二個代理。接著注入不存在的名稱，整批都應停止。',4300);
     const beforeInvalid = delegations.length;
     await page.fill('#prompt','@Third @Missing audit');
     await page.click('#send');
@@ -385,6 +392,7 @@ const server = http.createServer(async (req,res) => {
       assert.equal(contexts[0],contexts[1]);
       assert.equal(JSON.parse(contexts[0].split('\n')[1]).task,task);
     }
+    await mark('兩輪任務都只送到兩個不同端點。重複標記同一代理只會送出一次。',4500);
     const beforePartial=delegations.length;
     await page.fill('#prompt','@"Delegation ACP" @Third PARTIAL_FAILURE');
     await page.click('#send');
@@ -392,6 +400,7 @@ const server = http.createServer(async (req,res) => {
     assert.deepEqual(delegations.slice(beforePartial).map(row=>row[0]),['two','three']);
     assert.match(await page.innerText('#history'),/ACP · Delegation ACP · Error:[\s\S]*DELEGATED_three/);
     console.log('PASS repeated multi-ACP dispatch, validation, deduplication and partial failure');
+    await mark('刻意讓其中一端失敗。另一端成功的結果仍然可用。',4900);
     const previous=delegations.length;
     const attempts=providerRequests.length;
     await page.fill('#prompt','@Third REJECT_SUMMARY');
@@ -400,8 +409,8 @@ const server = http.createServer(async (req,res) => {
     await page.waitForSelector('#send:enabled');
     assert.equal(providerRequests.length,attempts+1);
     assert.equal(delegations.length,previous);
-    await page.click('#new-session');
-    await page.waitForFunction(()=>!document.querySelector('#history').textContent.includes('DELEGATED_three'));
+    await page.click('#new-session');await page.click('.session-ordinary');
+    await page.waitForFunction(()=>document.querySelector('#history') && !document.querySelector('#history').textContent.includes('DELEGATED_three'));
     await send('@Third Fresh task','DELEGATED_three');
     assert.equal(delegations.length,previous+1);
     assert.equal(providerRequests.length,attempts+1);
@@ -410,8 +419,43 @@ const server = http.createServer(async (req,res) => {
     assert.deepEqual(fresh.verbatimRequests,[]);
     assert.equal(fresh.task,'Fresh task');
     console.log('PASS failed summary stops ACP dispatch, fresh chat makes no model call');
+    await page.evaluate(async()=>{
+      let dir=await navigator.storage.getDirectory();
+      for(const part of ['wasm-agent','workspace','apps','handoff'])
+        dir=await dir.getDirectoryHandle(part,{create:true});
+      const files={
+        'APP.md':'# Review\n~~~actions\n{"inspect":{"acp":"Third"}}\n~~~\n{{include index.html}}',
+        'index.html':`<html><body><button>Review</button><output></output><script>
+          document.querySelector('button').onclick=async()=>{
+            document.querySelector('output').textContent=await wasmAgentApp.run('inspect','Review the acceptance criteria');
+          };
+        </script></body></html>`,
+      };
+      for(const [file,text] of Object.entries(files)){
+        const writer=await (await dir.getFileHandle(file,{create:true})).createWritable();
+        await writer.write(text);
+        await writer.close();
+      }
+    });
+    await page.click('#new-session');await page.click('.session-ordinary');
+    await page.locator('#empty-state .shelf-open').click();
+    await page.click('[data-app="apps/handoff/APP.md"]');
+    const handoff=page.frameLocator('.app-window iframe');
+    await handoff.locator('button').click();
+    const beforeReview=delegations.length;
+    await page.locator('.project-review button').last().click();
+    await handoff.locator('output').filter({hasText:'DELEGATED_three'}).waitFor();
+    assert.equal(delegations.length,beforeReview+1);
+    assert.equal(delegations.at(-1)[0],'three');
+    await page.click('.app-close');
+    console.log('PASS workspace app delegates to named ACP and receives result');
+    await mark('工作區應用也能指定 ACP，結果已回到原來的工作階段。',3400);
+    if(process.env.CAMPAIGN_FULL)await require('./campaign-operations-e2e.cjs')({page,delegations,mark});
+    await page.waitForSelector('#prompt');
+    await mark('reload');
     await page.reload();
     await unlock();
+    await mark('重開後連回指定的 ACP，連續兩次提交同一份文件片段。',3800);
     await connect();
     await page.getByRole('button',{name:'Session one',exact:true}).click();
     await page.waitForFunction(()=>document.querySelector('#remote-session-items button[aria-current="true"]')?.textContent==='Session one');
@@ -435,31 +479,38 @@ const server = http.createServer(async (req,res) => {
     console.log('PASS repeated document skills on active ACP without local inference');
 
     const menu=page.getByRole('button',{name:/^(Files|檔案)$/});
+    await mark('另開遠端工作階段，依序執行數據報告與行銷範本。',3000);
     const taskStart=delegations.length;
-    await menu.click();
-    await page.click('.composer-framework-popover .report-start');
-    await page.fill('.report-form input[name=task]','Compare loads');
-    await page.fill('.report-form input[name=sample]','Orchid 13 kg');
-    await page.click('.report-form button[type=submit]');
-    await page.locator('.app-window iframe').waitFor();
+    await page.click('#new-server-session');
+    await page.click('.session-choose');
+    await page.click('[data-app="numeric-report"]');
+    const reportFrame=page.frameLocator('.app-window iframe');
+    await reportFrame.locator('.report-form input[name=task]').fill('Compare loads');
+    await reportFrame.locator('.report-form input[name=sample]').fill('Orchid 13 kg');
+    await reportFrame.locator('.report-form button[type=submit]').click();
+    await page.locator('.app-save').waitFor();
     await page.click('.app-close');
     await menu.click();
-    await page.click('.composer-framework-popover .team-start');
+    await page.click('.composer-framework-popover .shelf-open');
+    await mark('從我的應用啟動行銷範本。每個應用各有獨立的工作階段。',3800);
+    await page.click('[data-app="campaign"]');
+    const teamFrame=page.frameLocator('.app-window iframe');
     for(const [key,value] of Object.entries({brief:'Invite IT managers to try document Q&A.',cta:'Request a pilot',budget:'321'}))
-      await page.fill('.team-form [name='+key+']',value);
-    await page.click('.team-form button[type=submit]');
-    await page.locator('.team-open').waitFor({timeout:90000});
-    const {stages}=await import('../app/src-web/campaign.mjs');
+      await teamFrame.locator('.team-form [name='+key+']').fill(value);
+    await teamFrame.locator('.team-form button[type=submit]').click();
+    await teamFrame.locator('.team-open').waitFor({timeout:90000});
+    const {stages}=await import('../app/projects/campaign/logic.mjs');
     assert.equal(delegations.length-taskStart,1+stages.length);
     for(const [server,session] of delegations.slice(taskStart)){
       assert.equal(server,'one');
-      assert.equal(session,'same-id');
+      assert.notEqual(session,'same-id');
     }
+    assert.notEqual(delegations[taskStart][1],delegations[taskStart+1][1]);
+    assert.equal(new Set(delegations.slice(taskStart+1).map(row=>row[1])).size,1);
     assert.equal(providerRequests.length,localCount);
-    await page.keyboard.press('Escape');
-    await page.locator('.team-open').waitFor({state:'hidden'});
+    await page.click('.app-close');
     assert.equal(await page.inputValue('#prompt'),'keep this draft');
-    console.log('PASS ACP report and campaign share active remote session, preserve draft and skip local inference');
+    console.log('PASS ACP report and campaign use separate remote sessions, preserve draft and skip local inference');
     await agentSettings();
     const memory=settings.locator('details').filter({has:page.locator('summary').getByText('記憶',{exact:true})});
     await memory.locator('summary').click();
@@ -479,6 +530,7 @@ const server = http.createServer(async (req,res) => {
     const vault=JSON.parse(encrypted);
     assert(vault.blobs.acp_servers && !vault.blobs.remote_goose && !vault.blobs.acp_delegate);
     assert.deepEqual(errors,[]);
+    await mark('確認工作階段互相隔離，原本的對話草稿也保留下來。',4800);
     console.log('PASS ACP direct/extension/userscript routing, streamed delegation, MCP userscript request, session isolation and migration');
   } catch (error) {
     console.error('Remote:',await page?.locator('#remote-sessions').innerText(),rpcRoutes);
@@ -487,9 +539,10 @@ const server = http.createServer(async (req,res) => {
     console.error('App alerts:',await page?.locator('.ui-error').allTextContents());
     console.error('Unlock alerts:',await page?.locator('#auth [role=alert]').allTextContents());
     console.error('Pending approvals:',await page?.locator('#permissions:not([hidden])').allTextContents());
-    console.error('Transcript:',await page?.locator('#history').innerText());
+    console.error('Active view:',await page?.locator('main').innerText());
     throw error;
   } finally {
+    if(process.env.E2E_VIDEO_DIR)await page?.context().close();
     await browser?.close();
     if(native){
       const exited=new Promise(resolve=>native.once('exit',resolve));

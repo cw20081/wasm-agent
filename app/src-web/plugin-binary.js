@@ -196,7 +196,10 @@ export function runBinary(pkg,bytes,args,signal) {
   return new Promise((resolve,reject)=>{
     const worker = new Worker(new URL('plugin-binary-worker.js',document.baseURI),{type:'module'});
     const id = crypto.randomUUID();
+    let settled=false;
     const finish = (error,result)=>{
+      if(settled)return;
+      settled=true;
       clearTimeout(timer);
       signal.removeEventListener('abort',cancel);
       worker.terminate();
@@ -209,7 +212,7 @@ export function runBinary(pkg,bytes,args,signal) {
     worker.onerror = ()=>finish('ui.tools.call_failed');
     worker.onmessageerror = worker.onerror;
     worker.onmessage = ({data})=>{
-      if (data?.id===id) {
+      if (!settled && data?.id===id) {
         if (!data.error && pkg.interface.profile==='extism' && pkg.revision && args!==null)
           extismVariables.set(pkg.revision,data.variables);
         finish(data.error?`ui.tools.call_failed: ${data.error}`:null,data.result);

@@ -1,6 +1,6 @@
 (() => {
   if (!('serviceWorker' in navigator)) return;
-  let controllerUrl = navigator.serviceWorker.controller?.scriptURL;
+  let controller = navigator.serviceWorker.controller;
   let updateShown = false;
   const showUpdate = () => {
     if (updateShown) return;
@@ -19,10 +19,10 @@
     document.body.append(banner);
   };
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    const nextUrl = navigator.serviceWorker.controller?.scriptURL;
-    const upgrading = !!nextUrl && (!controllerUrl || controllerUrl === nextUrl);
-    controllerUrl = nextUrl;
-    if (!upgrading) return;
+    // The first claim only connects the page to its own worker.
+    const previous = controller;
+    controller = navigator.serviceWorker.controller;
+    if (!previous || !controller || previous === controller) return;
     // Once mounted, even a locked UI may have input or an unlock in progress.
     const root = document.documentElement;
     if (root.dataset.ui === "html" && root.dataset.clientReady !== "true" && !document.getElementById("auth")) location.reload();
@@ -228,7 +228,7 @@ globalThis.wasmAgentBackgroundRequest = async source => {
           ? await globalThis.wasmAgentBackgroundPlugins(pluginSpecs,revisions) : [];
         const provisioned = await extensionRequest({action:'provision',...provision,plugins,originGrants},{id});
         if (provisioned?.pluginStates) {
-          globalThis.wasmAgentApplyPluginStates?.(provisioned.pluginStates);
+          await globalThis.wasmAgentApplyPluginStates?.(provisioned.pluginStates,provisioned.pluginStateGuards);
         }
         if (jobRequest.payload && request.ticket?.scope) {
           jobRequest.payload.files = await workspaceSnapshot(request.ticket.scope.readPaths);
@@ -260,7 +260,7 @@ globalThis.wasmAgentBackgroundRequest = async source => {
               (globalThis.wasmAgentClassifyCompanion?.('extension',capability)==='native' ||
                globalThis.wasmAgentLocalDevelopment?.())) {
             const provisioned=await extensionRequest(provision,{id});
-            globalThis.wasmAgentApplyPluginStates?.(provisioned?.pluginStates);
+            await globalThis.wasmAgentApplyPluginStates?.(provisioned?.pluginStates,provisioned?.pluginStateGuards);
           }
         } catch (error) {
           console.warn('[WASM Agent] Background extension provisioning failed:',error?.message);
@@ -308,7 +308,7 @@ globalThis.wasmAgentBackgroundRequest = async source => {
         await applyWorkspaceWrites(request.id, result.workspaceWrites).catch(() => {});
       }
       if (result?.pluginStates) {
-        globalThis.wasmAgentApplyPluginStates?.(result.pluginStates);
+        await globalThis.wasmAgentApplyPluginStates?.(result.pluginStates,result.pluginStateGuards);
       }
       break;
     case 'schedule-remove':

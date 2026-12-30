@@ -52,6 +52,19 @@ test('binary conflict preserves both versions', () => {
   assert.equal(conflicts.length, 1);
   assert.deepEqual([...result.values()].sort(), [btoa('\u00001'), btoa('\u00002')].sort());
 });
+test('file and directory edits from different devices survive in a representable tree', () => {
+  const path = 'workspace/docs';
+  const local = new Map([[path, btoa('local file')]]);
+  const remote = new Map([[path + '/guide', btoa('remote guide')]]);
+  for (const [left, right] of [[local, remote], [remote, local]]) {
+    const { result, conflicts } = reconcile(left, new Map(), right);
+    assert.deepEqual(conflicts, [path]);
+    assert.equal(result.has(path), false);
+    assert.equal(result.get(path + '/guide'), btoa('remote guide'));
+    assert.equal(result.size, 2);
+    assert.ok([...result].some(([k, v]) => k.startsWith(path + '.conflict-') && v === btoa('local file')));
+  }
+});
 test('invalid destination and callbacks fail closed', () => {
   for (const endpoint of ['http://example.com', 'https://a@evil.test', 'https://host/path'])
     assert.throws(

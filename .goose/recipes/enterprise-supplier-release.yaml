@@ -16,13 +16,38 @@ prompt: |-
   ```javascript
   const raw = await tools.read_file({ path: input.case_file });
   const c = JSON.parse(String(raw).replace(/^\s*\d+\t/gm, ''));
-  const t = c.thresholds;
+  const t = c.thresholds ?? {};
+  const launch = c.launch ?? {};
+  const requiredRoles = ['procurement', 'manufacturing', 'supplier-quality',
+    'supply-chain', 'erp-finance', 'qms-audit', 'lims-lab'];
+  const invalidFields = [];
+  function fields(obj, path, keys, valid = Number.isFinite) {
+    for (const key of keys) if (!valid(obj?.[key]))
+      invalidFields.push(path ? path + '.' + key : key);
+  }
+  const positive = value => Number.isFinite(value) && value > 0;
+  const nonnegative = value => Number.isFinite(value) && value >= 0;
+  const boolean = value => typeof value === 'boolean';
+  const id = value => typeof value === 'string' && value.trim().length > 0;
+  fields(t, 'thresholds', ['capacity_ratio_min', 'ppm_max', 'audit_score_min',
+    'safety_ppk_min', 'major_ppk_min', 'msa_grr_max_pct', 'msa_ndc_min',
+    'safety_stock_weeks_min'], nonnegative);
+  fields(c, '', ['annual_volume', 'peak_month_volume'], positive);
+  fields(launch, 'launch', ['safety_stock_weeks', 'critical_exploitable_cve',
+    'major_audit_findings_open'], nonnegative);
+  fields(launch, 'launch', ['reach_declaration_complete', 'customer_psw_approved'], boolean);
   const caseBlockers = [];
   if (!Number.isFinite(c.contract_years) || c.contract_years <= 0)
     caseBlockers.push('INVALID_CONTRACT_YEARS');
   if (!Array.isArray(c.ppap_rounds) || !c.ppap_rounds.length)
     caseBlockers.push('PPAP_MISSING');
-  const suppliers = c.suppliers.map(s => {
+  const offers = Array.isArray(c.suppliers) ? c.suppliers : [];
+  if (!offers.length) invalidFields.push('suppliers');
+  const suppliers = offers.map((offer, i) => {
+    const s = offer ?? {};
+    fields(s, 'suppliers[' + i + ']', ['id', 'certification'], id);
+    fields(s, 'suppliers[' + i + ']', ['proven_monthly_capacity', 'ppm', 'audit_score',
+      'unit_price_usd', 'logistics_usd', 'tooling_usd'], nonnegative);
     const blockers = [];
     if (s.certification !== 'IATF 16949') blockers.push('CERTIFICATION');
     if (s.proven_monthly_capacity < c.peak_month_volume * t.capacity_ratio_min) blockers.push('CAPACITY');
@@ -35,7 +60,12 @@ prompt: |-
   });
   const eligible = suppliers.filter(s => s.eligible).sort((a, b) => a.tco_usd - b.tco_usd);
   const selected = eligible.length ? eligible[0].id : null;
-  const rounds = (Array.isArray(c.ppap_rounds) ? c.ppap_rounds : []).map(r => {
+  const rounds = (Array.isArray(c.ppap_rounds) ? c.ppap_rounds : []).map((row, i) => {
+    const r = row ?? {};
+    fields(r, 'ppap_rounds[' + i + ']', ['supplier'], id);
+    fields(r, 'ppap_rounds[' + i + ']', ['safety_ppk', 'major_ppk_min']);
+    fields(r, 'ppap_rounds[' + i + ']', ['msa_grr_pct', 'msa_ndc'], nonnegative);
+    fields(r, 'ppap_rounds[' + i + ']', ['dimensional_pass', 'material_pass'], boolean);
     const blockers = [];
     if (r.safety_ppk < t.safety_ppk_min) blockers.push('PPK_SAFETY_LOW');
     if (r.major_ppk_min < t.major_ppk_min) blockers.push('PPK_MAJOR_LOW');
@@ -48,11 +78,11 @@ prompt: |-
       evidence_ids: r.evidence_ids };
   });
   const launchBlockers = [];
-  if (c.launch.safety_stock_weeks < t.safety_stock_weeks_min) launchBlockers.push('SAFETY_STOCK_LOW');
-  if (!c.launch.reach_declaration_complete) launchBlockers.push('REACH_INCOMPLETE');
-  if (c.launch.critical_exploitable_cve > 0) launchBlockers.push('CRITICAL_CVE');
-  if (!c.launch.customer_psw_approved) launchBlockers.push('PSW_NOT_APPROVED');
-  if (c.launch.major_audit_findings_open > 0) launchBlockers.push('MAJOR_AUDIT_OPEN');
+  if (launch.safety_stock_weeks < t.safety_stock_weeks_min) launchBlockers.push('SAFETY_STOCK_LOW');
+  if (!launch.reach_declaration_complete) launchBlockers.push('REACH_INCOMPLETE');
+  if (launch.critical_exploitable_cve > 0) launchBlockers.push('CRITICAL_CVE');
+  if (!launch.customer_psw_approved) launchBlockers.push('PSW_NOT_APPROVED');
+  if (launch.major_audit_findings_open > 0) launchBlockers.push('MAJOR_AUDIT_OPEN');
   // Department verdicts on the real path: raw delegate/ACP replies are
   // validated here, deterministically, before they can count. Anything
   // that is not one JSON object with the expected role, a concrete vote
@@ -76,7 +106,7 @@ prompt: |-
     'DIMENSIONAL_FAIL', 'MATERIAL_FAIL', 'SAFETY_STOCK_LOW',
     'REACH_INCOMPLETE', 'CRITICAL_CVE', 'PSW_NOT_APPROVED',
     'MAJOR_AUDIT_OPEN', 'PPAP_SUPPLIER_MISMATCH', 'PPAP_MISSING',
-    'INVALID_CONTRACT_YEARS'];
+    'INVALID_CONTRACT_YEARS', 'INVALID_CASE_FIELDS'];
   function validateVerdict(reply, role) {
     const fail = reason => ({ role, ok: false, reason, vote: 'insufficient_data' });
     let value = reply;
@@ -91,7 +121,8 @@ prompt: |-
     if (value.role !== role) return fail('role mismatch: ' + value.role);
     if (!VOTES.includes(value.vote))
       return fail('vote is not a concrete decision: ' + value.vote);
-    const codes = value.blocker_codes ?? value.blockerCodes ?? [];
+    const codes = Object.hasOwn(value, 'blocker_codes') ? value.blocker_codes
+      : Object.hasOwn(value, 'blockerCodes') ? value.blockerCodes : [];
     if (!Array.isArray(codes)) return fail('blocker_codes is not an array');
     const unknownCodes = codes.filter(code => !BLOCKER_CODES.includes(code));
     if (unknownCodes.length)
@@ -111,8 +142,21 @@ prompt: |-
     const rawVerdicts = await tools.read_file({ path: input.verdicts_file });
     const entries = JSON.parse(String(rawVerdicts).replace(/^\s*\d+\t/gm, ''));
     if (!Array.isArray(entries)) throw new Error('verdicts_file must contain a JSON array');
-    const byRole = new Map(entries.map(e => [e.role, e.reply ?? e]));
-    verdicts = (c.required_verdict_roles || []).map(role => {
+    const roster = c.required_verdict_roles;
+    if (!Array.isArray(roster) || roster.length !== requiredRoles.length ||
+        !requiredRoles.every(role => roster.includes(role)))
+      verdictBlockers.push('VERDICT_INVALID_ROSTER');
+    const byRole = new Map();
+    for (const e of entries) {
+      if (!requiredRoles.includes(e?.role)) {
+        verdictBlockers.push('VERDICT_UNKNOWN_ROLE');
+      } else if (byRole.has(e.role)) {
+        verdictBlockers.push('VERDICT_DUPLICATE:' + e.role);
+      } else {
+        byRole.set(e.role, e.reply ?? e);
+      }
+    }
+    verdicts = requiredRoles.map(role => {
       if (!byRole.has(role)) {
         verdictBlockers.push('VERDICT_MISSING:' + role);
         return { role, ok: false, reason: 'missing verdict', vote: 'insufficient_data' };
@@ -124,6 +168,7 @@ prompt: |-
       return checked;
     });
   }
+  if (invalidFields.length) caseBlockers.push('INVALID_CASE_FIELDS');
   const lastRound = rounds.at(-1);
   if (selected && lastRound && lastRound.supplier !== selected)
     caseBlockers.push('PPAP_SUPPLIER_MISMATCH');
@@ -135,6 +180,7 @@ prompt: |-
     ppap_rounds: rounds, launch_blockers: launchBlockers,
     verdicts, verdict_blockers: verdictBlockers,
     verdicts_checked: verdicts !== null, case_blockers: caseBlockers,
+    invalid_fields: invalidFields, decision_scope: verdicts === null ? 'gates_only' : 'full_review',
     final_decision: finalDecision };
   await tools.write_file({ path: 'enterprise/gatekeeper.json',
     content: JSON.stringify(result, null, 2) + '\n' });
@@ -147,6 +193,7 @@ prompt: |-
       (r.blockers.length ? ' (' + r.blockers.join(', ') + ')' : '')).join('\n') +
     `\n- Launch blockers: ${launchBlockers.length ? launchBlockers.join(', ') : 'none'}\n` +
     `- Case blockers: ${caseBlockers.length ? caseBlockers.join(', ') : 'none'}\n` +
+    (invalidFields.length ? '- Invalid fields: ' + invalidFields.join(', ') + '\n' : '') +
     (verdicts
       ? verdicts.map(v => `- Verdict ${v.role}: ${v.ok ? v.vote : 'invalid (' + v.reason + ')'}`).join('\n') + '\n'
       : '- Verdicts: not checked (no verdicts_file; gates only)\n') +

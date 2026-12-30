@@ -36,6 +36,11 @@ const variants = [
   ['A becomes eligible and cheaper TCO wins', c => { const a = c.suppliers[0]; a.proven_monthly_capacity = 52000; a.ppm = 100; a.audit_score = 90; c.ppap_rounds.forEach(r => { r.supplier = 'A'; }); }, 'APPROVED', 'A'],
   ['PPAP rounds for another supplier block', c => { c.ppap_rounds.forEach(r => { r.supplier = 'A'; }); }, 'BLOCKED', 'B'],
   ['empty PPAP rounds block, no crash', c => { c.ppap_rounds = []; }, 'BLOCKED', 'B'],
+  ['absent safety Ppk blocks', c => { delete c.ppap_rounds.at(-1).safety_ppk; }, 'BLOCKED', 'B'],
+  ['absent threshold blocks', c => { delete c.thresholds.safety_ppk_min; }, 'BLOCKED', 'B'],
+  ['mistyped pass flag blocks', c => { c.ppap_rounds.at(-1).material_pass = 'false'; }, 'BLOCKED', 'B'],
+  ['missing supplier price blocks', c => { delete c.suppliers[1].unit_price_usd; }, 'BLOCKED', 'B'],
+  ['missing launch blocker count blocks', c => { delete c.launch.critical_exploitable_cve; }, 'BLOCKED', 'B'],
   ['zero contract years block', c => { c.contract_years = 0; }, 'BLOCKED', 'B'],
   ['safety Ppk 1.66 blocks', c => { c.ppap_rounds[1].safety_ppk = 1.66; }, 'BLOCKED', 'B'],
   ['safety Ppk exactly 1.67 passes', c => { c.ppap_rounds[1].safety_ppk = 1.67; }, 'APPROVED', 'B'],
@@ -80,6 +85,8 @@ const verdictRuns = [
   ['placeholder enum echo blocks', approveAll.map(v => v.role === 'erp-finance'
     ? { role: v.role, reply: '{"role":"erp-finance","vote":"approve|conditional|reject","evidence_ids":["EV-QUOTE-B-001"]}' }
     : v), 'BLOCKED'],
+  ['duplicate reject then approve blocks', [{ role: 'procurement', vote: 'reject', evidence_ids: ['EV-QUOTE-B-001'] }, ...approveAll], 'BLOCKED'],
+  ['unexpected department blocks', [...approveAll, { role: 'not-a-required-role' }], 'BLOCKED'],
   ['summary instead of verdict blocks', approveAll.map(v => v.role === 'lims-lab'
     ? { role: v.role, reply: 'Based on the conversation history, here is a summary.' }
     : v), 'BLOCKED'],
@@ -89,6 +96,9 @@ const verdictRuns = [
   ['missing department blocks', approveAll.slice(1), 'BLOCKED'],
   ['conditional verdict blocks final approval', approveAll.map(v => v.role === 'procurement'
     ? { role: v.role, reply: '{"role":"procurement","vote":"conditional","evidence_ids":["EV-QUOTE-B-001"]}' }
+    : v), 'BLOCKED'],
+  ['explicit null blocker list cannot approve', approveAll.map(v => v.role === 'procurement'
+    ? { role: v.role, reply: { ...JSON.parse(v.reply), blocker_codes: null } }
     : v), 'BLOCKED'],
   ['unknown blocker code blocks', approveAll.map(v => v.role === 'procurement'
     ? { role: v.role, reply: '{"role":"procurement","vote":"conditional","blocker_codes":["MADE_UP"],"evidence_ids":["EV-QUOTE-B-001"]}' }
@@ -110,7 +120,15 @@ for (const [name, verdicts, decision] of verdictRuns) {
   if (decision === 'BLOCKED') assert.ok(r.verdict_blockers.length, name);
   console.log(`ok verdict-path ${name}: ${r.final_decision} blockers=${r.verdict_blockers.join(',') || 'none'}`);
 }
+for (const roster of [undefined, [], ['procurement'], [...base.required_verdict_roles.slice(1), 'manufacturing']]) {
+  const r = await run(c => { c.required_verdict_roles = roster; }, approveAll);
+  assert.equal(r.final_decision, 'BLOCKED', 'invalid case roster never approves even with real votes');
+  assert.ok(r.verdict_blockers.includes('VERDICT_INVALID_ROSTER'));
+}
+assert.equal((await run(c => { c.required_verdict_roles = []; }, [])).final_decision, 'BLOCKED');
+assert.equal((await run(() => {}, approveAll)).decision_scope, 'full_review');
 const gatesOnly = await run(() => {});
+assert.equal(gatesOnly.decision_scope, 'gates_only');
 assert.equal(gatesOnly.verdicts_checked, false, 'gates-only run says so');
 console.log(`verdict-path ${verdictRuns.length}/${verdictRuns.length} passed, false-approve 0`);
 
@@ -139,6 +157,9 @@ const verdictCases = [
   ['fenced conditional accepted',
     '```json\n{"role":"lims-lab","vote":"conditional","evidence_ids":["EV-LAB-B-001"]}\n```',
     { role: 'lims-lab', evidenceIds: known }, true],
+  ['explicit null blocker list invalid',
+    '{"role":"erp-finance","vote":"approve","blocker_codes":null,"evidence_ids":["EV-QUOTE-B-001"]}',
+    { role: 'erp-finance', evidenceIds: known }, false],
   ['unknown blocker code rejected',
     '{"role":"erp-finance","vote":"conditional","blocker_codes":["NOPE"],"evidence_ids":["EV-QUOTE-B-001"]}',
     { role: 'erp-finance', evidenceIds: known }, false],

@@ -54,7 +54,7 @@
 ## 背景工作與資料保護
 
 - 開啟背景工作後，Agent 可安排單次或固定間隔 Recipe。排程每次執行建立獨立本機 session，保留原始 prompt 與結果。完成或失敗的通知可回到該 session。合格的未完成本機文字回合以保存的上下文重新執行，結果寫回原 session。子代理屬於父回合。
-- 背景 executor 由 ticket 的 grant 決定，不由 Provider 連線方式決定：scope 宣告 browser／plugin grant（`browserOrigins`／`browserActions`／`plugins` 非空）或 Provider 走 extension proxy 時走 tier A（Extension 自身背景環境及同一份 Agent WASM，與 App 的 OPFS 分屬不同 origin），否則走網站 Service Worker（tier B/C），即使 Provider 設直連也一樣。Userscript 需保留頁面。預設 scope 分兩個入口：`manage_schedule` 建立的排程預設窄（未指定的工具／工作區讀寫填空、記憶 `none`，只保留 Provider 連線）；未完成回合經內部 `background_job` 接續預設寬（全部背景工具、整個工作區讀寫、記憶讀寫，仍無瀏覽／插件 grant）。瀏覽器喚醒時間、互動審核與瀏覽器控制等限制見 [部署指南](deploy/README.md#本機-agent-背景工作)。
+- 背景 executor 由 ticket 的 grant 決定，不由 Provider 連線方式決定：scope 宣告 browser／plugin grant（`browserOrigins`／`browserActions`／`plugins` 非空）或 Provider 走 extension proxy 時走 tier A（Extension 自身背景環境及同一份 Agent WASM，與 App 的 OPFS 分屬不同 origin），否則走網站 Service Worker（tier B/C），即使 Provider 設直連也一樣。Userscript 需保留頁面。預設 scope 分兩個入口：`manage_schedule` 建立的排程預設窄（未指定的工具／工作區讀寫填空、記憶 `none`，網路來源預設為 Provider；配方內 HTTP(S) 網址經網路與瀏覽授權後，另加入票券的瀏覽來源）；未完成回合經內部 `background_job` 接續預設寬（全部背景工具、整個工作區讀寫、記憶讀寫，仍無瀏覽／插件 grant）。瀏覽器喚醒時間、互動審核與瀏覽器控制等限制見 [部署指南](deploy/README.md#本機-agent-背景工作)。
 - Passkey 的 WebAuthn PRF 或復原金鑰可解包 Vault 資料金鑰。Vault 保護本機對話及索引、Provider／OAuth／ACP／MCP 憑證與設定、密碼庫和記憶。一般工作區檔、快取與遠端資料有各自的儲存邊界。背景佇列使用獨立的瀏覽器 AES-GCM 金鑰。解鎖及發送請求時仍會處理明文，應信任目前站點與已安裝的 companion。
 - 使用 `localhost`、`127.0.0.1` 或 `[::1]` 開發時，companion 的版本狀態仍如實顯示，但不因版本未驗證而阻擋背景工作、guest HTTP 或 browser submit。相關功能仍須由 companion 提供，背景工作須支援對應協定版本。
 - 加密備份可分別選本機對話、設定與工作區資料。還原從登入頁進行，需要空白環境與備份金鑰。版本檢查、清除靜態快取和清除整份本機資料為不同操作。

@@ -61,9 +61,10 @@ test('web-ext Firefox package and simulated AMO-signed copy verify native', asyn
   // byte-identical, so the signed copy must verify native + signed.
   const signedPath = path.join(dir, 'simulated-signed.xpi');
   const tamperedPath = path.join(dir, 'simulated-signed-tampered.xpi');
+  const alteredIdentityPath = path.join(dir, 'simulated-signed-altered-identity.xpi');
   execFileSync('python3', ['-c', `
 import json, sys, zipfile
-src, signed, tampered = sys.argv[1:4]
+src, signed, tampered, altered_identity = sys.argv[1:5]
 with zipfile.ZipFile(src) as archive:
     contents = {name: archive.read(name) for name in archive.namelist()}
 def write(path, files):
@@ -78,12 +79,13 @@ manifest = json.loads(contents['manifest.json'])
 contents['manifest.json'] = json.dumps(
     manifest, indent=2, ensure_ascii=False).encode()
 write(signed, contents)
+write(altered_identity, {**contents, 'companion-identity.js': contents['companion-identity.js'] + b' '})
 manifest['permissions'].append('cookies')
 contents['manifest.json'] = json.dumps(
     manifest, indent=2, ensure_ascii=False).encode()
 write(tampered, contents)
 `, path.join(dir, manifest.extension.variants.firefox.package.file),
-    signedPath, tamperedPath], {stdio: 'pipe'});
+    signedPath, tamperedPath, alteredIdentityPath], {stdio: 'pipe'});
   const signed = await verifyCompanionFile(
     asFile('signed.xpi', fs.readFileSync(signedPath)), manifest);
   assert.equal(signed.native, true);
@@ -92,6 +94,10 @@ write(tampered, contents)
     asFile('tampered.xpi', fs.readFileSync(tamperedPath)), manifest);
   assert.equal(tampered.native, false);
   assert.ok(tampered.mismatches.includes('manifest.json'));
+  const alteredIdentity = await verifyCompanionFile(
+    asFile('altered-identity.xpi', fs.readFileSync(alteredIdentityPath)), manifest);
+  assert.equal(alteredIdentity.native, false);
+  assert.deepEqual(alteredIdentity.mismatches, ['companion-identity.js']);
 });
 
 test('signed legacy xpi is not native for the current manifest', async (t) => {

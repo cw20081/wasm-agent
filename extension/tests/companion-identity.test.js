@@ -59,7 +59,10 @@ test('buildHash covers canonical source files only, not runtime artifacts', asyn
   const {createHash} = await import('node:crypto');
   const {context, manifest} = await loadApp({});
   const ext = manifest.extension;
-  const sourceFiles = ext.files.filter(entry => !entry.path.startsWith('runtime/'));
+  const sourceFiles = ext.files.filter(entry => !entry.path.startsWith('runtime/') && entry.path !== 'companion-identity.js');
+  const identityPin = ext.files.find(entry => entry.path === 'companion-identity.js');
+  const identityBytes = await readFile(new URL('../companion-identity.js', import.meta.url));
+  assert.equal(identityPin.sha256, createHash('sha256').update(identityBytes).digest('hex'));
   assert.ok(sourceFiles.length > 0);
   assert.ok(ext.files.some(entry => entry.path.startsWith('runtime/')),
     'app manifest still pins runtime files for the pre-install verifier');

@@ -453,6 +453,16 @@ def render():
             firefox_package["file"]: package_bytes,
             chrome_package["file"]: chrome_package_bytes,
         }
+    # The identity module cannot include its own hash, but the independent
+    # installer verifier must pin these executable bytes too. Firefox and
+    # Chrome embed different source manifests and therefore different JS.
+    def verifier_files(files, identity):
+        data = identity.encode()
+        return sorted([*files, {"path": "companion-identity.js", "size": len(data),
+                                "sha256": sha256(data)}], key=lambda entry: entry["path"])
+
+    entries = verifier_files(entries, shared_identity_js)
+    chrome_entries = verifier_files(chrome_entries, identity_js(ext_version, chrome_source_entries))
     user = userscript_state()
     manifest = {
         "protocol": PROTOCOL,

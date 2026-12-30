@@ -1262,6 +1262,9 @@ impl FileTools {
     pub fn finish_memory_review(&self) -> Vec<(String, String, String)> {
         self.proposals.lock().unwrap().take().unwrap_or_default()
     }
+    pub(crate) fn ui_tools(&self) -> Option<Arc<dyn UiTools>> {
+        self.ui_tools.lock().unwrap().clone()
+    }
     pub fn set_ui_tools(&self, host: Arc<dyn UiTools>) {
         *self.ui_tools.lock().unwrap() = Some(host);
     }
@@ -2010,7 +2013,7 @@ impl FileTools {
             ),
             tool(
                 "manage_schedule",
-                "Manage local schedules: create needs stable id, workspace recipe path, future RFC3339 start_at (with timezone); repeat_minutes recurs. list/remove by id. Due work runs on the browser's next wake: the tab may close but the browser must stay open (nothing runs while it is fully closed), and local background execution must be enabled in Settings → Agent (creation fails with BG_DISABLED otherwise). Tell the user both facts when you create a schedule. Ask for a precise time and time zone if missing. Omitted scope fields default narrow: tools/readPaths/writePaths empty, memory none, browserOrigins/browserActions/plugins none; only origins default to provider origins. Set scope explicitly for the work needed; the approval card shows the effective scope. Reminder: notify_only:true + message instead of recipe (notification only, no agent turn).",
+                "Manage local schedules: create needs stable id, workspace recipe path, future RFC3339 start_at (with timezone); repeat_minutes recurs. list/remove by id. Due work runs on the browser's next wake: the tab may close but the browser must stay open (nothing runs while it is fully closed), and local background execution must be enabled in Settings → Agent (creation fails with BG_DISABLED otherwise). Tell the user both facts when you create a schedule. Ask for a precise time and time zone if missing. Omitted tools/readPaths/writePaths/browserActions/plugins are empty; memory defaults to none, network origins to provider origins. The card shows requested scope. Recipe URLs in the rendered task are separately checked for network and browser grants before their origins enter signed browserOrigins; this may select the extension executor. Specify needed tools/actions. Reminder: notify_only:true + message instead of recipe (notification only, no agent turn).",
                 json!({"action":{"type":"string","enum":["create","list","remove"]},"id":{"type":"string"},"recipe":{"type":"string"},
                     "start_at":{"type":"string"},"repeat_minutes":{"type":"integer","minimum":1,"maximum":525600},"parameters":{"type":"object"},
                     "notify_only":{"type":"boolean"},"message":{"type":"string"},
@@ -2569,7 +2572,7 @@ impl FileTools {
             "list_skills" if args.contains_key("query") => {
                 let query = need("query")?;
                 let catalog = crate::capabilities::catalog(fs.as_ref()).await?;
-                let host = self.ui_tools.lock().unwrap().clone();
+                let host = self.ui_tools();
                 let tools = match host {
                     Some(host) => host.list().await.unwrap_or_default(),
                     None => Vec::new(),
@@ -2651,7 +2654,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                     "Call a tool on a configured MCP server after user approval. Arguments are sent to that server.",
                     json!({"server":{"type":"string"},"name":{"type":"string"},"arguments":{"type":"object"}}), &["server","name"]));
             }
-            let host = self.ui_tools.lock().unwrap().clone();
+            let host = self.ui_tools();
             if let Some(host) = host {
                 // Plugin management, one editor tool and eight plugins with up to eight semantic
                 // operations and four optional canvas operations each.
@@ -2686,7 +2689,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
         let requested_args = args.clone();
         // Pin the revision across the user's approval.
         let ui_call = if call.name.starts_with("wasm_ui_") {
-            let host = self.ui_tools.lock().unwrap().clone();
+            let host = self.ui_tools();
             let Some(host) = host else {
                 return Ok(err("WASM UI tool host unavailable"));
             };

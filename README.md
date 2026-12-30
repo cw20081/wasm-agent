@@ -228,13 +228,15 @@ flowchart TB
   **Settings → Agent → Background jobs**; a reminder is a notification
   only. The two entry points default differently, so do not conflate
   them: a schedule you create with `manage_schedule` defaults
-  **narrow** — no tools, workspace read/write, memory, browser or
-  plugin permissions unless the schedule's scope names them (model
-  jobs retain provider connectivity; a pure reminder needs no model).
+  **narrow** — no tools, workspace read/write, memory, browser actions
+  or plugins by default. Model jobs retain provider connectivity.
+  HTTP(S) origins found in the rendered recipe are separately checked
+  against network and browsing grants before entering browser scope;
+  this can select the extension executor. A pure reminder needs no model.
   A resumed turn re-queued through the internal `background_job` path
   defaults **wide** — all background tools, whole-workspace read/write
   and memory read/write, still with no browser or plugin grants. The
-  schedule card shows the expanded effective scope, and creating or
+  schedule card shows requested scope and defaults, before recipe URL checks, and creating or
   removing a schedule requires confirmation even in Auto-allow
   (listing does not).
 - **Plugins are WASM plugins.** Default-deny capabilities, opaque sandbox

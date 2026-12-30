@@ -129,13 +129,13 @@ credential provision/rotation, sub-ticket issue/deny, usage. Readable via
   the entry point, and the two must not be conflated. A schedule
   created through `manage_schedule` defaults **narrow**: unset
   `tools`/`writePaths`/`readPaths` are filled with `[]` and unset
-  `memory` with `none` before signing, browser/plugin grants stay
-  empty, and only provider connectivity (`origins`) is retained.
+  `memory` with `none` before signing, browser actions and plugin grants default to empty, and
+  network origins default to provider connectivity.
   A resumed turn re-queued through the internal `background_job` path
   passes no scope override and defaults **wide**: all background
   tools, whole-workspace read/write (`[""]`), memory `readwrite` and
-  provider origins — still no browser or plugin grants. Either way
-  the foreground schedule card shows the expanded effective scope,
+  provider origins — still no browser or plugin grants. For schedules
+  the creation card shows requested scope and defaults before recipe URL checks,
   and creating or removing a schedule raises that card even in
   Auto-allow (listing does not); stranger scope origins are an
   additional card at creation, not the only Auto-allow exception. When a recipe schedule is created, HTTP(S) URLs explicitly

@@ -4,8 +4,8 @@
   description non-empty, body has numbered steps.
 - Every backticked tool name in a skill body exists in tools.rs definitions().
 - Every .goose/recipes/*.yaml: parses, uses only allowed top-level keys
-  (title/description/prompt/instructions/parameters/extensions),
-  no sub_recipes/response/retry/settings, parameters well-formed,
+  (title/description/prompt/instructions/parameters/settings/extensions),
+  no sub_recipes/response/retry, parameters well-formed,
   extensions (if any) only the 5 allowed names with no available_tools.
 """
 import re, sys
@@ -20,7 +20,7 @@ tool_names = set(re.findall(r'tool\(\s*"([a-z_0-9]+)"', tools_rs))
 notes.append(f"tools.rs defines {len(tool_names)} tools")
 
 ALLOWED_TOP = {"title", "description", "prompt", "instructions",
-               "parameters", "extensions"}
+               "parameters", "settings", "extensions"}
 ALLOWED_EXT = {"developer-web", "todo", "memory", "chatrecall", "skills"}
 ALLOWED_PARAM_KEYS = {"key", "input_type", "requirement", "description",
                       "default", "options"}
@@ -38,7 +38,7 @@ NON_TOOLS = {"goals", "json", "md", "csv", "yaml", "content", "description",
              "id", "key", "kind", "message", "start_at", "repeat_minutes",
              "notify_only", "previous", "servers", "list", "model", "done",
              "due", "progress", "currency", "extensions", "response", "retry",
-             "settings", "sub_recipes", "memory", "todo", "skills",
+             "settings", "goose_provider", "goose_model", "temperature", "max_turns", "none", "sub_recipes", "memory", "todo", "skills",
              "preference", "workflow", "source", "run", "stdin", "argv",
              "_start", "reminders", "file-output", "goals_file", "days_ahead",
              "input_file", "output_file", "rows", "label", "value", "total",
@@ -107,7 +107,26 @@ for f in recipes:
     bad = set(r) - ALLOWED_TOP
     if bad:
         errors.append(f"{f.name}: disallowed top-level keys {sorted(bad)}")
-    for banned in ("sub_recipes", "response", "retry", "settings"):
+    settings = r.get("settings")
+    if settings is not None:
+        if not isinstance(settings, dict):
+            errors.append(f"{f.name}: settings must be an object")
+        else:
+            allowed = {"goose_provider", "goose_model", "temperature", "max_turns"}
+            if set(settings) - allowed:
+                errors.append(f"{f.name}: unrecognized recipe settings")
+            for key in ("goose_provider", "goose_model"):
+                v = settings.get(key)
+                if v is not None and (not isinstance(v, str) or len(v.strip().encode()) > 256
+                        or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in v.strip())):
+                    errors.append(f"{f.name}: invalid {key}")
+            t = settings.get("temperature")
+            if t is not None and not (type(t) in (int, float) and 0 <= t <= 2):
+                errors.append(f"{f.name}: temperature must be between 0 and 2")
+            n = settings.get("max_turns")
+            if n is not None and not (type(n) is int and 1 <= n <= 200):
+                errors.append(f"{f.name}: max_turns must be an integer between 1 and 200")
+    for banned in ("sub_recipes", "response", "retry"):
         if banned in r:
             errors.append(f"{f.name}: contains rejected {banned}")
     if not r.get("title") or not r.get("prompt"):

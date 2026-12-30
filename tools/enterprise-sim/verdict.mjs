@@ -13,7 +13,7 @@ export const BLOCKER_CODES = ['CERTIFICATION', 'CAPACITY', 'PPM', 'AUDIT_SCORE',
   'DIMENSIONAL_FAIL', 'MATERIAL_FAIL', 'SAFETY_STOCK_LOW',
   'REACH_INCOMPLETE', 'CRITICAL_CVE', 'PSW_NOT_APPROVED',
   'MAJOR_AUDIT_OPEN', 'PPAP_SUPPLIER_MISMATCH', 'PPAP_MISSING',
-  'INVALID_CONTRACT_YEARS'];
+  'INVALID_CONTRACT_YEARS', 'INVALID_CASE_FIELDS'];
 export const MAX_EVIDENCE_IDS = 3;
 
 export function validateVerdict(text, { role, evidenceIds } = {}) {
@@ -29,7 +29,8 @@ export function validateVerdict(text, { role, evidenceIds } = {}) {
   if (role && value.role !== role) return fail(`role mismatch: ${value.role}`);
   if (!VOTES.includes(value.vote))
     return fail(`vote is not a concrete decision: ${value.vote}`);
-  const codes = value.blocker_codes ?? value.blockerCodes ?? [];
+  const codes = Object.hasOwn(value, 'blocker_codes') ? value.blocker_codes
+      : Object.hasOwn(value, 'blockerCodes') ? value.blockerCodes : [];
   if (!Array.isArray(codes)) return fail('blocker_codes is not an array');
   const unknownCodes = codes.filter(code => !BLOCKER_CODES.includes(code));
   if (unknownCodes.length)

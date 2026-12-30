@@ -1,3 +1,4 @@
+import {applyPluginState} from './plugin-storage.mjs';
 import {connectorBroker} from './connections.mjs';
 import {componentWorld} from '../js/wasm-tool-view.js';
 import {inspectPlugin,workspaceFile,workspaceDirectory,fetchBytes} from './plugin-inspect.js';
@@ -853,6 +854,13 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
       name,description:tool.description,compatibility:describeOperation(pkg,tool),revision:pkg.revision,input_schema:tool.inputSchema,
     }))]:[]);
   }
+  // A queued transfer must never resume against a replacement vault.
+  const bound=handler;
+  const dispatch=(entry,args)=>{
+    signal.throwIfAborted();
+    if(!bound || handler!==bound)throw Error('ui.tools.unavailable');
+    return bound(entry,args,signal);
+  };
   const connector=connectedTools().find(tool=>tool.name===request.name&&tool.revision===request.revision);
   if(request.action==='call'&&connector&&handler){
     if(!checkValue(connector.input_schema,request.arguments))throw invalid();
@@ -880,7 +888,7 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
           signal.throwIfAborted();
           const tool=pkg.tools.find(row=>row.name===method);
           if(!checkValue(tool.inputSchema,args))throw invalid();
-          return handler({pkg,tool},args,signal);
+          return dispatch({pkg,tool},args);
         };
         const now=Date.now();
         const read=path=>readProjectCacheFile(root,path,now);
@@ -926,7 +934,7 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
         signal.throwIfAborted();
         const tool=pkg.tools.find(row=>row.name===method);
         if(!checkValue(tool.inputSchema,args))throw invalid();
-        return handler({pkg,tool},args,signal);
+        return dispatch({pkg,tool},args);
       };
       const prefix=(root.startsWith('/')?root:'/workspace/'+root).replace(/\/?$/, '/');
       const rootHandle=await workspaceDirectory(prefix==='/workspace/'?prefix:prefix.slice(0,-1),activeFolder);
@@ -984,7 +992,7 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
         signal.throwIfAborted();
         const tool=pkg.tools.find(row=>row.name===method);
         if(!checkValue(tool.inputSchema,args))throw invalid();
-        return handler({pkg,tool},args,signal);
+        return dispatch({pkg,tool},args);
       };
       if(management.name.endsWith('__send_file')) {
         const file=await workspaceFile(path,activeFolder).catch(async error=>{
@@ -1072,7 +1080,12 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
   if (request.action !== 'call' || !entry || !handler) throw Error('ui.tools.unavailable');
   if (!checkValue(entry.tool.inputSchema,request.arguments)) throw invalid();
   if (signal.aborted) throw Error('ui.tools.cancelled');
-  const result = await handler(entry,request.arguments,signal);
+  // Multi-chunk imports and exports already own this outer lock. Ordinary
+  // calls must wait for a complete transfer before inspecting guest files.
+  const execute=()=>dispatch(entry,request.arguments);
+  const result = entry.pkg.workspaceFileExchange
+    ? await navigator.locks.request('wasm-agent-file-exchange:'+entry.pkg.id,{signal},execute)
+    : await execute();
   signal.throwIfAborted();
   if(!pluginOperations().some(item=>item.name===request.name && item.pkg.revision===request.revision))throw Error('ui.tools.unavailable');
   if (entry.tool.name === 'canvas_snapshot' && (
@@ -1192,18 +1205,22 @@ globalThis.wasmAgentBackgroundPlugins = async (specs=[],revisions=globalThis.was
 // the decoded handoff in page storage: plugin state can contain secrets.
 const pendingPluginStates = new Map();
 localStorage.removeItem('wasm-agent-plugin-bg-states-v1');
-globalThis.wasmAgentApplyPluginStates = states => {
-  if (!states || typeof states !== 'object') return;
-  for (const [id,state] of Object.entries(states)) pendingPluginStates.set(id,state);
-  const installed = new Set(packages().filter(row=>!row.builtin).map(row=>row.id));
-  for (const [id, state] of pendingPluginStates) {
-    if (!installed.has(id) || readRemoved().includes(id)) {
-      pendingPluginStates.delete(id);
-    } else if (vaultClient?.savePluginState) {
-      try {
-        vaultClient.savePluginState(id, JSON.stringify(state));
-        pendingPluginStates.delete(id);
-      } catch { /* locked vault: keep pending */ }
-    }
+globalThis.wasmAgentApplyPluginStates = async (states, guards) => {
+  for (const [id,state] of Object.entries(states ?? {})) {
+    // Older jobs did not bind their state to a specific installation.
+    if (guards?.[id]) pendingPluginStates.set(id,{state,guard:guards[id]});
+  }
+  const client=vaultClient;
+  if (!client?.savePluginState) return;
+  for (const [id, entry] of pendingPluginStates) {
+    const installed=()=>packages().find(row=>row.id===id&&!row.builtin&&!readRemoved().includes(id));
+    const current=()=>client===vaultClient && entry===pendingPluginStates.get(id) &&
+      installed()?.revision===entry.guard.revision;
+    try {
+      await navigator.locks.request('wasm-agent-plugin:'+id,async()=>{
+        if(current())await applyPluginState(client,installed(),entry.state,entry.guard,current);
+        if(entry===pendingPluginStates.get(id))pendingPluginStates.delete(id);
+      });
+    } catch { /* locked vault: keep pending */ }
   }
 };

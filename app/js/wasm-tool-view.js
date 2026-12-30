@@ -3,6 +3,9 @@ export const componentWorld = 'wasm-agent:ui-plugin/plugin@1.0.0';
 
 function connectView({name,version,tools,expectedParentOrigin,component}) {
   let port, sequence=0;
+  // Cancellation is cooperative. Keep the VM exclusive until the old
+  // handler actually exits, including any asynchronous cleanup.
+  let idle=Promise.resolve();
   const pending=new Map(), running=new Map();
   const notify=(method,params)=>port?.postMessage({jsonrpc:'2.0',method,params});
   const request=(method,params)=>new Promise((resolve,reject)=>{
@@ -51,13 +54,18 @@ function connectView({name,version,tools,expectedParentOrigin,component}) {
         const operation=Object.hasOwn(tools,data.params?.name)?tools[data.params.name]:null;
         const abort=new AbortController();
         running.set(data.id,abort);
+        const previous=idle;
+        let release;
+        idle=new Promise(resolve=>{release=resolve;});
         try{
+          await previous;
+          if(abort.signal.aborted)return;
           if(!operation)throw Error('ui.tools.unsupported_method');
           const result=await operation(data.params.arguments,abort.signal);
           if(!abort.signal.aborted)port.postMessage({jsonrpc:'2.0',id:data.id,result});
         }catch(error){
           if(!abort.signal.aborted)port.postMessage({jsonrpc:'2.0',id:data.id,error:{code:-32000,message:String(error?.payload ?? error?.message ?? error)}});
-        }finally{running.delete(data.id);}
+        }finally{running.delete(data.id);release();}
       };
       port.start();
       try {
