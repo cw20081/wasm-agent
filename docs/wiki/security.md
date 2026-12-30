@@ -106,9 +106,9 @@ Passkey 需要 HTTPS 或 localhost。復原金鑰請存瀏覽器外；清除瀏�
   含帶 query 的導覽與 back）是使用者自訂規則，每次都跳審核卡由使用者
   放行或拒絕，自動允許也不例外，且不提供記住選項。
   插件網路依插件與方法授權。插件 artifact 下載
-  redirect 後的 final origin 亦重新授權才使用：轉址請求已送出、
-  授權是事後的（bytes 使用前確認、拒絕即丟棄並立即中止，不換
-  transport 重下載再問；收不回已送出的請求）。
+  使用單跳 artifact-v2；逐跳取得 Location 後才授權並請求，
+  拒絕授權則立即中止且不換 transport 重試。無法事前阻擋或取得
+  Location 的 transport 拒絕轉址，不降級使用舊版 artifact 路由。
   自動允許下的提示注入仍可能導致工具執行、指令檔被改寫或資料經已授權服務外送。
 - **智慧審核（修改前詢問，SmartApprove）**：新對話的**預設模式**，
   模式選擇依對話持久保存。一般本機工具、MCP 的 server/tool 組合、
@@ -159,7 +159,14 @@ identity 者判 outdated；unverified 僅指 probe 之前的舊版 fallback
 | --- | --- | --- |
 | 安裝前驗證 | SHA-256 + 大小釘選、app 設定頁檔案驗證器、商店／AMO 簽章（Firefox 簽章版由 `pages.yml` 以 `web-ext sign --channel=unlisted` 產生） | 下載到假的或被竄改的封包 |
 | Runtime 分級 | probe 回 `identity:{kind,version,buildHash,protocol,integrity}`；extension 另逐檔做自我完整性檢查（讀取自身檔案算 SHA-256，比對內嵌清單） | 過舊版本、naive 竄改；擋不住改 hashing 邏輯本身的仿造者 |
-| 能力兜底 | 非 native 禁背景 provision、guest-http、browser click/submit（點 submit 按鈕即表單提交、閘門分不出，代價是非 native 連 click 一併停用）、origin-grants 寫入；http／login 顯示警告。app 位於 loopback 開發 origin 時例外放行，以支援 unpacked 開發版；橋樑 origin allowlist 仍適用 | 仿造／過舊 companion 的影響面（loopback 開發例外除外） |
+| 能力兜底 | 非 native 禁背景 provision／enqueue／wake／release／啟用 policy／解除 cloud-pause／匯入可執行備份、guest-http、安全 artifact-v2 橋接、browser click/submit（點 submit 按鈕即表單提交、閘門分不出，代價是非 native 連 click 一併停用）、origin-grants 寫入；讀取、撤銷、移除、停用 policy 等管理操作仍可用，HTTP／login 顯示警告。app 位於 loopback 開發 origin 時例外放行，以支援 unpacked 開發版；橋樑 origin allowlist 仍適用 | 仿造／過舊 companion 的影響面（loopback 開發例外除外） |
+
+本站會在背景執行請求送出前重新 probe 已知 native companion，以避免沿用
+更新前的分級；這仍是自報身份，不是密碼學證明。本站 Service Worker 的
+背景工作不受 companion 分級影響。能力閘門僅管制本站送出之執行／啟用
+請求，不能停止已安裝舊版擴充功能的自主 alarm、開機／分頁關閉事件或已在
+執行中的工作；清理維護鎖的 resume 等管理操作仍可能重新安排既有 alarm。
+請在背景工作設定停用、撤銷相關票券，或停用擴充功能後更新。
 
 Userscript 的 identity 是 script 自報，無法自證完整性
 （`integrity: null`）：app 無法讀取已安裝的 script 計算雜湊，改過的
@@ -189,9 +196,7 @@ app 核准卡；帶憑證的請求另行詢問，對話框明講憑證會經過�
 承載的全部請求內容——只安裝你信任的代理。背景排程不能使用代理
 scheme（需要 app 分頁掛載 plugin frame），排程時明確拒絕。
 
-**不能聲稱已有全域防火牆**。未涵蓋／事後授權處：artifact 下載跟隨的
-重新導向（請求已送出，final origin 在 bytes 使用前才授權，拒絕丟棄
-下載但收不回請求）、受控頁面的連結／重新導向及子資源、XHR、
+**不能聲稱已有全域防火牆**。未涵蓋／事後授權處：受控頁面的連結／重新導向及子資源、XHR、
 WebSocket、經典 worker。沙箱插件的
 這些外連由 CSP 阻擋；停用沙箱（同源模式）則插件可存取 app 同源資料並
 繞過網域管制，設定頁會明示，屬受信任模式。細節見

@@ -440,7 +440,7 @@ const server = http.createServer(async (req,res) => {
     await page.click('#new-session');await page.click('.session-ordinary');
     await page.locator('#empty-state .shelf-open').click();
     await page.click('[data-app="apps/handoff/APP.md"]');
-    const handoff=page.frameLocator('.app-window iframe');
+    const handoff=page.frameLocator('.app-window iframe').frameLocator('iframe[data-preview-guest]');
     await handoff.locator('button').click();
     const beforeReview=delegations.length;
     await page.locator('.project-review button').last().click();
@@ -484,7 +484,7 @@ const server = http.createServer(async (req,res) => {
     await page.click('#new-server-session');
     await page.click('.session-choose');
     await page.click('[data-app="numeric-report"]');
-    const reportFrame=page.frameLocator('.app-window iframe');
+    const reportFrame=page.frameLocator('.app-window iframe').frameLocator('iframe[data-preview-guest]');
     await reportFrame.locator('.report-form input[name=task]').fill('Compare loads');
     await reportFrame.locator('.report-form input[name=sample]').fill('Orchid 13 kg');
     await reportFrame.locator('.report-form button[type=submit]').click();
@@ -494,7 +494,7 @@ const server = http.createServer(async (req,res) => {
     await page.click('.composer-framework-popover .shelf-open');
     await mark('從我的應用啟動行銷範本。每個應用各有獨立的工作階段。',3800);
     await page.click('[data-app="campaign"]');
-    const teamFrame=page.frameLocator('.app-window iframe');
+    const teamFrame=page.frameLocator('.app-window iframe').frameLocator('iframe[data-preview-guest]');
     for(const [key,value] of Object.entries({brief:'Invite IT managers to try document Q&A.',cta:'Request a pilot',budget:'321'}))
       await teamFrame.locator('.team-form [name='+key+']').fill(value);
     await teamFrame.locator('.team-form button[type=submit]').click();

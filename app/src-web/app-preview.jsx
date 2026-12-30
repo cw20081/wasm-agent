@@ -8,7 +8,7 @@ import { stateScript, decodeState } from './app-shelf.mjs';
 import { SaveSheet } from './app-shelf.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { appFramePolicy, appFrameMessage, previewDocument } from './preview.mjs';
+import { appFrameMessage, previewDocument, previewWrapper } from './preview.mjs';
 
 function download(source, filename) {
   const url = URL.createObjectURL(new Blob([source], { type: 'text/html;charset=utf-8' }));
@@ -122,8 +122,8 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
     () => (run ? run.progress[output ? 'outputState' : 'state'] : app.state),
     [run, version, output, app.state, sandboxEnabled],
   );
-  const bootstrap = stateScript(seed, !!run) +
-    (interactive ? projectScript(app.config || {}) : '');
+  const bootstrap = stateScript(seed, !!run, sandboxEnabled) +
+    (interactive ? projectScript(app.config || {}, sandboxEnabled) : '');
   useEffect(() => {
     if (!run || !source) return;
     const change = (event) => {
@@ -298,11 +298,10 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
           <iframe
             ref={frame}
             key={version + ':' + !!output + ':' + sandboxEnabled}
-            {...appFramePolicy(sandboxEnabled)}
             referrerPolicy="no-referrer"
             title={title}
             hidden={code || plan}
-            srcDoc={previewDocument(source, bootstrap, sandboxEnabled)}
+            srcDoc={sandboxEnabled ? previewWrapper(previewDocument(source, bootstrap),title) : previewDocument(source, bootstrap, false)}
           />
           {interactive && (
             <ProjectActions

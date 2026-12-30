@@ -2,8 +2,9 @@
 // (user- or agent-authored workspace HTML), so it runs with scripts only:
 // no allow-same-origin (opaque origin: no parent DOM, no localStorage or
 // cookies for this site), no popups/forms/modals/top-navigation/downloads.
-// The injected CSP additionally blocks every network path (fetch, XHR,
-// WebSocket, beacons, external scripts/styles/images) and nested frames.
+// The injected CSP blocks resource loads and connections. A separate inert
+// parent wrapper enforces frame-src none on guest self-navigation; a CSP in
+// the guest itself cannot stop HTTP navigation of that guest browsing context.
 // The meta is inserted before any other markup (right after the doctype)
 // so no element in the file can load or run before the policy applies,
 // and only projects with declared actions receive the application bridge.
@@ -18,8 +19,27 @@ export function appFramePolicy(sandboxEnabled = true) {
     ? { sandbox: undefined, allow: undefined }
     : { sandbox: PREVIEW_SANDBOX, allow: PREVIEW_ALLOW };
 }
+// A frame-src restriction belongs to the parent browsing context. The wrapper
+// has no executable user content: the already-built guest document is escaped
+// into a single iframe attribute. The actual guest retains its opaque sandbox.
+export function previewWrapper(document, title = '') {
+  const escape = value => String(value).replaceAll('&','&amp;').replaceAll('"','&quot;')
+    .replaceAll('<','&lt;').replaceAll('>','&gt;');
+  return '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' +
+    "frame-src 'none'" + '"><style>html,body{width:100%;height:100%;margin:0}iframe{display:block;width:100%;height:100%;border:0}</style>' +
+    '<iframe data-preview-guest sandbox="' + PREVIEW_SANDBOX + '" allow="' + PREVIEW_ALLOW +
+    '" referrerpolicy="no-referrer" title="' + escape(title) + '" srcdoc="' + escape(document) + '"></iframe>';
+}
+
+export function previewGuestWindow(frame, sandboxEnabled = true) {
+  if (!frame) return null;
+  if (sandboxEnabled === false) return frame.contentWindow;
+  return frame.contentDocument?.querySelector('iframe[data-preview-guest]')?.contentWindow || null;
+}
+
 export function appFrameMessage(event, frame, sandboxEnabled = true, hostOrigin = location.origin) {
-  return !!frame && event.source === frame.contentWindow &&
+  const guest = previewGuestWindow(frame, sandboxEnabled);
+  return !!guest && event.source === guest &&
     event.origin === (sandboxEnabled === false ? hostOrigin : 'null');
 }
 export function previewDocument(source, bootstrap = '', sandboxEnabled = true) {

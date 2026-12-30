@@ -8,7 +8,7 @@ import { Workflow } from './project-plan.jsx';
 import { Architecture } from './project-diagrams.jsx';
 import { draftPath, readDesignPlan } from './project-diagrams.mjs';
 import { stateScript } from './app-shelf.mjs';
-import { previewDocument, PREVIEW_SANDBOX } from './preview.mjs';
+import { previewDocument, previewWrapper } from './preview.mjs';
 
 import { instructions, prepareDesign } from './app-design.mjs';
 
@@ -178,7 +178,7 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
   const diagramProject=busy ? draftPlan : project?.files===current?.files ? project : null;
   const preview =
     project &&
-    previewDocument(project.source, stateScript(null) + projectScript({ ...config, preview: true }));
+    previewWrapper(previewDocument(project.source, stateScript(null, false, true) + projectScript({ ...config, preview: true }, true)),t('preview'));
   return (
     <section className="app-designer">
       <header>
@@ -277,8 +277,6 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
             {preview ? (
               <iframe
                 title={t('preview')}
-                sandbox={PREVIEW_SANDBOX}
-                allow="camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'"
                 referrerPolicy="no-referrer"
                 srcDoc={preview}
               />

@@ -196,7 +196,38 @@ test('handoff waits for busy queues and prepares both workers again after restar
   assert.deepEqual(events.filter(([,action]) => action === 'cloud-pause'), [
     ['local', 'cloud-pause', true],
     ['extension', 'cloud-pause', true],
-    ['local', 'cloud-pause', false],
     ['extension', 'cloud-pause', false],
+    ['local', 'cloud-pause', false],
   ]);
+});
+
+test('blocked companion unpause does not enable the local queue', async t => {
+  const {withMaintenance}=await import('../../app/src-web/maintenance.js');
+  const local=[],remote=[];
+  const url=new URL('https://agent.example/');
+  const globals={
+    location:url, document:{baseURI:url.href},
+    navigator:{locks:{request:(_name,_options,run)=>run({})},
+      serviceWorker:{getRegistration:async()=>({active:{postMessage({action,data},[port]){
+        local.push([action,data]);port.postMessage({result:true});port.close();
+      }}})}},
+    wasmAgentBackgroundExtension:{
+      used:()=>true,
+      request:async({action,data})=>{
+        remote.push([action,data]);
+        if(action==='cloud-pause' && data===false)throw Error('BG_EXTENSION_UPDATE');
+        return true;
+      }
+    }
+  };
+  for(const [key,value] of Object.entries(globals)){
+    const previous=Object.getOwnPropertyDescriptor(globalThis,key);
+    Object.defineProperty(globalThis,key,{configurable:true,value});
+    t.after(()=>{if(previous)Object.defineProperty(globalThis,key,previous);else delete globalThis[key];});
+  }
+  await assert.rejects(withMaintenance(worker=>worker('cloud-pause', false)),/BG_EXTENSION_UPDATE/);
+  assert.deepEqual(local.filter(([action])=>action==='cloud-pause'),[]);
+  assert.deepEqual(remote.filter(([action])=>action==='cloud-pause'),[['cloud-pause', false]]);
+  assert.equal(local.at(-1)[0],'resume','safe maintenance cleanup remains available');
+  assert.equal(remote.at(-1)[0],'resume');
 });

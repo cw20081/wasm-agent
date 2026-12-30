@@ -97,7 +97,7 @@ module.exports = async ({ browser, origin, ready }) => {
     await mark('全新金鑰庫 · 啟動行銷團隊');
     await page.click('#empty-state .shelf-open');
     await page.click('[data-app="campaign"]');
-    const teamFrame = page.frameLocator('.app-window iframe');
+    const teamFrame = page.frameLocator('.app-window iframe').frameLocator('iframe[data-preview-guest]');
     for (const [name, value] of Object.entries({ brief, draft, budget, cta, terms }))
       await teamFrame.locator('.team-form [name=' + name + ']').fill(String(value));
     await mark('企業試用專案 · 送審文案與預算');
@@ -189,7 +189,7 @@ module.exports = async ({ browser, origin, ready }) => {
     assert.equal(new Set(channelText).size, channelText.length);
     for (const text of channelText.slice(1)) assert(!text.includes(channelText[0]));
     await teamFrame.locator('.team-open').click();
-    const frame = page.frameLocator('.app-window iframe');
+    const frame = page.frameLocator('.app-window iframe').frameLocator('iframe[data-preview-guest]');
     await frame.locator('header b').waitFor();
     const result = await frame.locator('body').innerText();
     assert(!/secure|savings|faster|more accurate/i.test(result));

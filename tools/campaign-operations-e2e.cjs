@@ -175,7 +175,7 @@ module.exports = async ({ page, delegations, mark }) => {
     });
   };
   await page.route(url, reply);
-  const frame = page.frameLocator('.app-run iframe');
+  const frame = page.frameLocator('.app-run iframe').frameLocator('iframe[data-preview-guest]');
   const review = page.locator('.project-review button');
   const allow = page.locator('#permissions button[data-kind=allow_once]');
   const advance = async (goal) => {

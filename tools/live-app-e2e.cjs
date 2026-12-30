@@ -32,7 +32,7 @@ module.exports = async ({ browser, origin, ready }) => {
       const sample = log.split('\n').filter((line) => line.startsWith('✔ '))[1];
       await page.click('#empty-state .shelf-open');
       await page.click('[data-app="numeric-report"]');
-      const reportFrame = page.frameLocator('.app-window iframe');
+      const reportFrame = page.frameLocator('.app-window iframe').frameLocator('iframe[data-preview-guest]');
       await reportFrame.locator(
         '.report-form [name=task]').fill(
         '找出 wasm-agent 通過但耗時最久的測試，按毫秒由大到小排序，可以調整門檻。',
@@ -80,7 +80,7 @@ ${source}`);
       await page.click('.app-actions button:first-child');
     }
     const calls = requests.length;
-    const frame = page.frameLocator('.app-window iframe');
+    const frame = page.frameLocator('.app-window iframe').frameLocator('iframe[data-preview-guest]');
     const rows = log
       .split('\n')
       .filter((s) => s.startsWith('✔ '))

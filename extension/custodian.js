@@ -179,6 +179,7 @@ export function installHostGlobals(host) {
   globalThis.wasmAgentBackgroundHost = async (action, source) => {
     const params = JSON.parse(source);
     const handlers = {
+      waitRevoked: () => host.waitRevoked(),
       subticket: p => host.createSubticket(p),
       browser: p => host.browser(p),
       plugin: p => host.plugin(p),

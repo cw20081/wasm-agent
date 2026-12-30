@@ -5,7 +5,8 @@ import { appFrameMessage } from './preview.mjs';
 
 export const ProjectContext = createContext(null);
 
-function sandboxAPI(config) {
+function sandboxAPI(config, wrapped) {
+  const host = wrapped ? parent.parent : parent;
   const run = (name, input) =>
     new Promise((resolve, reject) => {
       if (config.preview) {
@@ -18,17 +19,17 @@ function sandboxAPI(config) {
         if (data.error) reject(Error(data.error));
         else resolve(data.value);
       };
-      parent.postMessage({ type: 'app-action-v1', name, input }, '*', [port2]);
+      host.postMessage({ type: 'app-action-v1', name, input }, '*', [port2]);
     });
-  const present = (html) => parent.postMessage({ type: 'app-output-v1', html }, '*');
+  const present = (html) => host.postMessage({ type: 'app-output-v1', html }, '*');
   window.wasmAgentApp = Object.freeze({ ...config, run, present });
 }
-export function projectScript(config) {
+export function projectScript(config, sandboxEnabled = false) {
   return (
     '<script>(' +
     sandboxAPI.toString() +
     ')(' +
-    JSON.stringify(config).replaceAll('<', '\\u003c') +
+    JSON.stringify(config).replaceAll('<', '\\u003c') + ',' + (sandboxEnabled !== false) +
     ')</script>'
   );
 }

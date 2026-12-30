@@ -365,7 +365,7 @@ test('sub-ticket scope must be a subset of the parent', async () => {
     const child = await host.createSubticket({
       task: 'child reminder', due: Date.now() + 60000, expiresAt: Date.now() + 3600000,
       scope: scope({tools: [], writePaths: [], readPaths: [], origins: [], memory: 'none'}),
-      budget: budget(), providerRef: null,
+      providerRef: null,
       schedule: {id: 'child-rem', repeatMs: null},
     });
     return JSON.stringify({text: 'child:' + child.scheduleId});
@@ -833,7 +833,7 @@ test('child ticket inherits revocation intersection', async (t) => {
           scope: scope({tools: ['browser_open'],
             origins: [], browserOrigins: ['https://known.example'],
             browserActions: []}),
-          budget: budget(), providerRef: 'parent',
+          providerRef: 'parent',
           schedule: {id: 'child-browser', repeatMs: null},
         });
         return JSON.stringify({text: 'parent-done'});
@@ -915,4 +915,230 @@ test('cloud standby survives worker restart and policy updates until the next ac
   await pause(restarted,false);
   await restarted.wake();
   assert.equal(calls,1);
+});
+
+test('issue #37 H1: running ticket revoke stops new capabilities and survives reboot', async t => {
+  const name = 'issue37-h1';
+  let begin, proceed;
+  const started = new Promise(resolve => { begin = resolve; });
+  const gate = new Promise(resolve => { proceed = resolve; });
+  let calls = 0, observed = {};
+  const parent = await ticket({scope: scope({tools: ['manage_schedule','browser_open'], origins:['https://api.example.com'],
+    browserOrigins:['https://known.example'], plugins:[]})});
+  const queue = makeQueue(name, {
+    browserCall: async request => { if(request.op!=='end') calls++; return {ok:true}; },
+    runtime: async (_source, host) => {
+      begin();
+      await gate;
+      const probe = async fn => { try { await fn(); return 'ALLOWED'; } catch(e) { return e.message; } };
+      observed = {
+        network: await probe(() => host.authorizeNetwork('https://api.example.com')),
+        browser: await probe(() => host.browser({op:'open',request:{url:'https://known.example/'}})),
+        child: await probe(() => host.createSubticket({task:'child', due:Date.now()+60000,
+          expiresAt:Date.now()+3600000, scope:scope({tools:[],origins:[],browserOrigins:[],browserActions:[],memory:'none'}),
+          budget:budget({maxTurns:1,maxRuns:1,maxWallMs:1000,perRunDeadlineMs:1000}), providerRef:'parent'})),
+      };
+      return JSON.stringify({text:'must not complete'});
+    }
+  });
+  await provision(queue);
+  await queue.handle({action:'origin-grants',network:['https://api.example.com'],browser:['https://known.example']},'owner',()=>{});
+  const running = queue.handle({action:'enqueue',ticket:parent,payload:{task:'parent'}},'owner',()=>{});
+  await started;
+  let removed;
+  try { await queue.handle({action:'revoke',ticketId:parent.ticketId},'owner',count=>{removed=count;}); }
+  finally { proceed(); }
+  await running;
+  const row = jobRows(name).find(row=>row.ticket?.ticketId===parent.ticketId);
+  t.diagnostic(JSON.stringify({removed, observed, browserCalls:calls,state:row.state}));
+  assert.equal(removed,1);
+  assert.equal(row.state,'cancelled');
+  assert.equal(row.error,'BG_TICKET_REVOKED');
+  assert.equal(calls,0);
+  assert.deepEqual(observed,{network:'BG_TICKET_REVOKED',browser:'BG_TICKET_REVOKED',child:'BG_TICKET_REVOKED'});
+  const reboot = makeQueue(name);
+  await assert.rejects(reboot.handle({action:'enqueue',ticket:parent,payload:{task:'retry'}},'owner',()=>{}),/BG_TICKET_REVOKED/);
+});
+
+test('issue #37 M1: parallel sub-ticket issuance consumes a persistent budget', async t => {
+  const name='issue37-m1';
+  let outcome=[];
+  const childBudget=budget({maxTurns:6,maxWallMs:10000,maxRuns:2,perRunDeadlineMs:1000});
+  const queue=makeQueue(name,{runtime:async (_source,host)=>{
+    const args={task:'child',due:Date.now()+60000,expiresAt:Date.now()+3600000,
+      scope:scope({tools:[],origins:[],memory:'none'}),budget:childBudget,providerRef:'parent'};
+    outcome=await Promise.allSettled(Array.from({length:5},()=>host.createSubticket(args)));
+    return JSON.stringify({text:'done'});
+  }});
+  await provision(queue);
+  await queue.handle({action:'enqueue',ticket:await ticket({budget:budget({maxTurns:10,maxWallMs:200000,maxRuns:4})}),
+    payload:{task:'parent'}},'owner',()=>{});
+  const issued=outcome.filter(result=>result.status==='fulfilled').length;
+  t.diagnostic(JSON.stringify({issued, aggregateTurns:issued*childBudget.maxTurns, aggregateRuns:issued*childBudget.maxRuns}));
+  assert.equal(issued,1);
+  assert.ok(outcome.filter(r=>r.status==='rejected').every(r=>/BG_SUBTICKET_SCOPE|BG_BUDGET_EXHAUSTED/.test(r.reason?.message)));
+});
+
+test('H1: epoch increase recalls an active lease, wakes cancellation promise and blocks old tickets', async t=>{
+  const name='issue37-epoch', old=await ticket();
+  let begin, unblock;
+  const started=new Promise(resolve=>{begin=resolve});
+  const queue=makeQueue(name,{runtime:async(_source,host)=>{
+    begin();
+    await host.waitRevoked();
+    unblock=true;
+    await assert.rejects(host.authorizeNetwork('https://api.example.com'),/BG_TICKET_REVOKED/);
+    await assert.rejects(host.plugin({pluginId:'example',tool:'run'}),/BG_TICKET_REVOKED/);
+    return JSON.stringify({text:'must not complete'});
+  }});
+  await provision(queue);
+  const run=queue.handle({action:'enqueue',ticket:old,payload:{task:'parent'}},'owner',()=>{});
+  await started;
+  // A second queue instance represents a new extension/PWA worker context.
+  const second=makeQueue(name);
+  await second.handle({action:'provision',revokeEpoch:1,macKey:b64(macRaw),credentials:[bundle()]},'owner',()=>{});
+  await run;
+  assert.equal(unblock,true);
+  const row=jobRows(name).find(row=>row.ticket?.ticketId===old.ticketId);
+  assert.equal(row.state,'cancelled');
+  assert.equal(row.error,'BG_TICKET_REVOKED');
+  await assert.rejects(second.handle({action:'enqueue',ticket:old,payload:{task:'retry'}},'owner',()=>{}),/BG_TICKET_REVOKED/);
+  // A stale epoch sync cannot lower the monotonic floor.
+  await second.handle({action:'provision',revokeEpoch:0,macKey:b64(macRaw),credentials:[bundle()]},'owner',()=>{});
+  await assert.rejects(second.handle({action:'enqueue',ticket:old,payload:{task:'stale retry'}},'owner',()=>{}),/BG_TICKET_REVOKED/);
+  await second.handle({action:'enqueue',ticket:await ticket({revokeEpoch:1}),payload:{task:'new'}},'owner',()=>{});
+  t.diagnostic(JSON.stringify({activeCancelled:unblock,oldEpochDenied:true,newEpochAllowed:true}));
+});
+
+test('M1: parent segment and child lifetime reservations survive restart and bound recurrence and descendants', async t=>{
+  const name='issue37-recurring-budget';
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const now=Date.now(), parent=await ticket({budget:budget({maxTurns:6,maxRuns:4,maxWallMs:120000,perRunDeadlineMs:1000})});
+  const counts={parent:0,child:0,grandchild:0};
+  let childTicketId;
+  const runtime=async(source,host)=>{
+    const job=JSON.parse(source);
+    counts[job.task]++;
+    const args={scope:scope({tools:[],origins:[],memory:'none'}),providerRef:'parent',expiresAt:now+3600000};
+    if(job.task==='parent'){
+      // The parent segment already reserves one run and turn and 1s wall;
+      // it cannot issue a child spending its whole 4-run budget.
+      await assert.rejects(host.createSubticket({...args,task:'oversize',due:Date.now()+1000,
+        budget:budget({maxTurns:4,maxRuns:4,maxWallMs:10000,perRunDeadlineMs:1000})}),/BG_SUBTICKET_SCOPE/);
+      const child=await host.createSubticket({...args,task:'child',due:now+1000,
+        budget:budget({maxTurns:4,maxRuns:3,maxWallMs:10000,perRunDeadlineMs:1000}),
+        schedule:{id:'child-recur',repeatMs:60000}});
+      childTicketId=child.ticketId;
+      // No residual run available for a sibling.
+      await assert.rejects(host.createSubticket({...args,task:'another',due:now+2000,
+        budget:budget({maxTurns:1,maxRuns:1,maxWallMs:1000,perRunDeadlineMs:1000})}),/BG_SUBTICKET_SCOPE/);
+      // Non-external yielded segment must not consume the child's reservation.
+      return JSON.stringify({yielded:true,turns:1,checkpoint:{transcript:[]}});
+    }
+    if(job.task==='child' && counts.child===1){
+      await host.createSubticket({...args,task:'grandchild',due:Date.now()+1000,
+        budget:budget({maxTurns:1,maxRuns:1,maxWallMs:1000,perRunDeadlineMs:1000}),
+        schedule:{id:'grandchild',repeatMs:null}});
+    }
+    return JSON.stringify({text:'done',turns:1});
+  };
+  const queue=makeQueue(name,{runtime});
+  await provision(queue);
+  await queue.handle({action:'enqueue',ticket:parent,payload:{task:'parent'}},'owner',()=>{});
+  const parentRow=jobRows(name).find(row=>row.ticket?.ticketId===parent.ticketId);
+  assert.equal(parentRow.state,'needs_attention');
+  assert.equal(parentRow.error,'BG_BUDGET_EXHAUSTED');
+  // Restart loses the in-memory executor, not the IDB reservations.
+  const reboot=makeQueue(name,{runtime});
+  t.mock.timers.tick(1001);await reboot.wake(); // child #1
+  t.mock.timers.tick(1001);await reboot.wake(); // grandchild
+  t.mock.timers.tick(60000);await reboot.wake(); // child #2 + lifetime cap reached
+  t.mock.timers.tick(60000);await reboot.wake(); // no child #3
+  assert.deepEqual(counts,{parent:1,child:2,grandchild:1});
+  const childLedger=jobRows(name).find(row=>row.id==='ticket-budget:'+childTicketId);
+  assert.equal(childLedger.allocated.maxRuns,1);assert.equal(childLedger.spent.maxRuns,2);
+  t.diagnostic(JSON.stringify({counts,childSpent:childLedger.spent,childAllocated:childLedger.allocated}));
+});
+
+test('H1: ancestor tombstones cancel descendant schedules even after parent row removal',async t=>{
+  const name='issue37-ancestor';
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const now=Date.now(), root=await ticket();
+  let runs=0;
+  const runtime=async(source,host)=>{
+    const {task}=JSON.parse(source);runs++;
+    if(task!=='grandchild')await host.createSubticket({
+      task:task==='root'?'child':'grandchild',due:Date.now()+1000,expiresAt:now+3600000,
+      scope:scope({tools:[],origins:[],memory:'none'}),providerRef:'parent',schedule:{id:task+'-schedule',repeatMs:null},
+    });
+    return JSON.stringify({text:'done'});
+  };
+  const queue=makeQueue(name,{runtime});await provision(queue);
+  let created;
+  await queue.handle({action:'enqueue',ticket:root,payload:{task:'root'}},'owner',row=>created=row);
+  t.mock.timers.tick(1001);await queue.wake();
+  assert.equal(runs,2);
+  await queue.handle({action:'remove',id:created.id},'owner',()=>{});
+  const reboot=makeQueue(name,{runtime});
+  let revoked;
+  await reboot.handle({action:'revoke',ticketId:root.ticketId},'owner',count=>revoked=count);
+  t.mock.timers.tick(1001);await reboot.wake();
+  assert.equal(revoked,1);assert.equal(runs,2);
+});
+
+test('H1: revoke by visible job id cancels running job and prevents ticket replay',async()=>{
+  const name='issue37-revoke-job-id', target=await ticket();
+  let start,created;
+  const started=new Promise(resolve=>start=resolve);
+  const q=makeQueue(name,{runtime:async(_source,host)=>{
+    start();await host.waitRevoked();
+    return JSON.stringify({text:'late result'});
+  }});
+  await provision(q);
+  const work=q.handle({action:'enqueue',ticket:target,payload:{task:'job'}},'owner',row=>created=row);
+  await started;
+  let count;
+  await q.handle({action:'revoke',id:created.id},'owner',c=>count=c);
+  await work;
+  assert.equal(count,1);
+  assert.equal(jobRows(name).find(row=>row.id===created.id).state,'cancelled');
+  await assert.rejects(q.handle({action:'enqueue',ticket:target,payload:{task:'retry'}},'owner',()=>{}),/BG_TICKET_REVOKED/);
+});
+
+test('M1: signed ticket cannot be re-enqueued after earlier result removal',async()=>{
+  const name='issue37-ticket-replay',once=await ticket();
+  const q=makeQueue(name);await provision(q);
+  let row;await q.handle({action:'enqueue',ticket:once,payload:{task:'one'}},'owner',r=>row=r);
+  await q.handle({action:'remove',id:row.id},'owner',()=>{});
+  const other=makeQueue(name);
+  await assert.rejects(other.handle({action:'enqueue',ticket:once,payload:{task:'replay'}},'owner',()=>{}),/BG_TICKET_INVALID/);
+});
+
+test('M1: migration counts pre-fix child allocations once across schedule and occurrence records', async t=>{
+  const name='issue37-legacy-child-allocation';
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const now=Date.now(), root=await ticket({budget:budget({maxRuns:4,maxTurns:6,maxWallMs:120000,perRunDeadlineMs:1000})});
+  let attempts=0;
+  const args={task:'child',providerRef:'parent',due:now+60000,expiresAt:now+3600000,
+    scope:scope({tools:[],origins:[],memory:'none'}),budget:budget({maxTurns:2,maxRuns:2,maxWallMs:10000,perRunDeadlineMs:1000})};
+  const q=makeQueue(name,{runtime:async(_source,host)=>{
+    attempts++;
+    if(attempts===1){await host.createSubticket({...args,schedule:{id:'legacy-child',repeatMs:60000}});return JSON.stringify({yielded:true,turns:1,checkpoint:{}});}
+    await assert.rejects(host.createSubticket({...args,due:Date.now()+60000}),/BG_SUBTICKET_SCOPE/);
+    return JSON.stringify({text:'done',turns:1});
+  }});
+  await provision(q);await q.handle({action:'enqueue',ticket:root,payload:{task:'parent'}},'owner',()=>{});
+  const store=dbs.get(name).get('jobs');
+  const parent=jobRows(name).find(row=>row.ticket?.ticketId===root.ticketId);
+  const child=jobRows(name).find(row=>row.scheduleId==='legacy-child');
+  // Emulate rows created before ledger/parentBudgetId was introduced.
+  store.delete('job-budget:'+parent.id);
+  const oldTicket={...child.ticket};delete oldTicket.parentBudgetId;
+  store.put({...child,ticket:oldTicket});
+  store.put({...child,id:crypto.randomUUID(),ticket:oldTicket,state:'completed',runs:1,usage:{turns:1,wallMs:1}});
+  t.mock.timers.tick(1001);await q.wake();
+  assert.equal(attempts,2,'deduped child allocation leaves exactly one parent run');
+  const ledger=jobRows(name).find(row=>row.id==='job-budget:'+parent.id);
+  assert.equal(ledger.allocated.maxRuns,2);
+  assert.equal(ledger.spent.maxRuns,2);
 });

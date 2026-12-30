@@ -26,6 +26,17 @@ const STORE = 'jobs';
 const BLOBS = 'blobs';
 const CUSTODIAN_STORE = 'custodian';
 const POLICY = 'background-policy';
+const TICKET_EPOCH = 'ticket-revoke-epoch';
+const revokeId = id => 'ticket-revoked:' + id;
+const issuedId = id => 'ticket-issued:' + id;
+const budgetId = job => job.ticket.parentTicketId ? 'ticket-budget:' + job.ticket.ticketId : 'job-budget:' + job.id;
+const budgetFields = ['maxTurns', 'maxRuns', 'maxWallMs'];
+const emptyBudget = () => ({maxTurns:0,maxRuns:0,maxWallMs:0});
+const budgetSum = (a, b) => Object.fromEntries(budgetFields.map(k => [k, (a?.[k] ?? 0) + (b?.[k] ?? 0)]));
+const usedBudget = row => ({maxTurns:row.usage?.turns ?? 0,maxWallMs:row.usage?.wallMs ?? 0,maxRuns:row.runs ?? 0});
+const budgetRemaining = (ticket, ledger) => Object.fromEntries(budgetFields.map(k =>
+  [k, ticket.budget[k] - (ledger.spent?.[k] ?? 0) - (ledger.allocated?.[k] ?? 0) - (ledger.active?.[k] ?? 0)]));
+const hasBudget = remaining => budgetFields.every(k => remaining[k] > 0);
 function reminderHours(policy) {
   const {startHour=8,endHour=22}=policy;
   if (![startHour,endHour].every(h=>Number.isInteger(h)&&h>=0&&h<24) || startHour===endHour)
@@ -201,6 +212,7 @@ export function createJobQueue({
 }) {
   let running;
   let runtime;
+  const activeRuns = new Map();
   let maintenance = false;
   let migrated = false;
   // Tier B/C credential provision is memory-only: a service-worker restart
@@ -344,6 +356,141 @@ export function createJobQueue({
 
   const enabled = rows => rows.some(row => row.id === POLICY && row.enabled && !row.cloudPaused);
 
+  // Revocation records share the same jobs transaction as enqueue and
+  // lease updates. They survive removal of the original job and prevent
+  // a signed ticket from being re-enqueued. New child tickets carry their
+  // chain, so a revoked ancestor remains revoked after its rows expire.
+  function ancestry(ticket, rows) {
+    const ids = new Set([ticket.ticketId, ...(Array.isArray(ticket.ancestorTicketIds) ? ticket.ancestorTicketIds : [])]);
+    let parent = ticket.parentTicketId;
+    while (parent && !ids.has(parent)) {
+      ids.add(parent);
+      const row = rows.find(item => item.ticket?.ticketId === parent);
+      if (row?.ticket?.ancestorTicketIds)
+        for (const id of row.ticket.ancestorTicketIds) ids.add(id);
+      parent = row?.ticket?.parentTicketId;
+    }
+    return ids;
+  }
+  function ticketRevoked(ticket, rows) {
+    if ((ticket.revokeEpoch ?? 0) < (rows.find(row => row.id === TICKET_EPOCH)?.epoch ?? 0)) return true;
+    const ids = ancestry(ticket, rows);
+    return rows.some(row => row.kind === 'ticket-revoked' && ids.has(row.ticketId));
+  }
+  function checkTicketLive(ticket, rows) {
+    if (ticketRevoked(ticket, rows)) throw Error('BG_TICKET_REVOKED');
+    if (ticket.expiresAt <= Date.now()) throw Error('BG_TICKET_EXPIRED');
+  }
+  function checkRunLive(job, rows) {
+    checkTicketLive(job.ticket, rows);
+    const row = rows.find(item => item.id === job.id);
+    if (row?.state !== 'running' || row.lease?.id !== job.lease.id || row.lease.expiresAt < Date.now())
+      throw Error(row?.error === 'BG_TICKET_REVOKED' ? 'BG_TICKET_REVOKED' : 'BG_RESULT_UNKNOWN');
+    return row;
+  }
+  async function assertRunAuthorized(job) {
+    const meta = await custodianGet('meta');
+    if ((job.ticket.revokeEpoch ?? 0) < (meta?.revokeEpoch ?? 0)) throw Error('BG_TICKET_REVOKED');
+    await transactJobs((store, rows) => checkRunLive(job, rows));
+  }
+  // Root schedules have the original per-occurrence budget. A delegated
+  // ticket has ONE total allocation, even if it repeats. The ledger is
+  // independent of expiring/deleted result rows. Legacy delegated tickets
+  // start with visible prior usage; already-issued old allocations cannot
+  // be retroactively recovered.
+  function ledgerFor(job, rows) {
+    const id = budgetId(job);
+    const existing = rows.find(row => row.id === id);
+    if (existing) return existing;
+    const spent = job.ticket.parentTicketId
+      ? rows.filter(row => row.v === 2 && row.ticket?.ticketId === job.ticket.ticketId)
+        .reduce((total, row) => budgetSum(total, usedBudget(row)), emptyBudget())
+      : usedBudget(job);
+    // Recover surviving child allocations for pre-fix tickets. A
+    // delegated parent owns one lifetime budget. A resumed legacy root
+    // occurrence (attempts > 1 or prior work) conservatively counts old
+    // unattributed children of its ticket; fresh root occurrences have
+    // their original per-occurrence authorization. Dedupe schedule and
+    // occurrence clones by ticket id, including completed old children.
+    const recovering = !!job.ticket.parentTicketId || (job.attempts ?? 0) > 1 ||
+      budgetFields.some(k => (spent[k] ?? 0) > 0);
+    const children=new Map();
+    for(const row of rows) {
+      const child=row.ticket;
+      if(!child || child.parentTicketId!==job.ticket.ticketId ||
+          (child.parentBudgetId ? child.parentBudgetId!==id : !recovering))continue;
+      children.set(child.ticketId,child);
+    }
+    let allocated=emptyBudget();
+    for(const child of children.values()) {
+      // A malformed legacy reservation must not create more authority.
+      let budget;
+      try { budget=validateBudget(child.budget); }
+      catch {budget=job.ticket.budget;}
+      allocated=budgetSum(allocated,budget);
+    }
+    return {id,kind:'ticket-budget',ticketId:job.ticket.ticketId,expiresAt:job.ticket.expiresAt,
+      spent,allocated,active:null};
+  }
+  function settleBudget(store, rows, job, used = null) {
+    const ledger = rows.find(row => row.id === budgetId(job));
+    if (!ledger?.active || ledger.active.leaseId !== job.lease?.id) return ledger;
+    // On lost/aborted segments charge the whole reservation; never refund
+    // unknown work. Normal completed segments report their actual usage.
+    const charged=used ? Object.fromEntries(budgetFields.map(k=>
+      [k,Math.max(0,Math.min(ledger.active[k],used[k] ?? ledger.active[k]))])) : ledger.active;
+    const next = {...ledger,spent:budgetSum(ledger.spent, charged),active:null};
+    store.put(next);
+    const index = rows.indexOf(ledger);
+    if (index !== -1) rows[index] = next;
+    if (job.ticket.parentTicketId && !hasBudget(budgetRemaining(job.ticket,next))) {
+      for (const row of rows) if (row.ticket?.ticketId===job.ticket.ticketId && row.state==='scheduled' &&
+          !ticketRevoked(row.ticket,rows)) {
+        Object.assign(row,{state:'needs_attention',error:'BG_BUDGET_EXHAUSTED',changed:Date.now()});
+        store.put(row);
+      }
+    }
+    return next;
+  }
+  async function reserveRun(job) {
+    return transactJobs((store, rows) => {
+      checkRunLive(job, rows);
+      const ledger = ledgerFor(job, rows);
+      let settled = ledger;
+      if (ledger.active) {
+        // A lease-lost run cannot release its unknown budget reservation.
+        if (ledger.active.leaseId === job.lease.id) throw Error('BG_RESULT_UNKNOWN');
+        settled = {...ledger,spent:budgetSum(ledger.spent,ledger.active),active:null};
+      }
+      const remaining = budgetRemaining(job.ticket, settled);
+      if (!hasBudget(remaining)) throw Error('BG_BUDGET_EXHAUSTED');
+      const active = {leaseId:job.lease.id,jobId:job.id,maxRuns:1,maxTurns:1,
+        maxWallMs:Math.min(job.ticket.budget.perRunDeadlineMs,remaining.maxWallMs)};
+      store.put({...settled, active});
+      return active;
+    });
+  }
+  function cancelRevokedRows(store, rows) {
+    let count=0;
+    for (const row of rows) {
+      if (row.v !== 2 || !row.ticket ||
+          !['scheduled','queued','held','unlock_required','needs_attention','running'].includes(row.state) ||
+          !ticketRevoked(row.ticket, rows)) continue;
+      settleBudget(store, rows, row);
+      Object.assign(row,{state:'cancelled',error:'BG_TICKET_REVOKED',payload:null,
+        wrappedKey:null,lease:null,changed:Date.now()});
+      store.put(row);
+      count++;
+    }
+    return count;
+  }
+  async function signalRevokedRuns() {
+    for (const [job, controller] of activeRuns) {
+      try { await assertRunAuthorized(job); }
+      catch(error) { controller.abort(error); }
+    }
+  }
+
   async function verifyTicket(ticket, internal = false) {
     if (!ticket || ticket.v !== 2 || typeof ticket.ticketId !== 'string') throw Error('BG_TICKET_INVALID');
     if (ticket.tier !== tier) throw Error('BG_TICKET_INVALID');
@@ -354,6 +501,7 @@ export function createJobQueue({
     }
     const meta = await custodianGet('meta');
     if ((ticket.revokeEpoch ?? 0) < (meta?.revokeEpoch ?? 0)) throw Error('BG_TICKET_REVOKED');
+    await transactJobs((store, rows) => checkTicketLive(ticket, rows));
     if (ticket.issuedBy === 'custodian') {
       if (!internal) throw Error('BG_TICKET_INVALID');
       // Child/migration tickets are authenticated by the sealed ticketHash
@@ -385,7 +533,8 @@ export function createJobQueue({
     migrated = true;
     const rows = await transactJobs((store, rows) => rows);
     for (const row of rows) {
-      if (row.id === POLICY || row.v === 2) continue;
+      if (row.id === POLICY || row.id === TICKET_EPOCH || row.kind === 'ticket-revoked' ||
+          row.kind === 'ticket-budget' || row.kind === 'ticket-issued' || row.v === 2) continue;
       let reminder = null;
       if (row.key && row.payload && row.snapshot === false) {
         try {
@@ -433,7 +582,14 @@ export function createJobQueue({
     const jobs = [];
     for (const row of rows) {
       if (row.id === POLICY) continue;
-      if (row.v !== 2) continue; // migrate() handles these before reads
+      if (row.v !== 2) {
+        // Budget ledgers are needed until ticket expiry; revocation
+        // tombstones cannot be inferred from surviving job rows.
+        if (row.kind === 'ticket-issued' && row.expiresAt < now) store.delete(row.id);
+        if (row.kind === 'ticket-budget' && (row.expiresAt < now ||
+            (row.id.startsWith('job-budget:') && !rows.some(job=>job.id===row.id.slice('job-budget:'.length))))) store.delete(row.id);
+        continue;
+      } // migrate() handles legacy jobs before reads
       if (now - row.changed > 30 * DAY && !['scheduled', 'queued', 'held', 'unlock_required', 'needs_attention'].includes(row.state)) {
         store.delete(row.id);
         continue;
@@ -441,6 +597,7 @@ export function createJobQueue({
       // Lease expiry (heartbeat-based) replaces the old 120s guess: a
       // running job whose lease lapsed is re-queued, bounded by budget.
       if (row.state === 'running' && row.lease && row.lease.expiresAt < now) {
+        settleBudget(store, rows, row);
         row.state = (row.runs ?? 0) < (row.ticket?.budget?.maxRuns ?? 1) ? 'queued' : 'interrupted';
         if (external(row.ticket)) {
           row.state='needs_attention';
@@ -473,7 +630,7 @@ export function createJobQueue({
     return 'queued';
   }
 
-  async function enqueue(message, owner, internal = false) {
+  async function enqueue(message, owner, internal = false, parentJob = null) {
     const {ticket, payload, schedule} = message;
     // Capture the creation time before the async ticket verification: a
     // schedule due shortly after creation must not be rejected as "past"
@@ -522,6 +679,13 @@ export function createJobQueue({
     }
     await transactJobs((store, rows) => {
       if (!enabled(rows)) throw Error('BG_DISABLED');
+      checkTicketLive(ticket, rows);
+      // A ticket authorizes one enqueue, not arbitrarily many parent
+      // jobs. Recurrence and segment resume are internal claim/yield
+      // operations and keep the original ticket. The issuance marker
+      // survives user removal of the job, up to ticket expiry.
+      if(rows.some(row=>row.id===issuedId(ticket.ticketId) || row.ticket?.ticketId===ticket.ticketId))
+        throw Error('BG_TICKET_INVALID');
       const jobs = expire(store, rows);
       const schedules = liveScheduled(rows);
       if (schedule ? schedules.length >= 20
@@ -529,7 +693,18 @@ export function createJobQueue({
         throw Error('BG_QUEUE_FULL');
       }
       if (schedule && schedules.some(item => item.scheduleId === row.scheduleId)) throw Error('BG_SCHEDULE_EXISTS');
+      if (parentJob) {
+        checkRunLive(parentJob, rows);
+        const ledger = ledgerFor(parentJob, rows);
+        if (ledger.active?.leaseId !== parentJob.lease.id ||
+            !budgetSubset(ticket.budget,parentJob.ticket.budget,budgetRemaining(parentJob.ticket,ledger)))
+          throw Error('BG_SUBTICKET_SCOPE');
+        // Insert the child and reserve its whole lifetime budget in one
+        // readwrite transaction. Failed enqueue attempts allocate nothing.
+        store.put({...ledger,allocated:budgetSum(ledger.allocated,ticket.budget)});
+      }
       store.add(row);
+      store.put({id:issuedId(ticket.ticketId),kind:'ticket-issued',expiresAt:ticket.expiresAt});
     });
     await audit('ticket-issued', ticket.ticketId, {
       scheduleId: row.scheduleId ?? null, providerRef: ticket.providerRef, tier: ticket.tier,
@@ -633,11 +808,27 @@ export function createJobQueue({
       });
     }
     if (Number.isSafeInteger(message.revokeEpoch)) {
-      const meta = await custodianGet('meta') ?? {id: 'meta', revokeEpoch: 0};
-      if (message.revokeEpoch > meta.revokeEpoch) {
-        meta.revokeEpoch = message.revokeEpoch;
-        await custodianPut(meta);
-        await audit('tickets-revoked', null, {revokeEpoch: message.revokeEpoch});
+      // Mirror the maximum epoch in the jobs DB so it participates in
+      // the same transaction as enqueue/claim/cancellation.
+      const oldMeta = await custodianGet('meta');
+      const epoch = Math.max(oldMeta?.revokeEpoch ?? 0, message.revokeEpoch);
+      const changed = await transactJobs((store,rows) => {
+        const old = rows.find(row=>row.id===TICKET_EPOCH);
+        if (epoch <= (old?.epoch ?? 0)) return false;
+        const marker={id:TICKET_EPOCH,epoch};
+        store.put(marker);
+        const index=rows.indexOf(old);
+        if(index===-1)rows.push(marker); else rows[index]=marker;
+        cancelRevokedRows(store,rows);
+        return true;
+      });
+      await transactCustodian((store,rows) => {
+        const meta = rows.find(row=>row.id==='meta') ?? {id:'meta',revokeEpoch:0};
+        if (epoch > meta.revokeEpoch) store.put({...meta,revokeEpoch:epoch});
+      });
+      if (changed) {
+        await signalRevokedRuns();
+        await audit('tickets-revoked', null, {revokeEpoch:epoch});
       }
     }
     // Every provision carries the current domain grant lists, so a
@@ -801,7 +992,8 @@ export function createJobQueue({
     const clients = await owners();
     return transactJobs((store, rows) => {
       if (maintenance || !enabled(rows)) return null;
-      const jobs = expire(store, rows);
+      cancelRevokedRows(store,rows);
+      const jobs = expire(store, rows).filter(row=>!ticketRevoked(row.ticket ?? {},rows));
       const now = Date.now();
       for (const row of jobs) {
         if (row.state === 'held' && !clients.has(row.owner)) {
@@ -812,6 +1004,13 @@ export function createJobQueue({
         }
       }
       if (jobs.some(row => row.state === 'running')) return null;
+      for (const row of jobs) {
+        if (row.state==='scheduled' && row.ticket?.parentTicketId &&
+            !hasBudget(budgetRemaining(row.ticket,ledgerFor(row,rows)))) {
+          row.state='needs_attention';row.error='BG_BUDGET_EXHAUSTED';row.changed=now;
+          store.put(row);
+        }
+      }
       const candidates = jobs.filter(row =>
         (row.state === 'queued' || row.state === 'scheduled') && row.due <= now && runnable(row))
         .sort((a, b) => a.due - b.due || a.created - b.created);
@@ -841,7 +1040,8 @@ export function createJobQueue({
     const now = Date.now();
     await transactJobs((store, rows) => {
       const row = rows.find(item => item.id === job.id);
-      if (row?.state === 'running' && row.lease?.id === job.lease.id) {
+      if (row?.state === 'running' && row.lease?.id === job.lease.id && row.lease.expiresAt >= now &&
+          !ticketRevoked(row.ticket,rows)) {
         row.lease = {...row.lease, heartbeat: now, expiresAt: now + leaseMs};
         row.changed = now;
         store.put(row);
@@ -879,6 +1079,19 @@ export function createJobQueue({
     await transactJobs((store, rows) => {
       const row = rows.find(item => item.id === job.id);
       if (row?.state === 'running' && row.lease?.id === job.lease.id) {
+        if (ticketRevoked(job.ticket, rows)) {
+          settleBudget(store,rows,row);
+          store.put({...row,state:'cancelled',error:'BG_TICKET_REVOKED',payload:null,
+            wrappedKey:null,lease:null,changed:Date.now()});
+          return;
+        }
+        const elapsed = patch.usage && {maxTurns:patch.usage.turns - (row.usage?.turns ?? 0),
+          maxWallMs:patch.usage.wallMs - (row.usage?.wallMs ?? 0),
+          maxRuns:(patch.runs ?? row.runs ?? 0) - (row.runs ?? 0)};
+        const ledger = settleBudget(store,rows,row,elapsed && patch.state !== 'failed' &&
+          patch.error !== 'BG_RESULT_UNKNOWN' ? elapsed : null);
+        if (patch.state==='queued' && ledger && !hasBudget(budgetRemaining(row.ticket,ledger)))
+          patch={...patch,state:'needs_attention',error:'BG_BUDGET_EXHAUSTED'};
         store.put({...row, ...patch, lease: null, changed: Date.now()});
         finished = true;
       }
@@ -896,12 +1109,16 @@ export function createJobQueue({
       const output = {error, detail: detail ? String(detail).slice(0, 300) : null,
         task: payload.task, sourceSession:payload.sourceSession, sessionId: payload.sessionId, scheduleId: job.scheduleId ?? null};
       let resultRef = null;
+      // Revocation already committed the cancelled state; do not seal
+      // a late error or result using the old in-memory wrapped key.
+      if (!await transactJobs((store,rows)=>rows.some(row=>row.id===job.id &&
+          row.state==='running' && row.lease?.id===job.lease.id))) return true;
       try {
         const key = await jobKey(job);
         resultRef = await storeSealedChunks(job, key, 'result', JSON.stringify(output));
       } catch { /* row still records the error code */ }
-      await finish(job, {state, error, resultRef, payload: null, runs: (job.runs ?? 0) + 1,
-        usage: {wallMs: (job.usage?.wallMs ?? 0) + (Date.now() - started), turns: job.usage?.turns ?? 0}});
+      if (!await finish(job, {state, error, resultRef, payload: null, runs: (job.runs ?? 0) + 1,
+        usage: {wallMs: (job.usage?.wallMs ?? 0) + (Date.now() - started), turns: (job.usage?.turns ?? 0) + 1}})) return true;
       await audit('run-blocked', ticket?.ticketId, {error, state});
       await notify(job, state);
       return true;
@@ -920,6 +1137,7 @@ export function createJobQueue({
         return fail('BG_BUDGET_EXHAUSTED', 'needs_attention');
       }
       if (!ticket.providerRef) {
+        await reserveRun(job);
         // Reminder: provider-less ticket, tools=[]; notification is the work.
         const output = {output: payload.task, text: payload.task, task: payload.task,
           sourceSession:payload.sourceSession,startAt:payload.startAt,sourceTurn:payload.sourceTurn,due:job.due,processedAt:started,
@@ -948,16 +1166,32 @@ export function createJobQueue({
         await notify(job, 'failed');
         return true;
       }
+      const segment = await reserveRun(job);
       const checkpointText = await readSealedChunks(job, key, 'checkpoint', job.checkpointRef);
       const checkpoint = checkpointText ? JSON.parse(checkpointText) : null;
       await audit('run-started', ticket.ticketId, {runs: job.runs ?? 0, tier});
       const beat = setInterval(() => void heartbeat(job), Math.max(1000, leaseMs / 3));
+      const controller = new AbortController();
+      activeRuns.set(job,controller);
+      let checking=false;
+      // Another queue instance may revoke in the same DB. The executor
+      // observes local cancellation immediately, and cross-instance
+      // cancellation independently of heartbeat. Every external action
+      // also checks the live ticket and lease immediately before dispatch.
+      const watch=setInterval(async()=>{
+        if(checking || controller.signal.aborted)return;
+        checking=true;
+        try { await assertRunAuthorized(job); }
+        catch(error) { controller.abort(error); }
+        finally {checking=false;}
+      },250);
       let result;
       let pluginStates = {}, pluginStateGuards = {};
       try {
         runtime ??= loadRuntime();
         const run = await runtime;
-        const host = makeHost(job, payload, credential.bundle);
+        await assertRunAuthorized(job);
+        const host = makeHost(job, payload, credential.bundle, controller.signal);
         pluginStates = host.pluginStates;
         pluginStateGuards = host.pluginStateGuards;
         try {
@@ -968,7 +1202,7 @@ export function createJobQueue({
           files: payload.files ?? [],
           provider: credential.bundle.provider,
           ticket, checkpoint,
-          deadlineMs: Math.min(budget.perRunDeadlineMs, budget.maxWallMs - (job.usage?.wallMs ?? 0)),
+          deadlineMs: segment.maxWallMs,
           appliedWrites: checkpoint?.appliedWrites ?? [],
           pluginTools: await pluginToolDefs(ticket),
           tier,
@@ -983,7 +1217,11 @@ export function createJobQueue({
             await pluginCall({op: 'end', ticketId: ticket.ticketId}).catch(() => {});
           }
         }
-      } finally { clearInterval(beat); }
+      } finally {
+        clearInterval(beat);clearInterval(watch);activeRuns.delete(job);
+        controller.abort();
+      }
+      await assertRunAuthorized(job);
       const parsed = typeof result === 'string' ? JSON.parse(result) : result;
       if (parsed.credentialUpdate && ticket.providerRef) {
         // Rotated ChatGPT credential from the executor: re-seal into the
@@ -1019,12 +1257,12 @@ export function createJobQueue({
           JSON.stringify(parsed.checkpoint ?? {}));
         const exhausted = wallMs >= budget.maxWallMs || turns >= budget.maxTurns ||
           (job.runs ?? 0) + 1 >= budget.maxRuns;
-        await finish(job, {
+        if (!await finish(job, {
           state: exhausted ? 'needs_attention' : 'queued',
           error: exhausted ? 'BG_BUDGET_EXHAUSTED' : null,
           checkpointRef, runs: (job.runs ?? 0) + 1, usage: {wallMs, turns},
           due: Date.now() + 1000,
-        });
+        })) return true;
         await audit('run-yielded', ticket.ticketId, {wallMs, turns, exhausted});
         return true;
       }
@@ -1035,11 +1273,11 @@ export function createJobQueue({
       delete output.checkpoint;
       const resultRef = await storeSealedChunks(job, key, 'result', JSON.stringify(output));
       const text = typeof parsed.text === 'string' ? parsed.text : '';
-      await finish(job, {state: 'completed', error: null, resultRef, payload: null,
+      if (!await finish(job, {state: 'completed', error: null, resultRef, payload: null,
         // Row summary is capped well under 2KiB; secret jobs keep only a
         // generic marker in the row, full text is in the sealed result.
         summary: ticket.secret ? null : text.slice(0, 512),
-        runs: (job.runs ?? 0) + 1, usage: {wallMs, turns}});
+        runs: (job.runs ?? 0) + 1, usage: {wallMs, turns}})) return true;
       await audit('run-completed', ticket.ticketId, {wallMs, turns, resultBytes: resultRef.bytes});
       await notify(job, 'completed');
       return true;
@@ -1079,7 +1317,7 @@ export function createJobQueue({
     return defs;
   }
 
-  function makeHost(job, payload, credentialBundle = null) {
+  function makeHost(job, payload, credentialBundle = null, signal) {
     const ticket = job.ticket;
     const provider = providerOrigins(credentialBundle);
     const views = new Map();
@@ -1091,6 +1329,7 @@ export function createJobQueue({
       // mid-run also applies: ticket scope AND current grant list.
       // Provider origins are credential-bound, not domain grants.
       async authorizeNetwork(value) {
+        await assertRunAuthorized(job);
         const url = new URL(value);
         if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
             !ticket.scope.origins.includes(url.origin)) {
@@ -1109,8 +1348,10 @@ export function createJobQueue({
           }
         }
         await audit('origin-connect', ticket.ticketId, {origin: url.origin});
+        await assertRunAuthorized(job);
       },
       async browser(request) {
+        await assertRunAuthorized(job);
         if (tier !== 'A' || !browserCall) {
           await audit('browser-needs-attention', ticket.ticketId, {tier});
           throw Error('BG_NEEDS_ATTENTION');
@@ -1151,12 +1392,14 @@ export function createJobQueue({
           await audit('browser-action-denied', ticket.ticketId, {action});
           throw Error('BG_NEEDS_ATTENTION');
         }
+        await assertRunAuthorized(job);
         host.browserUsed = true;
         return browserCall({...request, ticketId: ticket.ticketId,
           allowedOrigins, revokedOrigins, grantsSynced: grants.synced,
           windowOptions: payload.browserWindow});
       },
       async plugin(request) {
+        await assertRunAuthorized(job);
         const spec = `${request?.pluginId}:${request?.tool}`;
         if (!(ticket.scope.plugins ?? []).includes(spec)) {
           await audit('plugin-denied', ticket.ticketId, {spec});
@@ -1167,6 +1410,7 @@ export function createJobQueue({
           throw Error('BG_NEEDS_ATTENTION');
         }
         return withPlugin(request.pluginId, async () => {
+          await assertRunAuthorized(job);
           const bundle = await pluginBundle(request.pluginId);
           if(ticket.pluginRevisions && bundle?.revision!==ticket.pluginRevisions[ticket.scope.plugins.indexOf(spec)])
             throw Error('BG_NEEDS_ATTENTION: plugin revision changed');
@@ -1185,9 +1429,11 @@ export function createJobQueue({
               throw Error('BG_NEEDS_ATTENTION: plugin storage changed');
             }
           }
+          await assertRunAuthorized(job);
           const outcome = await pluginCall({
             bundle: view?.bundle ?? bundle, tool: request.tool, args: request.args ?? {}, ticketId: ticket.ticketId,
           });
+          await assertRunAuthorized(job);
           await audit('plugin-call', ticket.ticketId, {spec, sha256: bundle.sha256});
           if (bundle.kind === 'view') {
             // View host wraps {result, pluginState}; seal flushed vault
@@ -1215,10 +1461,19 @@ export function createJobQueue({
         });
       },
       async createSubticket(request) {
+        await assertRunAuthorized(job);
         return createSubticket(job, request, payload.browserWindow);
       },
-      async audit(type, detail) { await audit(type, ticket.ticketId, detail ?? {}); },
-      async heartbeat() { await heartbeat(job); },
+      async audit(type, detail) { await assertRunAuthorized(job); await audit(type, ticket.ticketId, detail ?? {}); },
+      async heartbeat() { await assertRunAuthorized(job); await heartbeat(job); },
+      async checkAlive() { await assertRunAuthorized(job); },
+      waitRevoked() {
+        return new Promise(resolve => {
+          const stopped=()=>resolve(failureReason(signal.reason).code);
+          if (signal.aborted) stopped();
+          else signal.addEventListener('abort',stopped,{once:true});
+        });
+      },
     };
     return host;
   }
@@ -1226,12 +1481,21 @@ export function createJobQueue({
   async function createSubticket(parentJob, request, browserWindow) {
     const parent = parentJob.ticket;
     const scope = validateScope(request.scope);
-    const budget = validateBudget(request.budget);
-    const remaining = {
-      maxTurns: parent.budget.maxTurns - (parentJob.usage?.turns ?? 0),
-      maxWallMs: parent.budget.maxWallMs - (parentJob.usage?.wallMs ?? 0),
-      maxRuns: parent.budget.maxRuns - (parentJob.runs ?? 0),
-    };
+    const {remaining,ancestors} = await transactJobs((store,rows)=>{
+      checkRunLive(parentJob,rows);
+      const ledger=ledgerFor(parentJob,rows);
+      if(ledger.active?.leaseId!==parentJob.lease.id)throw Error('BG_SUBTICKET_SCOPE');
+      return {remaining:budgetRemaining(parent,ledger),ancestors:[...ancestry(parent,rows)]};
+    });
+    if (!hasBudget(remaining)) throw Error('BG_SUBTICKET_SCOPE');
+    // The automatic tool request has no caller budget. Give it at most
+    // one quarter of the parent's original allowance, capped by what
+    // remains (the running segment is already reserved). Explicit
+    // requests are validated strictly rather than silently widened.
+    const allocation=Object.fromEntries(budgetFields.map(k=>
+      [k,Math.min(remaining[k],Math.max(1,Math.floor(parent.budget[k]/4)))]));
+    const budget=validateBudget(request.budget ?? {...allocation,
+      perRunDeadlineMs:Math.min(parent.budget.perRunDeadlineMs,allocation.maxWallMs)});
     if (!scopeSubset(scope, parent.scope) || !budgetSubset(budget, parent.budget, remaining) ||
         !Number.isSafeInteger(request.expiresAt) || request.expiresAt > parent.expiresAt ||
         (request.providerRef && request.providerRef !== 'parent' &&
@@ -1241,7 +1505,7 @@ export function createJobQueue({
     }
     const ticket = {
       v: 2, ticketId: crypto.randomUUID(), issuedBy: 'custodian',
-      parentTicketId: parent.ticketId,
+      parentTicketId: parent.ticketId, parentBudgetId:budgetId(parentJob), ancestorTicketIds:ancestors,
       providerRef: request.providerRef === 'parent' ? parent.providerRef
         : ('providerRef' in request ? request.providerRef : parent.providerRef),
       secret: (request.providerRef === null) ? false : parent.secret,
@@ -1252,7 +1516,7 @@ export function createJobQueue({
     const child = await enqueue({
       ticket, due: request.due, schedule: request.schedule ?? null,
       payload: {task: request.task, context: request.context ?? null, browserWindow},
-    }, null, true);
+    }, null, true, parentJob);
     await audit('subticket-issued', ticket.ticketId, {parentTicketId: parent.ticketId});
     return child;
   }
@@ -1338,22 +1602,18 @@ export function createJobQueue({
       await wake();
     } else if (message.action === 'revoke') {
       const removed = await transactJobs((store, rows) => {
-        let count = 0;
-        for (const row of rows) {
-          if (row.id !== POLICY && row.v === 2 &&
-              (row.ticket?.ticketId === message.ticketId || row.scheduleId === message.id) &&
-              ['scheduled', 'queued', 'held', 'unlock_required', 'needs_attention'].includes(row.state)) {
-            row.state = 'cancelled';
-            row.error = 'BG_TICKET_REVOKED';
-            row.payload = null;
-            row.wrappedKey = null;
-            row.changed = Date.now();
-            store.put(row);
-            count++;
-          }
+        const ids=new Set();
+        if(typeof message.ticketId==='string' && message.ticketId) ids.add(message.ticketId);
+        if(typeof message.id==='string' && message.id)
+          for(const row of rows)if((row.scheduleId===message.id || row.id===message.id) && row.ticket)ids.add(row.ticket.ticketId);
+        for(const ticketId of ids){
+          const marker={id:revokeId(ticketId),kind:'ticket-revoked',ticketId,revokedAt:Date.now()};
+          store.put(marker);
+          rows.push(marker);
         }
-        return count;
+        return cancelRevokedRows(store,rows);
       });
+      await signalRevokedRuns();
       await audit('ticket-revoked', message.ticketId ?? null, {count: removed});
       reply(removed);
       await scheduleWake();
@@ -1424,12 +1684,24 @@ export function createJobQueue({
       await scheduleWake();
     } else if (message.action === 'schedule-remove') {
       const result = await transactJobs((store, rows) => {
-        const schedule = rows.find(row => row.scheduleId === message.id &&
-          ['scheduled', 'needs_attention'].includes(row.state));
-        if (schedule) store.delete(schedule.id);
-        return !!schedule;
+        const matches = rows.filter(row => row.scheduleId === message.id && row.ticket &&
+          ['scheduled','needs_attention','running','queued','held','unlock_required'].includes(row.state));
+        // Removing a schedule revokes its ticket as well as future
+        // occurrences; completed records stay available for inspection.
+        for (const ticketId of new Set(matches.map(row=>row.ticket.ticketId))) {
+          const marker={id:revokeId(ticketId),kind:'ticket-revoked',ticketId,revokedAt:Date.now()};
+          store.put(marker);rows.push(marker);
+        }
+        const scheduleIds=matches.filter(row=>!row.occurrenceOf &&
+          ['scheduled','needs_attention'].includes(row.state)).map(row=>row.id);
+        cancelRevokedRows(store,rows);
+        for (const id of scheduleIds) store.delete(id);
+        return !!matches.length;
       });
-      if (result) await audit('schedule-removed', null, {scheduleId: message.id});
+      if (result) {
+        await signalRevokedRuns();
+        await audit('schedule-removed', null, {scheduleId: message.id});
+      }
       reply(result);
       await scheduleWake();
     } else if (message.action === 'release') {

@@ -317,3 +317,138 @@ test('binding lives in independent plugin settings: rename reroutes, old name fa
     assert.throws(() => setPluginSchemeSettings(pkg.id, [{scheme: 'https'}]), /Invalid/);
   } finally { unregister(); }
 });
+
+test('URL query authentication requires a separate credential authorization before dispatch', async () => {
+  store.clear(); bindTail(); confirmTexts.length = 0; confirmAnswer = true;
+  const requests = [];
+  const unregister = registerFake(pkg, echoHandler(requests));
+  const key = 'L1-TEST-CANARY-NOT-A-REAL-KEY';
+  const publicUrl = 'tail://nas.internal/api';
+  const secretUrl = publicUrl + '?api_key=' + key;
+  try {
+    await (await proxyFetch({url: publicUrl})).text();
+    assert.deepEqual(proxyGrants(pkg.id), ['tail://nas.internal']);
+    confirmAnswer = false;
+    // Do not allow an existing non-credential grant to silently authorize
+    // API-key query traffic; a user denial must prevent frame dispatch.
+    let rejected = false;
+    try { await (await proxyFetch({url: secretUrl})).text(); }
+    catch (error) { rejected = error.code === 'NETWORK_PERMISSION_DENIED'; }
+    assert.equal(rejected, true,
+      'query credential must re-card and reject without dispatch');
+    assert.equal(requests.length, 1);
+    assert.equal(confirmTexts.length, 2);
+    assert.match(confirmTexts.at(-1), /credentials/);
+    assert(!confirmTexts.at(-1).includes(key));
+    confirmAnswer = true;
+    await (await proxyFetch({url: secretUrl})).text();
+    assert.equal(requests.at(-1).url, 'https://nas.internal/api?api_key=' + key);
+    assert.deepEqual(proxyGrants(pkg.id), ['tail://nas.internal', 'tail://nas.internal credential']);
+    assert(!JSON.stringify([...store]).includes(key));
+  } finally { unregister(); confirmAnswer = true; }
+});
+
+test('query classification decodes names once, folds case and uses an exact allowlist', async () => {
+  const key = 'L1-TEST-CANARY-NOT-A-REAL-KEY';
+  const examples = [
+    ['KEY=' + key, true], // Google/Gemini-style query auth
+    ['%61Pi_%6BEy=' + key, true],
+    ['api-key=' + key, true],
+    ['apiKey=' + key, true],
+    ['Access_Token=' + key, true],
+    ['X-Amz-Signature=' + key, true],
+    ['api_key=&%41PI_KEY=' + key, true],
+    ['api_key=', false],
+    ['nextPageToken=' + key, false], // cursor, not an access token
+    ['monkey=' + key, false],
+    ['api_key_hint=' + key, false],
+    ['q=api_key%3D' + key, false],
+  ];
+  for (const [query, credential] of examples) {
+    store.clear(); bindTail(); confirmTexts.length = 0; confirmAnswer = true;
+    const requests = [];
+    const unregister = registerFake(pkg, echoHandler(requests));
+    try {
+      const url = 'tail://nas.internal/api?' + query;
+      await (await proxyFetch({url, method: 'HEAD'})).text();
+      assert.equal(requests.length, 1);
+      assert.equal(confirmTexts.length, 1);
+      assert.equal(confirmTexts[0].includes('Warning:'), credential, 'query ' + query);
+      assert(!confirmTexts[0].includes(key));
+      assert(!JSON.stringify([...store]).includes(key));
+      assert.deepEqual(proxyGrants(pkg.id), ['tail://nas.internal' + (credential ? ' credential' : '')]);
+    } finally { unregister(); }
+  }
+});
+
+function redirectHandler(requests, location) {
+  const handler = echoHandler(requests);
+  return (message, reply) => {
+    if (message.op === 'fetch' && new URL(message.request.url).pathname === '/start') {
+      requests.push(message.request);
+      reply({id: message.id, head: {status: 302, headers: [['location', location]]}});
+    } else handler(message, reply);
+  };
+}
+
+test('redirect-introduced query credential is authorized before dispatch even to an already granted host', async () => {
+  const key = 'L1-REDIRECT-TEST-CANARY';
+  for (const host of ['nas.internal', 'other.internal']) {
+    store.clear(); bindTail(); confirmTexts.length = 0; confirmAnswer = true;
+    const requests = [];
+    const landing = 'https://' + host + '/landed?%61PI_KEY=' + key;
+    const unregister = registerFake(pkg, redirectHandler(requests, landing));
+    try {
+      await (await proxyFetch({url: 'tail://nas.internal/public'})).text();
+      if (host !== 'nas.internal')
+        await (await proxyFetch({url: 'tail://' + host + '/public'})).text();
+      const priorRequests = requests.length;
+      const priorPrompts = confirmTexts.length;
+      confirmAnswer = false;
+      await assert.rejects(
+        proxyFetch({url: 'tail://nas.internal/start'}),
+        error => error.code === 'NETWORK_PERMISSION_DENIED' && !error.message.includes(key));
+      // Only the already granted first hop reached the carrier.
+      assert.equal(requests.length, priorRequests + 1);
+      assert.equal(confirmTexts.length, priorPrompts + 1);
+      assert.match(confirmTexts.at(-1), /credentials/);
+      assert(confirmTexts.at(-1).includes('tail://' + host));
+      assert(!confirmTexts.at(-1).includes(key));
+      confirmAnswer = true;
+      await (await proxyFetch({url: 'tail://nas.internal/start'})).text();
+      assert.equal(requests.at(-1).url, landing);
+      assert(proxyGrants(pkg.id).includes('tail://' + host + ' credential'));
+      assert(!JSON.stringify([...store]).includes(key));
+    } finally { unregister(); confirmAnswer = true; }
+  }
+});
+
+test('a credential query is not copied from the first URL onto a credential-free redirect', async () => {
+  const key = 'L1-FIRST-HOP-TEST-CANARY';
+  store.clear(); bindTail(); confirmTexts.length = 0; confirmAnswer = true;
+  const requests = [];
+  const unregister = registerFake(pkg, redirectHandler(requests, 'tail://other.internal/landing'));
+  try {
+    await (await proxyFetch({url: 'tail://nas.internal/start?api_key=' + key})).text();
+    assert.equal(requests[0].url, 'https://nas.internal/start?api_key=' + key);
+    assert.equal(requests[1].url, 'https://other.internal/landing');
+    assert.deepEqual(proxyGrants(pkg.id), ['tail://nas.internal credential', 'tail://other.internal']);
+    assert(confirmTexts.every(text => !text.includes(key)));
+  } finally { unregister(); }
+});
+
+test('malformed route or redirect errors do not echo raw URL query credentials', async () => {
+  const key = 'L1-INVALID-TEST-CANARY';
+  store.clear(); bindTail(); confirmAnswer = true;
+  for (const url of ['https://example.com/?api_key=' + key, 'tail://user@nas.internal/?api_key=' + key]) {
+    await assert.rejects(proxyFetch({url}), error =>
+      error.code === 'proxy-error' && !error.message.includes(key));
+  }
+  const requests = [];
+  const unregister = registerFake(pkg, redirectHandler(requests, 'tail://[/?api_key=' + key));
+  try {
+    await assert.rejects(proxyFetch({url: 'tail://nas.internal/start'}), error =>
+      error.code === 'proxy-redirect' && !error.message.includes(key));
+    assert.equal(requests.length, 1);
+  } finally { unregister(); }
+});

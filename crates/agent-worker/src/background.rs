@@ -304,8 +304,6 @@ impl RemoteDelegate for BackgroundHost {
                 "due": due as u64,
                 "expiresAt": self.expires_at,
                 "scope": scope,
-                "budget": {"maxTurns": 64, "maxWallMs": 1800000, "maxRuns": 32,
-                           "perRunDeadlineMs": 60000},
                 "schedule": {"id": params["id"], "repeatMs": repeat_ms},
                 "providerRef": if reminder { Value::Null } else { json!("parent") },
             }),
@@ -524,10 +522,16 @@ pub async fn run_background_local(source: String) -> Result<String, JsValue> {
         }
     };
 
-    let deadline_ms = job.deadline_ms.unwrap_or(60_000).clamp(1_000, 600_000);
+    let deadline_ms = job.deadline_ms.unwrap_or(60_000).clamp(1, 600_000);
     let prior_messages=agent.conversation_messages().len();
     let work = std::pin::pin!(agent.send(&input));
     let timeout = gloo_timers::future::TimeoutFuture::new(deadline_ms as u32);
+    // A custodian revocation must interrupt the actual executor even
+    // while it is waiting for a model response or executing local tools.
+    // The host checks each external action separately and resolves this
+    // promise when the running lease/ticket is cancelled.
+    let revoked = std::pin::pin!(host_call("waitRevoked", json!({})));
+    let stop = futures::future::select(timeout, revoked);
     let session_log = |store: &MemoryStore| -> Value {
         json!(&*store.map.lock().unwrap())
     };
@@ -539,7 +543,7 @@ pub async fn run_background_local(source: String) -> Result<String, JsValue> {
             .map(|(path, content)| json!({"path": path, "content": content}))
             .collect::<Vec<_>>())
     };
-    match futures::future::select(work, timeout).await {
+    match futures::future::select(work, stop).await {
         futures::future::Either::Left((result, _)) => {
             let text = result.map_err(problem)?.assistant;
             // Tool failures can be returned to the model as ordinary data.
@@ -550,7 +554,7 @@ pub async fn run_background_local(source: String) -> Result<String, JsValue> {
                     if let Some(response)=block.as_tool_response()
                         && response.tool_result.as_ref().map_or(true,|r|r.is_error==Some(true)){
                         let body=block.as_tool_response_text().unwrap_or_default();
-                        blocked=Some(["BG_NETWORK_AUTHORIZATION_REQUIRED","BG_ORIGIN_REVOKED","BG_NEEDS_ATTENTION"].into_iter().find(|code|body.contains(code)).unwrap_or("BG_NEEDS_ATTENTION"));
+                        blocked=Some(["BG_NETWORK_AUTHORIZATION_REQUIRED","BG_ORIGIN_REVOKED","BG_TICKET_REVOKED","BG_NEEDS_ATTENTION"].into_iter().find(|code|body.contains(code)).unwrap_or("BG_NEEDS_ATTENTION"));
                     }
                 }
             }
@@ -574,7 +578,14 @@ pub async fn run_background_local(source: String) -> Result<String, JsValue> {
             })
             .to_string())
         }
-        futures::future::Either::Right(_) => {
+        futures::future::Either::Right((futures::future::Either::Right((reason, _)), _)) => {
+            agent.cancel();
+            let code=reason.ok().and_then(|value| value.as_str().map(str::to_owned))
+                .filter(|code|matches!(code.as_str(),"BG_TICKET_REVOKED"|"BG_TICKET_EXPIRED"|"BG_RESULT_UNKNOWN"))
+                .unwrap_or_else(||"BG_TICKET_REVOKED".into());
+            Err(problem(code))
+        }
+        futures::future::Either::Right((futures::future::Either::Left(_), _)) => {
             agent.cancel();
             // Yield, do not fail: checkpoint transcript + session log +
             // applied writes; the custodian re-queues within budget.

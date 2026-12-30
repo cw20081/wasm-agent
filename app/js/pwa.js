@@ -76,7 +76,8 @@ async function extensionRequest(request,{id='auto',maintenance=false}={}) {
   try { return JSON.parse(await pending); }
   catch(error) {
     if (/^BG_|^ui\./.test(error.code || error.message)) throw error;
-    if (error.code==='auth.bridge.unknown_provider_operation') throw Error('BG_EXTENSION_UPDATE');
+    if (error.code==='COMPANION_NOT_NATIVE' || error.code==='auth.bridge.unknown_provider_operation')
+      throw Object.assign(Error('BG_EXTENSION_UPDATE'), {code:'BG_EXTENSION_UPDATE'});
     throw Error('BG_EXTENSION_REQUIRED');
   } finally { clearTimeout(timer); }
 }
@@ -320,8 +321,19 @@ globalThis.wasmAgentBackgroundRequest = async source => {
     case 'policy': {
       const change=['enabled','notifications','locale','daytime','startHour','endHour'].some(key=>key in request);
       result=change ? await navigator.locks.request('wasm-agent/background-policy:'+appScope,async()=>{
-        if (extensionUsed()) await sendExtension(request);
-        return direct(request);
+        let failure;
+        // The local PWA queue is independent of the extension. Failure
+        // to communicate with the extension must not prevent local policy
+        // changes (especially disabling the local queue).
+        if (extensionUsed() || (request.enabled===false && globalThis.wasmAgentCompanions?.extensionDetected))
+          await sendExtension(request).catch(error=>{failure=error;});
+        const local=await direct(request);
+        // Enabling site-background work is still permitted if the
+        // companion gate rejected its own enable; the gate warns that
+        // the companion needs updating. Other failures must remain visible
+        // (including failure to disable an old companion).
+        if (failure && !(request.enabled===true && failure.code==='BG_EXTENSION_UPDATE')) throw failure;
+        return local;
       }) : await direct(request);
       break;
     }

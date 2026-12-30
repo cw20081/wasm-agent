@@ -159,8 +159,8 @@ module.exports = async ({ chromium, origin, ready, fix }) => {
     await page.click('#recovery');
     await page.waitForSelector('#workspace:visible');
   };
-  const preview = page.frameLocator('.design-canvas iframe');
-  const active = page.frameLocator('.app-run iframe');
+  const preview = page.frameLocator('.design-canvas iframe').frameLocator('iframe[data-preview-guest]');
+  const active = page.frameLocator('.app-run iframe').frameLocator('iframe[data-preview-guest]');
   const message = page.locator('.design-discussion textarea:visible');
   async function revise(request, stage) {
     if (dir) await message.pressSequentially(request, { delay: 75 });
@@ -217,7 +217,7 @@ module.exports = async ({ chromium, origin, ready, fix }) => {
     assert.match(await page.innerText('.workflow-map'), /Script[\s\S]+條件判斷[\s\S]+子代理/);
     await mark('07-flow');
     await page.click('.design-test');
-    const test = page.frameLocator('dialog.app-window iframe');
+    const test = page.frameLocator('dialog.app-window iframe').frameLocator('iframe[data-preview-guest]');
     await test.locator('input').press('End');
     await mark('08-test');
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -272,7 +272,7 @@ module.exports = async ({ chromium, origin, ready, fix }) => {
       await video.mark(running, 'second-open', 2800);
       await running.click('#local-sessions .shelf-open');
       await running.click('[data-app="' + destinations[0] + '"]');
-      const live = running.frameLocator('.app-run iframe');
+      const live = running.frameLocator('.app-run iframe').frameLocator('iframe[data-preview-guest]');
       await live.locator('input').press('End');
       assert.notEqual(await running.getAttribute('.app-run', 'data-session'), first);
       await video.mark(running, 'second-request', 3800);
@@ -300,7 +300,7 @@ module.exports = async ({ chromium, origin, ready, fix }) => {
       await video.mark(page, 'second-release', 3500);
       await running.bringToFront();
       release();
-      const live = running.frameLocator('.app-run iframe');
+      const live = running.frameLocator('.app-run iframe').frameLocator('iframe[data-preview-guest]');
       await live.getByText('REVIEW_OLD_100').waitFor();
       await live.getByText('0 W', { exact: true }).waitFor();
       await video.mark(running, 'second-return', 5000);

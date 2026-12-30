@@ -63,7 +63,7 @@ module.exports = async ({ chromium, origin, ready, fix }) => {
     await page.fill('#key', fix.recovery);
     await page.click('#recovery');
     await page.locator('#workspace:visible').waitFor();
-    frame = page.frameLocator('.app-run iframe');
+    frame = page.frameLocator('.app-run iframe').frameLocator('iframe[data-preview-guest]');
   };
   const checkpoint = async () => {
     await page.waitForTimeout(300);

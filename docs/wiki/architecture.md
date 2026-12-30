@@ -28,8 +28,8 @@ flowchart TB
     SW -.-> Worker
   end
   subgraph Companion["Companion（選用）"]
-    Ext["Extension 0.7.18<br/>代理 / 網頁控制 / 背景 custodian (tier A)"]
-    US["Userscript 1.5.11<br/>代理 / 網頁控制 / guest-http（前景）"]
+    Ext["Extension 0.7.21<br/>代理 / 網頁控制 / 背景 custodian (tier A)"]
+    US["Userscript 1.5.12<br/>代理 / 網頁控制 / guest-http（前景）"]
   end
   Client <-->|"origin allowlist 橋樑"| Ext
   Client <-->|"GM 信箱 / XHR"| US

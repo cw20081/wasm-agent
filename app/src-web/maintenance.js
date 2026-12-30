@@ -41,8 +41,17 @@ export async function withMaintenance(action,{drain=false}={}){
      // Recheck for new tabs and running jobs before changing durable policy.
      await prepare(direct);
      if(companion)await prepare(ext);
-     await direct(name,data);
-     if(companion)await ext(name,data);
+     if(companion && data===false){
+      // Companion execution may be blocked by the native-identity gate.
+      // A failed companion unpause must not leave local background work
+      // enabled despite a failed handoff.
+      await ext(name,data);
+      try{await direct(name,data);}
+      catch(error){await ext(name,true).catch(()=>{});throw error;}
+     }else{
+      await direct(name,data);
+      if(companion)await ext(name,data);
+     }
      return true;
     }
     if(name==='backup-export'){

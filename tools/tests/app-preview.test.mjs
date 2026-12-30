@@ -69,13 +69,13 @@ test('explicit host opt-out alone permits native APIs and trusted origin; strict
   assert.deepEqual(appFramePolicy(false),{sandbox:undefined,allow:undefined});
   assert.equal(previewDocument(source,'',false),source);
   assert.match(previewDocument(source,'<script>bootstrap()</script>',false),/bootstrap\(\)/);
-  const frame={contentWindow:{}},other={},host='https://wasm-agent.test';
+  const guest={}, frame={contentWindow:{},contentDocument:{querySelector:()=>({contentWindow:guest})}},other={},host='https://wasm-agent.test';
   for(const mode of [true,false]) {
-    const origin=mode?'null':host;
-    assert(appFrameMessage({source:frame.contentWindow,origin},frame,mode,host));
+    const origin=mode?'null':host, source=mode?guest:frame.contentWindow;
+    assert(appFrameMessage({source,origin},frame,mode,host));
     assert(!appFrameMessage({source:other,origin},frame,mode,host));
-    assert(!appFrameMessage({source:frame.contentWindow,origin:mode?host:'null'},frame,mode,host));
-    assert(!appFrameMessage({source:frame.contentWindow,origin:'https://other.test'},frame,mode,host));
-    assert(!appFrameMessage({source:frame.contentWindow,origin},null,mode,host));
+    assert(!appFrameMessage({source,origin:mode?host:'null'},frame,mode,host));
+    assert(!appFrameMessage({source,origin:'https://other.test'},frame,mode,host));
+    assert(!appFrameMessage({source,origin},null,mode,host));
   }
 });

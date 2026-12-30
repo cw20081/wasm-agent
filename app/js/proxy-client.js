@@ -46,7 +46,41 @@ globalThis.wasmAgentLocalDevelopment = () => {
 // native companion for sensitive capabilities.
 globalThis.wasmAgentCompanionAllows = (kind, capability) =>
   globalThis.wasmAgentLocalDevelopment() || companionStatus(kind) === 'native' ||
-  !['background-provision', 'guest-http', 'browser-submit'].includes(capability);
+  !['background-provision', 'background-execution', 'guest-http', 'artifact-v2', 'browser-submit'].includes(capability);
+
+// Only explicit non-executing / management requests may reach a non-native
+// custodian. Keep revocation, disabling, reads and cleanup available so the
+// owner can stop previously provisioned jobs without upgrading first. Some
+// maintenance cleanup also recalculates existing alarms; this gate does not
+// control alarms independently owned by an already-installed extension.
+const backgroundManagement = new Set([
+  'list', 'session-jobs', 'schedule-list', 'audit-list', 'audit-verify',
+  'read', 'finish', 'remove', 'revoke', 'schedule-remove',
+  'invalidate-snapshots', 'snooze', 'acknowledge',
+]);
+const maintenanceManagement = new Set([
+  'prepare', 'resume', 'backup-export', 'backup-rollback', 'reset',
+]);
+function backgroundCapability(payload) {
+  const request = payload?.request;
+  if (payload?.maintenance) {
+    if (maintenanceManagement.has(request?.action) ||
+        (request?.action === 'cloud-pause' && request.data === true)) return null;
+    // Backup import can add runnable reminders; cloud-pause false can
+    // unpause a queue. Unknown maintenance operations fail closed.
+    return 'background-execution';
+  }
+  if (backgroundManagement.has(request?.action) ||
+      (request?.action === 'policy' &&
+       (!Object.hasOwn(request, 'enabled') || request.enabled === false))) return null;
+  if (['enqueue', 'hold', 'schedule-create', 'provision',
+       'origin-grants', 'network-policy'].includes(request?.action))
+    return 'background-provision';
+  // wake, release and a policy enabling a queue can start previously
+  // provisioned work, including in older builds accepting truthy enabled
+  // values. Unknown requests must not gain execution implicitly.
+  return 'background-execution';
+}
 
 let warnedFor = '';
 function warnCompanion(kind, status) {
@@ -59,7 +93,7 @@ function warnCompanion(kind, status) {
   banner.style.cssText = 'position:fixed;z-index:2147483647;left:1em;right:1em;bottom:1em;background:#7a2e0e;color:white;padding:1em;border-radius:.5em;font:14px sans-serif';
   const message = document.createElement('span');
   message.textContent = globalThis.wasmAgentTranslate?.('ui.companion.warning', {kind, status})
-    ?? `The ${kind} companion is ${status} (not a verified native build). HTTP/login still work, but background jobs, guest HTTP and browser click/submit are disabled. Update it from the official source and verify the file in Settings.`;
+    ?? `The ${kind} companion is ${status} (not a verified native build). HTTP/login still work, but companion background execution requests, guest HTTP, the safe artifact bridge and browser click/submit are blocked. Previously provisioned extension jobs may still run independently; disable them in Settings or disable the extension. Site background jobs are unaffected. Update from the official source and verify the file in Settings.`;
   const button = document.createElement('button');
   button.type = 'button';
   button.textContent = globalThis.wasmAgentTranslate?.('ui.companion.warning.dismiss') ?? 'Dismiss';
@@ -73,21 +107,16 @@ function warnCompanion(kind, status) {
 // preserves the original promise (including .cancel) when allowed.
 if (typeof globalThis.wasmAgentPlan === 'function' && !globalThis.wasmAgentPlan.__companionGate) {
   const plan = globalThis.wasmAgentPlan;
-  const gated = (extensionId, operation, json, onDownloadProgress) => {
+  const authorize = (extensionId, operation, json, onDownloadProgress, checked = false) => {
     const kind = extensionId === 'userscript' ? 'userscript' : 'extension';
     const status = companionStatus(kind);
     let capability = null;
     try {
       const payload = JSON.parse(json || '{}');
-      if (operation === 'background-job' &&
-          ['enqueue', 'hold', 'schedule-create', 'provision',
-           // Writing the custodian grant lists is as sensitive as
-           // provisioning: a non-native companion must not receive (or
-           // be trusted to seal) the user's domain authorizations.
-           'origin-grants', 'network-policy'].includes(payload.request?.action))
-        capability = 'background-provision';
-      else if (operation === 'http' && payload.route === 'guest-http')
-        capability = 'guest-http';
+      if (operation === 'background-job')
+        capability = backgroundCapability(payload);
+      else if (operation === 'http' && ['guest-http','artifact-v2'].includes(payload.route))
+        capability = payload.route;
       // Browser payload shape: {op, request:{request:{action}, approved_risk}}.
       // Click is gated with submit: a click on a submit button IS a
       // form submission, and the gate cannot see the node type (only
@@ -99,24 +128,32 @@ if (typeof globalThis.wasmAgentPlan === 'function' && !globalThis.wasmAgentPlan.
           ['submit', 'click'].includes(payload.request?.request?.action?.type))
         capability = 'browser-submit';
     } catch { /* malformed payloads fail in the bridge as before */ }
-    if (capability && status === undefined && globalThis.wasmAgentProbeCompanion) {
-      // No probe has completed yet: probe once instead of failing closed on
-      // a companion that may well be native. Only this kind is awaited: an
-      // absent other companion takes the full connect-timeout/retry cycle
-      // (~16s) to report not_found, and must not stall this operation.
+    // Execution wakes are periodic; a cached native status from before an
+    // extension downgrade is not enough to trigger another job. Re-probe
+    // the kind for those requests, sharing any already in-flight probe.
+    // (Identity is still the companion's self-report, not an attestation.)
+    const recheckExecution = capability === 'background-execution' && status === 'native' &&
+      !globalThis.wasmAgentLocalDevelopment();
+    if (capability && !checked && (status === undefined || recheckExecution) &&
+        globalThis.wasmAgentProbeCompanion) {
+      // Only this kind is awaited: an absent other companion takes the
+      // full connect-timeout/retry cycle (~16s) to report not_found and
+      // must not stall this operation.
       let inner, cancelled = false;
       const pending = globalThis.wasmAgentProbeCompanion(kind)
         .then(() => {
           // Cancel during the probe must stop the operation, not just
           // the (not yet started) inner call.
           if (cancelled) throw Object.assign(new Error('cancelled'), {code:'CANCELLED'});
-          inner = gated(extensionId, operation, json, onDownloadProgress);
+          inner = authorize(extensionId, operation, json, onDownloadProgress, true);
           return inner;
         });
       pending.cancel = () => { cancelled = true; inner?.cancel?.(); };
       return pending;
     }
     if (capability && !globalThis.wasmAgentCompanionAllows(kind, capability)) {
+      if (operation === 'background-job' && globalThis.wasmAgentCompanions?.[kind + 'Detected'])
+        warnCompanion(kind, status ?? 'unknown');
       const error = new Error(globalThis.wasmAgentTranslate?.('ui.companion.blocked', {kind, status: status ?? 'unknown', capability})
         ?? `${capability} requires a native ${kind} companion (current status: ${status ?? 'unknown'}). Update the companion from the official source.`);
       error.code = 'COMPANION_NOT_NATIVE';
@@ -130,6 +167,8 @@ if (typeof globalThis.wasmAgentPlan === 'function' && !globalThis.wasmAgentPlan.
       warnCompanion(kind, status);
     return plan(extensionId, operation, json, onDownloadProgress);
   };
+  const gated = (extensionId, operation, json, onDownloadProgress) =>
+    authorize(extensionId, operation, json, onDownloadProgress);
   gated.__companionGate = true;
   globalThis.wasmAgentPlan = gated;
 }

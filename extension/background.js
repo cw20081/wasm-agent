@@ -357,6 +357,9 @@ api.runtime.onConnect.addListener(port => {
       if (message.payload.route === 'guest-http') {
         reader = (response.body ?? new ReadableStream({start: controller => controller.close()})).getReader();
         send({type:'ready',url:response.url,status:response.status,headers:response.status===307&&response.headers.has('x-agent-redirect')?[['x-agent-redirect',response.headers.get('x-agent-redirect')]]:guestResponseHeaders(response)});
+      } else if (message.payload.route === 'artifact-v2') {
+        reader = (response.body ?? new ReadableStream({start: controller => controller.close()})).getReader();
+        send({type:'ready',url:response.url,status:response.status,headers:response.status===307&&response.headers.has('x-agent-redirect')?[['x-agent-redirect',response.headers.get('x-agent-redirect')]]:[]});
       } else if (message.payload.route === 'agent-rpc') {
         reader = (response.body ?? new ReadableStream({start: controller => controller.close()})).getReader();
         send({type:'ready',url:response.url,status:response.status,headers:

@@ -11,11 +11,11 @@ import {css} from '@codemirror/lang-css';
 import {rust} from '@codemirror/lang-rust';
 import {yaml} from '@codemirror/lang-yaml';
 
-import {PREVIEW_SANDBOX,previewDocument} from './preview.mjs';
+import {previewDocument,previewWrapper} from './preview.mjs';
 
 export async function startCodeEditor({view,tr,editorReady}) {
   const root=document.createElement('div');root.className='code-workspace';
-  root.innerHTML='<div class="code-bar"><span></span><button type="button"></button><button type="button"></button><button type="button" aria-pressed="false"></button></div><div class="code-body"><nav><div><button type="button">/</button><button type="button">..</button><button type="button">↻</button></div><div class="code-files"></div></nav><div class="code-input"></div><iframe class="code-preview" hidden sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe></div><div class="code-status" role="status"></div>';
+  root.innerHTML='<div class="code-bar"><span></span><button type="button"></button><button type="button"></button><button type="button" aria-pressed="false"></button></div><div class="code-body"><nav><div><button type="button">/</button><button type="button">..</button><button type="button">↻</button></div><div class="code-files"></div></nav><div class="code-input"></div><iframe class="code-preview" hidden referrerpolicy="no-referrer"></iframe></div><div class="code-status" role="status"></div>';
   document.body.append(root);
   const title=root.querySelector('.code-bar span'),saveButton=root.querySelectorAll('.code-bar button')[0],downloadButton=root.querySelectorAll('.code-bar button')[1],previewButton=root.querySelectorAll('.code-bar button')[2],files=root.querySelector('.code-files'),status=root.querySelector('.code-status'),input=root.querySelector('.code-input'),preview=root.querySelector('.code-preview');
   saveButton.textContent=tr('ui.editor.save');
@@ -32,7 +32,7 @@ export async function startCodeEditor({view,tr,editorReady}) {
     preview.hidden=!previewing;input.hidden=previewing;root.classList.toggle('previewing',previewing);
     previewButton.textContent=tr(previewing?'ui.editor.code':'ui.editor.preview');
     previewButton.setAttribute('aria-pressed',String(previewing));
-    if(previewing){preview.setAttribute('sandbox',PREVIEW_SANDBOX);preview.srcdoc=previewDocument(editor.state.doc.toString());}
+    if(previewing){preview.srcdoc=previewWrapper(previewDocument(editor.state.doc.toString()),preview.title);}
     else preview.removeAttribute('srcdoc');
   };
   const update=()=>{title.textContent=(binaryPath||path||tr('ui.editor.title'))+(dirty()?' *':'');saveButton.disabled=!dirty()||readOnly||busy;downloadButton.disabled=busy||!(binaryPath||(path&&editor));previewButton.disabled=busy||!isHtml()||!editor;globalThis.wasmAgentEditorDirty(dirty());};

@@ -101,7 +101,7 @@ module.exports = async function ({ browser, origin, ready, fix }) {
     await page.waitForSelector('#prompt');
   };
   const cards = page.locator('#history .app-card');
-  const frame = page.frameLocator('.app-window iframe');
+  const frame = page.frameLocator('.app-window iframe').frameLocator('iframe[data-preview-guest]');
   const open = async (i) => cards.nth(i).locator('button').click();
   const close = async () => page.click('.app-close');
   const save = async (name) => {
@@ -132,7 +132,7 @@ module.exports = async function ({ browser, origin, ready, fix }) {
     await value(50);
     assert(JSON.stringify(requests[1].messages).includes('apps/<slug>.html'));
     assert.equal(await cards.count(), 1);
-    assert.equal(await page.locator('.app-window iframe').getAttribute('sandbox'), 'allow-scripts');
+    assert.equal(await page.frameLocator('.app-window iframe').locator('iframe[data-preview-guest]').getAttribute('sandbox'), 'allow-scripts');
     assert.equal(
       await frame.locator('body').evaluate(() => {
         try {
