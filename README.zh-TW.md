@@ -219,10 +219,13 @@ flowchart TB
   一個網域，兩份都要在設定 → 應用程式 → 網路權限分別撤銷）。撤銷亦會擋下已
   排程背景工作存取該網域，重新授權後恢復；撤銷的背景同步若無法
   確認，設定頁會明示、不假裝成功。自動允許仍有提示注入風險。非自動允許時，「本次對話
-  一律允許」適用一般本機工具與已安裝插件自有工具（以 plugin 目前
-  revision 為單位、卡上列全部工具、本 session epoch 內）；host
-  管理、MCP、委派、排程、設定／記憶寫入、browser 動作與指令類
-  路徑寫入逐次詢問。
+  一律允許」以操作身分而非參數為單位，僅在本次 session epoch 有效：
+  一般本機工具、skill 名稱、MCP server/tool、已安裝插件的單一工具
+  及目前 revision、已授權網域的一般瀏覽動作。陌生網域、高風險瀏覽、
+  帶 query 的導覽、standing rule 強制審核、host 管理、排程異動、
+  設定／記憶變更與指令類路徑寫入仍獨立核准。模式或工作區變更會
+  清除授權，MCP 設定變更與插件更新也會使相關授權失效。「代我核准」
+  尊重明確的本次對話允許，也接管直接執行 recipe 內符合條件的工具。
 - **Companion 驗證。** Runtime identity 只能分辨 native／outdated／
   unknown／unverified，不能證明防偽。Extension 另逐檔檢查自身檔案
   與內嵌雜湊清單是否相符（自我完整性檢查）。Userscript 沒有對應

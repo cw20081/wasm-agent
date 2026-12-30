@@ -1,3 +1,4 @@
+import { miniAppCapability } from './app-entry.mjs';
 import {Icon} from './icon.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { Button, Group, Modal, TextInput, Textarea, NativeSelect } from '@mantine/core';
@@ -331,7 +332,7 @@ function Catalog({ rows, query, filter, search, choose, tr }) {
   );
 }
 
-export function CapabilityDialog({ tr, searchTerms, request, plugins, draft, close, insert, submit, launch, chat }) {
+export function CapabilityDialog({ tr, searchTerms, request, plugins, draft, close, insert, submit, launch, chat, openDesigner }) {
   const [data, setData] = useState(null);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
@@ -388,6 +389,7 @@ export function CapabilityDialog({ tr, searchTerms, request, plugins, draft, clo
     );
   const create = selected?.kind === 'create';
   function choose(row) {
+    if(openDesigner&&miniAppCapability(row)){openDesigner();return;}
     setError('');
     select(row);
     setSaved('');

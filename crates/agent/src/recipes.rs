@@ -4,6 +4,7 @@ use goose_sdk_types::custom_requests::{
     RecipeDto, RecipeExtensionDto, RecipeParameterInputTypeDto, RecipeParameterRequirementDto,
 };
 use std::collections::BTreeMap;
+use sha2::{Digest, Sha256};
 
 pub fn command_args(rest: &str) -> Result<(String, &str), String> {
     if let Some(quoted) = rest.strip_prefix('"') {
@@ -53,11 +54,11 @@ pub struct PreparedRecipe {
 }
 
 pub async fn prepare(fs: &dyn Fs, path: &str, values: &str) -> Result<String, String> {
-    Ok(prepare_with(fs, path, values, None).await?.text)
+    Ok(prepare_with(fs, path, values, None, None, false).await?.text)
 }
 
 pub async fn prepare_shortcut(fs: &dyn Fs, path: &str, value: &str) -> Result<String, String> {
-    Ok(prepare_with(fs, path, "", Some(value)).await?.text)
+    Ok(prepare_with(fs, path, "", Some(value), None, false).await?.text)
 }
 
 pub async fn prepare_full(
@@ -65,7 +66,37 @@ pub async fn prepare_full(
     path: &str,
     values: &str,
 ) -> Result<PreparedRecipe, String> {
-    prepare_with(fs, path, values, None).await
+    prepare_with(fs, path, values, None, None, false).await
+}
+
+/// Execute an app-owned recipe against the exact content approved by the host.
+/// The optional digest is a content assertion, never a tool permission grant.
+/// Parse it here so verification uses the single read inside prepare_with.
+pub async fn prepare_command(fs: &dyn Fs, rest: &str) -> Result<(String, PreparedRecipe), String> {
+    let (path, args) = command_args(rest)?;
+    let (values, digest, allow_file_parameters) = match args.split_once(char::is_whitespace) {
+        Some(("--sha256", after)) => {
+            let after = after.trim_start();
+            let (digest, values) = after.split_once(char::is_whitespace).unwrap_or((after, ""));
+            if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                return Err("Invalid recipe SHA-256 pin".into());
+            }
+            let values = values.trim_start();
+            // This option is used only by the trusted host after an
+            // explicit one-shot confirmation. Typed /recipe commands
+            // already have ordinary file parameter behavior.
+            let (values, allow_file_parameters) = match values.split_once(char::is_whitespace) {
+                Some(("--allow-file-parameters", json)) => (json.trim_start(), true),
+                _ if values == "--allow-file-parameters" => ("", true),
+                _ => (values, false),
+            };
+            (values, Some(digest), allow_file_parameters)
+        }
+        _ if args == "--sha256" => return Err("Missing recipe SHA-256 pin".into()),
+        _ => (args, None, false),
+    };
+    let prepared = prepare_with(fs, &path, values, None, digest, allow_file_parameters).await?;
+    Ok((path, prepared))
 }
 
 pub async fn prepare_full_shortcut(
@@ -73,7 +104,7 @@ pub async fn prepare_full_shortcut(
     path: &str,
     value: &str,
 ) -> Result<PreparedRecipe, String> {
-    prepare_with(fs, path, "", Some(value)).await
+    prepare_with(fs, path, "", Some(value), None, false).await
 }
 
 /// The recipe's JavaScript block if it has one. Foreground callers run
@@ -83,7 +114,7 @@ pub async fn prepare_script(
     path: &str,
     values: &str,
 ) -> Result<Option<RecipeScript>, String> {
-    Ok(prepare_with(fs, path, values, None).await?.script)
+    Ok(prepare_with(fs, path, values, None, None, false).await?.script)
 }
 
 pub async fn prepare_script_shortcut(
@@ -91,7 +122,7 @@ pub async fn prepare_script_shortcut(
     path: &str,
     value: &str,
 ) -> Result<Option<RecipeScript>, String> {
-    Ok(prepare_with(fs, path, "", Some(value)).await?.script)
+    Ok(prepare_with(fs, path, "", Some(value), None, false).await?.script)
 }
 
 /// Extract the single ```javascript / ```js fenced block from recipe
@@ -229,7 +260,7 @@ pub(crate) async fn preview(
     values: &str,
 ) -> Result<serde_json::Value, String> {
     let PreparedRecipe { text: prompt, script, .. } =
-        prepare_with(fs, path, values, None).await?;
+        prepare_with(fs, path, values, None, None, false).await?;
     if let Some(script) = script {
         crate::optimize::verify_pin(fs, path).await?;
         Ok(serde_json::json!({"code":script.code,"input":script.input}))
@@ -243,16 +274,32 @@ async fn prepare_with(
     path: &str,
     values: &str,
     shortcut: Option<&str>,
+    expected_digest: Option<&str>,
+    allow_file_parameters: bool,
 ) -> Result<PreparedRecipe, String> {
     let path = crate::clean_path(path)?;
     let text = fs
         .read(&path)
         .await?
         .ok_or_else(|| ui_i18n::f("ui.recipe.err_not_found", &[("path", path.clone())]))?;
+    // Hash the same bytes that will be parsed and rendered below: a separate
+    // earlier file read can be raced by another tab editing the workspace.
+    if expected_digest.is_some_and(|digest| format!("{:x}", Sha256::digest(text.as_bytes())) != digest) {
+        return Err(ui_i18n::t("ui.project.recipeChanged").into());
+    }
     if text.len() > 128 * 1024 {
         return Err(ui_i18n::t("ui.recipe.err_big").into());
     }
     let recipe: RecipeDto = serde_yaml::from_str(&text).map_err(|e| ui_i18n::f("ui.recipe.err_yaml", &[("error", e.to_string())]))?;
+    // File-valued parameters read the workspace directly, before normal
+    // tool approval. An app-controlled input must not reuse its recipe
+    // grant to select arbitrary files. Use ordinary explicit action
+    // approval or approved tools to read them instead.
+    if expected_digest.is_some() && !allow_file_parameters && recipe.parameters.as_deref().unwrap_or_default().iter().any(
+        |p| matches!(p.input_type, RecipeParameterInputTypeDto::File)
+    ) {
+        return Err("Pinned app recipes cannot use file parameters. Use a normal approved file tool.".into());
+    }
     // Never silently ignore execution-changing options. These require the remote-extension /
     // child-session runners, not prompt text that merely claims to enable them.
     if recipe.sub_recipes.as_ref().is_some_and(|v| !v.is_empty()) {
@@ -382,6 +429,33 @@ mod tests {
             ("recipes/我的 調查.yaml".into(), r#"{"limit":2}"#)
         );
         assert!(command_args(r#""unterminated"#).is_err());
+    }
+
+    #[tokio::test]
+    async fn app_recipe_pin_checks_the_bytes_before_execution_and_rejects_file_parameters() {
+        let fs = crate::MemFs::default();
+        let path = "app/demo/tutor.yaml";
+        let text = "title: Tutor\ndescription: lesson\nprompt: hello\n";
+        fs.write(path, text).await.unwrap();
+        let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+        let command = format!("{path} --sha256 {digest} {{}}");
+        let (resolved, prepared) = prepare_command(&fs, &command).await.unwrap();
+        assert_eq!(resolved, path);
+        assert!(prepared.text.contains("hello"));
+        assert!(prepare_command(&fs, &format!("{path} --sha256 malformed {{}}")).await.is_err());
+        assert!(prepare_command(&fs, &format!("{path} --sha256")).await.is_err());
+        assert!(prepare_command(&fs, &format!("{path} --sha256 {} {{}}", "f".repeat(64))).await.is_err());
+        fs.write(path, &text.replace("hello", "changed")).await.unwrap();
+        assert!(prepare_command(&fs, &command).await.is_err());
+        assert!(prepare_command(&fs, &format!("{path} {{}}")).await.unwrap().1.text.contains("changed"));
+        let file_recipe = "title: F\ndescription: F\nprompt: '{{ file }}'\nparameters:\n- key: file\n  input_type: file\n  requirement: required\n  description: file\n";
+        fs.write(path, file_recipe).await.unwrap();
+        fs.write("private.txt", "private-content").await.unwrap();
+        let file_digest = format!("{:x}", Sha256::digest(file_recipe.as_bytes()));
+        let values = r#"{"file":"private.txt"}"#;
+        assert!(prepare_command(&fs, &format!("{path} --sha256 {file_digest} {values}")).await.unwrap_err().contains("file parameters"));
+        assert!(prepare_command(&fs, &format!("{path} --sha256 {file_digest} --allow-file-parameters {values}")).await.unwrap().1.text.contains("private-content"));
+        assert!(prepare_command(&fs, &format!("{path} {values}")).await.unwrap().1.text.contains("private-content"));
     }
 
     #[tokio::test]

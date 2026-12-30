@@ -2,6 +2,7 @@
 use crate::Fs;
 use goose_sdk_types::custom_requests::SourceEntry;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 const GOOSE_SETTINGS: &str = include_str!("../../../skills/goose-settings/SKILL.md");
 const WASM_PLUGIN: &str = include_str!("../../../skills/wasm-plugin/SKILL.md");
@@ -158,6 +159,30 @@ pub async fn entries(fs: &dyn Fs) -> Result<std::collections::BTreeMap<String, S
 }
 
 pub async fn load(fs: &dyn Fs, request: &str, args: Option<&str>) -> Result<String, String> {
+    load_with_pin(fs, request, args, None).await
+}
+
+/// Explicit content assertion for a host-approved skill command. This
+/// neither grants any tools nor changes their ordinary approval policy.
+pub async fn prepare_command(fs: &dyn Fs, rest: &str) -> Result<String, String> {
+    let (name, args) = rest.split_once(char::is_whitespace)
+        .map_or((rest, None), |(name, args)| (name, Some(args.trim())));
+    let Some(args) = args else { return load(fs, name, None).await };
+    match args.split_once(char::is_whitespace) {
+        Some(("--sha256", after)) => {
+            let after = after.trim_start();
+            let (digest, args) = after.split_once(char::is_whitespace).unwrap_or((after, ""));
+            if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                return Err("Invalid skill SHA-256 pin".into());
+            }
+            load_with_pin(fs, name, Some(args.trim()), Some(digest)).await
+        }
+        _ if args == "--sha256" => Err("Missing skill SHA-256 pin".into()),
+        _ => load(fs, name, Some(args)).await,
+    }
+}
+
+async fn load_with_pin(fs: &dyn Fs, request: &str, args: Option<&str>, expected_digest: Option<&str>) -> Result<String, String> {
     let (name, file) = request
         .split_once('/')
         .map_or((request, None), |(n, f)| (n, Some(f)));
@@ -166,6 +191,9 @@ pub async fn load(fs: &dyn Fs, request: &str, args: Option<&str>) -> Result<Stri
         .map_or((None, name), |(p, n)| (Some(p), n));
     if !valid_name(short) || plugin.is_some_and(|p| !valid_name(p)) {
         return Err("skill 名稱無效".into());
+    }
+    if expected_digest.is_some() && file.is_some() {
+        return Err("A pinned skill command must name the skill, not a supporting file".into());
     }
     if let Some(file) = file {
         if is_built_in(name) {
@@ -210,6 +238,11 @@ pub async fn load(fs: &dyn Fs, request: &str, args: Option<&str>) -> Result<Stri
         }
         (dir, text)
     };
+    // Same content that we render, not a separate read susceptible to
+    // an edit between approval and execution.
+    if expected_digest.is_some_and(|digest| format!("{:x}", Sha256::digest(text.as_bytes())) != digest) {
+        return Err("Skill content changed; review the new version before running it.".into());
+    }
     render(&text, short, &path, args)
 }
 
@@ -284,6 +317,21 @@ pub async fn catalog(fs: &dyn Fs) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pinned_workspace_skill_checks_rendered_source() {
+        let fs = crate::MemFs::default();
+        let path = ".agents/skills/demo/SKILL.md";
+        let content = "---\nname: demo\ndescription: demo\n---\nfirst version\n";
+        fs.write(path, content).await.unwrap();
+        let digest = format!("{:x}", Sha256::digest(content.as_bytes()));
+        let command = format!("demo --sha256 {digest}\nhello");
+        assert!(prepare_command(&fs, &command).await.unwrap().contains("first version"));
+        assert!(prepare_command(&fs, "demo --sha256 bad").await.is_err());
+        fs.write(path, &content.replace("first version", "second version")).await.unwrap();
+        assert!(prepare_command(&fs, &command).await.is_err());
+        assert!(prepare_command(&fs, "demo hello").await.unwrap().contains("second version"));
+    }
     #[tokio::test]
     async fn task_skills_keep_input_verbatim() {
         let fs = crate::MemFs::default();

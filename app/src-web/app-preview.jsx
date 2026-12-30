@@ -1,7 +1,8 @@
 import { materialize } from './app-session.mjs';
 import { ProjectPlan, Workflow } from './project-plan.jsx';
+import { Architecture } from './project-diagrams.jsx';
 import { ProjectContext, ProjectActions, projectScript } from './project-runtime.jsx';
-import { readProject, isProject } from './app-project.mjs';
+import { readProject, isProject, activeActionGrants } from './app-project.mjs';
 import { Icon } from './icon.jsx';
 import { stateScript, decodeState } from './app-shelf.mjs';
 import { SaveSheet } from './app-shelf.jsx';
@@ -33,6 +34,9 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
     setBlocked(true);
   }, []);
   const [working, setWorking] = useState(false);
+  const actionWorking = useRef(false);
+  const revoking = useRef(false);
+  const setActionWorking = React.useCallback(value => {actionWorking.current=value;setWorking(value)},[]);
   const seq = useRef(0);
   const checkpoint = React.useCallback(
     async (patch) => {
@@ -136,6 +140,14 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
         )}
         {run && (
           <>
+            {activeActionGrants(run,runtime?.approvalScope).length > 0 && (
+              <button className="app-revoke-grants" disabled={busy}
+                onClick={async () => {
+                  if (actionWorking.current || revoking.current) return;
+                  revoking.current=true;
+                  try {await checkpoint({actionGrants:[]})} catch {} finally {revoking.current=false}
+                }}>{tr('ui.project.revokeActionGrants')}</button>
+            )}
             <button className="run-chat" disabled={busy} onClick={chat}>
               {tr('ui.project.chat')}
             </button>
@@ -278,18 +290,17 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
               tr={tr}
               checkpoint={checkpoint}
               recovery={recovery}
+              revoking={revoking}
               onInterrupted={markInterrupted}
-              working={setWorking}
+              working={setActionWorking}
             />
           )}
-          {plan &&
-            (project.flow.length ? (
-              <div className="project-outline">
-                <Workflow project={project} tr={tr} />
-              </div>
-            ) : (
-              <ProjectPlan source={project.plan} tr={tr} />
-            ))}
+          {plan && (
+            <div className="project-outline">
+              {project.flow.length ? <Workflow project={project} tr={tr} /> : <ProjectPlan source={project.plan} tr={tr} />}
+              <Architecture project={project} tr={tr} />
+            </div>
+          )}
           {code && <pre tabIndex={0}>{source}</pre>}
         </>
       ) : (

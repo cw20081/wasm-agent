@@ -6,6 +6,8 @@ import { compile, revisionOf } from './app-session.mjs';
 import { readProject } from './app-project.mjs';
 import { ProjectContext, projectScript } from './project-runtime.jsx';
 import { Workflow } from './project-plan.jsx';
+import { Architecture } from './project-diagrams.jsx';
+import { draftPath, readDesignPlan } from './project-diagrams.mjs';
 import { stateScript } from './app-shelf.mjs';
 import { previewDocument, PREVIEW_SANDBOX } from './preview.mjs';
 
@@ -20,17 +22,40 @@ function visibleAnswer(answer, fallback) {
     .trim();
   return clean || fallback;
 }
-export function AppDesigner({ client, tr, design, persist, config, launch, close }) {
+export function AppDesigner({ client, tr, design, persist, config, launch, close, startRequested, consumeStart }) {
   const runtime = useContext(ProjectContext);
   const t = (key) => tr('ui.project.' + key);
   const [message, setMessage] = useState(design.draft || '');
   const [focus, setFocus] = useState(design.focus ?? null);
   const input = useRef(null);
+  const sendLock=useRef(false);
+  const autoHandled=useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [testing, setTesting] = useState(null);
   const [tab, setTab] = useState('preview');
   const [project, setProject] = useState(null);
+  const [planPath,setPlanPath]=useState(null);
+  const [draftPlan,setDraftPlan]=useState(null);
+  // Read only this turn's unique, non-executable plan. No previous design
+  // can be mistaken for a new partial plan. Cancel polling on completion.
+  useEffect(()=>{
+    if(!busy||!planPath)return;
+    let live=true,timer;
+    const tick=async()=>{
+      try {
+        const value=await readDesignPlan(client,planPath);
+        if(live)setDraftPlan(previous=>previous?.revision===value.revision?previous:value);
+      } catch {
+        // A missing or partially-written plan isn't a validated declaration.
+        if(live)setDraftPlan(null);
+      } finally {
+        if(live)timer=setTimeout(tick,1000);
+      }
+    };
+    tick();
+    return ()=>{live=false;clearTimeout(timer)};
+  },[busy,planPath,client]);
   const current = design.latest || design.source;
   const log = useRef(null);
   const edited = !!design.source || design.edited;
@@ -62,9 +87,10 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [design.history, busy]);
   async function send(e) {
-    e.preventDefault();
+    e?.preventDefault();
     const text = message.trim();
-    if (!text || disabled) return;
+    if (!text || disabled || sendLock.current) return;
+    sendLock.current=true;
     const selected = focus && project?.flow[focus - 1];
     const request = {
       user: true,
@@ -72,6 +98,9 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
       step: selected ? { id: focus, label: selected.label } : undefined,
     };
     setBusy(true);
+    setDraftPlan(null);
+    setPlanPath(null);
+    setTab('flow');
     setError('');
     setMessage('');
     try {
@@ -86,7 +115,9 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
       };
       await persist(pending);
       setFocus(null);
-      const answer = await runtime.send(instructions(path, text, project, focus));
+      const draft=draftPath(path);
+      setPlanPath(draft);
+      const answer = await runtime.miniApp({stage:'build',prompt:instructions(path,text,project,focus,draft)});
       let latest;
       try {
         const { files, plan } = await readProject(client, path);
@@ -112,11 +143,20 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
       setError(t('changeFailed'));
       setMessage(text);
     } finally {
+      sendLock.current=false;
       setBusy(false);
     }
   }
   const disabled =
     busy || launching || !runtime.available || (!!current && project?.files !== current.files);
+  // User clicked Send in the source conversation. Run exactly once only
+  // after this Designer is mounted, ready, and still owns the request.
+  useEffect(()=>{
+    if(!startRequested||autoHandled.current||disabled||!message.trim())return;
+    autoHandled.current=true;
+    consumeStart?.();
+    send();
+  },[startRequested,disabled,message]);
   async function openRun() {
     setLaunching(true);
     try {
@@ -129,6 +169,7 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
     }
   }
 
+  const diagramProject=busy ? draftPlan : project?.files===current?.files ? project : null;
   const preview =
     project &&
     previewDocument(project.source, stateScript(null) + projectScript({ ...config, preview: true }));
@@ -231,7 +272,7 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
         </section>
         <section className="design-view">
           <nav>
-            {['preview', 'flow'].map((key) => (
+            {['preview', 'flow', 'architecture'].map((key) => (
               <button
                 key={key}
                 className={'design-' + key}
@@ -261,16 +302,21 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
             )}
           </div>
           <div hidden={tab !== 'flow'} className="design-map">
+            {busy&&<p className="design-muted" role="status">{t(draftPlan?'diagramDraft':'diagramWaiting')}</p>}
             <Workflow
-              project={project}
+              project={diagramProject}
               tr={tr}
               focus={focus}
-              select={(step) => {
+              select={busy ? undefined : (step) => {
                 if (disabled) return;
                 setFocus(step === focus ? null : step);
                 input.current?.focus({ preventScroll: true });
               }}
             />
+          </div>
+          <div hidden={tab !== 'architecture'} className="design-map">
+            {busy&&<p className="design-muted" role="status">{t(draftPlan?'diagramDraft':'diagramWaiting')}</p>}
+            <Architecture project={diagramProject} tr={tr}/>
           </div>
         </section>
       </div>

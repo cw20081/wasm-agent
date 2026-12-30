@@ -1573,17 +1573,13 @@ impl Runtime {
                     (prepared.as_str(), false)
                 }
                 Command::Skill(rest) => {
-                    let (name, args) = rest
-                        .split_once(char::is_whitespace)
-                        .map_or((rest, None), |(n, a)| (n, Some(a.trim())));
-                    prepared = agent::skills::load(self.fs().as_ref(), name, args)
+                    prepared = agent::skills::prepare_command(self.fs().as_ref(), rest)
                         .await
                         .map_err(err)?;
                     (prepared.as_str(), false)
                 }
                 Command::Recipe(rest) => {
-                    let (path, args) = agent::recipes::command_args(rest).map_err(err)?;
-                    let full = agent::recipes::prepare_full(self.fs().as_ref(), &path, args)
+                    let (path, full) = agent::recipes::prepare_command(self.fs().as_ref(), rest)
                         .await
                         .map_err(err)?;
                     recipe_settings = full.settings.clone();
@@ -1836,7 +1832,7 @@ async fn run_recipe_script(
 ) -> String {
     let outcome = match agent::optimize::verify_pin(fs, path).await {
         Err(e) => Err(e),
-        Ok(()) => agent.run_javascript(&script.code, &script.input).await,
+        Ok(()) => agent.run_recipe_javascript(&script.code, &script.input, path).await,
     };
     let reply = match outcome {
         Ok(result) => {

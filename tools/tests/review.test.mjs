@@ -73,3 +73,23 @@ test('task cards keep expanded instructions and raw arguments in details', () =>
     assert.deepEqual(commandInfo(text, tr), {name:tr('ui.team.title'),kind:tr('ui.cap.skill')});
   }
 });
+
+import { approvalSummary } from '../../app/src-web/review.mjs';
+
+test('pinned commands compact raw inputs and technical previews without hiding target or risk', () => {
+  const hash='a'.repeat(64);
+  assert.deepEqual(commandInfo('/recipe app/x/tutor.yaml --sha256 '+hash+' --allow-file-parameters {"answer":"private"}',tr).values,{answer:'private'});
+  assert.equal(commandInfo('/skill translate --sha256 '+hash+'\nprivate text',tr).prompt,'private text');
+  let summary=approvalSummary('write_file','寫入指令檔 .agents/SKILL.md（6 位元組）——此內容之後會被當作 skill/recipe 指令執行，請檢查：\nsecret code',tr);
+  assert.match(summary.head,/Write .agents\/SKILL.md/);
+  assert(summary.notice.some(n=>n.includes('Review this content')));
+  assert(!summary.head.includes('secret code'));
+  assert.equal(summary.detail,'secret code');
+  summary=approvalSummary('browser_action','訂單或付款｜https://shop.example｜點擊 Buy｜目的地 https://example.org\n過濾詞命中：需你審核確認，放行才執行，拒絕不執行。',tr);
+  assert.match(summary.head,/Order or payment/);
+  assert(summary.notice.some(n=>n.includes('https://example.org')));
+  assert(summary.notice.some(n=>n.includes('requires your approval')));
+  summary=approvalSummary('manage_schedule','Create scheduled recipe\nEffective scope — tools: [write_file]; write paths: [test]',tr);
+  assert.equal(summary.notice.length,1);
+  assert.match(summary.notice[0],/write_file/);
+});

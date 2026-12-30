@@ -6,6 +6,7 @@ import {ProjectContext} from './project-runtime.jsx';
 
 import {appStream} from './preview.mjs';
 import {commandInfo} from './review.mjs';
+import {miniAppRequest,dispatchMiniApp} from './app-entry.mjs';
 import {CapabilityDialog} from './capability-dialog.jsx';
 
 import {DocumentDialog} from './document-dialog.jsx';
@@ -347,6 +348,25 @@ export function HtmlApp({AcpClient, i18n}) {
       update({cloudGate:{client,error:error.message}}));
   },[data.cloudClosing,data.busy,data.snapshot,data.pending,closeToolPanel,state,update]);
   const unlock=(passkey)=>run(()=>scoped(async()=>{let key=recoveryInput.current?.value||'';if(recoveryInput.current)recoveryInput.current.value='';update({status:tr('ui.unlocking_and_starting_agent.85a19f7b')});const c=passkey?await(ref.current.forceLocal?AcpClient.unlockPasskeyLocal():AcpClient.unlockPasskey()):await(ref.current.forceLocal?AcpClient.unlockRecoveryLocal(key):AcpClient.unlockRecovery(key));key='';if(!await checkCloud(c))return;c.subscribe(onEvent);let prefs=JSON.parse(c.preferences());if(explicitLocale.current){prefs.locale=ref.current.prefs.locale;c.savePreferences(JSON.stringify(prefs));}explicitLocale.current=false;i18n.setLocale(prefs.locale);const acp=JSON.parse(await c.request(acpSettings,'{}')),config=JSON.parse(c.publicConfig());update({client:c,prefs,acp,prompt:'',error:'',model:config.model,appliedModel:config.model,effort:config.reasoning_effort||''});refresh();security();update({workspaceName:await c.restoreWorkspace(false)});activity.current=Date.now();requestAnimationFrame(()=>document.getElementById('prompt')?.focus());}));
+  // Single user-facing mini-app dispatcher shared by composer, capability
+  // catalog, My Apps creation/revision, and the Designer's internal stage.
+  function invokeMiniApp(command){
+    return dispatchMiniApp(command,{
+      entry:({source,draft='',autoStart=false})=>{
+        const current=state();
+        update({dialog:''});
+        return apps.design(source,{draft,autoStart,mode:current.backend==='local'?current.mode||'smart':undefined});
+      },
+      build:async({prompt})=>{
+        const current=state();
+        if(current.backend!=='local'||apps.page!=='design'||!apps.current?.design||!prompt)
+          throw Error('ui.project.changeFailed');
+        const answer=await sendTurn({client:ref.current.client,id:current.active,text:prompt});
+        if(!answer)throw Error('ui.project.changeFailed');
+        return answer;
+      },
+    });
+  }
   const send = () => run(() => sendTurn());
   const sendTurn = async (task) => {
     const x = ref.current;
@@ -362,6 +382,21 @@ export function HtmlApp({AcpClient, i18n}) {
     }
     const files = task ? [] : attachments[id] || [];
     if (!text && !files.length) return;
+    // Only explicit user Send from an ordinary local conversation can enter
+    // the Designer. Internal runtime.send(task), remote ACP, app chat and
+    // model-generated messages never enter this branch.
+    const entry=!task&&state().backend==='local'&&!apps.current?.run&&!apps.current?.design&&miniAppRequest(text);
+    if(entry){
+      if(apps.loading){update({error:'ui.cap.loading'});return;}
+      if(files.length){update({error:'ui.project.entryAttachments'});return;}
+      const original=x.prompt;
+      update({prompt:'',compact:false,dialog:'',error:''});
+      const opened=await invokeMiniApp({stage:'entry',...entry,autoStart:true});
+      if(!opened&&ref.current.client===c&&state().active===id)
+        update({prompt:original,compact:x.compact});
+      return;
+    }
+
     if (linked()) {
       update({ busy: true });
       if (!(await checkCloud(c)) || ref.current.client !== c) return;
@@ -643,8 +678,22 @@ export function HtmlApp({AcpClient, i18n}) {
   const bases = JSON.parse(AcpClient.documentBases());
   const target = !active ? null : remote ? (bases ? null : ['ACP',acpServer?.name||'ACP'])
     : data.dialog==='documents'||apps.show ? JSON.parse(data.client.documentTarget()) : null;
+  // An approval scope belongs to one local conversation and one mode.
+  // Switching modes invalidates remembered app actions, even if switching
+  // back. Reloading/replacing the client also requires a fresh explicit grant.
+  const appApprovalScopes=useRef(new Map());
+  const appApprovalClient=useRef(null);
+  if(appApprovalClient.current!==data.client){appApprovalScopes.current.clear();appApprovalClient.current=data.client;}
+  const approvalMode=s.mode||'smart';
+  let approvalScope=appApprovalScopes.current.get(s.active);
+  if(!approvalScope||approvalScope.mode!==approvalMode){
+    approvalScope={mode:approvalMode,token:crypto.randomUUID()};
+    appApprovalScopes.current.set(s.active,approvalScope);
+  }
   const projectRuntime={
-    launch:apps.launch,remote,servers:data.acp.servers,suspended:!!data.pending.length,
+    launch:apps.launch,miniApp:invokeMiniApp,remote,mode:approvalMode,approvalScope:approvalScope.token,
+    workspace:params=>settingsRequest('_wasm_agent/settings/workspace',params),
+    servers:data.acp.servers,suspended:!!data.pending.length,
     available:!!s.active && !busy && !data.cloudClosing,
     skill:(name,input)=>{
       if(!target)throw Error();
@@ -899,7 +948,7 @@ export function HtmlApp({AcpClient, i18n}) {
       else if(active && apps.show) {
         const permission=conversation.find(child=>child?.props?.id==='permissions');
         children=<>
-          <AppWorkspace key={s.active} workspace={apps} client={data.client} tr={tr} remote={remote} target={target}/>
+          <AppWorkspace key={s.active} workspace={apps} invokeMiniApp={invokeMiniApp} client={data.client} tr={tr} remote={remote} target={target}/>
           {permission&&decorate(permission)}
         </>;
       } else if(active && apps.run){
@@ -974,6 +1023,8 @@ export function HtmlApp({AcpClient, i18n}) {
         update({prompt:command,dialog:''});
         send();
       }}
+      openDesigner={canBrowse&&!apps.loading&&!apps.current?.run&&!apps.current?.design ?
+        ()=>run(()=>invokeMiniApp({stage:'entry',draft:ref.current.prompt.trim()})) : null}
       chat={s.mode==='chat'} close={()=>update({dialog:''})} insert={text=>insertCommand(text,text.startsWith('/recipe '))}
       launch={id=>{
         if(id!==selectedTool.id&&!discardEditor())return;

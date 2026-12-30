@@ -311,3 +311,65 @@ test('two editors use distinct working copies, skip run state and isolate a late
   assert.notEqual(await prepareDesign(client, { path: a, latest: source }), a);
   assert.equal(new Set(writes).size, 3);
 });
+
+import { actionGrantKey, activeActionGrants, autoAppAction, recipeFileParameters, resolveActionPin, sourceDigest } from '../../app/src-web/app-project.mjs';
+
+test('session grants are target and source bound, not argument bound or cross-app', async () => {
+  const path='app/english/APP.md', revision='a'.repeat(64), recipe='title: Tutor\nparameters: []';
+  const app={origin:path,run:{id:'run-a',definition:{path,revision,files:{'tutor.yaml':recipe}},progress:{}}};
+  const runtime={approvalScope:'epoch-A',mode:'smart',remote:false,workspace:async()=>({})};
+  const action={kind:'recipe',value:'tutor.yaml'};
+  const digest=await sourceDigest(recipe), key=actionGrantKey(app,runtime,action,digest);
+  assert.ok(key);
+  assert.equal(actionGrantKey(app,runtime,action,digest),key);
+  assert.notEqual(actionGrantKey(app,runtime,action,await sourceDigest(recipe+' changed')),key);
+  assert.equal(actionGrantKey({...app,origin:'app/other/APP.md'},runtime,action,digest),null);
+  assert.equal(actionGrantKey(app,{...runtime,remote:true},action,digest),null);
+  assert.equal(actionGrantKey(app,runtime,{kind:'acp',value:'remote'},digest),null);
+  app.run.progress.actionGrants=[key,'invalid'];
+  assert.deepEqual(activeActionGrants(app.run,'epoch-A'),[key]);
+  assert.deepEqual(activeActionGrants(app.run,'epoch-B'),[]);
+  assert.deepEqual(activeActionGrants({...app.run,id:'run-b'},'epoch-A'),[]);
+  assert.deepEqual(activeActionGrants({...app.run,definition:{...app.run.definition,revision:'b'.repeat(64)}},'epoch-A'),[]);
+  assert.match(actionCommand(path,action,{answer:'one'},[],{digest}),new RegExp('--sha256 '+digest));
+  assert.match(actionCommand(path,action,{answer:'two'},[],{digest,allowFileParameters:true}),/--allow-file-parameters/);
+  assert.throws(()=>actionCommand(path,action,{},[],{digest:'invalid'}));
+  assert.match(actionCommand(path,{kind:'skill',value:'translate'},'different',[],{digest}),/\/skill translate --sha256 [a-f0-9]{64}\ndifferent/);
+});
+
+test('local recipe pin verifies bytes, distinguishes file parameters and limits mode takeover', async () => {
+  const path='app/english/APP.md', source='title: Tutor\nparameters:\n- key: answer\n  input_type: string\n';
+  let current=source;
+  const app={origin:path, client:{editorRequest:async()=>JSON.stringify({content:current})},run:{id:'run-a',definition:{path,revision:'a'.repeat(64),files:{'tutor.yaml':source}},progress:{}}};
+  const runtime={approvalScope:'epoch-A',mode:'review',remote:false,workspace:async()=>({})};
+  const action={kind:'recipe',value:'tutor.yaml'};
+  const pin=await resolveActionPin(app,runtime,action);
+  assert.equal(pin.own,true);
+  assert.equal(pin.fileParameters,false);
+  assert.equal(autoAppAction(runtime,action,pin),true);
+  assert.equal(autoAppAction({...runtime,mode:'auto'},action,pin),true);
+  assert.equal(autoAppAction({...runtime,mode:'smart'},action,pin),false);
+  assert.equal(autoAppAction(runtime,action,{...pin,own:false}),false);
+  assert.equal(autoAppAction(runtime,action,{...pin,fileParameters:true}),false);
+  assert.equal(autoAppAction(runtime,{kind:'acp',value:'external'},pin),false);
+  assert.equal(recipeFileParameters('parameters: [{key: path, input_type: file}]'),true);
+  assert.equal(recipeFileParameters('base: &p [{key: path, input_type: file}]\nparameters: *p'),null);
+  assert.equal(recipeFileParameters('<<: {parameters: [{input_type: file}]}'),null);
+  assert.equal(recipeFileParameters('parameters: [{key: answer, input_type: string}]'),false);
+  current=source+'# changed';
+  await assert.rejects(resolveActionPin(app,runtime,action));
+});
+
+test('workspace skill identity is resolved from catalog and pinned, unknown/ACP are never reused', async () => {
+  const path='app/english/APP.md', app={origin:path,run:{id:'r',definition:{path,revision:'a'.repeat(64)},progress:{}}};
+  const content='---\nname: review\n---\nReview safely.';
+  const runtime={approvalScope:'x',mode:'review',remote:false,workspace:async q=>
+    q.action==='capabilities'?{rows:[{kind:'skill',name:'review',path:'.agents/skills/review/SKILL.md',builtin:false}]}:q.action==='read'?{content}:{}};
+  const pin=await resolveActionPin(app,runtime,{kind:'skill',value:'review'});
+  assert.equal(pin.digest,await sourceDigest(content));
+  assert.equal(pin.builtin,false);
+  assert.ok(pin.key);
+  assert.equal(autoAppAction(runtime,{kind:'skill',value:'review'},pin),false);
+  assert.equal(await resolveActionPin(app,runtime,{kind:'skill',value:'unknown'}),null);
+  assert.equal(await resolveActionPin(app,runtime,{kind:'acp',value:'review'}),null);
+});

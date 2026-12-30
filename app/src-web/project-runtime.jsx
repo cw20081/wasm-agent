@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useLayoutEffect, useRef, useState } from 'react';
-import { actionCommand, verifyRecipe } from './app-project.mjs';
+import { actionCommand, verifyRecipe, resolveActionPin, activeActionGrants, autoAppAction } from './app-project.mjs';
 import { workflowReply } from './review.mjs';
 
 export const ProjectContext = createContext(null);
@@ -32,7 +32,7 @@ export function projectScript(config) {
   );
 }
 
-export function ProjectActions({ app, project, frame, present, tr, checkpoint, recovery, onInterrupted, working }) {
+export function ProjectActions({ app, project, frame, present, tr, checkpoint, recovery, revoking, onInterrupted, working }) {
   const runtime = useContext(ProjectContext);
   const [review, setReview] = useState(null);
   const [error, setError] = useState('');
@@ -46,6 +46,7 @@ export function ProjectActions({ app, project, frame, present, tr, checkpoint, r
       if (
         type === 'app-output-v1' &&
         !recovery.current &&
+        !revoking?.current &&
         !pending.current &&
         typeof html === 'string' &&
         html.length <= 2097152
@@ -56,7 +57,7 @@ export function ProjectActions({ app, project, frame, present, tr, checkpoint, r
       const port = event.ports[0];
       if (!port || type !== 'app-action-v1') return;
       const action = project.actions.get(name);
-      if (!action || pending.current || recovery.current) {
+      if (!action || pending.current || recovery.current || revoking?.current || runtime.mode === 'chat' || runtime.available === false) {
         port.postMessage({ error: 'Unavailable' });
         port.close();
         return;
@@ -66,31 +67,52 @@ export function ProjectActions({ app, project, frame, present, tr, checkpoint, r
       setError('');
       try {
         if (JSON.stringify(input).length > 65536) throw Error();
-        let command;
+        let command, pin, decision = 'once', remember = false;
         if (app.trustedTemplate) {
           command = runtime.skill(action.value, input);
         } else {
-          command =
+          try {
+            pin = await resolveActionPin(app, runtime, action);
+          } catch (error) {
+            if (action.kind === 'recipe') {
+              setError('ui.project.recipeChanged');
+              throw error;
+            }
+            // Unknown/missing skill metadata can never confer a grant.
+          }
+          const grants = activeActionGrants(app.run, runtime.approvalScope);
+          const rememberable = !!pin?.key && (action.kind !== 'recipe' || pin.fileParameters === false);
+          const remembered = rememberable && grants.includes(pin.key);
+          const automatic = autoAppAction(runtime, action, pin);
+          const makeCommand = (oneShot) =>
             runtime.remote && action.kind === 'skill'
               ? runtime.skill(action.value, input)
-              : actionCommand(app.origin || app.path, action, input, runtime.servers);
-          const approved = await new Promise((resolve) =>
-            setReview({ command, action, input, resolve }),
-          );
-          if (!approved) throw Error();
+              : actionCommand(app.origin || app.path, action, input, runtime.servers,
+                pin && !pin.builtin ? {digest:pin.digest,
+                  allowFileParameters:oneShot && action.kind === 'recipe' && pin.fileParameters === true} : undefined);
+          if (!remembered && !automatic) {
+            // The dialog exposes the actual explicit one-shot command, including
+            // the file-input policy if the selected recipe uses file parameters.
+            decision = await new Promise(resolve => setReview({
+              command: makeCommand(true), action, input, resolve, rememberable,
+              fileInputs: pin?.fileInputs, fileUnknown: action.kind==='recipe' && !!pin && pin.fileParameters===null,
+            }));
+            if (!decision || revoking?.current) throw Error();
+            if (decision === 'session' && !rememberable) throw Error();
+            remember = decision === 'session';
+          }
+          command = makeCommand(!remembered && !automatic && !remember);
         }
         if ((app.run || app.test) && action.kind === 'recipe') {
           try {
-            await verifyRecipe(
-              app.client,
-              app.run?.definition || { files: project.files, path: app.origin },
-              action,
-            );
+            await verifyRecipe(app.client,
+              app.run?.definition || {files:project.files,path:app.origin},action);
           } catch {
             setError('ui.project.recipeChanged');
             throw Error();
           }
         }
+        if (revoking?.current) throw Error();
         setRunning(true);
         await checkpoint({ pending: name });
         let value;
@@ -99,7 +121,12 @@ export function ProjectActions({ app, project, frame, present, tr, checkpoint, r
           const result = action.kind === 'recipe' && workflowReply(answer);
           if (result?.error) throw Error();
           value = result?.code ? JSON.parse(result.code.slice(8, -4)) : answer;
-          await checkpoint({ pending: null });
+          // A reusable grant exists only after the native pinned execution
+          // succeeds. No grant is stored on rejection, parse failure, or interrupted checkpoint.
+          const grantPatch = remember ? { actionGrants: [...new Set([
+            ...activeActionGrants(app.run, runtime.approvalScope), pin.key,
+          ])] } : {};
+          await checkpoint({ pending: null, ...grantPatch });
         } catch (error) {
           // The action may have taken effect before the transport, decoding,
           // or final checkpoint failed. Do not accept a second attempt until
@@ -119,7 +146,7 @@ export function ProjectActions({ app, project, frame, present, tr, checkpoint, r
     };
     window.addEventListener('message', receive);
     return () => window.removeEventListener('message', receive);
-  }, [runtime, app, project, frame, present, tr, checkpoint, recovery, onInterrupted, working]);
+  }, [runtime, app, project, frame, present, tr, checkpoint, recovery, revoking, onInterrupted, working]);
   if (running) return <small role="status">{tr('ui.docs.working')}</small>;
   if (error && !review) return <p role="alert">{tr(error)}</p>;
   if (!review) return null;
@@ -133,13 +160,22 @@ export function ProjectActions({ app, project, frame, present, tr, checkpoint, r
       <div>
         {tr('ui.project.kind.' + review.action.kind)} · <bdi>{review.action.value}</bdi>
       </div>
-      {typeof review.input === 'string' && <p dir="auto">{review.input}</p>}
-      <details open={typeof review.input !== 'string'}>
+      {review.action.kind === 'acp' && <p>{tr('ui.project.externalAction')}</p>}
+      {review.rememberable && <p>{tr('ui.project.actionGrantScope')}</p>}
+      {review.fileUnknown && <p role="note">{tr('ui.project.unknownFileInputs')}</p>}
+      {!!review.fileInputs?.length && <div className="project-file-warning" role="note">
+        <strong>{tr('ui.project.fileInputs')}</strong>
+        <ul>{review.fileInputs.map(({key,default:fallback})=><li key={key}>
+          <bdi>{key}</bdi> · <bdi>{Object.hasOwn(review.input,key)?String(review.input[key]):fallback??'—'}</bdi>
+        </li>)}</ul>
+      </div>}
+      <details key={review.command}>
         <summary>{tr('ui.arguments.247f0687')}</summary>
         <pre>{review.command}</pre>
       </details>
-      <button onClick={() => answer(false)}>{tr('ui.deny.0f7e826a')}</button>
-      <button onClick={() => answer(true)}>{tr('ui.allow_once.14c936b6')}</button>
+      <button type="button" autoFocus onClick={() => answer(false)}>{tr('ui.deny.0f7e826a')}</button>
+      <button onClick={() => answer('once')}>{tr('ui.allow_once.14c936b6')}</button>
+      {review.rememberable && <button onClick={() => answer('session')}>{tr('ui.project.allowActionSession')}</button>}
     </section>
   );
 }

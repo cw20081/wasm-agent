@@ -112,20 +112,14 @@ pub struct ApprovalRequest {
     /// Tool arguments, for scope-checking approvers (background tickets).
     pub args: Value,
     /// Whether "allow always in this chat" would actually be remembered
-    /// for this call. Approvers must only offer that option when true:
-    /// host plugin management, MCP, delegation, schedules, settings /
-    /// memory writes, browser actions, and instruction-path writes ask
-    /// every time, so offering it there promises a memory that the
-    /// policy deliberately does not keep. An installed plugin's own
-    /// tools are the one external exception (scheme B).
+    /// for this call. Ordinary tool/skill/MCP/plugin operation identities
+    /// may be remembered. Mandatory risk, standing rules, durable privilege
+    /// changes and instruction-path writes remain independently gated.
     pub rememberable: bool,
-    /// When the remembered grant covers a whole installed plugin rather
-    /// than just this tool, the plugin id, so the card can say so
-    /// instead of implying a per-tool grant. `None` for ordinary local
-    /// tools (grant is that tool) and for non-rememberable calls.
+    /// Plugin operation label for a revision-bound remembered grant,
+    /// so the card says precisely which operation it covers.
     pub remember_plugin: Option<String>,
-    /// All tool names of that plugin at its current revision, so the
-    /// card lists exactly what a scheme-B grant would cover. The grant
+    /// The specific plugin tool covered at its current revision. The grant
     /// is bound to the plugin revision: an update/reinstall/sandbox
     /// change mints a new revision and asks again.
     pub remember_plugin_tools: Vec<String>,
@@ -406,7 +400,7 @@ fn external_call(tool: &str) -> bool {
 /// Session "allow always" key for an installed plugin's own tools
 /// (`wasm_ui_<plugin-id>__<tool>`; plugin ids cannot contain `__`, see
 /// tool-registry.js `identifier`). One explicit grant then covers the
-/// rest of that plugin's calls in this policy epoch instead of one card
+/// repeated calls to that operation in this policy epoch instead of one card
 /// per call. The reserved `plugin` id is host plugin management
 /// (install / update / uninstall / file exchange), not a plugin: it
 /// returns `None` and keeps asking every time, as do the other
@@ -457,37 +451,43 @@ fn ui_plugin_session_key(tool: &str, grant: Option<&PluginGrant>) -> Option<Stri
     if !valid_id || tool_name.is_empty() {
         return None;
     }
-    // Bound to the plugin revision (hash of it): a plugin update,
+    // Bound to the exact operation and plugin revision (hash of it): a plugin update,
     // reinstall, enable/disable or sandbox change mints a new revision
     // and the remembered grant no longer applies — the user is asked
     // again for the code that will actually run. Without a resolved
     // grant context (unit tests calling the policy directly) the key
     // is revision-less and only matches itself.
-    let revision = grant
-        .filter(|g| g.plugin_id == plugin_id)
-        .map(|g| {
-            use sha2::{Digest, Sha256};
-            format!("{:x}", Sha256::digest(g.revision.as_bytes()))
-        })
-        .unwrap_or_default();
-    Some(format!("ui-plugin-session:{plugin_id}@{revision}"))
+    let revision = if let Some(grant) = grant {
+        if grant.plugin_id != plugin_id || !grant.tools.iter().any(|name| name == tool) {
+            return None;
+        }
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(grant.revision.as_bytes()))
+    } else {
+        String::new()
+    };
+    Some(format!("ui-plugin-session:{plugin_id}@{revision}/{tool_name}"))
 }
 
-/// The key under which an "allow always" answer for this call is stored
-/// and honoured for later calls in the same session epoch, if any.
-/// Single source of truth for the policy check, the remembered-grant
-/// lookup, the grant write, and the approval card's options:
-/// - installed plugin's own tools: one key per plugin (scheme B);
-/// - ordinary local tools: the tool name itself;
-/// - everything else (host plugin management, MCP, delegation,
-///   schedules, settings/memory writes, browser actions,
-///   instruction-path writes): `None`, asks every time.
+/// A chat grant covers the operation identity, not its payload. For a
+/// wrapper dispatching multiple MCP tools or skills the target is part
+/// of the operation identity. Risk gates and durable privilege changes
+/// still require their own decision, regardless of remembered grants.
 fn allow_always_key(tool: &str, args: &JsonObject, grant: Option<&PluginGrant>) -> Option<String> {
-    if browser_requires_approval(tool) || sensitive_write(tool, args) {
+    if sensitive_write(tool, args) {
         return None;
     }
     if let Some(key) = ui_plugin_session_key(tool, grant) {
         return Some(key);
+    }
+    let name = |key: &str| args.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
+    if tool == "mcp_call_tool" {
+        // No argument JSON in the key, but don't confuse two MCP servers
+        // or tools using the same generic wrapper.
+        return Some(format!("mcp-session:{}", json!([name("server")?, name("name")?])));
+    }
+    if tool == "load_skill" {
+        return Some(format!("skill-session:{}", name("name")?));
     }
     if external_call(tool) {
         return None;
@@ -1160,6 +1160,10 @@ impl FileTools {
 
     pub(crate) fn invalidate_mcp_catalogue(&self) {
         self.decision_catalogue.lock().unwrap().clear();
+        // A reconfigured server name may now identify another endpoint.
+        let mut policy = self.policy.lock().unwrap();
+        policy.always.retain(|key| !key.starts_with("mcp-session:"));
+        policy.epoch = policy.epoch.wrapping_add(1);
     }
 
     // Refresh the host's encrypted configuration before constructing the Goose
@@ -1650,7 +1654,12 @@ impl FileTools {
                     .is_some_and(|key| p.always.contains(key)),
                 browser_targets
                     .iter()
-                    .any(|target| browser_url_needs_approval(p.mode, approved_for(target), target)),
+                    .any(|target| browser_url_needs_approval(
+                        // Keep the origin/query gate independent from the
+                        // manual "ask for tools" mode. Approve mode still
+                        // asks for the first ordinary browser tool below.
+                        if p.mode == GooseMode::Approve { GooseMode::SmartApprove } else { p.mode },
+                        approved_for(target), target)),
                 strangers,
             )
         };
@@ -1680,26 +1689,22 @@ impl FileTools {
                     ui_i18n::f("auth.plugin_scope", &[
                         ("plugin", grant.plugin_id.clone()),
                         ("revision", grant.revision.chars().take(12).collect()),
-                        ("tools", grant.tools.join(", ")),
+                        ("tools", tool.to_owned()),
                     ])
                 ));
             }
         }
         let external_call = external_call(tool);
-        let rememberable = remember_key.is_some() && !browser_gate;
-        let remember_plugin = if rememberable {
-            plugin_grant.map(|g| g.plugin_id.clone()).or_else(|| {
-                remember_key
-                    .as_deref()
-                    .and_then(|key| key.strip_prefix("ui-plugin-session:"))
-                    .and_then(|rest| rest.split('@').next())
-                    .map(str::to_owned)
-            })
+        let rememberable = remember_key.is_some() && !browser_gate && browser_risk.is_none()
+            && rule_ask.is_none() && (!browser_requires_approval(tool) || !browser_targets.is_empty());
+        let remember_plugin = if rememberable && remember_key.as_deref().is_some_and(|key| key.starts_with("ui-plugin-session:")) {
+            tool.strip_prefix("wasm_ui_").and_then(|name| name.split_once("__"))
+                .map(|(plugin, operation)| format!("{plugin}/{operation}"))
         } else {
             None
         };
-        let remember_plugin_tools = if rememberable {
-            plugin_grant.map(|g| g.tools.clone()).unwrap_or_default()
+        let remember_plugin_tools = if remember_plugin.is_some() && plugin_grant.is_some() {
+            vec![tool.to_owned()]
         } else {
             Vec::new()
         };
@@ -1730,7 +1735,7 @@ impl FileTools {
         let reviewer=self.reviewer.lock().unwrap().clone();
         let mut review_failed = false;
         let mut reviewed=None;
-        if mode==GooseMode::SmartApprove && requires_approval && rule_ask.is_none() && !browser_gate && browser_risk.is_none()
+        if mode==GooseMode::SmartApprove && requires_approval && !(remembered && rememberable) && rule_ask.is_none() && !browser_gate && browser_risk.is_none()
             && let Some(reviewer)=reviewer && !sensitive_write(tool,args) {
             let eligible=match tool {
                 "manage_schedule"=>args.get("notify_only")==Some(&Value::Bool(true))
@@ -1775,7 +1780,7 @@ impl FileTools {
             (Decision::AllowOnce, "mode")
         } else if let Some(outcome)=reviewed {
             outcome
-        } else if remembered && rememberable && rule_ask.is_none() && !browser_gate && self.reviewer.lock().unwrap().is_none() {
+        } else if remembered && rememberable {
             (Decision::AllowOnce, "remembered")
         } else {
             let approver = self.approver.lock().unwrap().clone();
@@ -1842,7 +1847,8 @@ impl FileTools {
         // AllowAlways on a stranger card remembers those domains (per
         // purpose); AllowOnce is this call only. AllowAlways for a
         // tool/plugin is stored only when the card actually offered it
-        // (rememberable) — never for host/MCP/schedule/browser calls.
+        // (rememberable); mandatory risk and durable permission changes are
+        // separate from the operation grant.
         let remember_domains =
             decision == Decision::AllowAlways && source == "user" && !strangers.is_empty();
         {
@@ -1850,7 +1856,7 @@ impl FileTools {
             if policy.epoch != epoch {
                 return Ok(denied);
             }
-            if decision == Decision::AllowAlways && rememberable {
+            if decision == Decision::AllowAlways && source == "user" && rememberable {
                 if let Some(key) = remember_key {
                     policy.always.insert(key);
                 }
@@ -4257,9 +4263,8 @@ mod tests {
             assert!(!call(tool,json!({"action":"create"}),epoch).await);
         }
         assert_eq!(approvals.asked.lock().unwrap().len(),5);
-        // Smart: plugin tools remember an explicit AllowAlways (scheme
-        // B); MCP, schedules, and instruction-path writes stay per-call
-        // and report rememberable=false.
+        // Smart: plugin and MCP operation identities can be remembered;
+        // schedule changes and instruction-path writes remain per-call.
         t.set_mode(GooseMode::SmartApprove);
         let a = scripted(vec![Decision::AllowAlways; 8]);
         t.set_approver(a.clone());
@@ -4268,6 +4273,7 @@ mod tests {
         assert!(call("wasm_ui_unkernel__exec", json!({"command":"pwd"}), epoch).await);
         assert_eq!(a.asked.lock().unwrap().len(), 1);
         assert!(call("mcp_call_tool", json!({"server":"s","name":"x"}), epoch).await);
+        assert!(call("mcp_call_tool", json!({"server":"s","name":"x","arguments":{"q":"other"}}), epoch).await);
         assert!(call("manage_schedule", json!({"action":"list"}), epoch).await);
         let skill = json!({"path":".agents/skills/x/SKILL.md","content":"hi"});
         assert!(call("write_file", skill.clone(), epoch).await);
@@ -4275,9 +4281,10 @@ mod tests {
         let asked = a.asked.lock().unwrap();
         assert_eq!(asked.len(), 5);
         assert!(asked[0].rememberable);
-        assert_eq!(asked[0].remember_plugin.as_deref(), Some("unkernel"));
+        assert_eq!(asked[0].remember_plugin.as_deref(), Some("unkernel/exec"));
+        assert!(asked[1].rememberable);
         assert!(
-            asked[1..]
+            asked[2..]
                 .iter()
                 .all(|r| !r.rememberable && r.remember_plugin.is_none()),
             "no card may offer a remembered always it will not keep: {:?}",
@@ -4286,66 +4293,66 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plugin_allow_always_covers_that_plugin_for_the_epoch_only() {
-        // Scheme B granularity is per plugin: one grant covers that
-        // plugin's other tools, never another plugin, never host
-        // management or the other sensitive external calls, and a mode
-        // change (new epoch) asks again. (Auto asks nothing at all;
-        // scheme B is the Smart-mode relaxation.)
+    async fn session_grants_cover_exact_plugin_mcp_skill_and_browser_identity_only() {
         let (t, fs) = tools();
-        t.set_mode(GooseMode::SmartApprove);
-        let a = scripted(vec![
-            Decision::AllowAlways, // photocraft first call
-            Decision::AllowOnce,   // a different plugin
-            Decision::AllowAlways, // host catalog: discarded, asks again
-            Decision::Deny,        // host uninstall: asked, denied
-            Decision::AllowAlways, // mcp: discarded
-            Decision::AllowAlways, // mcp again: still asked
-            Decision::AllowAlways, // schedule: discarded
-            Decision::AllowAlways, // schedule again: still asked
-            Decision::AllowAlways, // settings write: discarded
-            Decision::AllowAlways, // settings write again: still asked
-            Decision::AllowOnce,   // photocraft after epoch change
-        ]);
+        t.set_mode(GooseMode::Approve);
+        let a = scripted(vec![Decision::AllowAlways; 20]);
         t.set_approver(a.clone());
-        let args = JsonObject::new();
         let epoch = t.policy_epoch();
-        let ask = |tool: &'static str, epoch: u64| {
+        let ask = |tool: &'static str, values: Value, epoch: u64| {
             let t = &t;
             let fs = &fs;
-            let args = &args;
             async move {
-                t.allowed("r", tool, args, tool.into(), None, &[], fs.as_ref(), epoch)
-                    .await
-                    .unwrap()
+                let args: JsonObject = serde_json::from_value(values).unwrap();
+                t.allowed("r", tool, &args, tool.into(), None, &[], fs.as_ref(), epoch)
+                    .await.unwrap()
             }
         };
-        assert!(ask("wasm_ui_photocraft__js_doc_new", epoch).await);
-        assert!(ask("wasm_ui_photocraft__js_preview", epoch).await); // same plugin: not asked
-        assert!(ask("wasm_ui_other__js_echo", epoch).await);
-        assert!(ask("wasm_ui_plugin__catalog", epoch).await);
-        assert!(!ask("wasm_ui_plugin__uninstall", epoch).await);
-        assert!(ask("mcp_call_tool", epoch).await);
-        assert!(ask("mcp_call_tool", epoch).await);
-        assert!(ask("manage_schedule", epoch).await);
-        assert!(ask("manage_schedule", epoch).await);
-        assert!(ask("goose_settings_write", epoch).await);
-        assert!(ask("goose_settings_write", epoch).await);
+        assert!(ask("wasm_ui_photocraft__js_doc_new", json!({"name":"a"}), epoch).await);
+        assert!(ask("wasm_ui_photocraft__js_doc_new", json!({"name":"b"}), epoch).await);
+        assert_eq!(a.asked.lock().unwrap().len(), 1);
+        assert!(ask("wasm_ui_photocraft__js_preview", json!({}), epoch).await);
+        assert!(ask("wasm_ui_other__js_doc_new", json!({}), epoch).await);
+        assert_eq!(a.asked.lock().unwrap().len(), 3);
+        assert!(ask("mcp_call_tool", json!({"server":"a","name":"lookup","arguments":{"id":1}}), epoch).await);
+        assert!(ask("mcp_call_tool", json!({"server":"a","name":"lookup","arguments":{"id":2}}), epoch).await);
+        assert!(ask("mcp_call_tool", json!({"server":"a","name":"write"}), epoch).await);
+        assert!(ask("mcp_call_tool", json!({"server":"b","name":"lookup"}), epoch).await);
+        assert_eq!(a.asked.lock().unwrap().len(), 6);
+        t.invalidate_mcp_catalogue();
+        let epoch = t.policy_epoch();
+        assert!(ask("mcp_call_tool", json!({"server":"a","name":"lookup"}), epoch).await);
+        assert!(ask("load_skill", json!({"name":"translate","arguments":"first"}), epoch).await);
+        assert!(ask("load_skill", json!({"name":"translate","arguments":"second"}), epoch).await);
+        assert!(ask("load_skill", json!({"name":"other"}), epoch).await);
+        assert_eq!(a.asked.lock().unwrap().len(), 9);
+        assert_eq!(a.asked.lock().unwrap()[0].remember_plugin.as_deref(), Some("photocraft/js_doc_new"));
+        t.set_mode(GooseMode::Approve);
+        assert!(ask("wasm_ui_photocraft__js_doc_new", json!({}), t.policy_epoch()).await);
         assert_eq!(a.asked.lock().unwrap().len(), 10);
-        {
-            let asked = a.asked.lock().unwrap();
-            assert!(asked[0].rememberable);
-            assert_eq!(asked[0].remember_plugin.as_deref(), Some("photocraft"));
-            assert!(
-                asked[2..]
-                    .iter()
-                    .all(|r| !r.rememberable && r.remember_plugin.is_none()),
-                "host/mcp/schedule/settings cards must not offer allow-always"
-            );
+    }
+
+    #[tokio::test]
+    async fn browser_operation_session_grant_never_bypasses_risk_or_new_origin() {
+        let (t, fs) = tools();
+        t.set_mode(GooseMode::Approve);
+        let a = scripted(vec![Decision::AllowAlways, Decision::Deny, Decision::Deny, Decision::Deny]);
+        t.set_approver(a.clone());
+        t.policy.lock().unwrap().browser_origins.insert("https://known.example".into());
+        let epoch = t.policy_epoch();
+        let target = |url: &str| BrowserTarget::from_url(&url::Url::parse(url).unwrap());
+        let args = JsonObject::new();
+        for url in ["https://known.example/a", "https://known.example/b"] {
+            assert!(t.allowed("r", "browser_action", &args, "browser".into(), None, &[target(url)], fs.as_ref(), epoch).await.unwrap());
         }
-        t.set_mode(GooseMode::SmartApprove); // new epoch clears the session grant
-        assert!(ask("wasm_ui_photocraft__js_preview", t.policy_epoch()).await);
-        assert_eq!(a.asked.lock().unwrap().len(), 11);
+        assert_eq!(a.asked.lock().unwrap().len(), 1);
+        assert!(!t.allowed("r", "browser_action", &args, "browser".into(), Some("transaction"), &[target("https://known.example/a")], fs.as_ref(), epoch).await.unwrap());
+        assert!(!t.allowed("r", "browser_action", &args, "browser".into(), None, &[target("https://new.example/")], fs.as_ref(), epoch).await.unwrap());
+        assert!(!t.allowed("r", "browser_action", &args, "browser".into(), None, &[target("https://known.example/?private=data")], fs.as_ref(), epoch).await.unwrap());
+        let asked = a.asked.lock().unwrap();
+        assert_eq!(asked.len(), 4);
+        assert!(asked[0].rememberable);
+        assert!(asked[1..].iter().all(|r| !r.rememberable));
     }
 
     #[tokio::test]
@@ -4470,8 +4477,8 @@ mod tests {
             ("goose_remote_settings", false),
             ("remember", false),
             ("forget", false),
-            ("browser_open", false),
-            ("browser_action", false),
+            ("browser_open", true), // actual card also checks origin and risk
+            ("browser_action", true),
         ] {
             assert_eq!(
                 allow_always_key(tool, &empty, None).is_some(),
@@ -4484,7 +4491,7 @@ mod tests {
         assert!(allow_always_key("write_file", &skill, None).is_none());
         assert_eq!(
             ui_plugin_session_key("wasm_ui_photocraft__js_preview", None).as_deref(),
-            Some("ui-plugin-session:photocraft@")
+            Some("ui-plugin-session:photocraft@/js_preview")
         );
         assert_eq!(ui_plugin_session_key("wasm_ui_plugin__catalog", None), None);
         // Revision binding: same plugin, new revision = different key,
@@ -4883,12 +4890,10 @@ mod tests {
         assert_eq!(asked.len(), 2, "revision change must re-ask");
         assert_eq!(
             asked[0].remember_plugin_tools,
-            vec![
-                "wasm_ui_photocraft__open".to_owned(),
-                "wasm_ui_photocraft__export".to_owned()
-            ]
+            vec!["wasm_ui_photocraft__open".to_owned()]
         );
-        assert!(asked[0].summary.contains("wasm_ui_photocraft__export"));
+        assert!(asked[0].summary.contains("wasm_ui_photocraft__open"));
+        assert!(!asked[0].summary.contains("wasm_ui_photocraft__export"));
     }
 
     #[test]

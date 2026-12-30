@@ -264,12 +264,17 @@ flowchart TB
   that domain until it is authorized again; if the background sync of
   a revocation cannot be confirmed, settings says so instead of
   pretending. Prompt injection remains a risk in Auto-allow.
-  Outside Auto, "always allow in this chat" covers ordinary local
-  tools and, per plugin at its current revision, an installed
-  plugin's own tools (the card lists them all) for the session epoch;
-  host management, MCP, delegation, schedules, settings/memory
-  writes, browser actions, and instruction-path writes ask every
-  time.
+  Outside Auto, "always allow in this chat" remembers the operation,
+  not its arguments, for the active session epoch: ordinary local tools,
+  skill names, MCP server/tool pairs, individual installed plugin tools
+  at their current revision, and normal browser actions on approved
+  origins. New origins, high-risk browser actions, query-bearing URLs,
+  mandatory standing-rule checks, host management, schedule changes,
+  settings/memory changes and instruction-path writes retain their
+  independent approval gates. Changing mode or workspace clears session
+  grants; reconfiguring MCP invalidates its grants, and a plugin update
+  requires a fresh grant. Review for me respects explicit session
+  grants and also reviews eligible tool calls inside direct recipes.
 - **Companion verification.** Runtime identity only separates
   native / outdated / unknown / unverified — it cannot prove authenticity.
   The extension additionally checks its own files one by one against an

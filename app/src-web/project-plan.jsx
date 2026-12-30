@@ -1,4 +1,5 @@
 import React from 'react';
+import { ProjectFlowDiagram } from './project-diagrams.jsx';
 
 export const lines = (value) =>
   value
@@ -73,7 +74,10 @@ export function Workflow({ project, tr, focus, select }) {
       )}
       <h3>{t('flow')}</h3>
       {select && flow.length > 0 && <p className="design-muted">{t('focusHint')}</p>}
+      <p className="design-muted">{t('diagramDeclared')}</p>
       {flow.length ? (
+        <>
+        <ProjectFlowDiagram project={project} tr={tr} focus={focus} select={select}/>
         <ol>
           {flow.map(({ kind, label, target, branches }, index) => (
             <li key={index} data-kind={kind}>
@@ -102,6 +106,7 @@ export function Workflow({ project, tr, focus, select }) {
             </li>
           ))}
         </ol>
+        </>
       ) : (
         <>
           {plan.includes('mermaid') ? (

@@ -5,7 +5,8 @@ export function commandInfo(text, tr) {
   if (recipe) {
     try {
       const path = recipe[1].startsWith('"') ? JSON.parse(recipe[1]) : recipe[1];
-      const values = JSON.parse(recipe[2] || '{}');
+      const args = (recipe[2] || '').replace(/^--sha256 [a-f0-9]{64}(?: --allow-file-parameters)?\s+/, '');
+      const values = JSON.parse(args || '{}');
       if (!values || Array.isArray(values) || typeof values !== 'object') return null;
       return { name: path.split('/').pop(), kind: tr('ui.cap.recipe'), values };
     } catch {
@@ -19,7 +20,7 @@ export function commandInfo(text, tr) {
     const section = {'document-qa':'docs','numeric-report':'report','campaign-role':'team'}[task[1]];
     return { name: tr('ui.' + section + '.title'), kind: tr('ui.cap.skill') };
   }
-  const skill = /^\/skill (\S+)\s+([\s\S]+)$/.exec(text);
+  const skill = /^\/skill (\S+)(?: --sha256 [a-f0-9]{64})?\s+([\s\S]+)$/.exec(text);
   if (skill) return { name: skill[1], kind: tr('ui.cap.skill'), prompt: skill[2] };
   return null;
 }
@@ -89,6 +90,40 @@ export function localAction(tool, title, tr) {
       .replace('\n過濾詞命中：需你審核確認，放行才執行，拒絕不執行。', '\n' + t('risk'));
   }
   return title;
+}
+
+// Preserve human-readable target and safety/scope warnings. Technical
+// previews and multiline payloads are details, not giant approval headings.
+export function approvalSummary(tool, title, tr) {
+  const localized=localAction(tool,title,tr);
+  const [first,...rest]=localized.split('\n');
+  let head=first, notice=[], detail=[...rest];
+  if (tool==='manage_schedule') {
+    // Effective scope is a security fact, not the agent's raw request.
+    notice=rest; detail=[];
+  } else if (['write_file','str_replace','run_javascript'].includes(tool)) {
+    if (detail[0]===tr('ui.review.instruction')) notice.push(detail.shift());
+    if (tool==='str_replace') {
+      const match=/^(.*?)(?::\s*["“]|：「)/.exec(head);
+      if (match) {detail.unshift(head);head=match[1]}
+    }
+  } else if (tool==='browser_open'||tool==='browser_action') {
+    detail=rest.filter(line=>{
+      if(line===tr('ui.review.risk')||line.startsWith(tr('ui.review.destination')+' · ')){
+        notice.push(line);return false;
+      }
+      return true;
+    });
+  } else if (tool==='goose_remote_settings') {
+    const parts=head.split(' · ');
+    if(parts.length>2){detail.unshift(head);head=parts.slice(0,2).join(' · ')}
+  } else if (tool==='goose_settings_mcp_write') {
+    detail.unshift(head);head=tr('ui.review.mcpConfig');
+  } else if (tool==='remember') {
+    const cut=head.indexOf(' = ');
+    if(cut>=0){detail.unshift(head);head=head.slice(0,cut)}
+  }
+  return {head,notice,detail:detail.join('\n').trim()};
 }
 
 // Present small flat datasets without guessing column meanings or losing rows.

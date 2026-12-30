@@ -1,7 +1,7 @@
 import {Icon} from './icon.jsx';
 import {AppCard} from './app-preview.jsx';
 import {htmlDocument,appPaths} from './preview.mjs';
-import {chatTitle, commandInfo, localAction, resultGrid, workflowReply} from './review.mjs';
+import {chatTitle, commandInfo, approvalSummary, resultGrid, workflowReply} from './review.mjs';
 import React from 'react';
 import {isTableCandidate} from './table-report.mjs';
 
@@ -76,7 +76,6 @@ function MessageBody({user, text, tr, markdown}) {
   if (command) return <div className="command-card">
     <small>{command.kind}</small>
     <div className="command-name">{command.name.replace(/\.(json|ya?ml)$/, '')}</div>
-    {command.prompt && <p>{command.prompt}</p>}
     <details><summary>{tr(command.values ? 'ui.review.raw' : 'ui.review.source')}</summary><pre>{text}</pre></details>
   </div>;
   const workflow = !user && workflowReply(text);
@@ -179,7 +178,8 @@ function Permission({tr, frame, labels, onSelect}) {
   // of paths and JSON.
   const [first, ...rest] = String(toolCall.title || '').split('\n');
   const detail = rest.join('\n').trim();
-  const title = action ? localAction(tool, action.title, tr) : first;
+  const summary = action ? approvalSummary(tool, action.title, tr) : {head:first,notice:[],detail};
+  const title = summary.head;
   const pluginTool = inputLabel(action, tool);
   const tools = view?.revision && rememberPluginTools?.length ? rememberPluginTools : [];
   let input = action?.input;
@@ -194,7 +194,8 @@ function Permission({tr, frame, labels, onSelect}) {
       <div dir="auto">{pluginTool.description}</div>
     </> : <h2 dir="auto">{title}</h2>}
     {labels.plainExplain && <p className="permission-plain">{labels.plainExplain}</p>}
-    {!view && detail && <details className="permission-detail"><summary>{labels.detailToggle}</summary><pre>{detail}</pre></details>}
+    {summary.notice.map((notice,i)=><p key={i} className="permission-notice">{notice}</p>)}
+    {summary.detail && <details className="permission-detail"><summary>{labels.detailToggle}</summary><pre>{summary.detail}</pre></details>}
     {view?.reviewFailed && <p>{t('manual')}</p>}
     {view?.rule && <p>{view.rule}</p>}
     {view?.origins?.map(({purpose, origin, private:isPrivate},i) =>

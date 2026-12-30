@@ -717,3 +717,14 @@ html[data-ui="html"] .design-focus{display:flex;align-items:center;justify-conte
 .design-focus span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .design-focus svg{flex:none}
 @container (max-width: 700px){.design-discussion form:has(.design-focus){display:grid;grid-template-columns:minmax(0,1fr) auto}.design-focus{grid-column:1/-1}}
+
+/* Diagram geometry is deterministic; scroll horizontally on small screens.
+   The SVG is decorative and all cards/steps remain keyboard/text accessible. */
+.project-diagram-scroll{max-width:100%;overflow:auto;border:1px solid var(--line);border-radius:.75rem;margin:.65rem 0;background:var(--bg)}
+.project-diagram{position:relative;color:var(--dim)}
+.project-diagram>svg{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+html[data-ui="html"] .project-diagram .project-diagram-node{position:absolute;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:.3rem;padding:.55rem .65rem;border:1px solid var(--line);border-radius:.6rem;background:var(--panel);text-align:start;color:var(--text);overflow:hidden;font:inherit;box-sizing:border-box}
+.project-diagram-node strong,.project-diagram-node span{font-size:.8rem;line-height:1.2;max-width:100%;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
+.project-diagram-node small,.project-diagram-node span{font-size:.7rem;color:var(--dim)}
+html[data-ui="html"] .project-diagram-node[aria-pressed=true],html[data-ui="html"] .project-diagram-node:focus-visible{outline:2px solid var(--mint);outline-offset:1px}
+html[data-ui="html"] .project-diagram-node[data-kind=condition]{border-color:var(--warning)}

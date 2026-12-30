@@ -60,7 +60,8 @@ export function useAppWorkspace({
   };
   const home = () => go('');
   async function openSession(title, backend, initialize) {
-    if (starting.current || state().active !== id) return;
+    if (starting.current || state().active !== id) return false;
+    let opened=false;
     starting.current = true;
     try {
       await scoped(async () => {
@@ -80,6 +81,7 @@ export function useAppWorkspace({
             await request('_wasm_agent/session/rename', { sessionId, title }).catch(report);
           setSelected({ client, id: sessionId, ...selected });
           setRoute({});
+          opened=true;
         } catch (error) {
           await request('session/load', { sessionId: id, cwd: '/workspace', mcpServers: [] });
           throw error;
@@ -90,6 +92,7 @@ export function useAppWorkspace({
     } finally {
       starting.current = false;
     }
+    return opened;
   }
   async function launch(definition, initial, query) {
     const project = await compile(definition.files);
@@ -99,17 +102,24 @@ export function useAppWorkspace({
       run: await createRun(client, sessionId, { ...definition, parent: id, query }, initial),
     }));
   }
-  function design(source) {
+  function design(source, entry) {
     const title = source ? tr('ui.project.edit') + ' · ' + source.title : tr('ui.project.create');
     return openSession(title, 'local', async (sessionId) => {
       const record = {
         parent: id,
         history: [],
+        ...(entry ? {draft:entry.draft} : {}),
         source: source && { title: source.title, path: source.path, files: source.files },
       };
+      // Explicit ordinary-chat entry carries the current session's approval
+      // mode, rather than silently relaxing it in the new Designer session.
+      if (entry?.mode)
+        await request('session/set_mode',{sessionId,modeId:entry.mode});
       await saveDesign(client, 'conversation:' + sessionId, record);
-      return { design: record };
-    }).catch(report);
+      // The autorun flag is deliberately ephemeral and never saved. Reload
+      // or reopen restores only the user's draft, not a command to execute.
+      return { design: record, startDraft: !!(entry?.autoStart && entry.draft && entry.mode !== 'chat') };
+    }).catch(error=>{report(error);return false;});
   }
   async function persist(design) {
     await saveDesign(client, 'conversation:' + id, design);
@@ -140,6 +150,7 @@ export function useAppWorkspace({
     launch,
     design,
     persist,
+    consumeStart:()=>setSelected(prev=>prev?.id===id&&prev.client===client?{...prev,startDraft:false}:prev),
     leave,
     view,
     current,
@@ -158,7 +169,7 @@ function appConfig(tr, target) {
   };
 }
 
-export function AppWorkspace({ workspace: w, client, tr, remote, target }) {
+export function AppWorkspace({ workspace: w, invokeMiniApp, client, tr, remote, target }) {
   const { page, run, view } = w;
   const destination = target?.join(' · ');
   const config = React.useMemo(() => appConfig(tr, destination), [tr, destination]);
@@ -168,7 +179,7 @@ export function AppWorkspace({ workspace: w, client, tr, remote, target }) {
         client={client}
         tr={tr}
         remote={remote || view.backend === 'goose'}
-        create={() => w.design()}
+        create={() => invokeMiniApp({stage:'entry'})}
         launch={w.launch}
         initialQuery={view.query}
         close={w.home}
@@ -181,6 +192,8 @@ export function AppWorkspace({ workspace: w, client, tr, remote, target }) {
         tr={tr}
         config={config}
         design={w.current.design}
+        startRequested={w.current.startDraft}
+        consumeStart={w.consumeStart}
         persist={w.persist}
         close={w.leave}
         launch={w.launch}
@@ -204,7 +217,7 @@ export function AppWorkspace({ workspace: w, client, tr, remote, target }) {
       title={definition.title}
       tr={tr}
       close={w.leave}
-      edit={() => w.design(definition)}
+      edit={() => invokeMiniApp({stage:'entry',source:definition})}
       chat={() => w.go('chat')}
     />
   );

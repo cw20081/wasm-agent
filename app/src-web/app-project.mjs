@@ -1,5 +1,6 @@
 import { htmlDocument } from './preview.mjs';
 import { delegateAddress } from './acp-mention.mjs';
+import { parseDocument } from 'yaml';
 
 const relative = /^(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.(?:html|css|js|md|json|ya?ml)$/i;
 const installedRecipe = /^\.goose\/recipes\/[a-z0-9_-]+\.(?:json|ya?ml)$/i;
@@ -142,23 +143,125 @@ export async function assemble(markdown, read) {
   return { plan: plan.trim(), actions, source, flow: workflow(flow, actions) };
 }
 
-export function actionCommand(path, { kind, value }, input, servers) {
+export function actionCommand(path, { kind, value }, input, servers, pin) {
   if (kind === 'recipe') {
     check(installedRecipe.test(value) || isProject(path));
     check(input && typeof input === 'object' && !Array.isArray(input));
     const recipe = installedRecipe.test(value)
       ? value
       : path.slice(0, path.lastIndexOf('/') + 1) + value;
-    return '/recipe ' + recipe + ' ' + JSON.stringify(input);
+    if (pin) check(/^[a-f0-9]{64}$/.test(pin.digest));
+    return '/recipe ' + recipe + (pin ? ' --sha256 ' + pin.digest + (pin.allowFileParameters ? ' --allow-file-parameters' : '') : '') + ' ' + JSON.stringify(input);
   }
   check(typeof input === 'string' && input.trim());
-  if (kind === 'skill') return '/skill ' + value + '\n' + input;
+  if (kind === 'skill') {
+    if (pin) check(/^[a-f0-9]{64}$/.test(pin.digest) && !pin.allowFileParameters);
+    return '/skill ' + value + (pin ? ' --sha256 ' + pin.digest : '') + '\n' + input;
+  }
   check(
     kind === 'acp' &&
       !input.trimStart().startsWith('@') &&
       servers.some((server) => server.name === value),
   );
   return delegateAddress(value) + input;
+}
+
+// The app cannot mint an authorization by passing a name, argument, or
+// path from its opaque iframe. Only the host's pinned definition and the
+// session's current policy epoch contribute to the grant identity.
+export const bundledRecipe = ({kind, value}) => kind === 'recipe' &&
+  relative.test(value) && /\.(json|ya?ml)$/.test(value);
+export async function sourceDigest(text) {
+  check(typeof text === 'string');
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
+}
+export function actionGrantKey(app, runtime, action, digest) {
+  const definition = app.run?.definition;
+  if (runtime.remote || !runtime.approvalScope || app.test || app.trustedTemplate ||
+      !app.run?.id || !isProject(definition?.path) || app.origin !== definition.path ||
+      !/^[a-f0-9]{64}$/.test(definition.revision) || !/^[a-f0-9]{64}$/.test(digest) ||
+      !['recipe','skill'].includes(action.kind)) return null;
+  return JSON.stringify([runtime.approvalScope, app.run.id, definition.path,
+    definition.revision, action.kind, action.value, digest]);
+}
+export function activeActionGrants(run, scope) {
+  if (!run || !scope || !Array.isArray(run.progress.actionGrants)) return [];
+  return run.progress.actionGrants.filter(key => {
+    try {
+      const [epoch,id,path,revision,kind,target,digest] = JSON.parse(key);
+      return epoch === scope && id === run.id && path === run.definition.path &&
+        revision === run.definition.revision && ['recipe','skill'].includes(kind) &&
+        typeof target === 'string' && /^[a-f0-9]{64}$/.test(digest);
+    } catch { return false; }
+  });
+}
+// Classify only a well-formed, ordinary recipe. Alias/merge/custom-tag
+// documents fail closed for automatic execution; the native pinned
+// prepare path enforces the actual File restriction on the same bytes.
+export function recipeFileInputs(source) {
+  try {
+    const doc = parseDocument(source, {uniqueKeys:true,merge:false});
+    if (doc.errors.length || doc.warnings.length) return null;
+    const recipe = doc.toJS({maxAliasCount:0});
+    if (!recipe || Array.isArray(recipe) || typeof recipe !== 'object' || Object.hasOwn(recipe,'<<')) return null;
+    if (recipe.parameters === undefined || recipe.parameters === null) return [];
+    if (!Array.isArray(recipe.parameters) || !recipe.parameters.every(p => p &&
+      typeof p.key === 'string' && !Object.hasOwn(p,'<<') &&
+      ['file','string','number','boolean','date','select','choice'].includes(p.input_type))) return null;
+    return recipe.parameters.filter(p=>p.input_type==='file').map(p=>({key:p.key,default:p.default}));
+  } catch { return null; }
+}
+export function recipeFileParameters(source) {
+  const fileInputs=recipeFileInputs(source);
+  return fileInputs === null ? null : fileInputs.length > 0;
+}
+
+// Resolve shared recipe and skill targets from the host's own workspace,
+// not from iframe parameters. Digest is checked again by native execution
+// against the exact bytes it actually parses, closing the time-of-check gap.
+export async function resolveActionPin(app, runtime, action) {
+  if (!app.run || app.test || app.trustedTemplate || runtime.remote || !runtime.workspace ||
+      !isProject(app.run.definition.path) || app.origin !== app.run.definition.path) return null;
+  if (action.kind === 'recipe') {
+    const own = bundledRecipe(action);
+    const path = own ? app.origin.slice(0, app.origin.lastIndexOf('/')+1) + action.value : action.value;
+    let text;
+    if (own) {
+      await verifyRecipe(app.client, app.run.definition, action);
+      text = app.run.definition.files[action.value];
+    } else if (installedRecipe.test(path)) {
+      text = (await runtime.workspace({action:'read',path})).content;
+    } else return null;
+    const digest = await sourceDigest(text);
+    const fileInputs = recipeFileInputs(text);
+    const fileParameters = fileInputs === null ? null : fileInputs.length > 0;
+    return {digest, own, fileParameters, fileInputs, key:actionGrantKey(app,runtime,action,digest)};
+  }
+  if (action.kind !== 'skill') return null;
+  // The catalog uses the same precedence as native /skill, including
+  // built-ins shadowing workspace names. A built-in's rendered identity is
+  // hashed only for the grant key; its immutable compiled source needs no
+  // command pin. Workspace skills are checked again by the native /skill.
+  const catalog = await runtime.workspace({action:'capabilities'});
+  const row = catalog.rows?.find(r => r.kind === 'skill' && r.name === action.value);
+  if (!row) return null;
+  if (row.builtin === true && row.path === 'built-in/' + action.value) {
+    const preview = await runtime.workspace({action:'preview_skill',name:action.value});
+    const digest = await sourceDigest(preview.prompt);
+    return {digest,builtin:true,key:actionGrantKey(app,runtime,action,digest)};
+  }
+  if (row.path !== '.agents/skills/' + action.value + '/SKILL.md' &&
+      row.path !== '.goose/skills/' + action.value + '/SKILL.md') return null;
+  const {content} = await runtime.workspace({action:'read',path:row.path});
+  const digest = await sourceDigest(content);
+  return {digest,builtin:false,key:actionGrantKey(app,runtime,action,digest)};
+}
+
+export function autoAppAction(runtime, action, pin) {
+  return !!pin?.key && ['review','auto'].includes(runtime.mode) &&
+    (action.kind === 'recipe' ? pin.own && pin.fileParameters === false :
+      action.kind === 'skill' && pin.builtin === true);
 }
 
 const stepKinds = new Set([
