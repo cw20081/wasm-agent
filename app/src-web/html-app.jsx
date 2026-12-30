@@ -27,7 +27,7 @@ import {createPluginCalls} from './plugin-calls.mjs';
 import {bindPluginVault,bindToolHost,editorPackage,isEnabledPlugin,packages,watchPackages} from './tool-registry.js';
 import {disconnectTool,awaitToolPort} from './tool-rpc.js';
 import {forgetBinaryState,invokeBinary} from './plugin-binary.js';
-import {SystemOneSettings, ModelRoutesSettings} from './system-one.jsx';
+import {SystemOneRoutingSettings} from './system-one.jsx';
 import {bindProxyMounter} from './proxy-scheme.js';
 import {useCompanions,CompanionSettings} from './companions.jsx';
 import React, {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
@@ -116,6 +116,10 @@ export function HtmlApp({AcpClient, i18n}) {
   const [editorOpen,setEditorOpen]=useState(false),editorDirty=useRef(false);
   const [sidebarCollapsed,setSidebarCollapsed]=useState(false);
   const [listening,setListening]=useState(false),[speaking,setSpeaking]=useState(false),recognition=useRef(null);
+  useEffect(()=>{
+    recognition.current?.stop();recognition.current=null;setListening(false);
+    stopSpeaking();setSpeaking(false);
+  },[data.snapshot?.active,data.client]);
   const [panelRatio,setPanelRatio]=useState(0.48);
   const [resizing,setResizing]=useState(false);
   const layoutRef=useRef(null);
@@ -228,6 +232,7 @@ export function HtmlApp({AcpClient, i18n}) {
   // App chat is scoped to its own run. Never bring a draft from the source
   // conversation into an app session (or send it with a workflow action).
   const appDrafts=useRef(new Map()), draftOwner=useRef('');
+  const designerSubmit=useRef(null);
   useLayoutEffect(()=>{
     if(!data.client){appDrafts.current.clear();draftOwner.current='';return}
     if(apps.loading)return;
@@ -236,7 +241,8 @@ export function HtmlApp({AcpClient, i18n}) {
     const {prompt,compact}=ref.current;
     appDrafts.current.set(draftOwner.current,{prompt,compact});
     draftOwner.current=owner;
-    update(appDrafts.current.get(owner)||{prompt:'',compact:false});
+    historyIndex.current=-1;draft.current='';
+    update(appDrafts.current.get(owner)||{prompt:apps.current?.design?.draft||'',compact:false});
   },[apps.loading,apps.run,apps.id,apps.current,data.client,update]);
   const [jobToOpen,setJobToOpen]=useState(()=>new URLSearchParams(location.hash.slice(1)).get('background'));
   const openBackground=useCallback(async (id,original=false)=>{
@@ -357,17 +363,29 @@ export function HtmlApp({AcpClient, i18n}) {
         update({dialog:''});
         return apps.design(source,{draft,autoStart,mode:current.backend==='local'?current.mode||'smart':undefined});
       },
-      build:async({prompt})=>{
+      build:async({prompt,sessionId,files=[]})=>{
         const current=state();
-        if(current.backend!=='local'||apps.page!=='design'||!apps.current?.design||!prompt)
+        if(current.backend!=='local'||current.active!==sessionId||apps.id!==sessionId||
+          current.mode==='chat'||apps.page!=='design'||!apps.current?.design||!prompt)
           throw Error('ui.project.changeFailed');
-        const answer=await sendTurn({client:ref.current.client,id:current.active,text:prompt});
+        const answer=await sendTurn({client:ref.current.client,id:sessionId,text:prompt,files});
         if(!answer)throw Error('ui.project.changeFailed');
         return answer;
       },
     });
   }
-  const send = () => run(() => sendTurn());
+  const send = () => run(() => {
+    // A visible Designer owns the same composer, but only its build handler
+    // may submit a user turn. Never turn a Designer draft/attachment into an
+    // ordinary or unscoped prompt, even during asynchronous session switches.
+    if (apps.page==='design' && apps.show) {
+      const handler=designerSubmit.current;
+      const id=state().active;
+      if(!handler||handler.id!==id||id!==apps.id||ref.current.busy||ref.current.cloudClosing)return;
+      return handler.submit(ref.current.prompt,attachments[id]||[]);
+    }
+    return sendTurn();
+  });
   const sendTurn = async (task) => {
     const x = ref.current;
     const text = task?.text ?? (x.prompt.startsWith('@"') ? x.prompt : x.prompt.trim());
@@ -380,7 +398,7 @@ export function HtmlApp({AcpClient, i18n}) {
       update({ prompt: '/', status: '' });
       return;
     }
-    const files = task ? [] : attachments[id] || [];
+    const files = task ? task.files || [] : attachments[id] || [];
     if (!text && !files.length) return;
     // Only explicit user Send from an ordinary local conversation can enter
     // the Designer. Internal runtime.send(task), remote ACP, app chat and
@@ -454,7 +472,9 @@ export function HtmlApp({AcpClient, i18n}) {
       if (files.length)
         setAttachments((all) => {
           const next = { ...all };
-          delete next[id];
+          const remaining=(next[id]||[]).filter(file=>!files.includes(file));
+          if(remaining.length)next[id]=remaining;
+          else delete next[id];
           return next;
         });
       if (state().active !== id) return;
@@ -552,8 +572,31 @@ export function HtmlApp({AcpClient, i18n}) {
   };
   const doSession=(method,params)=>run(()=>scoped(async()=>{await request(method,params);refresh();}));
   const appendPath=path=>update(x=>({prompt:x.prompt+(x.prompt?'\n':'')+path}));
-  const upload=files=>run(async()=>{for(const file of files){const path=await ref.current.client.uploadFile(file.name,new Uint8Array(await file.arrayBuffer()));appendPath('/workspace/'+path);}document.getElementById('prompt')?.focus();});
-  const uploadDirectory=files=>run(async()=>{const roots=new Map();for(const file of files){const parts=file.webkitRelativePath.split('/');if(parts.length<2)continue;const name=parts.shift();if(!roots.has(name))roots.set(name,await ref.current.client.uploadRoot(name));await ref.current.client.uploadDirectory(roots.get(name)+'/'+parts.join('/'),new Uint8Array(await file.arrayBuffer()));}for(const root of roots.values())appendPath('/workspace/uploads/'+root);});
+  const upload=files=>run(async()=>{
+    const client=ref.current.client,id=state().active;
+    const owns=()=>ref.current.client===client&&state().active===id;
+    for(const file of files){
+      const bytes=new Uint8Array(await file.arrayBuffer());
+      if(!owns())return;
+      const path=await client.uploadFile(file.name,bytes);
+      if(!owns())return;
+      appendPath('/workspace/'+path);
+    }
+    if(owns())document.getElementById('prompt')?.focus();
+  });
+  const uploadDirectory=files=>run(async()=>{
+    const client=ref.current.client,id=state().active,roots=new Map();
+    const owns=()=>ref.current.client===client&&state().active===id;
+    for(const file of files){
+      const parts=file.webkitRelativePath.split('/');if(parts.length<2)continue;
+      const name=parts.shift();if(!owns())return;
+      if(!roots.has(name))roots.set(name,await client.uploadRoot(name));
+      const bytes=new Uint8Array(await file.arrayBuffer());
+      if(!owns())return;
+      await client.uploadDirectory(roots.get(name)+'/'+parts.join('/'),bytes);
+    }
+    if(owns())for(const root of roots.values())appendPath('/workspace/uploads/'+root);
+  });
   const remoteFiles=(files, mode)=>run(()=>scoped(async()=>{
     const {client,snapshot}=ref.current;
     if (!client || snapshot?.backend !== 'goose') return;
@@ -618,7 +661,7 @@ export function HtmlApp({AcpClient, i18n}) {
   }
 
   function handlePromptKey(event) {
-    if (event.isComposing || event.nativeEvent.isComposing) return;
+    if (event.isComposing || event.nativeEvent.isComposing || event.keyCode===229) return;
     const {key, shiftKey, currentTarget} = event;
     if (!shiftKey && mentions.length && (key === 'Tab' || key === 'Enter')) {
       event.preventDefault();
@@ -630,17 +673,20 @@ export function HtmlApp({AcpClient, i18n}) {
       send();
       return;
     }
-    const previous = key === 'ArrowUp' && currentTarget.selectionStart === 0 && history.current.length > 0;
+    const drafts = apps.page==='design' && apps.current?.design
+      ? apps.current.design.history.filter(entry=>entry.user).map(entry=>entry.text)
+      : history.current;
+    const previous = key === 'ArrowUp' && currentTarget.selectionStart === 0 && drafts.length > 0;
     const next = key === 'ArrowDown' && currentTarget.selectionEnd === data.prompt.length && historyIndex.current >= 0;
     if (!previous && !next) return;
     event.preventDefault();
     if (historyIndex.current < 0) {
       draft.current = data.prompt;
-      historyIndex.current = history.current.length;
+      historyIndex.current = drafts.length;
     }
     const index = Math.max(0, historyIndex.current + (previous ? -1 : 1));
-    historyIndex.current = index < history.current.length ? index : -1;
-    update({prompt: history.current[index] ?? draft.current});
+    historyIndex.current = index < drafts.length ? index : -1;
+    update({prompt: drafts[index] ?? draft.current});
   }
 
   const acpServer=data.acp.servers.find(server=>server.id===data.acp.selected);
@@ -785,7 +831,7 @@ export function HtmlApp({AcpClient, i18n}) {
   const dragLeave=e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.classList.remove('file-drag');};
   const dropFiles=e=>{e.currentTarget.classList.remove('file-drag');if(!e.dataTransfer?.types.includes('Files'))return;e.preventDefault();const items=[...e.dataTransfer.items].filter(item=>item.kind==='file').map(item=>({entry:item.webkitGetAsEntry?.(),file:item.getAsFile()}));const files=items.filter(item=>!item.entry?.isDirectory).map(item=>item.file).filter(Boolean);if(files.length)stageFiles(files);const dirs=items.filter(item=>item.entry?.isDirectory);if(dirs.length)run(async()=>{const x=ref.current;if(x.snapshot?.backend==='goose')throw Error(tr('ui.choose_upload_folder_to_remote_workspace.81b8384c'));for(const {entry} of dirs){const root=await x.client.uploadRoot(entry.name);const walk=async(dir,prefix)=>{const reader=dir.createReader();for(;;){const children=await new Promise((resolve,reject)=>reader.readEntries(resolve,reject));if(!children.length)break;for(const child of children){const path=prefix+'/'+child.name;if(child.isDirectory)await walk(child,path);else{const file=await new Promise((resolve,reject)=>child.file(resolve,reject));await x.client.uploadDirectory(path,new Uint8Array(await file.arrayBuffer()));}}}};await walk(entry,root);if(ref.current.client===x.client&&ref.current.snapshot?.active===x.snapshot.active)appendPath('/workspace/uploads/'+root);}});};
 
-  function decorate(node){
+  function decorate(node, composerOptions){
     if(s.backend==='local'&&node==='ui.describe_a_task_inspect_files_or.a21502b8')return tr('ui.describe_a_task_inspect_files_or_delegate_work_changes_.a21502b8');
     if(typeof node==='string'){const trimmed=node.trim();return trimmed?node.replace(trimmed,tr(trimmed)):node;}
     if(!React.isValidElement(node))return node;
@@ -794,6 +840,16 @@ export function HtmlApp({AcpClient, i18n}) {
     if(node.props.id==='provider-dialog')return <ProviderDialog bases={JSON.parse(AcpClient.documentBases())} edit={data.providerAction==='edit'}
       apply={patch=>update(x=>({providerOriginal:{},provider:{...x.provider,...patch}}))} setup={data.providerAction==='setup'} opened={data.dialog==='provider-dialog'} close={()=>update({dialog:ref.current.providerAction==='setup'?'':'settings',provider:{...ref.current.provider,secret:''}})} save={saveProvider} provider={data.provider} set={setProvider} setKind={kind=>update(x=>({provider:{...x.provider,...(x.provider.privateMode?{privateMode:false,secret:'',auth:true}:{}),kind,url:defaults[kind],context:'',model:kind==='chatgptplan'?'auto':kind==='cloudflaredecision'?'@cf/cloudflare/clef-2':''}}))} chooseCatalog={index=>{if(index===''){setProvider('catalog','');return;}const c=catalog[Number(index)].config;update(x=>({providerOriginal:c,provider:{...x.provider,catalog:index,kind:c.kind,url:c.base_url,model:c.model,context:c.context_limit??'',auth:c.requires_auth!==false}}));}} catalog={catalog} tr={tr} status={data.status}/>;
     const props={...controls[node.props.id]};
+    if(composerOptions?.designer){
+      const id=node.props.id;
+      if(['prompt','mode','effort','upload','upload-directory'].includes(id))
+        props.disabled=!!props.disabled||composerOptions.disabled;
+      if(id==='prompt')props['aria-label']=composerOptions.placeholder;
+      if(id==='send'){
+        props.disabled=!!props.disabled||composerOptions.sendDisabled;
+        props.className='design-send';
+      }
+    }
     if(node.props.id==='prompt' && data.compact && s.backend==='local'){
       const info=commandInfo(data.prompt,tr);
       if(info?.values) return <React.Fragment key="workflow">
@@ -807,7 +863,8 @@ export function HtmlApp({AcpClient, i18n}) {
     }
     if(node.type==='option'&&['none','minimal','low','medium','high','xhigh'].includes(node.props.children)){props.value=node.props.children;props.children=tr({none:'ui.none.da5930e5',minimal:'ui.minimal.8b5f2a61',low:'ui.low.aa9e366f',medium:'ui.medium.a567bdaa',high:'ui.high.b1c27820',xhigh:'ui.extra_high.8672864e'}[node.props.children]);}
     for(const attr of ['aria-label','placeholder','title'])if(typeof node.props[attr]==='string')props[attr]=tr(node.props[attr]);
-    let children=Object.hasOwn(props,'children')?props.children:React.Children.map(node.props.children,decorate);
+    if(composerOptions?.designer&&node.props.id==='prompt')props.placeholder=composerOptions.placeholder;
+    let children=Object.hasOwn(props,'children')?props.children:React.Children.map(node.props.children,child=>decorate(child,composerOptions));
     if(node.props.id==='empty-state'&&s.backend==='local')children=<>
       <svg className="welcome-mark" viewBox="0 0 48 48" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinejoin="round">
         <path d="M24 3 44 14 24 25 4 14Z"/><path d="m4 24 20 11 20-11M4 34l20 11 20-11"/>
@@ -856,7 +913,7 @@ export function HtmlApp({AcpClient, i18n}) {
       ];
       children=<Tabs defaultValue="models" keepMounted={false}>
         <Tabs.List>{tabs.map(([value,label])=><Tabs.Tab key={value} value={value}>{tr(label)}</Tabs.Tab>)}</Tabs.List>
-        <Tabs.Panel value="models"><h3>{tr('ui.system_one.system2_title')}</h3>{field('settings-models')}{data.client&&<ProviderBudget client={data.client} locale={data.prefs.locale}/>}{data.client&&<SystemOneSettings key={data.providerRevision||0} request={settingsRequest} tr={tr}/>}{data.client&&<ModelRoutesSettings key={'routes-'+(data.providerRevision||0)} request={settingsRequest} tr={tr}/>}</Tabs.Panel>
+        <Tabs.Panel value="models"><h3>{tr('ui.system_one.system2_title')}</h3>{field('settings-models')}{data.client&&<ProviderBudget client={data.client} locale={data.prefs.locale}/>}{data.client&&<SystemOneRoutingSettings key={data.providerRevision||0} request={settingsRequest} tr={tr}/>}</Tabs.Panel>
         <Tabs.Panel value="chat"><section className="settings-block">
           <Select label={tr('ui.permissions.2133803e')} value={s.mode||'smart'} comboboxProps={{withinPortal:false}}
             data={snapshotMode.map(mode=>({value:mode.id,label:tr(mode.name)}))}
@@ -942,13 +999,22 @@ export function HtmlApp({AcpClient, i18n}) {
       const nodes=React.Children.toArray(node.props.children);
       const composer=nodes.find(child=>React.isValidElement(child)&&child.props.className==='composer');
       const conversation=nodes.filter(child=>child!==composer);
-      children=<><div className="conversation-scroll" onScroll={e=>{const el=e.currentTarget;scroll.current.follow=el.scrollHeight-el.scrollTop-el.clientHeight<60;}}>{conversation.map(decorate)}{(s.running||!!data.optimistic[s.active])&&<div className="agent-running" role="status" aria-live="polite"><span>{tr(data.pending.length?'ui.running.waiting_approval':(s.details||[]).some(d=>d.status==='running'&&d.kind==='tool')?'ui.running.tool':'ui.running.waiting_model')}</span><span className="agent-running-dots" aria-hidden="true"><i/><i/><i/></span></div>}</div><div className="composer-dock">{decorate(composer)}</div></>;
+      children=<><div className="conversation-scroll" onScroll={e=>{const el=e.currentTarget;scroll.current.follow=el.scrollHeight-el.scrollTop-el.clientHeight<60;}}>{conversation.map(child=>decorate(child))}{(s.running||!!data.optimistic[s.active])&&<div className="agent-running" role="status" aria-live="polite"><span>{tr(data.pending.length?'ui.running.waiting_approval':(s.details||[]).some(d=>d.status==='running'&&d.kind==='tool')?'ui.running.tool':'ui.running.waiting_model')}</span><span className="agent-running-dots" aria-hidden="true"><i/><i/><i/></span></div>}</div><div className="composer-dock">{decorate(composer)}</div></>;
 
       if(active && apps.loading)children=<p role="status">{tr('ui.cap.loading')}</p>;
       else if(active && apps.show) {
         const permission=conversation.find(child=>child?.props?.id==='permissions');
+        const settings=conversation.find(child=>child?.props?.id==='settings');
         children=<>
-          <AppWorkspace key={s.active} workspace={apps} invokeMiniApp={invokeMiniApp} client={data.client} tr={tr} remote={remote} target={target}/>
+          {settings&&decorate(settings)}
+          <AppWorkspace key={s.active} workspace={apps} invokeMiniApp={invokeMiniApp} client={data.client} tr={tr} remote={remote} target={target}
+            composer={options=>decorate(composer,options)}
+            composerReady={draftOwner.current===apps.id}
+            designerSubmit={designerSubmit}
+            message={data.prompt}
+            setMessage={prompt=>{if(ref.current.client===data.client&&state().active===s.active)update({prompt,compact:false});}}
+            attachmentCount={(attachments[s.active]||[]).length}
+            sendDraft={send}/>
           {permission&&decorate(permission)}
         </>;
       } else if(active && apps.run){
@@ -957,8 +1023,10 @@ export function HtmlApp({AcpClient, i18n}) {
     }
     if(node.props.className==='controls'){
       const list=React.Children.toArray(node.props.children);
-      const pick=(ids)=>list.filter(n=>React.isValidElement(n)&&ids.includes(n.props.id||n.props.htmlFor)).map(decorate);
-      children=<><Popover position="top-start" withArrow shadow="md"><Popover.Target><ActionIcon variant="light" radius="xl" size="lg" aria-label={tr('ui.files.a11ac5ef')}><Icon name="plus"/></ActionIcon></Popover.Target><Popover.Dropdown className="composer-framework-popover">{documentsButton}{shelfButton}{s.backend==='goose'?<>
+      const pick=(ids)=>list.filter(n=>React.isValidElement(n)&&ids.includes(n.props.id||n.props.htmlFor)).map(n=>decorate(n,composerOptions));
+      const blocked=!!composerOptions?.disabled;
+      const actionButton=button=>blocked?React.cloneElement(button,{disabled:true}):button;
+      children=<><Popover position="top-start" withArrow shadow="md"><Popover.Target><ActionIcon variant="light" radius="xl" size="lg" disabled={blocked} aria-label={tr('ui.files.a11ac5ef')}><Icon name="plus"/></ActionIcon></Popover.Target><Popover.Dropdown className="composer-framework-popover">{actionButton(documentsButton)}{actionButton(shelfButton)}{s.backend==='goose'?<>
         {[
           ['attach',tr('ui.attach_to_remote_message.ed96fc00')],
           ['upload',tr('ui.upload_files_to_remote_workspace.fef11d27')],
@@ -967,23 +1035,25 @@ export function HtmlApp({AcpClient, i18n}) {
           <input type="file" hidden multiple webkitdirectory={kind==='directory'?'':undefined}
             onChange={e=>{remoteFiles([...e.currentTarget.files],kind);e.currentTarget.value='';}}/>
         </label>)}
-      </>:<>{capabilitiesButton}{reportButton}{pick(['upload','upload-directory'])}</>}</Popover.Dropdown></Popover><Popover position="top-start" withArrow shadow="md" onChange={opened=>{if(opened){update({modelQuery:''});loadModels();}else modelCombo.closeDropdown();}}><Popover.Target><Button variant="subtle" className="model-menu-trigger" size="xs" rightSection={<Icon name="chevron"/>}>{data.model||tr('ui.model.c98e118e')}</Button></Popover.Target><Popover.Dropdown className="composer-framework-popover"><Combobox store={modelCombo} withinPortal={false} onDropdownOpen={()=>{if(!ref.current.catalog.length)loadModels();}} onOptionSubmit={value=>{modelCombo.closeDropdown();update({model:value});applyModel(value,ref.current.effort);}}><Combobox.Target><TextInput id="model" label={tr('ui.model.c98e118e')} value={data.model} disabled={locked||busy} autoComplete="off" rightSection={data.catalogLoading?<Loader size="xs"/>:<Combobox.Chevron/>} onFocus={()=>modelCombo.openDropdown()} onClick={()=>modelCombo.openDropdown()} onChange={e=>{update({model:e.currentTarget.value,modelQuery:e.currentTarget.value});modelCombo.openDropdown();}} onKeyDown={e=>{if(e.key==='Enter'&&(!modelCombo.dropdownOpened||modelCombo.getSelectedOptionIndex()<0)){e.preventDefault();modelCombo.closeDropdown();applyModel(ref.current.model,ref.current.effort);}}}/></Combobox.Target><Combobox.Dropdown><Combobox.Options>{data.catalog.filter(m=>!data.modelQuery||m.name.toLowerCase().includes(data.modelQuery.toLowerCase())||m.id.toLowerCase().includes(data.modelQuery.toLowerCase())).map(m=><Combobox.Option value={m.id} key={m.id}>{m.name}</Combobox.Option>)}{!data.catalog.length&&<Combobox.Empty>{data.catalogLoading?tr('ui.loading.1145661d'):data.catalogError||tr('ui.no_models_available.354792fa')}</Combobox.Empty>}</Combobox.Options></Combobox.Dropdown></Combobox>{pick(['effort'])}</Popover.Dropdown></Popover><div className="composer-spacer"/><VoiceButtons tr={tr} locale={data.prefs.locale} disabled={locked} listening={listening} speaking={speaking} onToggleListen={()=>{if(listening){recognition.current?.stop();setListening(false);return;}const handle=startRecognition({lang:data.prefs.locale==='en'?'en-US':'zh-TW',onText:text=>update(x=>({prompt:x.prompt?x.prompt+' '+text:text})),onError:()=>setListening(false),onEnd:()=>setListening(false)});if(handle){recognition.current=handle;setListening(true);}}} onToggleSpeak={()=>{if(speaking){stopSpeaking();setSpeaking(false);return;}const last=[...(s.transcript||[])].reverse().find(([user])=>!user)?.[1]||data.stream;if(speak(last,{lang:data.prefs.locale==='en'?'en-US':'zh-TW',onEnd:()=>setSpeaking(false)}))setSpeaking(true);}}/>{pick(['mode','cancel','send'])}</>;
+      </>:<>{actionButton(capabilitiesButton)}{actionButton(reportButton)}{pick(['upload','upload-directory'])}</>}</Popover.Dropdown></Popover><Popover position="top-start" withArrow shadow="md" onChange={opened=>{if(opened){update({modelQuery:''});loadModels();}else modelCombo.closeDropdown();}}><Popover.Target><Button variant="subtle" disabled={blocked} className="model-menu-trigger" size="xs" rightSection={<Icon name="chevron"/>}>{data.model||tr('ui.model.c98e118e')}</Button></Popover.Target><Popover.Dropdown className="composer-framework-popover"><Combobox store={modelCombo} withinPortal={false} onDropdownOpen={()=>{if(!ref.current.catalog.length)loadModels();}} onOptionSubmit={value=>{modelCombo.closeDropdown();update({model:value});applyModel(value,ref.current.effort);}}><Combobox.Target><TextInput id="model" label={tr('ui.model.c98e118e')} value={data.model} disabled={locked||busy||blocked} autoComplete="off" rightSection={data.catalogLoading?<Loader size="xs"/>:<Combobox.Chevron/>} onFocus={()=>modelCombo.openDropdown()} onClick={()=>modelCombo.openDropdown()} onChange={e=>{update({model:e.currentTarget.value,modelQuery:e.currentTarget.value});modelCombo.openDropdown();}} onKeyDown={e=>{if(e.key==='Enter'&&(!modelCombo.dropdownOpened||modelCombo.getSelectedOptionIndex()<0)){e.preventDefault();modelCombo.closeDropdown();applyModel(ref.current.model,ref.current.effort);}}}/></Combobox.Target><Combobox.Dropdown><Combobox.Options>{data.catalog.filter(m=>!data.modelQuery||m.name.toLowerCase().includes(data.modelQuery.toLowerCase())||m.id.toLowerCase().includes(data.modelQuery.toLowerCase())).map(m=><Combobox.Option value={m.id} key={m.id}>{m.name}</Combobox.Option>)}{!data.catalog.length&&<Combobox.Empty>{data.catalogLoading?tr('ui.loading.1145661d'):data.catalogError||tr('ui.no_models_available.354792fa')}</Combobox.Empty>}</Combobox.Options></Combobox.Dropdown></Combobox>{pick(['effort'])}</Popover.Dropdown></Popover><div className="composer-spacer"/><VoiceButtons tr={tr} locale={data.prefs.locale} disabled={locked||blocked} listening={listening} speaking={speaking} onToggleListen={()=>{if(listening){recognition.current?.stop();setListening(false);return;}const client=data.client,id=s.active;const handle=startRecognition({lang:data.prefs.locale==='en'?'en-US':'zh-TW',onText:text=>{if(ref.current.client===client&&state().active===id)update(x=>({prompt:x.prompt?x.prompt+' '+text:text}));},onError:()=>setListening(false),onEnd:()=>setListening(false)});if(handle){recognition.current=handle;setListening(true);}}} onToggleSpeak={()=>{if(speaking){stopSpeaking();setSpeaking(false);return;}const last=[...(s.transcript||[])].reverse().find(([user])=>!user)?.[1]||data.stream;if(speak(last,{lang:data.prefs.locale==='en'?'en-US':'zh-TW',onEnd:()=>setSpeaking(false)}))setSpeaking(true);}}/>{pick(['mode','cancel','send'])}</>;
     }
     if(node.props.className==='composer'){
       const queued=attachments[s.active]||[];
       const context=s.backend==='local'?s.context_usage:null;
       const number=new Intl.NumberFormat(data.prefs.locale==='en'?'en':'zh-TW');
-      Object.assign(props,{onDragEnter:dragEnter,onDragOver:dragEnter,onDragLeave:dragLeave,onDrop:dropFiles});
-      children=<>{queued.length>0&&<div className="queued-attachments">
-        {queued.map((file,index)=><div className="attachment-card" key={index}>{file.preview?<img src={file.preview} alt={file.name}/>:<details><summary><Icon name="file"/> {file.name}</summary>{file.file?.type==='text/plain'&&<TextPreview file={file.file}/>}</details>}<button type="button" disabled={busy} aria-label={file.name+' · '+tr('ui.remove.6135d415')} onClick={()=>setAttachments(all=>({...all,[s.active]:all[s.active].filter((_,i)=>i!==index)}))}><Icon name="close"/></button></div>)}
+      const drop=event=>{if(composerOptions?.disabled){event.currentTarget.classList.remove('file-drag');event.preventDefault();return;}dropFiles(event);};
+      const drag=event=>{if(!composerOptions?.disabled)dragEnter(event);else if(event.dataTransfer?.types.includes('Files'))event.preventDefault();};
+      Object.assign(props,{onDragEnter:drag,onDragOver:drag,onDragLeave:dragLeave,onDrop:drop});
+      children=<>{composerOptions?.leading}{queued.length>0&&<div className="queued-attachments">
+        {queued.map((file,index)=><div className="attachment-card" key={index}>{file.preview?<img src={file.preview} alt={file.name}/>:<details><summary><Icon name="file"/> {file.name}</summary>{file.file?.type==='text/plain'&&<TextPreview file={file.file}/>}</details>}<button type="button" disabled={busy||composerOptions?.disabled} aria-label={file.name+' · '+tr('ui.remove.6135d415')} onClick={()=>setAttachments(all=>({...all,[s.active]:all[s.active].filter((_,i)=>i!==index)}))}><Icon name="close"/></button></div>)}
       </div>}
       {mentions.length>0&&<div className="slash-options" aria-label="ACP">
-        {mentions.map(server=><Button type="button" key={server.id} size="compact-sm" variant="subtle"
+        {mentions.map(server=><Button type="button" key={server.id} size="compact-sm" variant="subtle" disabled={composerOptions?.disabled}
           onClick={()=>chooseDelegate(server)}>@{server.name}</Button>)}
       </div>}
       {(commandOptions.length>0||commandReply)&&<div className="slash-options" aria-label={tr('ui.slash_commands.52dbd41a')}>
         {commandReply&&(commandReply.includes('\n')?<details className="collapsed-block"><summary>{tr('ui.collapse.command_result',{count:commandReply.split('\n').length})}</summary><pre>{commandReply}</pre></details>:<pre>{commandReply}</pre>)}
-        {commandOptions.map(command=><Button key={command.name} aria-label={command.name} size="compact-sm" variant="subtle"
+        {commandOptions.map(command=><Button key={command.name} aria-label={command.name} size="compact-sm" variant="subtle" disabled={composerOptions?.disabled}
           title={command.description||undefined}
           onClick={()=>{insertCommand(command.name+command.suffix);setCommands([]);}}>{command.name}{command.description&&<span className="slash-description">{tr(command.description)}</span>}</Button>)}
       </div>}
@@ -1001,11 +1071,11 @@ export function HtmlApp({AcpClient, i18n}) {
         {data.client&&<ProviderBudget client={data.client} locale={data.prefs.locale} compact/>}
       </details>}
       {children}</>;
-      return <React.Fragment key="composer-area">{s.backend==='local'&&<TaskPlan plan={s.task_plan} tr={tr} busy={busy} onOpen={sessionId=>doSession('session/load',{sessionId,cwd:'/workspace',mcpServers:[]})}/>}{React.cloneElement(node,props,children)}</React.Fragment>;
+      return <React.Fragment key="composer-area">{s.backend==='local'&&<TaskPlan plan={s.task_plan} tr={tr} busy={busy||composerOptions?.disabled} onOpen={sessionId=>doSession('session/load',{sessionId,cwd:'/workspace',mcpServers:[]})}/>}{React.cloneElement(node,props,children)}</React.Fragment>;
     }
     delete props.children;
     if(node.type==='button'&&['settings-close','activity-close'].includes(node.props.id))return <ActionIcon {...node.props} {...props} aria-label={tr('ui.off.c7fdddf7')} variant="subtle"><Icon name="close"/></ActionIcon>;
-    if(node.type==='button'&&['send','cancel'].includes(node.props.id))return <ActionIcon {...node.props} {...props} aria-label={tr(node.props.id==='send'?'ui.send.c5636489':'ui.stop.ca4d973c')} title={tr(node.props.id==='send'?'ui.send.c5636489':'ui.stop.ca4d973c')} variant={node.props.id==='send'?'filled':'subtle'} radius="xl" size="lg"><Icon name={node.props.id}/></ActionIcon>;
+    if(node.type==='button'&&['send','cancel'].includes(node.props.id))return <ActionIcon {...node.props} {...props} aria-label={tr(node.props.id==='send'?'ui.send.c5636489':'ui.stop.ca4d973c')} title={tr(node.props.id==='send'?'ui.send.c5636489':'ui.stop.ca4d973c')} variant={node.props.id==='send'?'filled':'subtle'} type="button" radius="xl" size="lg"><Icon name={node.props.id}/></ActionIcon>;
     if(node.type==='button'&&['new-session','new-server-session','settings-toggle','activity-toggle','lock'].includes(node.props.id))return <Button {...node.props} {...props} variant={node.props.id==='send'?'filled':'subtle'} size="compact-sm">{children}</Button>;
     if(Object.hasOwn(props,'value'))props.defaultValue=undefined;
     if(Object.hasOwn(props,'checked'))props.defaultChecked=undefined;

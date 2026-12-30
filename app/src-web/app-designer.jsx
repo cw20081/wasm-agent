@@ -1,5 +1,4 @@
-import React, { useContext, useEffect, useRef, useState } from 'react';
-import { Textarea } from '@mantine/core';
+import React, { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from './icon.jsx';
 import { AppWindow } from './app-preview.jsx';
 import { compile, revisionOf } from './app-session.mjs';
@@ -22,12 +21,10 @@ function visibleAnswer(answer, fallback) {
     .trim();
   return clean || fallback;
 }
-export function AppDesigner({ client, tr, design, persist, config, launch, close, startRequested, consumeStart }) {
+export function AppDesigner({ client, tr, design, persist, config, launch, close, startRequested, consumeStart, sessionId, composer, composerReady, designerSubmit, message, setMessage, attachmentCount, sendDraft }) {
   const runtime = useContext(ProjectContext);
   const t = (key) => tr('ui.project.' + key);
-  const [message, setMessage] = useState(design.draft || '');
   const [focus, setFocus] = useState(design.focus ?? null);
-  const input = useRef(null);
   const sendLock=useRef(false);
   const autoHandled=useRef(false);
   const [busy, setBusy] = useState(false);
@@ -61,14 +58,14 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
   const edited = !!design.source || design.edited;
   const [launching, setLaunching] = useState(false);
   useEffect(() => {
-    if (busy || launching || (message === (design.draft || '') && focus === (design.focus ?? null)))
+    if (!composerReady || busy || launching || (message === (design.draft || '') && focus === (design.focus ?? null)))
       return;
     const timer = setTimeout(
       () => persist({ ...design, focus, draft: message }).catch(() => setError(tr('ui.shelf.failed'))),
       400,
     );
     return () => clearTimeout(timer);
-  }, [design, message, focus, busy, launching]);
+  }, [design, message, focus, busy, launching, composerReady]);
   useEffect(() => {
     let live = true;
     if (current)
@@ -86,10 +83,10 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [design.history, busy]);
-  async function send(e) {
-    e?.preventDefault();
-    const text = message.trim();
-    if (!text || disabled || sendLock.current) return;
+  async function send(draft, files=[]) {
+    const original = draft.trim();
+    const text = original || (files.length ? t('attachmentRequest') : '');
+    if (!text || disabled || runtime.mode==='chat' || sendLock.current) return;
     sendLock.current=true;
     const selected = focus && project?.flow[focus - 1];
     const request = {
@@ -115,9 +112,9 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
       };
       await persist(pending);
       setFocus(null);
-      const draft=draftPath(path);
-      setPlanPath(draft);
-      const answer = await runtime.miniApp({stage:'build',prompt:instructions(path,text,project,focus,draft)});
+      const plan=draftPath(path);
+      setPlanPath(plan);
+      const answer = await runtime.miniApp({stage:'build',sessionId,files,prompt:instructions(path,text,project,focus,plan)});
       let latest;
       try {
         const { files, plan } = await readProject(client, path);
@@ -141,21 +138,30 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
       });
     } catch {
       setError(t('changeFailed'));
-      setMessage(text);
+      setMessage(original);
     } finally {
       sendLock.current=false;
       setBusy(false);
     }
   }
   const disabled =
-    busy || launching || !runtime.available || (!!current && project?.files !== current.files);
+    !composerReady || busy || launching || !runtime.available || (!!current && project?.files !== current.files);
+  // The general composer and its modal Run actions use this sole build
+  // entrypoint. Register only the current Designer session, and remove
+  // the handler if it unmounts or another conversation takes ownership.
+  useLayoutEffect(()=>{
+    const handler={id:sessionId,submit:send};
+    designerSubmit.current=handler;
+    return ()=>{if(designerSubmit.current===handler)designerSubmit.current=null;};
+  });
+
   // User clicked Send in the source conversation. Run exactly once only
   // after this Designer is mounted, ready, and still owns the request.
   useEffect(()=>{
-    if(!startRequested||autoHandled.current||disabled||!message.trim())return;
+    if(!startRequested||autoHandled.current||disabled||runtime.mode==='chat'||!message.trim())return;
     autoHandled.current=true;
     consumeStart?.();
-    send();
+    sendDraft();
   },[startRequested,disabled,message]);
   async function openRun() {
     setLaunching(true);
@@ -227,48 +233,26 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
             {busy && <p role="status">{t('discussing')}</p>}
             {error && <p role="alert">{error}</p>}
           </div>
-          <form onSubmit={send}>
-            {focus && project?.flow[focus - 1] && (
-              <button
-                type="button"
-                className="design-focus"
-                aria-label={t('focusClear')}
-                disabled={busy}
-                onClick={() => setFocus(null)}
-              >
-                <span>
-                  {t('focus')} {focus} · {tr(project.flow[focus - 1].label)}
-                </span>
-                <Icon name="close" size={15} />
-              </button>
-            )}
-            <Textarea
-              ref={input}
-              autosize
-              minRows={2}
-              maxRows={7}
-              value={message}
-              disabled={busy || launching}
-              onChange={(e) => setMessage(e.currentTarget.value)}
-              placeholder={t('requestChange')}
-              aria-label={t('requestChange')}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229)
-                  send(e);
-              }}
-            />
-            <div>
-              {busy ? (
-                <button type="button" onClick={() => client.cancel()}>
-                  {tr('ui.cancel.2cd0f3be')}
+          {runtime.mode==='chat' && <p className="design-muted" role="status">{t('chatOnly')}</p>}
+          <div className="design-composer">
+            {composer({
+              designer:true,
+              disabled,
+              sendDisabled:disabled||runtime.mode==='chat'||(!message.trim()&&!attachmentCount),
+              placeholder:t('requestChange'),
+              leading:focus && project?.flow[focus - 1] ? (
+                <button
+                  type="button"
+                  className="design-focus"
+                  aria-label={t('focusClear')}
+                  disabled={disabled}
+                  onClick={()=>setFocus(null)}>
+                  <span>{t('focus')} {focus} · {tr(project.flow[focus - 1].label)}</span>
+                  <Icon name="close" size={15} />
                 </button>
-              ) : (
-                <button className="design-send" type="submit" disabled={!message.trim() || disabled}>
-                  {tr('ui.send.c5636489')} <Icon name="send" size={16} />
-                </button>
-              )}
-            </div>
-          </form>
+              ) : null,
+            })}
+          </div>
         </section>
         <section className="design-view">
           <nav>
@@ -310,7 +294,7 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
               select={busy ? undefined : (step) => {
                 if (disabled) return;
                 setFocus(step === focus ? null : step);
-                input.current?.focus({ preventScroll: true });
+                document.querySelector('.design-composer #prompt')?.focus({ preventScroll: true });
               }}
             />
           </div>

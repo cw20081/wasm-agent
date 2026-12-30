@@ -118,10 +118,13 @@ fn main() {
         let mut cheap = llm::ProviderConfig::new(llm::ProviderKind::OpenAi, "cheap-model");
         cheap.base_url = format!("{origin}/cheap/v1");
         cheap.context_limit = Some(128000);
+        let mut decision = llm::ProviderConfig::new(llm::ProviderKind::OpenAi, "decision-model");
+        decision.base_url = format!("{origin}/decision/systemone");
         let entries = [
             ("default", "Main", cfg.clone(), "p5-fake-api-key"),
             ("strong", "Strong", strong, "strong-fake-key"),
             ("cheap", "Cheap", cheap, "cheap-fake-key"),
+            ("decision", "Decision", decision, "decision-fake-key"),
         ];
         for (id, _name, profile_cfg, key) in &entries {
             file.blobs.insert(
@@ -156,10 +159,10 @@ fn main() {
         let routes = serde_json::json!({
             "enabled": true,
             "routes": {
-                "high": {"profile": "strong", "model": "strong-model"},
-                "low": {"profile": "cheap", "model": "cheap-model"},
+                "high": {"profile": "strong", "model": "strong-model", "capabilities":{"toolCalling":true}},
+                "low": {"profile": "cheap", "model": "cheap-model", "capabilities":{"toolCalling":true}},
             },
-            "fallback": {"profile": "cheap", "model": "cheap-model"},
+            "fallback": {"profile": "cheap", "model": "cheap-model", "capabilities":{"toolCalling":true}},
         });
         file.blobs.insert(
             "model_routes".into(),
@@ -167,6 +170,8 @@ fn main() {
                 .seal("model_routes", &serde_json::to_vec(&routes).unwrap())
                 .unwrap(),
         );
+        let system_one = serde_json::json!({"enabled":true,"profile":"decision","model":"decision-model"});
+        file.blobs.insert("system_one".into(),vault.seal("system_one",&serde_json::to_vec(&system_one).unwrap()).unwrap());
     }
     if std::env::args().any(|arg| arg == "--locale=en") {
         let prefs = serde_json::json!({"locale": "en", "light": false, "idle_minutes": 15});

@@ -16,6 +16,23 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
   await page.fill('#key', fix.recovery);
   await page.click('#recovery');
   await page.waitForSelector('#prompt');
+  const modelDecisions = [];
+  await page.route('**/decision/systemone', async route => {
+    const request=route.request(), body=request.postDataJSON();
+    assert.equal(body.model,'decision-model');
+    assert.equal(request.headers().authorization,'Bearer decision-fake-key');
+    const answers={};
+    for(const [name,question] of Object.entries(body.questions)){
+      const options=Object.keys(question.criteria);
+      const choose=name==='model_route'
+        ? (String(body.state).includes('Analyze')?'high':'low')
+        : 'system2';
+      const choice=options.includes(choose)?choose:options[0];
+      answers[name]={choice,probabilities:Object.fromEntries(options.map(option=>[option,option===choice?1:0]))};
+      if(name==='model_route') modelDecisions.push(choice);
+    }
+    return route.fulfill({json:{answers}});
+  });
   await page.route('**/v1/chat/completions', async route => {
     const request = route.request();
     const body = request.postDataJSON();
@@ -53,11 +70,12 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
     has: page.getByRole('heading', { name: 'Choose models by task type (across providers)' }),
   });
   const lowProfile = settings.getByLabel(/Low-end tasks/);
-  const lowModel = settings.getByLabel('Model', {exact:true}).nth(1);
+  const lowModel = settings.getByLabel(/Model ID/).nth(1);
   await lowProfile.selectOption('strong');
-  assert.equal(await lowModel.inputValue(), '', 'Changing profiles must clear the previous model override');
+  assert.equal(await lowModel.inputValue(), 'strong-model', 'Selecting a profile explicitly fills its saved model ID');
   await lowProfile.selectOption('cheap');
   await lowModel.fill('unavailable-model');
+  await settings.getByRole('checkbox',{name:'Tool calling',exact:true}).nth(1).check();
   await settings.getByRole('button', { name: 'Save', exact: true }).click();
   await settings.getByText('Task model settings saved.').waitFor();
   await page.keyboard.press('Escape');
@@ -76,7 +94,8 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
     {path:'/cheap/v1/chat/completions',model:'unavailable-model',authorization:'Bearer cheap-fake-key'},
     {path:'/cheap/v1/chat/completions',model:'cheap-model',authorization:'Bearer cheap-fake-key'},
   ]);
-  console.log('PASS route selection, provider credentials and same-provider model fallback');
+  assert.deepEqual(modelDecisions.slice(0,2),['high','low']);
+  console.log('PASS System 1 route selection, exact models, provider credentials and same-provider model fallback');
 
   await page.evaluate(async () => {
     const root = await navigator.storage.getDirectory();

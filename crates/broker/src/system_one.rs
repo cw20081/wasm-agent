@@ -127,7 +127,21 @@ fn valid_choice(response: &Value, question: &str, options: &[&str]) -> bool {
 
 impl Broker {
     pub(crate) fn decision_enabled(&self) -> Result<bool, BrokerError> {
-        Ok(self.system_one_settings()?.is_some_and(|settings| settings.enabled))
+        Ok(self.decision_identity()?.is_some())
+    }
+
+    pub(crate) fn decision_identity(&self) -> Result<Option<(String, String, String)>, BrokerError> {
+        let Some(settings) = self.system_one_settings()?.filter(|s| s.enabled) else {
+            return Ok(None);
+        };
+        let (_, catalog) = self.profile_file()?;
+        if settings.profile.is_empty() || !catalog.entries.iter().any(|p| p.id == settings.profile) {
+            return Ok(None);
+        }
+        let cfg = self.provider_config(&settings.profile)?;
+        let model = if settings.model.trim().is_empty() { cfg.model } else { settings.model };
+        if model.trim().is_empty() { return Ok(None); }
+        Ok(Some((settings.profile, model, cfg.base_url)))
     }
 
     fn system_one_settings(&self) -> Result<Option<Settings>, BrokerError> {

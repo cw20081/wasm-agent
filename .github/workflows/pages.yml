@@ -35,6 +35,11 @@ jobs:
           python3 tools/build-companion-manifest.py --package-dir "$RUNNER_TEMP"
           python3 tools/build-companion-manifest.py --check
           node --test extension/tests/bridge-auth.test.js extension/tests/companion-identity.test.js
+          node tools/system-one-model-routing-e2e.mjs
+      - name: Test shared Composer against actual WASM
+        run: |
+          npm install --prefix "$RUNNER_TEMP/composer-dom" --no-save --no-audit --no-fund jsdom@31.3.0
+          JSDOM_PACKAGE="$RUNNER_TEMP/composer-dom/node_modules/jsdom/lib/api.js" node tools/app-composer-dom-e2e.mjs
       - name: Configure Pages
         id: pages
         uses: actions/configure-pages@v5
