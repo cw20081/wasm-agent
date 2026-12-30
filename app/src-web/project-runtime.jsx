@@ -1,5 +1,5 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { actionCommand } from './app-project.mjs';
+import React, { createContext, useContext, useLayoutEffect, useRef, useState } from 'react';
+import { actionCommand, verifyRecipe } from './app-project.mjs';
 import { workflowReply } from './review.mjs';
 
 export const ProjectContext = createContext(null);
@@ -7,6 +7,10 @@ export const ProjectContext = createContext(null);
 function sandboxAPI(config) {
   const run = (name, input) =>
     new Promise((resolve, reject) => {
+      if (config.preview) {
+        reject(Error(config.labels['ui.project.testHint']));
+        return;
+      }
       const { port1, port2 } = new MessageChannel();
       port1.onmessage = ({ data }) => {
         port1.close();
@@ -31,9 +35,10 @@ export function projectScript(config) {
 export function ProjectActions({ app, project, frame, present, tr, checkpoint, blocked, working }) {
   const runtime = useContext(ProjectContext);
   const [review, setReview] = useState(null);
+  const [error, setError] = useState('');
   const [running, setRunning] = useState(false);
   const pending = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const receive = async (event) => {
       if (!frame.current || event.source !== frame.current.contentWindow || event.origin !== 'null')
         return;
@@ -58,6 +63,7 @@ export function ProjectActions({ app, project, frame, present, tr, checkpoint, b
       }
       pending.current = true;
       working(true);
+      setError('');
       try {
         if (JSON.stringify(input).length > 65536) throw Error();
         let command;
@@ -68,8 +74,22 @@ export function ProjectActions({ app, project, frame, present, tr, checkpoint, b
             runtime.remote && action.kind === 'skill'
               ? runtime.skill(action.value, input)
               : actionCommand(app.origin || app.path, action, input, runtime.servers);
-          const approved = await new Promise((resolve) => setReview({ command, resolve }));
+          const approved = await new Promise((resolve) =>
+            setReview({ command, action, input, resolve }),
+          );
           if (!approved) throw Error();
+        }
+        if ((app.run || app.test) && action.kind === 'recipe') {
+          try {
+            await verifyRecipe(
+              app.client,
+              app.run?.definition || { files: project.files, path: app.origin },
+              action,
+            );
+          } catch {
+            setError('ui.project.recipeChanged');
+            throw Error();
+          }
         }
         setRunning(true);
         await checkpoint({ pending: name });
@@ -92,15 +112,23 @@ export function ProjectActions({ app, project, frame, present, tr, checkpoint, b
     return () => window.removeEventListener('message', receive);
   }, [runtime, app, project, frame, present, tr, checkpoint, blocked, working]);
   if (running) return <small role="status">{tr('ui.docs.working')}</small>;
+  if (error && !review) return <p role="alert">{tr(error)}</p>;
   if (!review) return null;
   const answer = (ok) => {
     setReview(null);
     review.resolve(ok);
   };
   return (
-    <section className="project-review">
+    <section className="project-review" role="alertdialog" aria-label={tr('ui.project.request')}>
       <strong>{tr('ui.project.request')}</strong>
-      <pre>{review.command}</pre>
+      <div>
+        {tr('ui.project.kind.' + review.action.kind)} · <bdi>{review.action.value}</bdi>
+      </div>
+      {typeof review.input === 'string' && <p dir="auto">{review.input}</p>}
+      <details open={typeof review.input !== 'string'}>
+        <summary>{tr('ui.arguments.247f0687')}</summary>
+        <pre>{review.command}</pre>
+      </details>
       <button onClick={() => answer(false)}>{tr('ui.deny.0f7e826a')}</button>
       <button onClick={() => answer(true)}>{tr('ui.allow_once.14c936b6')}</button>
     </section>

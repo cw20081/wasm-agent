@@ -8,7 +8,7 @@ module.exports = async ({ chromium, origin, ready, fix }) => {
   const dir = process.env.APP_SESSION_VIDEO;
   const viewport = { width: 1366, height: 850 };
   if (dir) fs.mkdirSync(dir, { recursive: true });
-  let ctx, page, frame;
+  let ctx, page, frame, video;
   const calls = [],
     errors = [];
   let inFlight;
@@ -16,23 +16,26 @@ module.exports = async ({ chromium, origin, ready, fix }) => {
     inFlight = resolve;
   });
   const shot = async (name) => {
+    await video.mark(page, name, 4800);
     if (!dir) return;
     await page.waitForTimeout(1400);
     await page.screenshot({ path: path.join(dir, name + '.png') });
   };
   const runId = () => page.locator('.app-run').getAttribute('data-session');
   const start = async () => {
+    video = require('./e2e-video.cjs').recording('restart', viewport);
     ctx = await chromium.launchPersistentContext(profile, {
       headless: true,
       executablePath: process.env.CHROMIUM_EXECUTABLE,
       args: ['--no-sandbox'],
       viewport,
       locale: 'zh-TW',
-      recordVideo: dir ? { dir, size: viewport } : undefined,
+      recordVideo: dir ? { dir, size: viewport } : video.options.recordVideo,
     });
     page = ctx.pages()[0];
+    await video.mark(page, 'start');
     if (dir) console.log('recording', await page.video().path());
-    page.setDefaultTimeout(20000);
+    page.setDefaultTimeout(process.env.E2E_VIDEO_DIR ? 65000 : 20000);
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('dialog', (d) => d.accept());
     await page.addInitScript((v) => {
@@ -80,26 +83,7 @@ module.exports = async ({ chromium, origin, ready, fix }) => {
     await page.click('#local-sessions .shelf-open');
     await page.getByText('範本', { exact: true }).waitFor();
     await shot('01-library');
-    await page.click('.project-create');
-    await page
-      .locator('.project-planner textarea:visible')
-      .first()
-      .fill('規劃企業試用活動\n驗證廣告預算分配\n交付各渠道文案');
-    await page
-      .locator('.project-planner textarea:visible')
-      .last()
-      .fill('產品簡報\n分派角色\n審核\n產出提案');
-    await shot('02-studio');
-    await page.click('.save-design');
-    await page.getByText('已加密儲存草稿').waitFor();
-    await page.click('.studio-back');
-    await page.click('#local-sessions .shelf-open');
-    await page.click('.project-create');
-    assert.match(
-      await page.locator('.project-planner textarea:visible').first().inputValue(),
-      /企業試用活動/,
-    );
-    await page.click('.studio-back');
+    await page.click('.sheet-close');
     const a = await launch();
     await page.click('.run-chat');
     assert.equal(await page.inputValue('#prompt'), '');
@@ -116,12 +100,14 @@ module.exports = async ({ chromium, origin, ready, fix }) => {
     assert.notEqual(a, b);
     assert.equal(await frame.locator('[name=brief]').inputValue(), '');
     await frame.locator('[name=brief]').fill('Second launch');
+    await video.mark(page, '03-alt', 4100);
     await checkpoint();
     await page.click('.app-close');
     await page.locator('.app-run[data-session="' + a + '"]').waitFor();
     await frame.locator('.team-form').waitFor();
     assert.equal(await runId(), a);
     assert.match(await frame.locator('[name=brief]').inputValue(), /IT leaders/);
+    await video.mark(page, '03-original', 3200);
     await frame.locator('#submit').click();
     await frame.locator('#resume').waitFor();
     await checkpoint();
@@ -139,27 +125,13 @@ module.exports = async ({ chromium, origin, ready, fix }) => {
     await page.click('.app-return');
     await frame.locator('#resume').waitFor();
     await page.click('.run-edit');
-    await shot('06-editor');
-    await page.locator('.studio-tabs button').filter({ hasText: 'index.html' }).click();
-    const html = page.locator('.studio-editor textarea');
-    await html.fill((await html.inputValue()).replace('<body>', '<body><h2>企業試用計畫 · 第二版</h2>'));
-    await page.fill('.app-studio input', '企業試用計畫');
-    await page.click('.studio-preview');
-    await page.frameLocator('dialog.app-window iframe').getByText('企業試用計畫 · 第二版').waitFor();
-    await shot('07-preview');
-    await page.click('.app-close');
-    await page.click('.studio-launch');
-    await frame.getByText('企業試用計畫 · 第二版').waitFor();
-    const c = await runId();
-    assert.notEqual(c, a);
-    assert.equal(await frame.locator('[name=brief]').inputValue(), '');
-    await shot('08-copy');
-    await page.click('#new-session');
-    await page.locator('#prompt').waitFor();
-    await page.locator('#local-session-items [data-title="企業試用計畫"]').click();
-    await frame.getByText('企業試用計畫 · 第二版').waitFor();
-    assert.equal(await runId(), c);
-    await page.click('.app-close');
+    await page.locator('.app-designer').waitFor();
+    await page.click('.design-flow');
+    const roles = page.locator('.workflow-map [data-kind=skill]');
+    await roles.first().waitFor();
+    assert.equal(await roles.count(), 14);
+    await shot('06-flow');
+    await page.click('.design-back');
     await frame.locator('#resume').waitFor();
     assert.equal(await runId(), a);
     assert.equal(await frame.locator('h2').count(), 0);
@@ -180,6 +152,7 @@ module.exports = async ({ chromium, origin, ready, fix }) => {
           throw Error('No request');
         }),
     ]);
+    await video.mark(page, '09-wait', 3800);
     await ctx.close();
     await start();
     await page.locator('.run-warning').waitFor();
@@ -195,13 +168,21 @@ module.exports = async ({ chromium, origin, ready, fix }) => {
       let dir = await navigator.storage.getDirectory();
       for (const name of ['wasm-agent', 'app-runs']) dir = await dir.getDirectoryHandle(name);
       const files = [];
-      for await (const handle of dir.values()) files.push(await (await handle.getFile()).text());
+      for await (const handle of dir.values())
+        files.push([handle.name, await (await handle.getFile()).text()]);
       return files;
     });
-    assert(records.length >= 6);
+    for (const [pattern, expected] of [
+      [/^[a-f0-9]{32}$/, 2],
+      [/\.app$/, 2],
+      [/\.draft$/, 1],
+    ]) {
+      assert.equal(records.filter(([name]) => pattern.test(name)).length, expected);
+    }
     assert(!records.join('').includes('IT leaders'));
+    await video.mark(page, '11-verified', 5000);
     console.log(
-      'PASS separate app sessions, persistent browser restart, pause without replay, edit, preview, copy, sidebar, mobile, encrypted progress',
+      'PASS separate app sessions, persistent browser restart, pause without replay, template flow, sidebar, mobile, encrypted progress',
     );
   } catch (error) {
     console.log(errors, (await page.innerText('body')).slice(-950), calls.length);

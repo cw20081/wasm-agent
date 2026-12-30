@@ -1,8 +1,12 @@
 const assert = require('node:assert/strict');
 
 module.exports = async ({ browser, origin, ready, fix }) => {
-  const page = await browser.newPage({ locale: 'zh-TW' });
-  page.setDefaultTimeout(18000);
+  const viewport = { width: 1366, height: 850 };
+  const video = require('./e2e-video.cjs').recording('project', viewport);
+  const page = await browser.newPage({ locale: 'zh-TW', viewport, ...video.options });
+  const mark = (label, delay = 4500) => video.mark(page, label, delay);
+  await mark('start', 0);
+  page.setDefaultTimeout(process.env.E2E_VIDEO_DIR ? 90000 : 18000);
   const errors = [],
     calls = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -116,18 +120,11 @@ module.exports = async ({ browser, origin, ready, fix }) => {
       .getByText(/權限模式：auto|Permission mode: auto/i)
       .first()
       .waitFor();
-    await page.click('#local-sessions .shelf-open');
-    await page.click('.project-create');
-    const fields = page.locator('.project-planner textarea:visible');
-    await fields.first().fill('計算總數');
-    await fields.last().fill('輸入\n計算\n顯示結果');
-    assert.equal(await page.locator('.project-flow li').count(), 3);
-    await page.click('.project-planner button[type=submit]');
-
-    const draft = await page.inputValue('#prompt');
-    assert.match(draft, /^\/skill mini-app/);
-    assert.match(draft, /計算總數[\s\S]*顯示結果/);
+    await page.fill('#prompt', '/skill mini-app 建立網頁，計算總數並顯示結果。');
+    await mark('使用 mini-app 技能建立計算應用。Agent 將依次寫入五個檔案。');
     await page.click('#send');
+    // Wait for all five file writes and the final assistant turn before opening the card.
+    await page.waitForSelector('#send:enabled', { timeout: 90000 });
     await page.locator('.app-card').filter({ hasText: path }).last().locator('button').click();
     assert.match(JSON.stringify(calls[0]), /flowchart/);
     const frame = page.frameLocator('.app-window iframe');
@@ -137,19 +134,24 @@ module.exports = async ({ browser, origin, ready, fix }) => {
       'rgb(10, 20, 30)',
     );
     await page.click('.project-plan');
+    await mark('查看應用中的目標與流程，確認外部檔案已載入。');
     assert.match(await page.innerText('.project-outline'), /Compute total/);
     await page.click('.project-plan');
     await frame.locator('#go').click();
+    await mark('試用時拒絕這次執行。');
     await page.locator('.project-review button').first().click();
     await frame.getByText('denied').waitFor();
+    await mark('拒絕結果回到應用，再啟動正式工作階段。');
     await page.click('.launch-run');
     await page.locator('.app-run').waitFor();
     assert.equal(await page.locator('dialog.app-window').count(), 0);
     await frame.locator('#go').waitFor();
     await page.click('.app-close');
     await page.waitForSelector('#prompt');
+    await mark('reload', 0);
     await page.reload();
     await unlock();
+    await mark('重新開啟頁面，改用逐項授權。');
     await page.fill('#prompt', '/mode approve');
     await page.press('#prompt', 'Enter');
     await page
@@ -159,6 +161,7 @@ module.exports = async ({ browser, origin, ready, fix }) => {
     await page.click('#local-sessions .shelf-open');
     await page.click('[data-app="' + path + '"]');
     await frame.locator('#go').click();
+    await mark('這次允許執行 Recipe。腳本計算總和並寫入工作區。');
     await page.locator('.project-review button').last().click();
     const allow = page.locator('#permissions button[data-kind=allow_once]');
     await allow.click();
@@ -174,6 +177,7 @@ module.exports = async ({ browser, origin, ready, fix }) => {
       }),
       '42',
     );
+    await mark('畫面與工作區檔案都必須得到 42。');
     assert.equal(calls.length, 6);
     await page.click('.app-close');
     await page.fill('#prompt', '/mode auto');
@@ -184,6 +188,7 @@ module.exports = async ({ browser, origin, ready, fix }) => {
       .waitFor();
     await page.click('#local-sessions .shelf-open');
     await page.click('[data-app="' + path + '"]');
+    await mark('再次開啟應用，交給子代理獨立讀取結果。');
     await frame.locator('#inspect').click();
     await page.locator('.project-review button').last().click();
     // The parent chat's /mode auto must not grant permissions to a new run.
@@ -192,6 +197,7 @@ module.exports = async ({ browser, origin, ready, fix }) => {
     await Promise.race([verified.waitFor(), allow.waitFor()]);
     if (await allow.isVisible()) await allow.click();
     await verified.waitFor({ timeout: 30000 });
+    await mark('子代理讀回 42，主代理將查核結果交回應用。');
     assert.equal(calls.length, 10);
     assert.match(JSON.stringify(calls[6].messages), /Loaded Skill: delegation/);
     assert.match(JSON.stringify(calls[7].messages), /Read result.txt and report/);

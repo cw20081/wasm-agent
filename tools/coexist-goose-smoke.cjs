@@ -109,7 +109,7 @@ c.commit();c.close()
  assert((await page.textContent('#sessions')).includes(localTitle),'local and remote coexist');assert((await page.textContent('#backend-status')).includes('Local'),'connecting a server leaves the local conversation active');assert(!frames.some(f=>f.method==='session/new'),'connect does not create a remote session');
  assert(!(await page.evaluate(()=>localStorage.getItem('wasm-agent/vault/v1'))).includes(secret));
  if(holdNewHttp){
-   await page.click('#new-server-session');
+   await page.click('#new-server-session');await page.click('.session-ordinary');
    await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Remote timeout: ACP POST'),{},{timeout:40000});
    assert(await page.isEnabled('#send'),'HTTP timeout releases HTML busy state');assert.equal(frames.filter(f=>f.method==='session/new').length,1,'new is never automatically retried');
    assert(traces.some(t=>t.startsWith('[ACP] transport error')));await send('LOCAL_AFTER_NEW_HTTP_TIMEOUT');assert.equal(requests.at(-1).model,'p5-main');
@@ -157,7 +157,7 @@ c.commit();c.close()
  await page.locator('#local-session-items button').filter({hasText:localTitle}).click();await page.waitForFunction(()=>!document.querySelector('#send').disabled);
  await Promise.all([page.waitForEvent('load'),page.click('#lock')]);firstInitialize=true;const beforeJoin=frames.filter(f=>f.method==='initialize').length;
  await page.waitForSelector('html[data-client-ready=true]');await page.fill('#key',fixture.recovery);await page.click('#recovery');await page.waitForFunction(()=>!document.querySelector('#send').disabled);
- await page.click('#new-server-session');await page.waitForFunction(()=>!document.querySelector('#send').disabled&&document.querySelector('#backend-status').textContent==='Remote');assert.equal(frames.filter(f=>f.method==='initialize').length,beforeJoin+1,'concurrent callers share one connection attempt');
+ await page.click('#new-server-session');await page.click('.session-ordinary');await page.waitForFunction(()=>!document.querySelector('#send').disabled&&document.querySelector('#backend-status').textContent==='Remote');assert.equal(frames.filter(f=>f.method==='initialize').length,beforeJoin+1,'concurrent callers share one connection attempt');
  // A local turn can run while another server session is selected and prompted.
  await page.locator('#sessions button').filter({hasText:localTitle}).click();await page.waitForFunction(()=>!document.querySelector('#send').disabled);await page.fill('#prompt','HOLD_LOCAL');await page.click('#send');
  for(let n=0;!releaseHeld&&n<100;n++)await page.waitForTimeout(50);assert(releaseHeld);

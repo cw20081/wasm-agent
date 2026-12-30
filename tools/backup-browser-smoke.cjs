@@ -47,6 +47,10 @@ const snapshot=page=>page.evaluate(async()=>{
 (async()=>{let browser;await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin='http://localhost:'+server.address().port;
  const fix=fixture(origin);
  try{
+  if(process.env.APP_DESIGN_E2E){
+    await require('./app-design-e2e.cjs')({chromium,origin:origin+scope,ready,fix});
+    return;
+  }
   if(process.env.APP_SESSION_E2E){
     await require("./app-session-e2e.cjs")({chromium,origin:origin+scope,ready,fix});
     return;
@@ -56,6 +60,7 @@ const snapshot=page=>page.evaluate(async()=>{
     return;
   }
   browser=await (process.env.KEY_ONLY_FIREFOX?firefox:chromium).launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox']});
+  if(process.env.PLUGIN_PARALLEL_E2E){await require("./plugin-parallel-e2e.cjs")({browser,origin:origin+scope,ready,fix});return;}
   if(process.env.KNOWLEDGE_ROUTE_E2E){
     await require('./knowledge-routing-browser-smoke.cjs')({browser,origin:origin+scope,ready,fixture:extra=>fixture(origin,extra)});
     return;

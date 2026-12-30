@@ -1258,6 +1258,9 @@ impl FileTools {
     pub fn finish_memory_review(&self) -> Vec<(String, String, String)> {
         self.proposals.lock().unwrap().take().unwrap_or_default()
     }
+    pub(crate) fn ui_tools(&self) -> Option<Arc<dyn UiTools>> {
+        self.ui_tools.lock().unwrap().clone()
+    }
     pub fn set_ui_tools(&self, host: Arc<dyn UiTools>) {
         *self.ui_tools.lock().unwrap() = Some(host);
     }
@@ -2565,7 +2568,7 @@ impl FileTools {
             "list_skills" if args.contains_key("query") => {
                 let query = need("query")?;
                 let catalog = crate::capabilities::catalog(fs.as_ref()).await?;
-                let host = self.ui_tools.lock().unwrap().clone();
+                let host = self.ui_tools();
                 let tools = match host {
                     Some(host) => host.list().await.unwrap_or_default(),
                     None => Vec::new(),
@@ -2647,7 +2650,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
                     "Call a tool on a configured MCP server after user approval. Arguments are sent to that server.",
                     json!({"server":{"type":"string"},"name":{"type":"string"},"arguments":{"type":"object"}}), &["server","name"]));
             }
-            let host = self.ui_tools.lock().unwrap().clone();
+            let host = self.ui_tools();
             if let Some(host) = host {
                 // Plugin management, one editor tool and eight plugins with up to eight semantic
                 // operations and four optional canvas operations each.
@@ -2682,7 +2685,7 @@ impl<S: MaybeSend + MaybeSync + 'static> ToolProvider<S> for FileTools {
         let requested_args = args.clone();
         // Pin the revision across the user's approval.
         let ui_call = if call.name.starts_with("wasm_ui_") {
-            let host = self.ui_tools.lock().unwrap().clone();
+            let host = self.ui_tools();
             let Some(host) = host else {
                 return Ok(err("WASM UI tool host unavailable"));
             };

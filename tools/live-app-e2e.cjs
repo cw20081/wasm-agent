@@ -141,7 +141,7 @@ ${source}`);
     await page.click('.save-version button[type=submit]');
     await page.locator('.app-window [role=status]').filter({ hasText: '已儲存' }).waitFor();
     await page.click('.app-close');
-    await page.click('#new-session');
+    await page.click('#new-session');await page.click('.session-ordinary');
     await page.click('#local-sessions .shelf-open');
     await page.click('.resume-version');
     await frame.locator('#log').waitFor();

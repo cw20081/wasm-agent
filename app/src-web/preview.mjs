@@ -29,8 +29,8 @@ export function appPaths(events, activity) {
   const accept = (text) => {
     if (typeof text !== 'string') return;
     const path = text.replace(/^\/workspace\//, '');
-    if (/^apps\/[a-z0-9_-]+\/APP\.md$/i.test(path)) paths.add(path);
-    if (/^apps\/[\p{L}\p{N}_-][\p{L}\p{N}_. -]*\.html?$/iu.test(path) && path.length <= 500)
+    if (/^apps?\/[a-z0-9_-]+\/APP\.md$/i.test(path)) paths.add(path);
+    if (/^apps?\/[\p{L}\p{N}_-][\p{L}\p{N}_. -]*\.html?$/iu.test(path) && path.length <= 500)
       paths.add(path);
   };
   let code = false;
@@ -41,7 +41,7 @@ export function appPaths(events, activity) {
     if (op === 'code' || op === 'link') accept(value);
     if (op === 'text')
       for (const hit of value.matchAll(
-        /(?:^|[\s（(：:])((?:\/workspace\/)?apps\/(?:[a-z0-9_-]+\/APP\.md|[\p{L}\p{N}_.-]+?\.html?))(?=$|[\s。，,）).!])/giu,
+        /(?:^|[\s（(：:])((?:\/workspace\/)?apps?\/(?:[a-z0-9_-]+\/APP\.md|[\p{L}\p{N}_.-]+?\.html?))(?=$|[\s。，,）).!])/giu,
       ))
         accept(hit[1]);
   }

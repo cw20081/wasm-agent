@@ -1,4 +1,4 @@
-import {AppWorkspace,useAppWorkspace} from './app-workspace.jsx';
+import {AppWorkspace,SessionChoice,useAppWorkspace} from './app-workspace.jsx';
 import {removeRun} from './app-session.mjs';
 import {taskPrompt} from './task-skills.js';
 import {Icon} from './icon.jsx';
@@ -22,7 +22,8 @@ import {ProviderBudget} from './provider-budget.jsx';
 import {StorageUsage} from './storage-usage.jsx';
 import {ToolPanel} from './tool-panel.jsx';
 import {ToolPackages,usePackages} from './tool-packages.jsx';
-import {bindPluginVault,bindToolHost,editorPackage,isEnabledPlugin,watchPackages} from './tool-registry.js';
+import {createPluginCalls} from './plugin-calls.mjs';
+import {bindPluginVault,bindToolHost,editorPackage,isEnabledPlugin,packages,watchPackages} from './tool-registry.js';
 import {disconnectTool,awaitToolPort} from './tool-rpc.js';
 import {forgetBinaryState,invokeBinary} from './plugin-binary.js';
 import {SystemOneSettings, ModelRoutesSettings} from './system-one.jsx';
@@ -135,7 +136,7 @@ export function HtmlApp({AcpClient, i18n}) {
   const restartPlugin=id=>setLaunchGenerations(current=>({...current,[id]:(current[id]??0)+1}));
   const [selectedId,setSelectedTool]=useState(editorPackage.id);
   const selectedTool=enabledTools.find(row=>row.id===selectedId)||editorPackage;
-  const activeTool=useRef(selectedTool),cancelTool=useRef(()=>{}), pendingTool=useRef(null);
+  const activeTool=useRef(selectedTool),cancelTool=useRef(()=>{}), pluginCalls=useRef(null);
   const closeToolPanel=useCallback(()=>{cancelTool.current();setEditorOpen(false);},[]);
   // A plugin is running while its panel is open or its headless frame is
   // mounted for agent calls. Closing the panel unmounts the visible frame
@@ -149,7 +150,7 @@ export function HtmlApp({AcpClient, i18n}) {
     const pkg=tools.find(row=>row.id===id);
     if(!pkg)return;
     if(id===editorPackage.id && !discardEditor())return;
-    if(pendingTool.current?.revision===pkg.revision)pendingTool.current.abort();
+    pluginCalls.current?.cancel(pkg.revision);
     disconnectTool(pkg.revision);
     forgetBinaryState(pkg.revision);
     setHeadlessRevisions(current=>current.filter(revision=>revision!==pkg.revision));
@@ -171,46 +172,33 @@ export function HtmlApp({AcpClient, i18n}) {
     // Bind early so background-ticket plugin provision (from chat, before
     // any panel/settings visit) can resolve launch config and vault state.
     bindPluginVault(data.client);
-    let active=true,busy=false;
-    const currentCall= new AbortController();
+    const calls=createPluginCalls();
+    pluginCalls.current=calls;
     const unbind=bindToolHost(async ({pkg,tool},args,signal)=>{
-      if(!active)throw Error('ui.tools.unavailable');
-      if(busy)throw Error('ui.tools.busy');
-      // Canvas hit testing and animation frames require a visible iframe.
-      // Reveal the existing VM without remounting it for visual operations.
-      const reveal=!pkg.headless || (pkg.canvas && tool.name.startsWith('canvas_'));
-      if(pkg.view && reveal && activeTool.current.id!==pkg.id && !discardEditor())throw Error('ui.tools.cancelled');
-      const cancel=new AbortController();
-      const abort=()=>cancel.abort(Error('ui.tools.cancelled'));
-      busy=true;
-      pendingTool.current={revision:pkg.revision,abort};
-      if(reveal)cancelTool.current=abort;
-      currentCall.signal.addEventListener('abort',abort,{once:true});
-      signal.addEventListener('abort',abort,{once:true});
-      const unwatch=watchPackages(rows=>{if(!rows.some(row=>isEnabledPlugin(row)&&row.revision===pkg.revision))abort();});
+      const enabled=rows=>rows.some(row=>row.id===pkg.id&&isEnabledPlugin(row)&&row.revision===pkg.revision);
+      const unwatch=watchPackages(rows=>{if(!enabled(rows))calls.cancel(pkg.revision);});
+      const reveal=!!pkg.view && (!pkg.headless || (pkg.canvas && tool.name.startsWith('canvas_')));
       try {
-        if(signal.aborted || currentCall.signal.aborted)abort();
-        cancel.signal.throwIfAborted();
-        if(pkg.artifact)return await invokeBinary(pkg,args,cancel.signal);
-        if(pkg.headless) {
-          setHeadlessRevisions(current=>current.includes(pkg.revision)?current:[...current,pkg.revision]);
-        }
-        if(reveal) {
-          setSelectedTool(pkg.id);
-          setEditorOpen(true);
-        }
-        const call=await awaitToolPort(pkg,cancel.signal);
-        return await call(tool.name,args,cancel.signal);
-      } finally {
-        unwatch();
-        busy=false;
-        if(pendingTool.current?.abort===abort)pendingTool.current=null;
-        if(cancelTool.current===abort)cancelTool.current=()=>{};
-        currentCall.signal.removeEventListener('abort',abort);
-        signal.removeEventListener('abort',abort);
-      }
+        return await calls.run(pkg,reveal,signal,async (current,abort)=>{
+          if(!enabled(packages()))throw Error('ui.tools.unavailable');
+          if(pkg.artifact)return invokeBinary(pkg,args,current);
+          if(reveal && activeTool.current.id!==pkg.id && !discardEditor())throw Error('ui.tools.cancelled');
+          if(pkg.headless)setHeadlessRevisions(list=>list.includes(pkg.revision)?list:[...list,pkg.revision]);
+          if(reveal){
+            cancelTool.current=abort;
+            setSelectedTool(pkg.id);
+            setEditorOpen(true);
+          }
+          try{
+            const call=await awaitToolPort(pkg,current);
+            return await call(tool.name,args,current);
+          }finally{
+            if(cancelTool.current===abort)cancelTool.current=()=>{};
+          }
+        });
+      }finally{unwatch();}
     });
-    return()=>{active=false;currentCall.abort();unbind();};
+    return()=>{unbind();calls.cancel();pluginCalls.current=null;};
   },[data.client,discardEditor]);
   const catalogLoading=useRef(false);
   const [attachments,setAttachments]=useState({});
@@ -234,20 +222,21 @@ export function HtmlApp({AcpClient, i18n}) {
   const refresh=useCallback(()=>{if(!ref.current.client)return;const snapshot=state();update({snapshot,status:snapshot.warning||tr('ui.unlocked_state.368ce5a9',{state:tr(snapshot.running?'ui.running.60850418':'ui.ready.68ddad7f')})});},[state,update,tr]);
   const request=useCallback((method,params={})=>ref.current.client.request(method,JSON.stringify(params)),[]);
   const scoped=async fn=>{if(ref.current.busy||ref.current.cloudClosing)return;update({busy:true});try{await fn();}finally{if(ref.current.client)update({busy:!!state().running});else update({busy:false});}};
-  const apps=useAppWorkspace({client:data.client,id:data.snapshot?.active,remote:data.snapshot?.backend==='goose',request,refresh,scoped,state,update,report});
+  const [newBackend,setNewBackend]=useState(null);
+  const apps=useAppWorkspace({tr,client:data.client,id:data.snapshot?.active,remote:data.snapshot?.backend==='goose',request,refresh,scoped,state,update,report});
   // App chat is scoped to its own run. Never bring a draft from the source
   // conversation into an app session (or send it with a workflow action).
   const appDrafts=useRef(new Map()), draftOwner=useRef('');
   useLayoutEffect(()=>{
     if(!data.client){appDrafts.current.clear();draftOwner.current='';return}
     if(apps.loading)return;
-    const owner=apps.run?.id||'';
+    const owner=apps.run?.id||(apps.current?.design?apps.id:'');
     if(draftOwner.current===owner)return;
     const {prompt,compact}=ref.current;
     appDrafts.current.set(draftOwner.current,{prompt,compact});
     draftOwner.current=owner;
     update(appDrafts.current.get(owner)||{prompt:'',compact:false});
-  },[apps.loading,apps.run,data.client,update]);
+  },[apps.loading,apps.run,apps.id,apps.current,data.client,update]);
   const [jobToOpen,setJobToOpen]=useState(()=>new URLSearchParams(location.hash.slice(1)).get('background'));
   const openBackground=useCallback(async (id,original=false)=>{
     await request('_wasm_agent/background/open',{
@@ -721,7 +710,7 @@ export function HtmlApp({AcpClient, i18n}) {
       onKeyDown:handlePromptKey,
     },
     'send':{disabled:locked||busy||!!data.cloudClosing,onClick:send},'cancel':{disabled:locked||!busy,onClick:()=>data.client?.cancel()},'lock':{disabled:locked,onClick:()=>run(manualLock)},
-    'new-session':{disabled:locked||busy,onClick:()=>{update({sidebar:false});doSession('session/new',{backend:'local',cwd:'/workspace',mcpServers:[]});}},'new-server-session':{disabled:locked||busy||!s.remote_connected,onClick:()=>{update({sidebar:false});doSession('session/new',{backend:'goose'});}},
+    'new-session':{disabled:locked||busy,onClick:()=>{update({sidebar:false});setNewBackend('local');}},'new-server-session':{disabled:locked||busy||!s.remote_connected,onClick:()=>{update({sidebar:false});setNewBackend('goose');}},
     'mode':{disabled:locked||busy,value:s.mode||'smart',children:snapshotMode.map(m=><option value={m.id} key={m.id}>{tr(m.name)}</option>),onChange:e=>doSession('session/set_mode',{sessionId:s.active,modeId:e.target.value})},
     'effort':{disabled:s.backend==='goose'||busy,value:data.effort,onChange:e=>{const value=e.target.value;update({effort:value});if(ref.current.model.trim())applyModel(ref.current.model,value);}},
     'language':{value:data.prefs.locale,onChange:e=>{if(!discardEditor())return;closeToolPanel();const prefs={...data.prefs,locale:e.target.value};i18n.setLocale(prefs.locale);explicitLocale.current=!data.client;if(data.client)data.client.savePreferences(JSON.stringify(prefs));update({prefs});}},
@@ -781,7 +770,6 @@ export function HtmlApp({AcpClient, i18n}) {
         {React.cloneElement(documentsButton, {}, <><Icon name="file"/>{documentsButton.props.children}<small>{tr('ui.review.docHint')}</small></>)}
       </div>
       {shelfButton}
-      <button className="app-start" onClick={()=>apps.go('planner')} disabled={!canBrowse}><Icon name="plus"/> {tr('ui.cap.skill.mini_app')}</button>
     </>;
     if(node.props.id==='auth'){
       // Anti-phishing: show the exact origin, put Passkey (origin-bound)
@@ -911,16 +899,12 @@ export function HtmlApp({AcpClient, i18n}) {
       else if(active && apps.show) {
         const permission=conversation.find(child=>child?.props?.id==='permissions');
         children=<>
-          <AppWorkspace key={s.active} workspace={apps} client={data.client} tr={tr} remote={remote} target={target} draft={plan=>{
-            if(data.prompt.trim()&&!confirm(tr('ui.cap.replace')))return;
-            apps.go(apps.run?'chat':'');
-            insertCommand(plan);
-          }}/>
+          <AppWorkspace key={s.active} workspace={apps} client={data.client} tr={tr} remote={remote} target={target}/>
           {permission&&decorate(permission)}
         </>;
       } else if(active && apps.run){
         children=<><button className="app-return" onClick={apps.home}>{tr('ui.project.resume')} · {apps.run.definition.title}</button>{children}</>;
-      } else if(apps.current?.error)children=<><p role="alert">{tr('ui.shelf.failed')}</p>{children}</>;
+      } else if(apps.current?.error)children=<><p role="alert">{tr(apps.current.error)}</p>{children}</>;
     }
     if(node.props.className==='controls'){
       const list=React.Children.toArray(node.props.children);
@@ -980,6 +964,9 @@ export function HtmlApp({AcpClient, i18n}) {
   }
   if(data.cloudGate)return <CloudGate gate={data.cloudGate} prefs={data.prefs}/>;
   return <ProjectContext.Provider value={projectRuntime}><MantineProvider forceColorScheme={data.prefs.light?'light':'dark'}>{data.cloudClosing&&<div id="cloud-draining" role="status" style={{position:'fixed',top:0,zIndex:9999}}>{tr('ui.inline.waiting_for_current_task.58796293')}</div>}{decorate(HtmlView())}
+    {newBackend&&active&&<SessionChoice tr={tr} close={()=>setNewBackend(null)}
+      chat={()=>{setNewBackend(null);doSession('session/new',newBackend==='local'?{backend:'local',cwd:'/workspace',mcpServers:[]}:{backend:'goose'});}}
+      choose={()=>{apps.go('library',{backend:newBackend});setNewBackend(null);}}/>}
     {data.dialog==='capabilities'&&data.client&&s.backend==='local'&&<CapabilityDialog key={s.active} searchTerms={i18n.searchTerms}
       tr={tr} request={settingsRequest} plugins={tools} draft={data.prompt}
       submit={attachments[s.active]?.length ? null : command=>{

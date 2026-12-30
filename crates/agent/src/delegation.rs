@@ -182,6 +182,7 @@ struct Job {
     mode: GooseMode,
     approver: Option<Arc<dyn Approver>>,
     gate: Option<Arc<dyn crate::ToolGate>>,
+    plugins: Option<Arc<dyn crate::UiTools>>,
     research: bool,
 }
 #[derive(Clone)]
@@ -393,6 +394,7 @@ impl Delegations {
             mode: tools.mode(),
             approver: tools.approver(),
             gate: tools.gate(),
+            plugins: tools.ui_tools(),
             research,
         };
         // Reserve synchronously before I/O: parallel delegate calls share the same cap.
@@ -566,6 +568,45 @@ impl<S: MachineSession + MaybeSend + MaybeSync + 'static> SubagentRunner<S> for 
         }))
     }
 }
+// A child may use installed operations through its own approval flow.
+// Never pass through the host management, connector or editor interfaces.
+// LeaseFs rechecks the parent workspace epoch even after an approval wait.
+struct ChildPlugins {
+    lease: Arc<dyn Fs>,
+    host: Arc<dyn crate::UiTools>,
+}
+
+fn installed_operation(tool: &crate::UiTool) -> bool {
+    tool.name.starts_with("wasm_ui_")
+        && !tool.name.starts_with("wasm_ui_plugin__")
+        && !tool.name.starts_with("wasm_ui_text_editor__")
+        && uuid::Uuid::parse_str(&tool.revision).is_ok()
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl crate::UiTools for ChildPlugins {
+    async fn list(&self) -> Result<Vec<crate::UiTool>, String> {
+        if self.lease.read_only() {
+            return Ok(Vec::new());
+        }
+        let mut tools = self.host.list().await?;
+        tools.retain(installed_operation);
+        Ok(tools)
+    }
+
+    async fn call(
+        &self,
+        tool: &crate::UiTool,
+        args: &rmcp::model::JsonObject,
+    ) -> Result<serde_json::Value, String> {
+        if self.lease.read_only() || !installed_operation(tool) {
+            return Err("ui.tools.unavailable".into());
+        }
+        self.host.call(tool, args).await
+    }
+}
+
 struct ResearchGate(Option<Arc<dyn crate::ToolGate>>);
 impl crate::ToolGate for ResearchGate {
     fn check(&self, tool: &str, args: &serde_json::Value) -> Result<(), String> {
@@ -624,6 +665,12 @@ async fn run_child(
         child.set_tool_gate(Arc::new(ResearchGate(job.gate.clone())));
     } else if let Some(gate) = &job.gate {
         child.set_tool_gate(gate.clone());
+    }
+    if !job.research && let Some(host) = &job.plugins {
+        child.set_ui_tools(Arc::new(ChildPlugins {
+            lease: job.fs.clone(),
+            host: host.clone(),
+        }));
     }
     child.record_origin(parent).await?;
     // Structured-output contract comes from the delegate tool arguments

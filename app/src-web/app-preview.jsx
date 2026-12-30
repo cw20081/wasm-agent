@@ -1,5 +1,5 @@
 import { materialize } from './app-session.mjs';
-import { ProjectPlan } from './project-plan.jsx';
+import { ProjectPlan, Workflow } from './project-plan.jsx';
 import { ProjectContext, ProjectActions, projectScript } from './project-runtime.jsx';
 import { readProject, isProject } from './app-project.mjs';
 import { Icon } from './icon.jsx';
@@ -123,6 +123,11 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
     <>
       <div className="app-head">
         <strong>{title}</strong>
+        {run?.definition.revision && (
+          <span className="version-stamp" title={tr('ui.project.binding')}>
+            {tr('ui.project.pinned')} · {run.definition.revision.slice(0, 7)}
+          </span>
+        )}
         {run && (
           <>
             <button className="run-chat" disabled={busy} onClick={chat}>
@@ -130,7 +135,7 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
             </button>
             <button className="run-edit" disabled={busy} onClick={edit}>
               <Icon name="tool" />
-              {tr('ui.project.edit')}
+              {tr(runtime.remote ? 'ui.project.editLocal' : 'ui.project.edit')}
             </button>
           </>
         )}
@@ -172,6 +177,7 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
           </button>
         )}
         <button
+          hidden={app.test}
           disabled={!source}
           onClick={() => {
             setCode(!code);
@@ -195,7 +201,7 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
           {tr(!run ? 'ui.app.restart' : output ? 'ui.project.finish' : 'ui.project.reload')}
         </button>
         <button
-          hidden={!!run && interactive}
+          hidden={app.test || (!!run && interactive)}
           disabled={!source || interactive}
           onClick={() =>
             download(source, project ? 'app.html' : app.path?.split('/').pop() || 'app.html')
@@ -203,7 +209,7 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
         >
           {tr('ui.editor.download')}
         </button>
-        {app.client && !interactive && (
+        {app.client && !app.test && !interactive && (
           <button
             className="app-save"
             disabled={!source}
@@ -268,7 +274,14 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
               working={setWorking}
             />
           )}
-          {plan && <ProjectPlan source={project.plan} tr={tr} />}
+          {plan &&
+            (project.flow.length ? (
+              <div className="project-outline">
+                <Workflow project={project} tr={tr} />
+              </div>
+            ) : (
+              <ProjectPlan source={project.plan} tr={tr} />
+            ))}
           {code && <pre tabIndex={0}>{source}</pre>}
         </>
       ) : (

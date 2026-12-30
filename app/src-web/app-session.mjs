@@ -1,7 +1,7 @@
 import { assemble, isProject, readProject } from './app-project.mjs';
 
-// Pin the code to the run. Workspace recipes still resolve against the active
-// workspace at invocation time, subject to the usual review and tool policies.
+// A run always restores its original program. Never reinterpret a checkpoint
+// using the latest workspace contents, even if the manifest path is identical.
 export async function materialize(client, item) {
   if (item.files) return item;
   if (isProject(item.path)) {
@@ -25,11 +25,30 @@ export async function materialize(client, item) {
 }
 
 export function compile(files) {
-  return assemble(files['APP.md'], (name) => files[name]);
+  return assemble(files['APP.md'], (name) => files[name]).then((project) => ({ ...project, files }));
 }
 
 // The filename reveals neither the conversation nor the app title. Use the
 // vault's authenticated snapshot binding and keep run records out of the shelf.
+export async function revisionOf(files) {
+  const source = JSON.stringify(
+    Object.keys(files)
+      .sort()
+      .map((key) => [key, files[key]]),
+  );
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source));
+  return Array.from(new Uint8Array(digest), (x) => x.toString(16).padStart(2, '0')).join('');
+}
+export async function validateRevision(definition, progress) {
+  // Records written before version binding already contain the exact source.
+  if (definition.revision === undefined && progress.revision === undefined) return;
+  if (
+    definition.revision !== progress.revision ||
+    definition.revision !== (await revisionOf(definition.files))
+  )
+    throw Error('ui.project.mismatch');
+}
+
 async function record(id, create = false) {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('app-run/v1/' + id));
   const key = [...new Uint8Array(bytes, 0, 16)].map((x) => x.toString(16).padStart(2, '0')).join('');
@@ -38,6 +57,15 @@ async function record(id, create = false) {
   return { key, dir };
 }
 const saves = new Map();
+async function queueWrite(id, write) {
+  const next = (saves.get(id) ?? Promise.resolve()).catch(() => {}).then(write);
+  saves.set(id, next);
+  try {
+    await next;
+  } finally {
+    if (saves.get(id) === next) saves.delete(id);
+  }
+}
 async function atomic(dir, key, sealed) {
   const writer = await (await dir.getFileHandle(key, { create: true })).createWritable();
   try {
@@ -58,15 +86,7 @@ function session(client, id, store, definition, progress) {
     async save(patch) {
       Object.assign(progress, patch);
       const sealed = client.appSnapshot(key, false, JSON.stringify(progress), true);
-      const write = (saves.get(id) ?? Promise.resolve())
-        .catch(() => {})
-        .then(() => atomic(dir, key, sealed));
-      saves.set(id, write);
-      try {
-        await write;
-      } finally {
-        if (saves.get(id) === write) saves.delete(id);
-      }
+      await queueWrite(id, () => atomic(dir, key, sealed));
     },
   };
 }
@@ -74,7 +94,9 @@ function session(client, id, store, definition, progress) {
 export async function createRun(client, id, definition, state) {
   const store = await record(id, true);
   const { dir, key } = store;
-  const run = session(client, id, store, definition, {});
+  const revision = await revisionOf(definition.files);
+  definition = { ...definition, revision };
+  const run = session(client, id, store, definition, { revision });
   const header = client.appSnapshot(key, true, JSON.stringify({ id, definition }), true);
   // Never silently replace a previous run if a server recycles a session ID.
   try {
@@ -102,10 +124,13 @@ export async function readRun(client, id) {
     JSON.parse(client.appSnapshot(key, meta, await (await handle.getFile()).text(), false));
   const data = await open(header, true);
   if (data.id !== id) throw Error();
-  return session(client, id, store, data.definition, await open(await dir.getFileHandle(key), false));
+  const progress = await open(await dir.getFileHandle(key), false);
+  await validateRevision(data.definition, progress);
+  return session(client, id, store, data.definition, progress);
 }
 export async function removeRun(id) {
   await saves.get(id)?.catch(() => {});
+  await clearDesign('conversation:' + id);
   await clearDesign('planner:' + id);
   await clearDesign('edit:' + id);
   try {
@@ -119,12 +144,15 @@ export async function removeRun(id) {
 
 // Studio drafts are separate from both executable versions and run checkpoints.
 export async function saveDesign(client, id, design) {
-  const { key, dir } = await record('design:' + id, true);
   const body = JSON.stringify(design);
   if (body.length > 4 * 1024 * 1024) throw Error();
-  await atomic(dir, key + '.draft', client.appSnapshot(key, false, body, true));
+  await queueWrite('design:' + id, async () => {
+    const { key, dir } = await record('design:' + id, true);
+    await atomic(dir, key + '.draft', client.appSnapshot(key, false, body, true));
+  });
 }
 export async function readDesign(client, id) {
+  await saves.get('design:' + id);
   try {
     const { key, dir } = await record('design:' + id);
     const file = await (await dir.getFileHandle(key + '.draft')).getFile();
@@ -135,6 +163,7 @@ export async function readDesign(client, id) {
   }
 }
 export async function clearDesign(id) {
+  await saves.get('design:' + id)?.catch(() => {});
   try {
     const { key, dir } = await record('design:' + id);
     await dir.removeEntry(key + '.draft');

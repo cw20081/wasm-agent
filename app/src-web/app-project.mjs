@@ -3,24 +3,32 @@ import { delegateAddress } from './acp-mention.mjs';
 
 const relative = /^(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.(?:html|css|js|md|json|ya?ml)$/i;
 const installedRecipe = /^\.goose\/recipes\/[a-z0-9_-]+\.(?:json|ya?ml)$/i;
-const folder = /^apps\/[a-z0-9_-]+\/APP\.md$/i;
+const folder = /^apps?\/[a-z0-9_-]+\/APP\.md$/i;
 export const isProject = (path) => folder.test(path);
 const editor = async (client, action, path) =>
   JSON.parse(await client.editorRequest(JSON.stringify({ action, path })));
 
 export async function workspaceProjects(client) {
   const root = await editor(client, 'list', '');
-  if (!root.entries.some(([name, dir]) => dir && name === 'apps')) return [];
-  const apps = await editor(client, 'list', 'apps');
   const items = [];
-  for (const [name, dir] of apps.entries) {
-    const path = 'apps/' + name;
-    if (!dir && /^[\p{L}\p{N}_-][\p{L}\p{N}_. -]*\.html?$/iu.test(name))
-      items.push({ path, title: name });
-    if (!dir || !isProject(path + '/APP.md')) continue;
-    const listing = await editor(client, 'list', path);
-    if (listing.entries.some(([file, isDir]) => !isDir && file === 'APP.md'))
-      items.push({ path: path + '/APP.md', title: name });
+  for (const [base, directory] of root.entries) {
+    if (!directory || !['app', 'apps'].includes(base)) continue;
+    const apps = await editor(client, 'list', base);
+    check(apps.context === root.context);
+    for (const [name, dir] of apps.entries) {
+      const path = base + '/' + name;
+      if (!dir && /^[\p{L}\p{N}_-][\p{L}\p{N}_. -]*\.html?$/iu.test(name))
+        items.push({ path, title: name });
+      if (!dir || !isProject(path + '/APP.md')) continue;
+      let entry;
+      try {
+        entry = await editor(client, 'read', path + '/APP.md');
+      } catch {
+        continue;
+      }
+      check(entry.context === root.context);
+      items.push({ path: path + '/APP.md', title: entry.content.match(/^# (.{1,100})$/m)?.[1] || name });
+    }
   }
   return items;
 }
@@ -36,6 +44,14 @@ export async function readProject(client, path) {
     files[file] = part.content;
     return part.content;
   });
+  let total = 0;
+  for (const { kind, value } of project.actions.values()) {
+    if (kind !== 'recipe' || installedRecipe.test(value) || Object.hasOwn(files, value)) continue;
+    check(Object.keys(files).length < 65);
+    const part = await editor(client, 'read', base + value);
+    check(part.context === main.context && (total += part.content.length) <= 1048576);
+    files[value] = part.content;
+  }
   return { ...project, files };
 }
 
@@ -45,6 +61,7 @@ function check(value) {
 export async function assemble(markdown, read) {
   const files = [];
   const actions = new Map();
+  let flow, blockKind;
   let block = '',
     lines = [],
     html = '',
@@ -58,6 +75,13 @@ export async function assemble(markdown, read) {
         continue;
       }
       const entries = JSON.parse(lines.join('\n'));
+      if (blockKind === 'flow') {
+        check(flow === undefined && Array.isArray(entries));
+        flow = entries;
+        block = '';
+        lines = [];
+        continue;
+      }
       check(entries && typeof entries === 'object' && !Array.isArray(entries));
       for (const [key, spec] of Object.entries(entries)) {
         check(/^[\w-]{1,64}$/.test(key) && !actions.has(key) && Object.keys(spec).length === 1);
@@ -76,9 +100,10 @@ export async function assemble(markdown, read) {
       lines = [];
       continue;
     }
-    const fence = /^(`{3}|~{3})actions\s*$/.exec(line);
+    const fence = /^(`{3}|~{3})(actions|flow)\s*$/.exec(line);
     if (fence) {
       block = fence[1];
+      blockKind = fence[2];
       continue;
     }
     const include = /^\{\{include\s+([^}]+)\}\}\s*$/.exec(line);
@@ -114,7 +139,7 @@ export async function assemble(markdown, read) {
   }
   check(html);
   const source = html.replace(/(<\/body\s*>\s*)?<\/html\s*>\s*$/i, (tail) => assets + tail);
-  return { plan: plan.trim(), actions, source };
+  return { plan: plan.trim(), actions, source, flow: workflow(flow, actions) };
 }
 
 export function actionCommand(path, { kind, value }, input, servers) {
@@ -134,4 +159,49 @@ export function actionCommand(path, { kind, value }, input, servers) {
       servers.some((server) => server.name === value),
   );
   return delegateAddress(value) + input;
+}
+
+const stepKinds = new Set([
+  'ui',
+  'script',
+  'condition',
+  'skill',
+  'recipe',
+  'tool',
+  'sub-agent',
+  'acp',
+  'result',
+]);
+export function workflow(steps, actions) {
+  if (steps === undefined) return [];
+  check(Array.isArray(steps) && steps.length > 0 && steps.length <= 100);
+  return steps.map(({ kind, label, action, target, branches }) => {
+    check(stepKinds.has(kind) && typeof label === 'string' && label.trim() && label.length <= 180);
+    const ref = actions.get(action);
+    if (action !== undefined) check(ref);
+    if (['recipe', 'skill', 'acp'].includes(kind)) check(ref?.kind === kind);
+    if (kind === 'sub-agent') check(ref);
+    if (kind === 'tool') check(typeof target === 'string' && target.trim());
+    if (target !== undefined) check(typeof target === 'string' && target.length <= 160);
+    if (branches !== undefined) {
+      check(branches && typeof branches === 'object' && !Array.isArray(branches));
+      for (const [when, index] of Object.entries(branches))
+        check(
+          when.trim() &&
+            when.length <= 100 &&
+            Number.isInteger(index) &&
+            index >= 1 &&
+            index <= steps.length,
+        );
+    }
+    return { kind, label, action, target: kind === 'tool' ? target : ref?.value || target, branches };
+  });
+}
+
+export async function verifyRecipe(client, definition, action) {
+  if (action.kind !== 'recipe' || installedRecipe.test(action.value)) return;
+  const { files, path } = definition;
+  check(isProject(path) && Object.hasOwn(files, action.value));
+  const current = await editor(client, 'read', path.slice(0, path.lastIndexOf('/') + 1) + action.value);
+  check(current.content === files[action.value]);
 }

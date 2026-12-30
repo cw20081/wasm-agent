@@ -146,7 +146,7 @@ export function AppShelf({ client, tr, close, launch, remote, create, initialQue
     if (!remote)
       workspaceProjects(client).then(
         (items) => {
-          if (active) setWorkspace(items);
+          if (active) setWorkspace(items.map(item=>({...item,title:tr(item.title)})));
         },
         () => {
           if (active) setError(true);

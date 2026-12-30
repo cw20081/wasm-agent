@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import labels from '../../crates/ui-i18n/locales/en.json';
-import { clearDesign, compile, createRun, readRun } from './app-session.mjs';
+import { readDesign, saveDesign, compile, createRun, readRun } from './app-session.mjs';
 import { AppWindow } from './app-preview.jsx';
 import { AppShelf } from './app-shelf.jsx';
-import { ProjectPlanner } from './design-studio.jsx';
-import { saveVersion } from './app-shelf.mjs';
+import { AppDesigner } from './app-designer.jsx';
+import { Modal } from '@mantine/core';
+import { Icon } from './icon.jsx';
 
 // Keep routing separate from transient settings and permission dialogs.
 export function useAppWorkspace({
@@ -17,6 +18,7 @@ export function useAppWorkspace({
   state,
   update,
   report,
+  tr,
 }) {
   const [selected, setSelected] = useState(null);
   const [route, setRoute] = useState({});
@@ -36,10 +38,16 @@ export function useAppWorkspace({
     readRun(client, id)
       .then(async (record) => {
         const project = record && (await compile(record.definition.files));
-        if (live) setSelected({ client, id, run: record, project });
+        const design = record ? null : await readDesign(client, 'conversation:' + id);
+        if (live) setSelected({ client, id, run: record, project, design });
       })
-      .catch(() => {
-        if (live) setSelected({ client, id, error: true });
+      .catch((error) => {
+        if (live)
+          setSelected({
+            client,
+            id,
+            error: error.message === 'ui.project.mismatch' ? error.message : 'ui.shelf.failed',
+          });
       });
     return () => {
       live = false;
@@ -51,40 +59,26 @@ export function useAppWorkspace({
     update({ sidebar: false, dialog: '', error: '' });
   };
   const home = () => go('');
-  async function launch(definition, initial, query, saveCopy = false) {
+  async function openSession(title, backend, initialize) {
     if (starting.current || state().active !== id) return;
     starting.current = true;
     try {
       await scoped(async () => {
-        const project = await compile(definition.files);
-        if (saveCopy)
-          await saveVersion(
-            client,
-            definition.title,
-            definition.path || 'APP.md',
-            null,
-            null,
-            definition,
-          );
         const existing = new Set(state().sessions.map((item) => item.title));
-        let title = definition.title;
-        for (let index = 2; existing.has(title); index++) title = definition.title + ' · ' + index;
-        const params = remote
-          ? { backend: 'goose' }
-          : { backend: 'local', cwd: '/workspace', mcpServers: [] };
+        const original = title;
+        for (let index = 2; existing.has(title); index++) title = original + ' · ' + index;
+        const params =
+          backend === 'goose'
+            ? { backend: 'goose' }
+            : { backend: 'local', cwd: '/workspace', mcpServers: [] };
         const { sessionId } = JSON.parse(await request('session/new', params));
         if (!sessionId || sessionId === id || state().active !== sessionId)
           throw Error('ui.shelf.failed');
         try {
-          const record = await createRun(
-            client,
-            sessionId,
-            { ...definition, parent: id, query },
-            initial,
-          );
-          if (!remote) await request('_wasm_agent/session/rename', { sessionId, title }).catch(report);
-          if (saveCopy) await clearDesign(view.page + ':' + id).catch(report);
-          setSelected({ client, id: sessionId, run: record, project });
+          const selected = await initialize(sessionId);
+          if (backend === 'local')
+            await request('_wasm_agent/session/rename', { sessionId, title }).catch(report);
+          setSelected({ client, id: sessionId, ...selected });
           setRoute({});
         } catch (error) {
           await request('session/load', { sessionId: id, cwd: '/workspace', mcpServers: [] });
@@ -97,8 +91,32 @@ export function useAppWorkspace({
       starting.current = false;
     }
   }
+  async function launch(definition, initial, query) {
+    const project = await compile(definition.files);
+    const backend = view.backend || (remote ? 'goose' : 'local');
+    await openSession(definition.title, backend, async (sessionId) => ({
+      project,
+      run: await createRun(client, sessionId, { ...definition, parent: id, query }, initial),
+    }));
+  }
+  function design(source) {
+    const title = source ? tr('ui.project.edit') + ' · ' + source.title : tr('ui.project.create');
+    return openSession(title, 'local', async (sessionId) => {
+      const record = {
+        parent: id,
+        history: [],
+        source: source && { title: source.title, path: source.path, files: source.files },
+      };
+      await saveDesign(client, 'conversation:' + sessionId, record);
+      return { design: record };
+    }).catch(report);
+  }
+  async function persist(design) {
+    await saveDesign(client, 'conversation:' + id, design);
+    setSelected((prev) => (prev?.id === id && prev.client === client ? { ...prev, design } : prev));
+  }
   const leave = async () => {
-    const { parent, query } = run.definition;
+    const { parent, query } = run?.definition || current.design;
     try {
       await scoped(async () => {
         await request('session/load', { sessionId: parent, cwd: '/workspace', mcpServers: [] });
@@ -110,7 +128,7 @@ export function useAppWorkspace({
     }
   };
   const inChat = view.page === 'chat';
-  const page = view.page || (run ? 'app' : '');
+  const page = view.page || (run ? 'app' : current?.design ? 'design' : '');
   const show = !!page && !inChat;
   return {
     id,
@@ -120,6 +138,8 @@ export function useAppWorkspace({
     go,
     home,
     launch,
+    design,
+    persist,
     leave,
     view,
     current,
@@ -138,7 +158,7 @@ function appConfig(tr, target) {
   };
 }
 
-export function AppWorkspace({ workspace: w, client, tr, remote, target, draft }) {
+export function AppWorkspace({ workspace: w, client, tr, remote, target }) {
   const { page, run, view } = w;
   const destination = target?.join(' · ');
   const config = React.useMemo(() => appConfig(tr, destination), [tr, destination]);
@@ -147,24 +167,23 @@ export function AppWorkspace({ workspace: w, client, tr, remote, target, draft }
       <AppShelf
         client={client}
         tr={tr}
-        remote={remote}
-        create={() => w.go('planner')}
+        remote={remote || view.backend === 'goose'}
+        create={() => w.design()}
         launch={w.launch}
         initialQuery={view.query}
         close={w.home}
       />
     );
-  if (page === 'planner' || page === 'edit')
+  if (page === 'design')
     return (
-      <ProjectPlanner
-        id={page + ':' + w.id}
-        tr={tr}
+      <AppDesigner
         client={client}
-        close={w.home}
-        draft={draft}
+        tr={tr}
         config={config}
-        definition={page === 'edit' ? run.definition : null}
-        launch={(definition) => w.launch(definition, null, '', true)}
+        design={w.current.design}
+        persist={w.persist}
+        close={w.leave}
+        launch={w.launch}
       />
     );
   if (!run) return null;
@@ -185,8 +204,36 @@ export function AppWorkspace({ workspace: w, client, tr, remote, target, draft }
       title={definition.title}
       tr={tr}
       close={w.leave}
-      edit={() => w.go('edit')}
+      edit={() => w.design(definition)}
       chat={() => w.go('chat')}
     />
+  );
+}
+
+export function SessionChoice({ tr, close, chat, choose }) {
+  return (
+    <Modal
+      opened
+      onClose={close}
+      title={tr('ui.new_chat.a09bb84d')}
+      centered
+      closeButtonProps={{ 'aria-label': tr('ui.close.c7fdddf7') }}
+    >
+      <div className="session-choice">
+        {[
+          ['ordinary', 'list', chat],
+          ['choose', 'panel', choose],
+        ].map(([key, icon, onClick]) => (
+          <button key={key} className={'session-' + key} onClick={onClick}>
+            <Icon name={icon} size={24} />
+            <span>
+              <strong>{tr('ui.project.' + key)}</strong>
+              <small>{tr('ui.project.' + key + 'Hint')}</small>
+            </span>
+            <Icon name="arrow" />
+          </button>
+        ))}
+      </div>
+    </Modal>
   );
 }
