@@ -33,13 +33,21 @@ const server=http.createServer(async(req,res)=>{
  const json=(status,o)=>{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(o));};
  if(req.method==='GET') return json(200,{data:[],models:[]});
  if(url.pathname==='/decide/systemone'){
-  const fixtures={high:'high',low:'low','short-boundary':'text',text:'text','short-complex':'high',media:'media',fallback:'low','tool-then-fail':'low'};
-  // The seven nominal choices and the text responses came from a separate
-  // simulated decision/chat model. Failure cases deliberately return bad responses.
-  const answers={};for(const [k,q] of Object.entries(body.questions||{})){const names=Object.keys(q.criteria||{});let wanted=k==='model_route'?(fixtures[currentCase]||'current'):(k==='color'?'blue':k==='fruit'?'banana':'system2');
-  if(currentCase==='invalid-decision'&&k==='model_route'){answers[k]={choice:'unlisted-vendor',probabilities:{'unlisted-vendor':1}};continue;}
-  if(currentCase==='decision-error'&&k==='model_route') return json(503,{error:{message:'fixture unavailable'}});
-  if(currentCase==='low-confidence'&&k==='model_route'){answers[k]={choice:names.includes('low')?'low':names[0],probabilities:Object.fromEntries(names.map(n=>[n,1/names.length]))};continue;}
+  // Real decision protocol, synthetic responses: classify the task, not
+  // vendor or model names. Broker independently ranks overlapping candidates.
+  const fixture={
+    high:['coding_complex','quality','none'],low:['general_basic','cost','none'],
+    'short-boundary':['general_standard','balanced','none'],text:['general_standard','balanced','none'],
+    'short-complex':['coding_complex','quality','none'],media:['general_standard','balanced','vision'],
+    'cost-overlap':['general_standard','cost','none'],'speed-overlap':['general_standard','speed','none'],
+    fallback:['general_basic','cost','none'],'tool-then-fail':['general_basic','cost','none'],
+    'context-filter':['general_basic','cost','none'],tie:['general_basic','cost','none'],
+  }[currentCase]||['current','balanced','none'];
+  const answers={};for(const [k,q] of Object.entries(body.questions||{})){const names=Object.keys(q.criteria||{});
+  let wanted=k==='task_demand'?fixture[0]:k==='priority'?fixture[1]:k==='requirements'?fixture[2]:k==='color'?'blue':k==='fruit'?'banana':'system2';
+  if(currentCase==='invalid-decision'&&k==='task_demand'){answers[k]={choice:'unlisted-vendor',probabilities:{'unlisted-vendor':1}};continue;}
+  if(currentCase==='decision-error'&&k==='task_demand') return json(503,{error:{message:'fixture unavailable'}});
+  if(currentCase==='low-confidence'&&k==='task_demand'){answers[k]={choice:'general_basic',probabilities:Object.fromEntries(names.map(n=>[n,1/names.length]))};continue;}
   const choice=names.includes(wanted)?wanted:names.includes('current')?'current':names.includes('system2')?'system2':names[0];
   answers[k]={choice,probabilities:Object.fromEntries(names.map(name=>[name,name===choice?1:0]))};}
   return json(200,{answers});
@@ -132,16 +140,23 @@ try{
  const request=async(method,params={})=>JSON.parse(await c.request(method,JSON.stringify(params)));
  const routeSettings='_wasm_agent/settings/model-routes',sysSettings='_wasm_agent/settings/system-one';
  const cap={toolCalling:true,reasoning:true,contextTokens:128000};
- const routes={high:{profile:id('High'),model:'high-override',capabilities:cap},low:{profile:id('Low'),model:'low-gpt',capabilities:cap},text:{profile:id('Text'),model:'text-gemini',capabilities:cap},media:{profile:id('Media'),model:'media-router',capabilities:{...cap,vision:true}}};
- const fallback={profile:id('Fallback'),model:'fallback-claude',capabilities:cap};
+ const candidates=[
+  {profile:id('High'),model:'high-override',capabilities:cap,ratings:{general:4,coding:5,reasoning:5,cost:5,latency:4}},
+  {profile:id('Low'),model:'low-gpt',capabilities:cap,ratings:{general:2,coding:2,reasoning:1,cost:1,latency:1}},
+  {profile:id('Text'),model:'text-gemini',capabilities:cap,ratings:{general:4,coding:3,reasoning:3,cost:3,latency:2}},
+  {profile:id('Media'),model:'media-router',capabilities:{...cap,vision:true},ratings:{general:3,coding:2,reasoning:2,cost:3,latency:3}},
+  {profile:id('Fallback'),model:'fallback-claude',capabilities:cap,ratings:{general:3,coding:4,reasoning:4,cost:2,latency:3}},
+ ];
  let blocked=false;
- try{await request(routeSettings,{action:'save',enabled:true,routes,fallback});}catch(e){blocked=true;console.log('EXPECTED no System 1',String(e));}
+ try{await request(routeSettings,{action:'save',candidates});}catch(e){blocked=true;console.log('EXPECTED no System 1',String(e));}
  assert.equal(blocked,true,'No automatic routing before System 1 is configured');
- await request(routeSettings,{action:'save',enabled:false,routes,fallback});
  await request(sysSettings,{action:'save',enabled:true,profile:id('SystemOne'),model:'decision-model'});
- await assert.rejects(request(routeSettings,{action:'save',enabled:true,routes:{...routes,low:{profile:id('Low'),model:'',capabilities:cap}},fallback}));
- await assert.rejects(request(routeSettings,{action:'save',enabled:true,routes:{...routes,low:{profile:id('Low'),model:'auto',capabilities:cap}},fallback}));
- await request(routeSettings,{action:'save',enabled:true,routes,fallback});
+ await assert.rejects(request(routeSettings,{action:'save',candidates:[{...candidates[1],model:''}]}));
+ await assert.rejects(request(routeSettings,{action:'save',candidates:[{...candidates[1],model:'auto'}]}));
+ await assert.rejects(request(routeSettings,{action:'save',candidates:[candidates[1],candidates[1]]}));
+ const saved=await request(routeSettings,{action:'save',candidates});
+ assert.equal(saved.effectiveEnabled,true,'System 1 enables candidates without a separate toggle');
+ assert.ok(!Object.hasOwn(saved,'enabled'));
  console.log('Route settings',JSON.stringify(await request(routeSettings,{action:'get'})));
  let events=[];
  c.subscribe(raw=>{const e=JSON.parse(raw);events.push(e);if(e.method==='_wasm_agent/model_route')console.log('ROUTE',JSON.stringify(e.params));});
@@ -165,18 +180,25 @@ try{
  await turn('short-complex','修好所有 bug');
  await turn('media','請描述這張測試圖片',true);
  await turn('direct-image','請描述這張測試圖片',true,true);
- await request(routeSettings,{action:'save',enabled:true,routes:{...routes,low:{profile:id('Low'),model:'unavailable-model',capabilities:cap}},fallback});
+ await turn('cost-overlap','請整理一般會議摘要，優先降低成本');
+ await turn('speed-overlap','請快速整理一般會議摘要');
+ await request(routeSettings,{action:'save',candidates:candidates.map((c,i)=>i===1?{...c,model:'unavailable-model'}:c)});
  await turn('fallback','請把這段文字摘要成一句話');
  // System 1 errors and abstention must not trigger arbitrary routes.
- await request(routeSettings,{action:'save',enabled:true,routes,fallback});
+ await request(routeSettings,{action:'save',candidates});
  await turn('invalid-decision','你好');
  await turn('low-confidence','你好');
  await turn('tool-then-fail','列出工作區檔案');
  await turn('decision-error','你好');
  await turn('abstain','繼續');
- await request(routeSettings,{action:'save',enabled:true,routes:{...routes,low:{...routes.low,capabilities:{toolCalling:false}}},fallback});
+ await request(routeSettings,{action:'save',candidates:candidates.map(c=>({...c,capabilities:{toolCalling:false}}))});
  await turn('undeclared','你好');
- await request(routeSettings,{action:'save',enabled:true,routes,fallback});
+ await request(routeSettings,{action:'save',candidates:candidates.map((c,i)=>i===1?{...c,capabilities:{...c.capabilities,contextTokens:10}}:c)});
+ await turn('context-filter','你好');
+ const same={general:3,coding:3,reasoning:3,cost:2,latency:2};
+ await request(routeSettings,{action:'save',candidates:[{...candidates[4],ratings:same},{...candidates[2],ratings:same}]});
+ await turn('tie','你好');
+ await request(routeSettings,{action:'save',candidates});
  // Disable System 1 while preserving the stored auto routes.
  await request(sysSettings,{action:'save',enabled:false,profile:id('SystemOne'),model:'decision-model'});
  assert.equal((await request(routeSettings,{action:'get'})).effectiveEnabled,false);
@@ -200,18 +222,22 @@ try{
  const verify=(label,category,model,endpoint,key,value)=>check(label,()=>{
   const r=by[label], a=chat(r)[0];assert.equal(r.api[0]?.url,'/decide/systemone');assert.equal(r.selected[0]?.category,category);assert.equal(r.selected[0]?.model,model);assert.equal(a?.url,endpoint);assert.equal(a?.headers[key],value);assert.equal(r.result.stopReason,'end_turn');assert.ok(r.chunks);
  });
- verify('high','high','high-override','/anthropic/v1/messages','apiKey','fixture-anthropic-key');
- verify('low','low','low-gpt','/cheap/v1/chat/completions','authorization','Bearer fixture-openai-key');
- verify('short-boundary','text','text-gemini','/gemini/v1beta/models/text-gemini:streamGenerateContent?alt=sse','googleKey','fixture-gemini-key');
- verify('text','text','text-gemini','/gemini/v1beta/models/text-gemini:streamGenerateContent?alt=sse','googleKey','fixture-gemini-key');
- verify('short-complex','high','high-override','/anthropic/v1/messages','apiKey','fixture-anthropic-key');
- verify('media','media','media-router','/router/v1/chat/completions','authorization','Bearer fixture-router-key');
+ verify('high','coding','high-override','/anthropic/v1/messages','apiKey','fixture-anthropic-key');
+ verify('low','general','low-gpt','/cheap/v1/chat/completions','authorization','Bearer fixture-openai-key');
+ verify('short-boundary','general','text-gemini','/gemini/v1beta/models/text-gemini:streamGenerateContent?alt=sse','googleKey','fixture-gemini-key');
+ verify('text','general','text-gemini','/gemini/v1beta/models/text-gemini:streamGenerateContent?alt=sse','googleKey','fixture-gemini-key');
+ verify('short-complex','coding','high-override','/anthropic/v1/messages','apiKey','fixture-anthropic-key');
+ verify('media','general','media-router','/router/v1/chat/completions','authorization','Bearer fixture-router-key');
+ verify('cost-overlap','general','fallback-claude','/fallback/anthropic/v1/messages','apiKey','fixture-fallback-key');
+ verify('speed-overlap','general','text-gemini','/gemini/v1beta/models/text-gemini:streamGenerateContent?alt=sse','googleKey','fixture-gemini-key');
+ verify('context-filter','general','fallback-claude','/fallback/anthropic/v1/messages','apiKey','fixture-fallback-key');
+ verify('tie','general','fallback-claude','/fallback/anthropic/v1/messages','apiKey','fixture-fallback-key');
  check('cross-vendor fallback',()=>{assert.deepEqual(modelCalls(by.fallback),['unavailable-model','fallback-claude']);assert.equal(chat(by.fallback)[1].headers.apiKey,'fixture-fallback-key');assert.equal(by.fallback.selected[1].source,'fallback');assert.equal(by.fallback.result.stopReason,'end_turn');});
  check('active default persisted',()=>assert.ok(results.every(r=>r.activeProfile===id('Default'))));
  for(const label of ['invalid-decision','low-confidence','decision-error','abstain','undeclared','disabled']){
   check(label+' keeps current model',()=>{assert.deepEqual(modelCalls(by[label]),['default-model']);assert.equal(by[label].selected.length,0);assert.equal(by[label].result.stopReason,'end_turn');});
  }
- check('undeclared model excluded before decision',()=>{const req=calls.find(x=>x.case==='undeclared'&&x.body.questions?.model_route);assert.ok(req);assert.ok(!Object.hasOwn(req.body.questions.model_route.criteria,'low'));});
+ check('undeclared candidates excluded before decision',()=>{assert.ok(!calls.some(x=>x.case==='undeclared'&&x.body.questions?.task_demand));});
  check('tool execution prevents fallback',()=>{assert.deepEqual(modelCalls(by['tool-then-fail']),['low-gpt','low-gpt']);assert.ok(by['tool-then-fail'].result.error);assert.ok(calls.some(x=>x.case==='tool-then-fail'&&x.body.messages?.some(m=>m.role==='tool')));});
  check('disabled has no decision API call' ,()=>assert.ok(by.disabled.api.every(a=>a.url!=='/decide/systemone')));
  check('disabled failure cannot invoke fallback',()=>{assert.deepEqual(modelCalls(by['disabled-fail']),['default-model']);assert.ok(by['disabled-fail'].result.error);});

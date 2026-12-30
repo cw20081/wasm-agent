@@ -499,6 +499,12 @@ html[data-ui="html"] .app-window::backdrop {background:#080d13ba;backdrop-filter
 .app-head strong {flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .app-head button {font-size:1.4rem}
 .app-actions {border-block:1px solid var(--line);flex-wrap:wrap}
+.app-security {padding:.35rem .9rem;border-bottom:1px solid var(--line);flex-shrink:0;max-height:32dvh;overflow:auto;font-size:.82rem}
+.app-security summary {cursor:pointer;color:var(--mint);font-weight:600}
+.app-window .app-security p {padding:.35rem 0;margin:0;font-size:.82rem}
+.app-security label {display:flex;align-items:center;gap:.4rem}
+.app-security label input {width:auto}
+.app-recording {color:var(--text);display:flex;align-items:center;justify-content:space-between;gap:.5rem}
 .app-actions .app-revise {margin-inline-start:auto}
 .app-window small,.app-window p {padding:.65rem 1rem;color:var(--dim)}
 @media(max-width:600px) {

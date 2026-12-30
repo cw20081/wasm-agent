@@ -157,12 +157,11 @@ fn main() {
                 .unwrap(),
         );
         let routes = serde_json::json!({
-            "enabled": true,
-            "routes": {
-                "high": {"profile": "strong", "model": "strong-model", "capabilities":{"toolCalling":true}},
-                "low": {"profile": "cheap", "model": "cheap-model", "capabilities":{"toolCalling":true}},
-            },
-            "fallback": {"profile": "cheap", "model": "cheap-model", "capabilities":{"toolCalling":true}},
+            "candidates": [
+                {"profile":"strong","model":"strong-model","capabilities":{"toolCalling":true,"reasoning":true,"contextTokens":128000},"ratings":{"general":4,"coding":5,"reasoning":5,"cost":5,"latency":4}},
+                {"profile":"cheap","model":"cheap-primary","capabilities":{"toolCalling":true,"contextTokens":128000},"ratings":{"general":2,"coding":2,"reasoning":1,"cost":1,"latency":1}},
+                {"profile":"cheap","model":"cheap-model","capabilities":{"toolCalling":true,"contextTokens":128000},"ratings":{"general":3,"coding":3,"reasoning":2,"cost":2,"latency":2}},
+            ]
         });
         file.blobs.insert(
             "model_routes".into(),

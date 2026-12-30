@@ -266,6 +266,9 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
                 {t(key)}
               </button>
             ))}
+            {tab === 'preview' && <small className="design-muted" title={t('sandboxWhy')}>
+              {t('sandboxOn')} · {t('sandboxTestHint')}
+            </small>}
             {tab === 'preview' && project?.actions.size > 0 && (
               <small className="design-muted">{t('previewHint')}</small>
             )}
@@ -275,6 +278,7 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
               <iframe
                 title={t('preview')}
                 sandbox={PREVIEW_SANDBOX}
+                allow="camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'"
                 referrerPolicy="no-referrer"
                 srcDoc={preview}
               />

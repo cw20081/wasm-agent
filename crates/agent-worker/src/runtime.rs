@@ -1653,9 +1653,16 @@ impl Runtime {
                     "model": resolved["config"]["model"],
                     "category": resolved["category"],
                     "source": resolved["source"],
+                    "demand": resolved["demand"],
+                    "ratings": resolved["ratings"],
                 }),
             );
         };
+        let (used_context, _, _, _) = agent.context_budget();
+        // Approximate current history plus new prompt and a model output/
+        // tool overhead reserve. Exact tokenizer use remains provider-specific.
+        let required_context = agent.estimated_input_tokens(used_context).unwrap_or(used_context)
+            .saturating_add(text.len()/3).saturating_add(4096);
         let resolved = self
             .remote
             .call(
@@ -1664,6 +1671,7 @@ impl Runtime {
                     "task": text,
                     "plan": plan,
                     "attachments": attachments,
+                    "contextTokens": required_context,
                     "provider": recipe_settings.provider,
                     "model": recipe_settings.model,
                 }),
@@ -1674,6 +1682,7 @@ impl Runtime {
             .then(|| resolved["category"].as_str().map(str::to_owned))
             .flatten();
         let route_revision = resolved["routeRevision"].as_str().map(str::to_owned);
+        let route_demand = resolved["demand"].clone();
         if !resolved.is_null() {
             apply_route(self, &resolved);
         } else if recipe_settings.temperature.is_some() {
@@ -1753,6 +1762,7 @@ impl Runtime {
                         "fallback": true,
                         "category": auto_route_category.as_deref(),
                         "routeRevision": route_revision.as_deref(),
+                        "demand": route_demand,
                         "failedProfile": failed_profile,
                         "failedModel": failed_model,
                     }))

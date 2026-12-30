@@ -9,6 +9,8 @@ import { SaveSheet } from './app-shelf.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { PREVIEW_SANDBOX, previewDocument } from './preview.mjs';
+import { audioScript } from './app-audio.mjs';
+import { AppSecurity, useAppAudio } from './app-audio.jsx';
 
 function download(source, filename) {
   const url = URL.createObjectURL(new Blob([source], { type: 'text/html;charset=utf-8' }));
@@ -108,7 +110,28 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
     () => (run ? run.progress[output ? 'outputState' : 'state'] : app.state),
     [run, version, output, app.state],
   );
-  const bootstrap = stateScript(seed, !!run) + (interactive ? projectScript(app.config || {}) : '');
+  // A persisted grant is bound to a pinned run revision. Transient previews
+  // can grant access only to the current exact source; new/branched runs start off.
+  const [previewAudio, setPreviewAudio] = useState(null);
+  const [audioGranted, setAudioGranted] = useState(run?.progress.microphoneAllowed === true);
+  const audioToken = React.useMemo(()=>crypto.randomUUID(),[source, version]);
+  const microphone = !output && (run ? audioGranted : !!source && previewAudio===source);
+  const audio = useAppAudio(frame,audioToken,!!source && microphone && !code && !plan && !runtime?.suspended);
+  const changeMicrophone = async granted => {
+    if(granted && !confirm(tr('ui.project.microphoneConfirm')))return;
+    // Revocation is effective immediately, even on a failed checkpoint.
+    if(!granted) {
+      audio.stop();
+      setAudioGranted(false);
+      setPreviewAudio(null);
+    }
+    if(run) {
+      try {await checkpoint({microphoneAllowed:granted});setAudioGranted(granted);}
+      catch {/* checkpointer displays failure; never enable without durable consent */}
+    } else setPreviewAudio(granted ? source : null);
+  };
+  const bootstrap = stateScript(seed, !!run) + (!output ? audioScript(audioToken) : '') +
+    (interactive ? projectScript(app.config || {}) : '');
   useEffect(() => {
     if (!run || !source) return;
     const change = (event) => {
@@ -270,12 +293,15 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
           </button>
         )}
       </div>
+      {source && !output && <AppSecurity tr={tr} granted={microphone} disabled={busy}
+        recording={audio.recording} stop={audio.stop} change={changeMicrophone}/>}
       {source ? (
         <>
           <iframe
             ref={frame}
             key={version + ':' + !!output}
             sandbox={PREVIEW_SANDBOX}
+                allow="camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'"
             referrerPolicy="no-referrer"
             title={title}
             hidden={code || plan}
