@@ -40,8 +40,7 @@
   exchange、sandbox-off 同源、內建編輯器、超上限 bundle（binary 8 MiB、
   workspace 24 MiB）——排程時明確拒絕。MCP host 背景不可用
   （`needs_attention`）。
-- 網路授權不是全域防火牆：artifact 轉址請求已送出、final origin
-  事後授權（bytes 使用前，拒絕丟棄）；受控頁面子資源、XHR、
+- 網路授權不是全域防火牆：受控頁面子資源、XHR、
   WebSocket、經典 worker 未涵蓋；沙箱停用 = 受信任模式。前景
   click／back 後頁面 JS 導轉只在下一次 snapshot 閘門落地 origin，
   自動允許不為 click 跳卡；背景目的地不明的 click／back 一律拒絕。

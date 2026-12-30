@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         wasm-agent provider bridge
 // @namespace    wasm-agent
-// @version      1.5.11
+// @version      1.5.12
 // @downloadURL  https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @updateURL    https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @description  OAuth and HTTP bridge for the wasm-agent application
@@ -164,9 +164,9 @@ void (async () => {
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = '8a42d94742aecbf021e09377dfcdfa843e975862daa4b6e8f3560d96c6786a25';
+  const companionBuildHash = '96a124c34c01c102c3a8ea0ac997fa4283783cd2c4efdd2c48db9d689cfa28e7';
   const companionIdentity = () => ({kind: 'userscript',
-    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.11',
+    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.12',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
 // Shared by the extension content script and the bundled userscript.
 (() => {
@@ -1320,7 +1320,10 @@ function createUserscriptBrowser(isApp, isTarget) {
         ontimeout:() => send({error:'auth.proxy.timeout'})});
       return;
     }
-    if (payload.route === 'artifact') {
+    if (['artifact','artifact-v2'].includes(payload.route)) {
+      // Managers may silently ignore the redirect mode. Only use the
+      // manager/version documenting manual redirects and anonymous mode.
+      if(!guestRedirectSafe)throw Error('auth.proxy.artifact_unsupported');
       const url = new URL(payload.url);
       if (!['http:','https:'].includes(url.protocol) || url.username || url.password || url.hash) throw Error('auth.provider.invalid_url');
       let bytes, offset=0, waiting=false;
@@ -1332,14 +1335,25 @@ function createUserscriptBrowser(isApp, isTarget) {
         offset=end;
       };
       state.pull=()=>{waiting=true;flush();};
-      state.abort=bridgeXHR({url:url.href,method:'GET',anonymous:true,nocache:true,responseType:'arraybuffer',timeout:900000,
+      state.abort=bridgeXHR({url:url.href,method:'GET',anonymous:true,nocache:true,redirect:'manual',responseType:'arraybuffer',timeout:900000,
         onprogress:r=>{if(r.loaded>128*1024*1024){state.abort?.abort?.();send({error:'auth.proxy.response_too_large'});}else send({type:'download-progress',loaded:r.loaded,total:r.lengthComputable?r.total:0});},
         onload:r=>{
+          const final=finalUrlOf(r);
+          if(final && final!==url.href){send({error:'auth.proxy.artifact_redirect'});return;}
+          if([301,302,303,307,308].includes(r.status)) {
+            if(payload.route!=='artifact-v2'){send({error:'auth.proxy.artifact_redirect'});return;}
+            const locations=String(r.responseHeaders||'').split(/\r?\n/).filter(line=>/^location\s*:/i.test(line));
+            try {
+              if(locations.length!==1)throw Error();
+              const dest=new URL(locations[0].slice(locations[0].indexOf(':')+1).trim(),url);
+              if(!['http:','https:'].includes(dest.protocol)||(url.protocol==='https:'&&dest.protocol!=='https:')||dest.username||dest.password||dest.hash)throw Error();
+              // Empty body; the app must authorize and issue the next hop.
+              bytes=new Uint8Array();send({type:'ready',url:url.href,status:307,headers:[['x-agent-redirect',dest.href]]});flush();return;
+            } catch {send({error:'auth.proxy.artifact_redirect'});return;}
+          }
           if(r.status<200||r.status>=300){send({error:`auth.proxy.http_error:${r.status}`,status:r.status});return;}
-          const finalUrl=new URL(finalUrlOf(r) || url.href);
-          if(!['http:','https:'].includes(finalUrl.protocol)||(url.protocol==='https:'&&finalUrl.protocol!=='https:')){send({error:'auth.provider.insecure_url'});return;}
           if(!(r.response instanceof ArrayBuffer)||r.response.byteLength>128*1024*1024){send({error:'auth.proxy.response_too_large'});return;}
-          bytes=new Uint8Array(r.response);send({type:'ready',url:finalUrl.href});flush();
+          bytes=new Uint8Array(r.response);send({type:'ready',url:url.href,status:r.status,headers:[]});flush();
         },
         onerror:()=>send({error:'auth.proxy.network_error'}),ontimeout:()=>send({error:'auth.proxy.timeout'})});
       return;

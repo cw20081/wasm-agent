@@ -51,7 +51,7 @@ manifest pins: the canonical shared .zip and Firefox .xpi (same web-ext
 build bytes), and the Chrome .zip (Chrome-shaped manifest: service
 worker only, no Firefox-specific keys). Publish the .xpi and Chrome .zip
 per release; the canonical .zip remains the shared-package pin. Building
-the Firefox package requires Node.js + npx (web-ext@10, the same major
+the Firefox package requires Node.js + npx (web-ext@10.10.0, the same exact release
 the CI sign job uses); a clean tree without runtime/ keeps the published
 pins and needs neither.
 """
@@ -83,7 +83,7 @@ EXTENSION_RUNTIME = [
 ]
 
 # Same web-ext major the CI AMO sign job runs (pages.yml firefox-sign).
-WEB_EXT_PACKAGE = "web-ext@10"
+WEB_EXT_PACKAGE = "web-ext@10.10.0"
 # Dev-only files in extension/ that must not ship. Passed to web-ext build
 # as --ignore-files and mirrored by shipped_extension_paths() discovery;
 # web-ext's own defaults additionally ignore **/*.xpi, **/*.zip, hidden

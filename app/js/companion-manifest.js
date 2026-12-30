@@ -7,13 +7,13 @@ globalThis.wasmAgentCompanionManifest = {
   "protocol": 1,
   "extension": {
     "kind": "extension",
-    "version": "0.7.20",
+    "version": "0.7.21",
     "protocol": 1,
-    "buildHash": "0fa0340cfe2ed3913f8eeabf4bbdac60278a6554e13e69c645ce6f09839bf177",
+    "buildHash": "6374a861c94dc9720c9f4cbb7c8312a3ab6155c58f7569fba33d055742d363c8",
     "package": {
-      "file": "wasm-agent-companion-0.7.20.zip",
-      "size": 3724757,
-      "sha256": "0c621376de215079e45d651a3595831b3c3dfe494051ddb750cba336650ed6f4"
+      "file": "wasm-agent-companion-0.7.21.zip",
+      "size": 3743297,
+      "sha256": "9048d1e74c12cc7e0f9b94ffbd37fea8efdc5cd03ee1ff45acacce0eb5cb50f1"
     },
     "files": [
       {
@@ -38,8 +38,8 @@ globalThis.wasmAgentCompanionManifest = {
       },
       {
         "path": "background.js",
-        "size": 21646,
-        "sha256": "598907f179fa52e3077a64e60e0d95007412fdd0a0b63eb0cba149fa604cde5d"
+        "size": 22026,
+        "sha256": "3728bbce2a5c572364a7de4700552c1a831c09f50fcde1aa0d7de1ca3a7fc1d9"
       },
       {
         "path": "browser-page.js",
@@ -54,7 +54,7 @@ globalThis.wasmAgentCompanionManifest = {
       {
         "path": "companion-identity.js",
         "size": 4152,
-        "sha256": "91a41be5cf5274dd7bc1925f6d4c72dedfb1db4de0a632762098c41becea52f6"
+        "sha256": "ee2e9a0e6de878b67571812222780455e88768a113c975901093ebb8700792d6"
       },
       {
         "path": "content.js",
@@ -63,8 +63,8 @@ globalThis.wasmAgentCompanionManifest = {
       },
       {
         "path": "custodian.js",
-        "size": 10001,
-        "sha256": "d84c7d08009a2bd514114481287c0a6e589280f80e0327daf5e0caa5a8933145"
+        "size": 10046,
+        "sha256": "e0e9eed9fba41e0b4005cee0b6f2ae7b6a3d7cb4cafed468bd36b92f1fded01c"
       },
       {
         "path": "errors.js",
@@ -99,7 +99,7 @@ globalThis.wasmAgentCompanionManifest = {
       {
         "path": "manifest.json",
         "size": 1374,
-        "sha256": "7212982d24f446e18f9e09c3b1db0ce130df830a010b8ffd533e270226bb9dba"
+        "sha256": "d52638cf7989fb29d387d8d5088ee2c39b72a329f66c458a136cc9cd39191627"
       },
       {
         "path": "options.html",
@@ -149,12 +149,12 @@ globalThis.wasmAgentCompanionManifest = {
       {
         "path": "runtime/agent_runtime.js",
         "size": 33738,
-        "sha256": "eaee4cf302dd7cb26ce0a289f5b014c272e8c7f7f2463a8ee6cb28c9536d8f73"
+        "sha256": "9c40da09276fd7230dbd7371840020be18ae75d9b49840c720a202bd88a40a2f"
       },
       {
         "path": "runtime/agent_runtime_bg.wasm",
-        "size": 12998287,
-        "sha256": "b62a1205b4bf7aa3def7db2f2415d3a098ee61de352b7ed818cd250256875df6"
+        "size": 13029808,
+        "sha256": "06e1e6344d438addb83ff45003a3830cd00722ffc599c27ab4fe5b1a328e3ce4"
       },
       {
         "path": "runtime/icon-192.png",
@@ -163,18 +163,18 @@ globalThis.wasmAgentCompanionManifest = {
       },
       {
         "path": "runtime/job-queue.js",
-        "size": 79058,
-        "sha256": "10ec26e0ceefb5077b80240d2ba0766c040aadcc717aba90c4d814437bb8b74f"
+        "size": 93817,
+        "sha256": "9cba5ecf22db4bbc356789919f51991b370d51d6db368158ec5615d41d792eb9"
       },
       {
         "path": "runtime/locales/en.json",
-        "size": 146701,
-        "sha256": "0b1f2498d3a4c258652f882ad90a09c1a77c93de824272f9050f5a21125b4837"
+        "size": 150837,
+        "sha256": "0d6ba35443c028ba21e00ec77a137bc67205ba2328cb2fd16c321ef0f36134b2"
       },
       {
         "path": "runtime/locales/zh-Hant.json",
-        "size": 141098,
-        "sha256": "2709f2d7b83ad9e27570d24e6db72c5f8030e429d28caaf380855fe036bcc1df"
+        "size": 144997,
+        "sha256": "a5d11953cd763348bce32bd532b24a0964608541f32bc14f87a8814f6b6ed3fa"
       },
       {
         "path": "runtime/plugin-binary-worker.js",
@@ -188,17 +188,17 @@ globalThis.wasmAgentCompanionManifest = {
       },
       {
         "path": "transport.js",
-        "size": 7440,
-        "sha256": "01787b1ddbe7820d1aa4868b0accda63cfa986d3b1d018f9a037d6602fd3585e"
+        "size": 8176,
+        "sha256": "c8b71a5e7e5cdd55e2a3e7bb4edc7a524333f13c1cb8c638a6bb704ea7509f2e"
       }
     ],
     "variants": {
       "firefox": {
-        "buildHash": "0fa0340cfe2ed3913f8eeabf4bbdac60278a6554e13e69c645ce6f09839bf177",
+        "buildHash": "6374a861c94dc9720c9f4cbb7c8312a3ab6155c58f7569fba33d055742d363c8",
         "package": {
-          "file": "wasm-agent-companion-0.7.20.xpi",
-          "size": 3724757,
-          "sha256": "0c621376de215079e45d651a3595831b3c3dfe494051ddb750cba336650ed6f4"
+          "file": "wasm-agent-companion-0.7.21.xpi",
+          "size": 3743297,
+          "sha256": "9048d1e74c12cc7e0f9b94ffbd37fea8efdc5cd03ee1ff45acacce0eb5cb50f1"
         },
         "files": [
           {
@@ -223,8 +223,8 @@ globalThis.wasmAgentCompanionManifest = {
           },
           {
             "path": "background.js",
-            "size": 21646,
-            "sha256": "598907f179fa52e3077a64e60e0d95007412fdd0a0b63eb0cba149fa604cde5d"
+            "size": 22026,
+            "sha256": "3728bbce2a5c572364a7de4700552c1a831c09f50fcde1aa0d7de1ca3a7fc1d9"
           },
           {
             "path": "browser-page.js",
@@ -239,7 +239,7 @@ globalThis.wasmAgentCompanionManifest = {
           {
             "path": "companion-identity.js",
             "size": 4152,
-            "sha256": "91a41be5cf5274dd7bc1925f6d4c72dedfb1db4de0a632762098c41becea52f6"
+            "sha256": "ee2e9a0e6de878b67571812222780455e88768a113c975901093ebb8700792d6"
           },
           {
             "path": "content.js",
@@ -248,8 +248,8 @@ globalThis.wasmAgentCompanionManifest = {
           },
           {
             "path": "custodian.js",
-            "size": 10001,
-            "sha256": "d84c7d08009a2bd514114481287c0a6e589280f80e0327daf5e0caa5a8933145"
+            "size": 10046,
+            "sha256": "e0e9eed9fba41e0b4005cee0b6f2ae7b6a3d7cb4cafed468bd36b92f1fded01c"
           },
           {
             "path": "errors.js",
@@ -284,7 +284,7 @@ globalThis.wasmAgentCompanionManifest = {
           {
             "path": "manifest.json",
             "size": 1374,
-            "sha256": "7212982d24f446e18f9e09c3b1db0ce130df830a010b8ffd533e270226bb9dba"
+            "sha256": "d52638cf7989fb29d387d8d5088ee2c39b72a329f66c458a136cc9cd39191627"
           },
           {
             "path": "options.html",
@@ -334,12 +334,12 @@ globalThis.wasmAgentCompanionManifest = {
           {
             "path": "runtime/agent_runtime.js",
             "size": 33738,
-            "sha256": "eaee4cf302dd7cb26ce0a289f5b014c272e8c7f7f2463a8ee6cb28c9536d8f73"
+            "sha256": "9c40da09276fd7230dbd7371840020be18ae75d9b49840c720a202bd88a40a2f"
           },
           {
             "path": "runtime/agent_runtime_bg.wasm",
-            "size": 12998287,
-            "sha256": "b62a1205b4bf7aa3def7db2f2415d3a098ee61de352b7ed818cd250256875df6"
+            "size": 13029808,
+            "sha256": "06e1e6344d438addb83ff45003a3830cd00722ffc599c27ab4fe5b1a328e3ce4"
           },
           {
             "path": "runtime/icon-192.png",
@@ -348,18 +348,18 @@ globalThis.wasmAgentCompanionManifest = {
           },
           {
             "path": "runtime/job-queue.js",
-            "size": 79058,
-            "sha256": "10ec26e0ceefb5077b80240d2ba0766c040aadcc717aba90c4d814437bb8b74f"
+            "size": 93817,
+            "sha256": "9cba5ecf22db4bbc356789919f51991b370d51d6db368158ec5615d41d792eb9"
           },
           {
             "path": "runtime/locales/en.json",
-            "size": 146701,
-            "sha256": "0b1f2498d3a4c258652f882ad90a09c1a77c93de824272f9050f5a21125b4837"
+            "size": 150837,
+            "sha256": "0d6ba35443c028ba21e00ec77a137bc67205ba2328cb2fd16c321ef0f36134b2"
           },
           {
             "path": "runtime/locales/zh-Hant.json",
-            "size": 141098,
-            "sha256": "2709f2d7b83ad9e27570d24e6db72c5f8030e429d28caaf380855fe036bcc1df"
+            "size": 144997,
+            "sha256": "a5d11953cd763348bce32bd532b24a0964608541f32bc14f87a8814f6b6ed3fa"
           },
           {
             "path": "runtime/plugin-binary-worker.js",
@@ -373,17 +373,17 @@ globalThis.wasmAgentCompanionManifest = {
           },
           {
             "path": "transport.js",
-            "size": 7440,
-            "sha256": "01787b1ddbe7820d1aa4868b0accda63cfa986d3b1d018f9a037d6602fd3585e"
+            "size": 8176,
+            "sha256": "c8b71a5e7e5cdd55e2a3e7bb4edc7a524333f13c1cb8c638a6bb704ea7509f2e"
           }
         ]
       },
       "chrome": {
-        "buildHash": "e1dad4845b79707b7a61fec5b7932033e074a700d067fbf34e5145b42634185b",
+        "buildHash": "c976c1d0885c03480a33a947d6d83b924a166af94c95f1491e6cbb6e4ef772a1",
         "package": {
-          "file": "wasm-agent-companion-chrome-0.7.20.zip",
-          "size": 13648165,
-          "sha256": "59a7e0fa572a365868c6e6334177d7ca4ce1a05cc87ac12224912f0ae9a8ad8e"
+          "file": "wasm-agent-companion-chrome-0.7.21.zip",
+          "size": 13703641,
+          "sha256": "c6fdce772dad1e12620e88131a403b98bb8cf7fde58c99f5e4197050eeb84ba0"
         },
         "files": [
           {
@@ -408,8 +408,8 @@ globalThis.wasmAgentCompanionManifest = {
           },
           {
             "path": "background.js",
-            "size": 21646,
-            "sha256": "598907f179fa52e3077a64e60e0d95007412fdd0a0b63eb0cba149fa604cde5d"
+            "size": 22026,
+            "sha256": "3728bbce2a5c572364a7de4700552c1a831c09f50fcde1aa0d7de1ca3a7fc1d9"
           },
           {
             "path": "browser-page.js",
@@ -424,7 +424,7 @@ globalThis.wasmAgentCompanionManifest = {
           {
             "path": "companion-identity.js",
             "size": 4152,
-            "sha256": "8445ffba24569ef468892d5eab3dabc4ba20b72f6da7d3593444eb1673f387f4"
+            "sha256": "7869c4ffccb1eea78dd104a7b56849dbb0df20763170aa740207b5dba9ef16fb"
           },
           {
             "path": "content.js",
@@ -433,8 +433,8 @@ globalThis.wasmAgentCompanionManifest = {
           },
           {
             "path": "custodian.js",
-            "size": 10001,
-            "sha256": "d84c7d08009a2bd514114481287c0a6e589280f80e0327daf5e0caa5a8933145"
+            "size": 10046,
+            "sha256": "e0e9eed9fba41e0b4005cee0b6f2ae7b6a3d7cb4cafed468bd36b92f1fded01c"
           },
           {
             "path": "errors.js",
@@ -469,7 +469,7 @@ globalThis.wasmAgentCompanionManifest = {
           {
             "path": "manifest.json",
             "size": 1201,
-            "sha256": "9d3fe52bde35d15608b755c04a6fb8d4eb038f79c4ac7d54c274848d456395cd"
+            "sha256": "2fc9805f564e5d23e656e27e8c0d9cef364b1c80d6120eed6d25b018a7e093e4"
           },
           {
             "path": "options.html",
@@ -519,12 +519,12 @@ globalThis.wasmAgentCompanionManifest = {
           {
             "path": "runtime/agent_runtime.js",
             "size": 33738,
-            "sha256": "eaee4cf302dd7cb26ce0a289f5b014c272e8c7f7f2463a8ee6cb28c9536d8f73"
+            "sha256": "9c40da09276fd7230dbd7371840020be18ae75d9b49840c720a202bd88a40a2f"
           },
           {
             "path": "runtime/agent_runtime_bg.wasm",
-            "size": 12998287,
-            "sha256": "b62a1205b4bf7aa3def7db2f2415d3a098ee61de352b7ed818cd250256875df6"
+            "size": 13029808,
+            "sha256": "06e1e6344d438addb83ff45003a3830cd00722ffc599c27ab4fe5b1a328e3ce4"
           },
           {
             "path": "runtime/icon-192.png",
@@ -533,18 +533,18 @@ globalThis.wasmAgentCompanionManifest = {
           },
           {
             "path": "runtime/job-queue.js",
-            "size": 79058,
-            "sha256": "10ec26e0ceefb5077b80240d2ba0766c040aadcc717aba90c4d814437bb8b74f"
+            "size": 93817,
+            "sha256": "9cba5ecf22db4bbc356789919f51991b370d51d6db368158ec5615d41d792eb9"
           },
           {
             "path": "runtime/locales/en.json",
-            "size": 146701,
-            "sha256": "0b1f2498d3a4c258652f882ad90a09c1a77c93de824272f9050f5a21125b4837"
+            "size": 150837,
+            "sha256": "0d6ba35443c028ba21e00ec77a137bc67205ba2328cb2fd16c321ef0f36134b2"
           },
           {
             "path": "runtime/locales/zh-Hant.json",
-            "size": 141098,
-            "sha256": "2709f2d7b83ad9e27570d24e6db72c5f8030e429d28caaf380855fe036bcc1df"
+            "size": 144997,
+            "sha256": "a5d11953cd763348bce32bd532b24a0964608541f32bc14f87a8814f6b6ed3fa"
           },
           {
             "path": "runtime/plugin-binary-worker.js",
@@ -558,8 +558,8 @@ globalThis.wasmAgentCompanionManifest = {
           },
           {
             "path": "transport.js",
-            "size": 7440,
-            "sha256": "01787b1ddbe7820d1aa4868b0accda63cfa986d3b1d018f9a037d6602fd3585e"
+            "size": 8176,
+            "sha256": "c8b71a5e7e5cdd55e2a3e7bb4edc7a524333f13c1cb8c638a6bb704ea7509f2e"
           }
         ]
       }
@@ -567,24 +567,24 @@ globalThis.wasmAgentCompanionManifest = {
   },
   "userscript": {
     "kind": "userscript",
-    "version": "1.5.11",
+    "version": "1.5.12",
     "protocol": 1,
-    "buildHash": "8a42d94742aecbf021e09377dfcdfa843e975862daa4b6e8f3560d96c6786a25",
+    "buildHash": "96a124c34c01c102c3a8ea0ac997fa4283783cd2c4efdd2c48db9d689cfa28e7",
     "package": {
       "file": "wasm-agent.user.js",
-      "size": 87376,
-      "sha256": "ddf15d437493f54d1ccc1f45ba816a67f482f53f66bc53e23efa1d53dfb245e2"
+      "size": 88467,
+      "sha256": "a703445946b81467b8c472e353f57810e6b7ee46dcdb9d8b472168e60cf1cc2c"
     },
     "files": [
       {
         "path": "wasm-agent.user.js",
-        "size": 87376,
-        "sha256": "ddf15d437493f54d1ccc1f45ba816a67f482f53f66bc53e23efa1d53dfb245e2"
+        "size": 88467,
+        "sha256": "a703445946b81467b8c472e353f57810e6b7ee46dcdb9d8b472168e60cf1cc2c"
       }
     ],
     "normalized": {
-      "size": 87251,
-      "sha256": "202bd2e7c2317b0b867345fdbd35fcb51d32a563e22736dc343d83410aacf8ec"
+      "size": 88342,
+      "sha256": "9eab35ae907ba8c5fb75befb0116eb24203a7a1c462f65014c512a5aa6af02d4"
     }
   }
 };

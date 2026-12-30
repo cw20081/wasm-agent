@@ -1,8 +1,10 @@
+import {previewGuestWindow} from './preview.mjs';
 const LIMIT = 65536;
 
 // This function is serialized into the opaque preview. It has no host bindings.
 // Interactive runs push changes. Explicit snapshots use a private response port.
-function sandboxState(initial, limit, autosave) {
+function sandboxState(initial, limit, autosave, wrapped) {
+  const host = wrapped ? parent.parent : parent;
   let staged = initial?.custom;
   let oversized = false;
   const controls = () =>
@@ -42,7 +44,7 @@ function sandboxState(initial, limit, autosave) {
         };
   const notify = () => {
     if (autosave)
-      parent.postMessage(
+      host.postMessage(
         { type: 'app-progress-v1', state: oversized ? null : JSON.stringify(state()) },
         '*',
       );
@@ -79,7 +81,7 @@ function sandboxState(initial, limit, autosave) {
   window.addEventListener(
     'message',
     (e) => {
-      if (e.source !== parent || e.data !== 'app-snapshot-v1' || !e.ports[0]) return;
+      if (e.source !== host || e.data !== 'app-snapshot-v1' || !e.ports[0]) return;
       e.stopImmediatePropagation();
       e.ports[0].postMessage(oversized ? null : JSON.stringify(state()));
       e.ports[0].close();
@@ -88,10 +90,10 @@ function sandboxState(initial, limit, autosave) {
   );
 }
 
-export function stateScript(state, autosave = false) {
+export function stateScript(state, autosave = false, sandboxEnabled = false) {
   const json = JSON.stringify(state ?? null).replaceAll('<', '\\u003c');
   return (
-    '<script>(' + sandboxState.toString() + ')(' + json + ',' + LIMIT + ',' + autosave + ')</script>'
+    '<script>(' + sandboxState.toString() + ')(' + json + ',' + LIMIT + ',' + autosave + ',' + (sandboxEnabled !== false) + ')</script>'
   );
 }
 
@@ -128,7 +130,7 @@ export function captureState(frame, sandboxEnabled = true) {
       }
     };
     try {
-      frame.contentWindow.postMessage('app-snapshot-v1', sandboxEnabled === false ? location.origin : '*', [port2]);
+      previewGuestWindow(frame, sandboxEnabled).postMessage('app-snapshot-v1', sandboxEnabled === false ? location.origin : '*', [port2]);
     } catch (error) {
       finish();
       reject(error);

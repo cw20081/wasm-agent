@@ -8,12 +8,13 @@ globalThis.wasmAgentAuthorizeNetwork=async()=>{throw Error('BG_NETWORK_AUTHORIZA
 function installHostGlobals(host){
   globalThis.wasmAgentAuthorizeNetwork=async value=>{
     const target=new URL(value,self.registration.scope);
-    if(target.origin===new URL(self.registration.scope).origin)return;
+    if(target.origin===new URL(self.registration.scope).origin)return host.checkAlive();
     return host.authorizeNetwork(target.href);
   };
   globalThis.wasmAgentBackgroundHost=async(action,source)=>{
     const params=JSON.parse(source);
     const handlers={
+      waitRevoked:()=>host.waitRevoked(),
       subticket:p=>host.createSubticket(p),
       browser:p=>host.browser(p),
       audit:p=>host.audit(p.type,p.detail),

@@ -182,6 +182,28 @@ const credentialHeaders = new Set(['authorization', 'x-api-key', 'x-goog-api-key
 export const hasCredentialHeader = headers =>
   (headers || []).some(([name]) => credentialHeaders.has(String(name).toLowerCase()));
 
+// Query authentication is also visible to the carrying plugin. Use a bounded
+// list of conventional authentication parameter names (including Google's
+// key and signed-URL parameters), not substring or value-entropy guesses.
+// URLSearchParams decodes percent-encoded names according to URL semantics;
+// case-fold the names for providers accepting case-insensitive spellings.
+const credentialQueryNames = new Set([
+  'key', 'api_key', 'api-key', 'apikey', 'x-api-key', 'x-goog-api-key',
+  'token', 'access_token', 'access-token', 'accesstoken',
+  'refresh_token', 'refresh-token', 'refreshtoken', 'id_token', 'id-token', 'idtoken',
+  'oauth_token', 'oauth-token', 'oauthtoken', 'oauth_access_token',
+  'auth', 'auth_token', 'auth-token', 'authtoken', 'authorization',
+  'bearer_token', 'bearer-token', 'bearertoken',
+  'client_secret', 'client-secret', 'clientsecret', 'password', 'passwd',
+  'signature', 'sig', 'x-amz-signature', 'x-goog-signature',
+  'x-amz-security-token', 'x-amz-credential', 'x-goog-credential',
+]);
+function hasCredentialQuery(parsed) {
+  for (const [name, value] of parsed.searchParams)
+    if (value !== '' && credentialQueryNames.has(name.toLowerCase())) return true;
+  return false;
+}
+
 // Scope note: the user's risk-filter words apply only to browser
 // controller operations (navigation / click / form actions in a
 // controlled tab). They are deliberately NOT applied here: internal
@@ -206,7 +228,7 @@ export async function authorizeProxyDestination({scheme, host, pkg, method, cred
          `This permission remains until revoked.`;
     if (credential)
       text += '\n' + (tr?.('ui.proxy.credential_warning')
-        || 'Warning: this request carries credentials (API key / authorization header). They will pass through the plugin.');
+        || 'Warning: this request may carry credentials (a credential header or recognized URL authentication parameter). The carrying plugin can see them.');
     if (!confirm(text)) {
       const denied = Error(`Proxy destination permission denied: ${destination}`);
       denied.code = 'NETWORK_PERMISSION_DENIED';
@@ -399,7 +421,7 @@ export async function proxyFetchWithMeta(request, {signal, callerPluginId, follo
     signal?.throwIfAborted();
     const scheme = urlScheme(url);
     if (!scheme || RESERVED_SCHEMES.has(scheme))
-      throw proxyError(`Not a proxy scheme URL: ${url}`, 'proxy-error');
+      throw proxyError('Not a proxy scheme URL', 'proxy-error');
     const rows = proxyClaims().get(scheme);
     if (!rows?.length) {
       const known = [...proxyClaims().keys()].map(name => name + '://').join(', ') || 'none';
@@ -415,12 +437,12 @@ export async function proxyFetchWithMeta(request, {signal, callerPluginId, follo
     if (callerPluginId && callerPluginId === claim.pkg.id)
       throw proxyError(`Proxy plugin ${claim.pkg.name} cannot route ${scheme}:// through itself`, 'proxy-recursion');
     let parsed;
-    try { parsed = new URL(url); } catch { throw proxyError(`Invalid proxy URL: ${url}`, 'proxy-error'); }
+    try { parsed = new URL(url); } catch { throw proxyError('Invalid proxy URL', 'proxy-error'); }
     if (!parsed.host || parsed.username || parsed.password || parsed.hash)
-      throw proxyError(`Invalid proxy URL: ${url}`, 'proxy-error');
+      throw proxyError('Invalid proxy URL', 'proxy-error');
     await authorizeProxyDestination({
       scheme, host: parsed.host, pkg: claim.pkg, method,
-      credential: hasCredentialHeader(headers), signal,
+      credential: hasCredentialHeader(headers) || hasCredentialQuery(parsed), signal,
     });
     const targetUrl = claim.targetScheme + url.slice(scheme.length);
     const response = await proxyRequestOnce(claim, {method, targetUrl, headers, body}, signal);
@@ -434,7 +456,12 @@ export async function proxyFetchWithMeta(request, {signal, callerPluginId, follo
     // Resolve against the proxy-scheme URL so relative redirects stay on
     // the scheme; a Location in target-scheme form for the same host maps
     // back to the proxy scheme instead of leaking to a direct connection.
-    let next = new URL(location, url).href;
+    let next;
+    try { next = new URL(location, url).href; }
+    catch {
+      await response.body?.cancel().catch(() => {});
+      throw proxyError('Invalid proxy redirect URL', 'proxy-redirect');
+    }
     const nextScheme = urlScheme(next);
     if (nextScheme === claim.targetScheme) {
       const nextUrl = new URL(next);

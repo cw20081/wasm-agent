@@ -46,7 +46,33 @@ deleted. Recurring tickets expire after 90 days and surface
 
 Sub-tickets (`manage_schedule` inside a background run) are issued by the
 custodian with scope ⊆ parent, expiry ≤ parent and budget deducted from
-the parent's remaining allowance.
+the parent's remaining allowance. The running segment reserves a run,
+turn and wall-clock deadline before execution. A signed ticket is accepted for a single enqueue (internal recurrence
+and segment resume do not re-enqueue it). Issuing a child reserves
+its entire budget atomically with the child row in the queue database;
+parallel requests cannot allocate the same remainder. The background
+schedule tool's automatic allocation is capped at a quarter of the
+parent's original budget and the available remainder. Explicit
+allocations must fit the remainder. Root recurring schedules keep their
+per-occurrence budgets; delegated recurring tickets share one lifetime
+allocation (including further descendants), and stop when it is spent.
+Reservations persist across worker restart and are not refunded after
+child cancellation. Lost leases charge their reserved segment rather
+than assume no work happened.
+
+Ticket revocation stores a durable tombstone and cancels matching queued,
+scheduled and running rows, including descendant tickets. Increasing
+the revoke epoch monotonically recalls older tickets. The executor
+receives a cancellation signal, and the custodian revalidates the active
+lease and revocation before external network, browser, plugin and
+sub-ticket operations. A revoked lease cannot publish success or requeue.
+This cannot undo requests or other side effects already dispatched before
+revocation. Legacy child tickets issued before reservation accounting
+can be bounded prospectively using surviving usage and deduplicated
+child allocations. A resumed legacy root occurrence conservatively
+counts surviving unattributed children of its ticket. Already-deleted
+records cannot be recovered: reauthorize/reissue pre-fix schedules
+for strict lifetime accounting.
 
 ## Job row v2
 

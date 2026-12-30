@@ -66,7 +66,7 @@ const attempt = () => new Promise((resolve, reject) => {
     if (message.type === 'connected') {
       if (connected) return;
       connected = true; clearTimeout(timer);
-      const artifact = operation === 'http' && JSON.parse(json).route === 'artifact';
+      const artifact = operation === 'http' && ['artifact','artifact-v2'].includes(JSON.parse(json).route);
       activityMs = operation === 'login' ? 960000 : artifact ? 900000 : 180000;
       armTimer();
       dispatched = true;

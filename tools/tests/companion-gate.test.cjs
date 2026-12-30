@@ -15,7 +15,7 @@ function harness(hostname) {
   if (hostname) ctx.location = {hostname};
   ctx.wasmAgentPlan = (id, op, json) => {
     calls.push([id, op, json]);
-    const promise = Promise.resolve('{}');
+    const promise = Promise.resolve(op === 'probe' && ctx.probeValue ? JSON.stringify(ctx.probeValue) : '{}');
     promise.cancel = () => {};
     return promise;
   };
@@ -124,4 +124,110 @@ test('probe: completed probe is reused briefly, fresh bypasses', async () => {
   assert.equal(calls.length, afterFirst, 'second non-fresh probe must reuse the cached result');
   await ctx.wasmAgentProbeCompanions(true);
   assert.ok(calls.length > afterFirst, 'fresh probe must re-probe');
+});
+
+// Issue #37: starting new work must require the same companion verification
+// as provisioning it. This executes the production bridge and records actual
+// calls to the companion endpoint (rather than relying on UI status).
+test('gate: non-native companion cannot dispatch or enable queued background work', async () => {
+  for (const status of ['outdated', 'unknown', 'unverified']) {
+    const {ctx, calls} = harness('cw20081.github.io');
+    ctx.wasmAgentCompanions = {extensionStatus: status, extensionDetected: true};
+    const requests = [
+      {action:'wake'}, {action:'release'}, {action:'policy', enabled:true},
+      // Older queue implementations can call wake on a truthy malformed value.
+      {action:'policy', enabled:'yes'}, {action:'future-executor'},
+    ];
+    const sent = [];
+    for (const request of requests) {
+      try {
+        await ctx.wasmAgentPlan('auto','background-job',JSON.stringify({scope:'x', request}));
+        sent.push(request);
+      } catch (error) { assert.equal(error.code, 'COMPANION_NOT_NATIVE'); }
+    }
+    assert.deepEqual(sent, [], status + ' execution requests that reached the companion: ' + JSON.stringify(calls));
+    assert.deepEqual(calls, [], 'no execution request reached the companion');
+  }
+});
+
+test('gate: management remains available but import and unpause require native companion', async () => {
+  const {ctx,calls} = harness('cw20081.github.io');
+  ctx.wasmAgentCompanions = {extensionStatus:'outdated',extensionDetected:true};
+  const send=(request,maintenance=false)=>ctx.wasmAgentPlan('auto','background-job',JSON.stringify({scope:'x',request,maintenance}));
+  const normal = [
+    'list','session-jobs','schedule-list','audit-list','audit-verify','read','finish',
+    'remove','revoke','schedule-remove','invalidate-snapshots','snooze','acknowledge',
+  ].map(action=>({action})).concat([{action:'policy'},{action:'policy',enabled:false},
+    {action:'policy',notifications:false,locale:'zh-Hant'}]);
+  const maintenance = ['prepare','resume','backup-export','backup-rollback','reset'].map(action=>({action}))
+    .concat([{action:'cloud-pause',data:true}]);
+  for (const request of normal) await send(request);
+  for (const request of maintenance) await send(request,true);
+  for(const request of [{action:'cloud-pause',data:false},{action:'backup-import',data:{schedules:[]}},
+    {action:'future-maintenance'}]) {
+    await assert.rejects(send(request,true),e=>e.code==='COMPANION_NOT_NATIVE');
+  }
+  assert.equal(calls.length,normal.length+maintenance.length,'only management reached the companion');
+});
+
+test('gate: native and local-development background execution and maintenance still work', async () => {
+  for(const hostname of ['cw20081.github.io','127.0.0.1','localhost','[::1]']) {
+    const {ctx,calls,manifest}=harness(hostname);
+    const local=hostname!=='cw20081.github.io';
+    ctx.wasmAgentCompanions={extensionStatus:local?'outdated':'native',extensionDetected:true};
+    ctx.probeValue={identity:{kind:'extension',protocol:manifest.extension.protocol,
+      version:manifest.extension.version,buildHash:manifest.extension.buildHash,integrity:true}};
+    const messages=[
+      {request:{action:'wake'}},{request:{action:'release'}},{request:{action:'policy',enabled:true}},
+      {maintenance:true,request:{action:'cloud-pause',data:false}},
+      {maintenance:true,request:{action:'backup-import',data:{schedules:[]}}},
+    ];
+    for(const message of messages)
+      await ctx.wasmAgentPlan('auto','background-job',JSON.stringify(message));
+    assert.equal(calls.filter(call=>call[1]==='background-job').length,messages.length,hostname);
+    assert.equal(calls.filter(call=>call[1]==='probe').length,local?0:messages.length,hostname);
+  }
+});
+
+test('gate: a former native status cannot wake a downgraded companion', async () => {
+  const {ctx,calls}=harness('cw20081.github.io');
+  ctx.wasmAgentCompanions={extensionStatus:'native',extensionDetected:true};
+  ctx.probeValue={http:true}; // actual current probe identifies old companion
+  await assert.rejects(ctx.wasmAgentPlan('auto','background-job',JSON.stringify({request:{action:'wake'}})),
+    e=>e.code==='COMPANION_NOT_NATIVE');
+  assert.equal(ctx.wasmAgentCompanions.extensionStatus,'outdated');
+  assert.deepEqual(calls.map(call=>call[1]),['probe']);
+});
+
+test('gate: cancel while checking an execution wake prevents dispatch', async () => {
+  const {ctx,calls}=harness('cw20081.github.io');
+  ctx.wasmAgentCompanions={extensionStatus:'native',extensionDetected:true};
+  let resume;
+  ctx.wasmAgentProbeCompanion=()=>new Promise(resolve=>{resume=resolve;});
+  const pending=ctx.wasmAgentPlan('auto','background-job',JSON.stringify({request:{action:'wake'}}));
+  pending.cancel();
+  resume();
+  await assert.rejects(pending,e=>e.code==='CANCELLED');
+  assert.deepEqual(calls,[]);
+});
+
+test('gate: one-hop artifact-v2 requires a native companion except local development', async () => {
+  const request=JSON.stringify({route:'artifact-v2',url:'https://example.org/file'});
+  for(const status of ['outdated','unknown','unverified']) {
+    const {ctx,calls}=harness('app.example.org');
+    ctx.wasmAgentCompanions={extensionStatus:status,extensionDetected:true};
+    await assert.rejects(ctx.wasmAgentPlan('auto','http',request),e=>e.code==='COMPANION_NOT_NATIVE');
+    assert.deepEqual(calls,[]);
+  }
+  const {ctx,calls}=harness('app.example.org');
+  ctx.probeValue={http:true};
+  await assert.rejects(ctx.wasmAgentPlan('auto','http',request),e=>e.code==='COMPANION_NOT_NATIVE');
+  assert.deepEqual(calls.map(call=>call[1]),['probe']);
+  ctx.wasmAgentCompanions.extensionStatus='native';
+  await ctx.wasmAgentPlan('auto','http',request);
+  assert.equal(calls.at(-1)[1],'http');
+  const dev=harness('localhost');
+  dev.ctx.wasmAgentCompanions={extensionStatus:'outdated',extensionDetected:true};
+  await dev.ctx.wasmAgentPlan('auto','http',request);
+  assert.equal(dev.calls.at(-1)[1],'http');
 });

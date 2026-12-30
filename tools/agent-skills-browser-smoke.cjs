@@ -68,7 +68,7 @@ module.exports = async ({browser, origin, ready, fixture}) => {
       await page.getByRole('button',{name:/^(Files|檔案)$/}).click();
       await page.click('.composer-framework-popover .shelf-open');
       await page.click('[data-app="numeric-report"]');
-      const reportFrame = page.frameLocator('.app-window iframe');
+      const reportFrame = page.frameLocator('.app-window iframe').frameLocator('iframe[data-preview-guest]');
       output = JSON.stringify({title:'Fixture report',label:'Orchid coolant',value:'13',unit:'kg',order:'desc'});
       await reportFrame.locator('.report-form input[name=task]').fill('Compare loads');
       await reportFrame.locator('.report-form input[name=sample]').fill('Orchid coolant 13 kg');
@@ -82,7 +82,7 @@ module.exports = async ({browser, origin, ready, fixture}) => {
         await page.getByRole('button',{name:/^(Files|檔案)$/}).click();
         await page.click('.composer-framework-popover .shelf-open');
         await page.click('[data-app="campaign"]');
-        const teamFrame = page.frameLocator('.app-window iframe');
+        const teamFrame = page.frameLocator('.app-window iframe').frameLocator('iframe[data-preview-guest]');
         const {stages} = await import('../app/projects/campaign/logic.mjs');
         const brief = 'Invite IT managers to try document Q&A.';
         for (const [key,value] of Object.entries({brief,cta:'Request a pilot',budget:'321'}))

@@ -127,7 +127,7 @@ module.exports = async ({ browser, origin, ready, fix }) => {
     await page.waitForSelector('#send:enabled', { timeout: 90000 });
     await page.locator('.app-card').filter({ hasText: path }).last().locator('button').click();
     assert.match(JSON.stringify(calls[0]), /flowchart/);
-    const frame = page.frameLocator('.app-window iframe');
+    const frame = page.frameLocator('.app-window iframe').frameLocator('iframe[data-preview-guest]');
     await frame.locator('#go').waitFor();
     assert.equal(
       await frame.locator('#go').evaluate((el) => getComputedStyle(el).color),

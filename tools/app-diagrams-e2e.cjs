@@ -65,7 +65,7 @@ const server=http.createServer(async(req,res)=>{
   while(Date.now()<deadline+15000){const p=page.locator('#permissions button[data-kind=allow_once]');if(await p.isVisible())await p.click();if(await page.locator('.design-launch:enabled').count()&&!await msg.isDisabled())break;await page.waitForTimeout(80)}
   await page.locator('.design-launch:enabled').waitFor();await page.click('.design-architecture');await page.locator('.design-map:visible [data-kind=mcp]').waitFor();await shot('03-final-architecture');
   await page.click('.design-flow');await page.locator('.design-map:visible .project-diagram-node').nth(1).click();assert.match(await page.locator('.design-focus').innerText(),/Score passes/);
-  await page.click('.design-launch');await page.frameLocator('.app-run iframe').getByText('Practice').waitFor();await page.click('.project-plan');await page.locator('.app-run .project-diagram-node[data-kind=mcp]').waitFor();await shot('04-launched-plan');
+  await page.click('.design-launch');await page.frameLocator('.app-run iframe').frameLocator('iframe[data-preview-guest]').getByText('Practice').waitFor();await page.click('.project-plan');await page.locator('.app-run .project-diagram-node[data-kind=mcp]').waitFor();await shot('04-launched-plan');
   assert.deepEqual(errors,[]);console.log('PASS actual real-tool draft, busy flow and architecture, final graph, selection, app plan');
   fs.writeFileSync(path.join(output,'summary.json'),JSON.stringify({requests,results,errors,verified:'live draft before APP.md, final graph, focus, launched plan'},null,2));
  }finally{unblock();await browser.close();server.close()}

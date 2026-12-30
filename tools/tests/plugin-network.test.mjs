@@ -136,16 +136,24 @@ test('plugin artifact download re-authorizes the redirect final origin', async (
   globalThis.wasmAgentAuthorizeNetwork = async url => { authorized.push(new URL(url).origin); };
   delete globalThis.wasmAgentPlan;
   const realFetch = globalThis.fetch;
-  globalThis.fetch = async () => ({url:'https://stranger.example/pkg.zip'});
+  const requested=[];
+  globalThis.fetch = async (url,options) => {
+    assert.equal(options.redirect,'manual'); requested.push(url);
+    return url==='https://known.example/pkg.zip'
+      ? new Response(null,{status:302,headers:{location:'https://stranger.example/pkg.zip'}})
+      : new Response('pkg');
+  };
   try {
     await fetchPlugin('https://known.example/pkg.zip');
     assert.deepEqual(authorized, ['https://known.example','https://stranger.example'],
       'known origin redirecting to a stranger must confirm the final origin');
-    // Denial of the final origin discards the download.
+    // Denial of the redirect origin stops before requesting it.
+    requested.length=0;
     globalThis.wasmAgentAuthorizeNetwork = async url => {
       if (new URL(url).origin === 'https://stranger.example') throw Error('denied');
     };
     await assert.rejects(fetchPlugin('https://known.example/pkg.zip'), /denied/);
+    assert.deepEqual(requested,['https://known.example/pkg.zip']);
   } finally {
     globalThis.fetch = realFetch;
     delete globalThis.location;
@@ -229,8 +237,9 @@ test('plugin download denial aborts instead of trying the next transport', async
     downloads++;
     const bytes = new TextEncoder().encode('pkg');
     let sent = false;
-    const promise = Promise.resolve({url: 'https://stranger.example/pkg.zip',
-      reader: {read: async () => sent ? {done: true} : (sent = true, {done: false, value: bytes})}});
+    const promise = Promise.resolve({url: 'https://known.example/pkg.zip',status:307,
+      headers:[['x-agent-redirect','https://stranger.example/pkg.zip']],
+      reader: {read: async () => {throw Error('must not read redirect');}}});
     promise.cancel = () => {};
     return promise;
   };

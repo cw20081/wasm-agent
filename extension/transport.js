@@ -13,8 +13,10 @@ const routes = {
 };
 
 // Fetch hides Location on opaque redirects. Observe only this extension's own
-// HTTPS registry reads. Concurrent ambiguous matches fail closed.
-async function registryRead(url,options) {
+// one-hop artifact and HTTPS registry reads. Never follow inside the
+// companion: return the redirect destination to the app's origin broker.
+async function registryRead(url,options,artifact=false) {
+  const redirectError=artifact?'auth.proxy.artifact_redirect':'auth.proxy.guest_redirect';
   const api=globalThis.browser??globalThis.chrome;
   const event=api?.webRequest?.onHeadersReceived;
   const own=api?.runtime?.getURL?.('/');
@@ -25,7 +27,7 @@ async function registryRead(url,options) {
        ![d.initiator,d.originUrl].some(s=>s===own||s===own.slice(0,-1)))return;
     for(const h of d.responseHeaders||[])if(h.name.toLowerCase()==='location')locations.push(h.value);
   };
-  if(event&&own)event.addListener(capture,{urls:['https://'+url.hostname+'/*']},['responseHeaders']);
+  if(event&&own)event.addListener(capture,{urls:[url.protocol+'//'+url.hostname+'/*']},['responseHeaders']);
   try {
     const response=await fetch(url.href,options);
     if(response.type!=='opaqueredirect'&&![301,302,303,307,308].includes(response.status))return response;
@@ -35,9 +37,9 @@ async function registryRead(url,options) {
     if(!locations.length&&!response.headers?.has('location')&&event&&own)
       await new Promise(resolve=>setTimeout(resolve,250));
     const location=response.headers?.get('location')||(locations.length===1&&locations[0]);
-    if(!location)throw Error('auth.proxy.guest_redirect');
-    const dest=new URL(location,url);
-    if(dest.protocol!=='https:'||dest.username||dest.password||dest.hash)throw Error('auth.proxy.guest_redirect');
+    if(!location)throw Error(redirectError);
+    let dest; try { dest=new URL(location,url); } catch { throw Error(redirectError); }
+    if(!['http:','https:'].includes(dest.protocol) || ((!artifact || url.protocol==='https:') && dest.protocol!=='https:') || dest.username||dest.password||dest.hash)throw Error(redirectError);
     // Do not follow here. The app must obtain a separate destination grant.
     return {url:url.href,status:307,body:null,headers:new Headers({'x-agent-redirect':dest.href})};
   } finally {if(event&&own)event.removeListener(capture);}
@@ -57,13 +59,19 @@ export async function openRequest(payload, signal) {
     }
     return response;
   }
-  if (payload?.route === 'artifact') {
+  if (['artifact','artifact-v2'].includes(payload?.route)) {
     let url;
     try { url = new URL(payload.url); } catch { throw new Error('auth.provider.invalid_url'); }
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash) throw new Error('auth.provider.invalid_url');
-    const response = await fetch(url.href, {method:'GET', signal, credentials:'omit', cache:'no-store', redirect:'follow'});
-    const finalUrl = new URL(response.url);
-    if (!['http:', 'https:'].includes(finalUrl.protocol) || (url.protocol === 'https:' && finalUrl.protocol !== 'https:')) throw new Error('auth.provider.insecure_url');
+    // Old apps do not understand a redirect response. Even legacy requests
+    // must be prevented from reaching a second URL without authorization.
+    const options={method:'GET',signal,credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',redirect:'manual'};
+    const response=payload.route==='artifact-v2' ? await registryRead(url,options,true) : await fetch(url.href,options);
+    if (response.status===307&&response.headers?.has('x-agent-redirect')&&payload.route==='artifact-v2')return response;
+    if(response.type==='opaqueredirect'||[301,302,303,307,308].includes(response.status)||response.redirected||response.url!==url.href){
+      await response.body?.cancel();
+      throw Error('auth.proxy.artifact_redirect');
+    }
     if (!response.ok) throw await httpError(response, 'provider', []);
     if (Number(response.headers.get('content-length')) > 128 * 1024 * 1024) throw new Error('auth.proxy.response_too_large');
     return response;
