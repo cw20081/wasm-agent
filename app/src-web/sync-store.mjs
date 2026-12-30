@@ -146,6 +146,23 @@ export function reconcile(local, base, remote) {
     }
     if (value !== undefined) result.set(path, value);
   }
+  // Independent devices can create a file and a directory at the same path.
+  // Keep both payloads, but never publish a tree that OPFS cannot materialize.
+  const directories = new Set();
+  for (const path of result.keys()) {
+    if (!path.startsWith('workspace/')) continue;
+    for (let i = path.indexOf('/', 10); i !== -1; i = path.indexOf('/', i + 1))
+      directories.add(path.slice(0, i));
+  }
+  for (const path of directories) {
+    if (!result.has(path)) continue;
+    let copy;
+    do { copy = path + '.conflict-' + crypto.randomUUID(); }
+    while (result.has(copy) || directories.has(copy));
+    result.set(copy, result.get(path));
+    result.delete(path);
+    if (!conflicts.includes(path)) conflicts.push(path);
+  }
   return { result, conflicts };
 }
 

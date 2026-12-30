@@ -446,7 +446,15 @@ impl Services {
                     }
                     state.serial += 1;
                     let mut archived = old.clone();
-                    archived.id = format!("{}#v{}", old.id, old.revision);
+                    let preferred = format!("{}#v{}", old.id, old.revision);
+                    archived.id = preferred.clone();
+                    // IDs are supplied by the user: an unrelated note can already
+                    // own the conventional archive ID. Keep both records.
+                    let mut suffix = 1usize;
+                    while state.knowledge.contains_key(&archived.id) {
+                        archived.id = format!("{preferred}-{suffix}");
+                        suffix += 1;
+                    }
                     archived.status = if retract {
                         "retracted".into()
                     } else {
@@ -504,6 +512,9 @@ impl Services {
                     // Merge note `key` into target id in value; source is
                     // deprecated with superseded_by, never deleted.
                     let target_id = value.unwrap_or("");
+                    if target_id == key {
+                        return Err("Cannot merge a knowledge note into itself".into());
+                    }
                     let source = state
                         .knowledge
                         .get(key)
@@ -1061,6 +1072,33 @@ mod tests {
         );
         assert_eq!(store.map.lock().unwrap()["state/memory/v1"], "corrupt");
     }
+    #[tokio::test]
+    async fn knowledge_merge_and_archive_preserve_existing_ids() {
+        let service = Services::new(
+            Arc::new(crate::MemoryStore::default()),
+            Arc::new(crate::log::test_support::FakeCipher),
+        );
+        async fn fetch(service: &Services, id: &str) -> serde_json::Value {
+            serde_json::from_str(&service.memory("knowledge-get", id, None).await.unwrap()).unwrap()
+        }
+        for (id, content) in [("rates", "old rate"), ("rates#v1", "user note"), ("rates#v1-1", "second user note")] {
+            let payload = serde_json::json!({"force":true,"note":{"id":id,"title":id,"content":content}});
+            service.memory("knowledge-put", "", Some(&payload.to_string())).await.unwrap();
+        }
+        let original = fetch(&service, "rates").await;
+        assert_eq!(original["revision"], 1);
+        assert!(service.memory("knowledge-merge", "rates", Some("rates")).await.is_err());
+        assert_eq!(fetch(&service, "rates").await, original);
+        service.memory("knowledge-correct", "rates", Some(r#"{"content":"new rate"}"#)).await.unwrap();
+        assert_eq!(fetch(&service, "rates").await["content"], "new rate");
+        assert_eq!(fetch(&service, "rates#v1").await["content"], "user note");
+        assert_eq!(fetch(&service, "rates#v1-1").await["content"], "second user note");
+        let archived = fetch(&service, "rates#v1-2").await;
+        assert_eq!(archived["content"], "old rate");
+        assert_eq!(archived["status"], "deprecated");
+        assert_eq!(archived["superseded_by"], "rates");
+    }
+
     #[tokio::test]
     async fn knowledge_layer_lifecycle_and_isolation() {
         let service = Services::new(

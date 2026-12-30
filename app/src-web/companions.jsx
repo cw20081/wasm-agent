@@ -97,9 +97,7 @@ export async function verifyCompanionFile(file, manifest = globalThis.wasmAgentC
     }
     for (const path of Object.keys(archive)) {
       if (path.endsWith('/') || path.startsWith('META-INF/')) continue;
-      // companion-identity.js is generated and excluded from the file list to
-      // avoid a hash cycle; anything else unexpected is a mismatch.
-      if (!expectedPaths.has(path) && path !== 'companion-identity.js') mismatches.push(path);
+      if (!expectedPaths.has(path)) mismatches.push(path);
     }
     if (!best || mismatches.length < best.mismatches.length)
       best = {candidate, mismatches};

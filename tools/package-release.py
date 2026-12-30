@@ -101,6 +101,7 @@ def write_zip(out_path: pathlib.Path, entries):
         for name, data in sorted(entries):
             info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
             info.external_attr = 0o644 << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(info, data)
 
 

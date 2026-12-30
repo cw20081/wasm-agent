@@ -71,7 +71,7 @@ Vault 綁定**這個 origin + 這個瀏覽器**：換瀏覽器、換網址（連
 
 ### 連線與加密同步
 
-在 **設定 → 應用程式 → 連線與同步** 可連接 GitHub，或手動同步沙盒、對話和偏好至私有 S3 相容儲存。每部裝置保留自己的 Vault，請分別配置儲存憑證並另存同步鑰匙。沙盒內含隱藏檔，模型 API 設定需另選移轉並保管移轉碼。Drive 為實驗功能。詳見[連線、加入裝置與復原](docs/wiki/connections.md)。
+在 **設定 → 應用程式 → 連線與同步** 可連接 GitHub，或手動同步沙盒、對話和偏好至私有 S3 相容儲存。每部裝置保留自己的 Vault，請分別配置儲存憑證並另存同步鑰匙。沙盒內含隱藏檔，模型 API 設定需另選移轉並保管移轉碼。每個工作區只能使用一個同步服務，更換服務前請先移除原有連線。Drive 為實驗功能。詳見[連線、加入裝置與復原](docs/wiki/connections.md)。
 
 ### Passkey 條件與換機
 
@@ -95,10 +95,15 @@ App 與 companion 請同版：app 釘選 companion 雜湊，版本不符會降�
 能力而不是靜默失敗。詳見[部署與資產](docs/wiki/deployment.md)、
 [Companion 對照](docs/wiki/companions.md)。
 
-**Companion 配對**：預設只允許本機開發 origin
-`http://localhost:8080`、`http://127.0.0.1:8080`。HTTPS 本身不是授權，
-否則任何網站都能用你的憑證呼叫 companion。官方 Pages 版或自架 app
-需把確切 **origin**（scheme + host + port，不含路徑；Pages 版是
+**Companion 配對**：兩種 companion 預設不同。**Extension** 預設只允許
+本機開發 origin `http://localhost:8080`、`http://127.0.0.1:8080`
+（localhost-only）。**Userscript** 除了這兩個，**另預授權官方 Pages
+origin `https://cw20081.github.io`**，所以 Pages 版配 userscript 不用
+做這一步——代價是該共享 origin 上任何頁面都能使用橋樑（見上方共享
+origin 警告）。HTTPS 本身不是授權，否則任何網站都能用你的憑證呼叫
+companion。因此 extension 配 Pages 版、以及任一 companion 配自架 app
+（含 Cloudflare Pages，其 origin 兩者都未預授權）時，需把確切
+**origin**（scheme + host + port，不含路徑；Pages 版是
 `https://cw20081.github.io`，不要加 `/wasm-agent/`）加入允許清單：
 
 - Extension：點工具列的 extension 圖示，在清單加入 origin、儲存，
@@ -141,6 +146,26 @@ Node.js、Rust stable 與 vendor 準備，見
 
 目標 ACP 會收到任務、摘要、首則與最近一則使用者訊息及用 `/pin` 固定的使用者原文，另附計畫和產物引用。請先確認這些內容可提供給對方，原文中的機密不會自動遮蔽。詳見[交接流程](docs/wiki/architecture.md#派工給-acp)。
 
+## 企業模擬案例
+
+repo 附一個跨部門的完整案例：煞車助力器供應商導入與 PPAP 放行，
+九個部門、六道 gate。部門意見由子代理與 ACP 端點提出，但裁決由
+確定性的 recipe JavaScript gatekeeper 做——模型只投票與說明，不
+計算 gate、不捏造數字；意見無效、缺失或有條件時一律擋下最終核准
+（硬 gate 勝過投票，設計目標是零誤放行）。案例資料是合成的，ACP
+harness 端點是迴圈回同一個本機 LLM、不是真的 ERP／QMS／LIMS，
+本機小模型也還不是可靠的部門主管。見
+[tools/enterprise-sim/README.md](tools/enterprise-sim/README.md) 與
+`enterprise-supplier-release` 技能。
+
+## 對話顯示：指令與 JSON 收合
+
+長程式碼／JSON 區塊（超過 12 行或 800 字元）預設收合，只留一行
+標示行數的摘要，點一下展開原文，複製功能仍在。系統產生的指令
+封套（`/recipe …`、`/skill …`）顯示為白話卡片（流程名稱），原始
+指令與 JSON 參數收合在「原始指令與參數」後面。每則回覆上方的工具
+與思考紀錄同樣可收合。收合只是顯示層：完整文字仍存在加密對話裡。
+
 ## 架構
 
 ```mermaid
@@ -149,8 +174,8 @@ flowchart TB
   Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose 迴圈 (GDK 0.1.0-alpha.13)"]
   Client --> Vault[("Vault：加密<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI 插件<br/>Worker / sandbox iframe"]
-  Client <-->|"origin allowlist"| Ext["Extension 0.7.16<br/>代理 / 網頁控制 / tier A 背景"]
-  Client <-->|"GM 信箱"| US["Userscript 1.5.10<br/>代理 / 網頁控制 / guest-http"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.18<br/>代理 / 網頁控制 / tier A 背景"]
+  Client <-->|"GM 信箱"| US["Userscript 1.5.11<br/>代理 / 網頁控制 / guest-http"]
   Client --> Provider["模型 / MCP / ACP<br/>直連，受 CORS 約束"]
   Ext --> Provider
   US --> Provider
@@ -168,11 +193,17 @@ flowchart TB
 - **排程怎麼用、預設 scope 風險。** 直接用自然語言說（「每個平日
   早上 9 點整理我的筆記」），agent 會建排程；先到**設定 → 代理**
   開背景執行（提醒另開通知），否則建立失敗 `BG_DISABLED`。結果與
-  排程狀態在**設定 → 代理 → 背景工作**看；提醒只是通知。預設不授予工具、工作區、記憶、瀏覽或插件權限。模型任務保留供應商連線。純提醒不需模型。排程異動需要確認。
+  排程狀態在**設定 → 代理 → 背景工作**看；提醒只是通知。兩個入口的
+  預設不同、不要混為一談：用 `manage_schedule` 建立的排程預設**窄**
+  ——不授予工具、工作區讀寫、記憶、瀏覽動作或插件，模型保留供應商連線。
+  代入參數後的配方若含 HTTP(S) 網址，系統會檢查網路與瀏覽授權，
+  把來源加入票券的瀏覽範圍，這可能改由擴充功能執行；純提醒不需模型。未完成回合經內部
+  `background_job` 路徑接續時預設**寬**——全部背景工具、整個工作區
+  讀寫、記憶讀寫，但仍無瀏覽或插件 grant。排程卡先顯示所請求的範圍與預設值，之後才檢查配方網址；建立或移除排程即使在自動允許下也要確認（列出不用）。
 - **插件就是 WASM 插件。** Default-deny 能力、opaque sandbox iframe 或
   隔離 Worker、SHA-256 釘選 manifest。`examples/` 只放可直接安裝的
-  manifest + README + 釘選 archive（例外——unkernel、tailscale 與
-  canvas 形狀參考——見[插件 wiki](docs/wiki/plugins.md)）。
+  manifest + README + 釘選 archive（例外——unkernel、tailscale、
+  local-llm 與 canvas 形狀參考——見[插件 wiki](docs/wiki/plugins.md)）。
 
 ## 安全模型摘要
 
@@ -182,16 +213,19 @@ flowchart TB
   模型或遠端工具的資料在使用時解密並送往該服務。
 - **核准卡。** 模式（與 UI 名稱一致）：**智慧審核（修改前詢問）**
   ——新對話的預設，選擇會依對話記住——**每次詢問**、**僅聊天**、
-  **代我核准**、**自動允許**。**代我核准**會用目前模型另開請求，根據本輪需求和操作參數審查一般新檔與單次純提醒。每輪最多六次額外呼叫，可能產生費用。不確定時轉人工。自動允許仍會詢問陌生網域、記憶變更、排程異動及插件安裝或更新。已授權網域上的高風險瀏覽操作、MCP 和已安裝插件工具仍可能直接執行。陌生卡提供**「僅本次允許
+  **代我核准**、**自動允許**。**代我核准**會用目前模型另開請求，根據本輪需求和操作參數審查一般新檔、單次純提醒、`todo_write` 與 `run_javascript`。每輪最多六次額外呼叫，可能產生費用。不確定時轉人工。自動允許仍會詢問陌生網域、記憶變更、排程異動、插件安裝或更新、插件 `github_issue` 建立、browser-controller 過濾詞命中，以及已啟用 standing rule 標記 `ask` 的操作——不是只有陌生網域這個例外。反過來，`knowledge_write` 在自動允許下**不跳卡**。已授權網域上的高風險瀏覽操作、MCP 和已安裝插件工具仍可能直接執行。陌生卡提供**「僅本次允許
   （不記住）」**與**「允許並記住此網域」**，只有後者寫入持久
   授權；瀏覽與 agent 連線是兩份分開的清單、各自同意（要完全切斷
   一個網域，兩份都要在設定 → 應用程式 → 網路權限分別撤銷）。撤銷亦會擋下已
   排程背景工作存取該網域，重新授權後恢復；撤銷的背景同步若無法
   確認，設定頁會明示、不假裝成功。自動允許仍有提示注入風險。非自動允許時，「本次對話
-  一律允許」適用一般本機工具與已安裝插件自有工具（以 plugin 目前
-  revision 為單位、卡上列全部工具、本 session epoch 內）；host
-  管理、MCP、委派、排程、設定／記憶寫入、browser 動作與指令類
-  路徑寫入逐次詢問。
+  一律允許」以操作身分而非參數為單位，僅在本次 session epoch 有效：
+  一般本機工具、skill 名稱、MCP server/tool、已安裝插件的單一工具
+  及目前 revision、已授權網域的一般瀏覽動作。陌生網域、高風險瀏覽、
+  帶 query 的導覽、standing rule 強制審核、host 管理、排程異動、
+  設定／記憶變更與指令類路徑寫入仍獨立核准。模式或工作區變更會
+  清除授權，MCP 設定變更與插件更新也會使相關授權失效。「代我核准」
+  尊重明確的本次對話允許，也接管直接執行 recipe 內符合條件的工具。
 - **Companion 驗證。** Runtime identity 只能分辨 native／outdated／
   unknown／unverified，不能證明防偽。Extension 另逐檔檢查自身檔案
   與內嵌雜湊清單是否相符（自我完整性檢查）。Userscript 沒有對應

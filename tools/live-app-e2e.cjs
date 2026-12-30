@@ -30,23 +30,22 @@ module.exports = async ({ browser, origin, ready }) => {
     const report = process.env.APP_REAL_REPORT === '1';
     if (report) {
       const sample = log.split('\n').filter((line) => line.startsWith('✔ '))[1];
-      await page.click('.report-start');
-      await page.fill(
-        '.report-form [name=task]',
+      await page.click('#empty-state .shelf-open');
+      await page.click('[data-app="numeric-report"]');
+      const reportFrame = page.frameLocator('.app-window iframe');
+      await reportFrame.locator(
+        '.report-form [name=task]').fill(
         '找出 wasm-agent 通過但耗時最久的測試，按毫秒由大到小排序，可以調整門檻。',
       );
-      await page.fill('.report-form [name=sample]', sample);
-      await page.click('.report-form button[type=submit]');
-      await page
-        .locator('.app-window iframe, .report-form [role=alert]')
-        .first()
-        .waitFor({ timeout: 920000 });
-      assert.equal(await page.locator('.report-form [role=alert]').count(), 0);
+      await reportFrame.locator('.report-form [name=sample]').fill(sample);
+      await reportFrame.locator('.report-form button[type=submit]').click();
+      await page.locator('.app-save').waitFor({ timeout: 920000 });
       assert(requests.length >= 1 && requests.length <= 3);
       for (const request of requests) {
         assert.equal(request.model, model);
-        assert(!request.tools?.length);
-        assert.equal(JSON.parse(request.messages.at(-1).content).sample, sample);
+        assert(request.stream);
+        const payload = request.messages.at(-1).content.split('ARGUMENTS: ').at(-1).split('\n<turn-context>')[0];
+        assert.equal(JSON.parse(payload).sample, sample);
         assert(!JSON.stringify(request).includes(log.split('\n')[0]));
       }
       console.log('Live report attempts', requests.length);
@@ -142,7 +141,7 @@ ${source}`);
     await page.click('.save-version button[type=submit]');
     await page.locator('.app-window [role=status]').filter({ hasText: '已儲存' }).waitFor();
     await page.click('.app-close');
-    await page.click('#new-session');
+    await page.click('#new-session');await page.click('.session-ordinary');
     await page.click('#local-sessions .shelf-open');
     await page.click('.resume-version');
     await frame.locator('#log').waitFor();

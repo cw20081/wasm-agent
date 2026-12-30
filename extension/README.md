@@ -1,7 +1,7 @@
 # wasm-agent companion extension
 
 Chrome／Edge（121+）及 Firefox（140+）共用的 MV3 extension，現行版本
-**0.7.17**。它為 wasm-agent 提供 provider HTTP 代理（繞過 CORS）、ChatGPT
+**0.7.18**。它為 wasm-agent 提供 provider HTTP 代理（繞過 CORS）、ChatGPT
 訂閱登入、瀏覽器分頁控制、插件資源下載（`artifact` 路由）、guest HTTP，
 以及關閉 app 分頁後仍可執行的背景工作（custodian 與 ticket 見
 [背景工作規格](../docs/background-tickets.md)）。執行環境由套件自帶；
@@ -45,14 +45,15 @@ Release 附未簽章的 `wasm-agent-companion-<version>.xpi`（供暫時載入�
 簽章版判 native；見
 [部署文件](../docs/deploy/README.md#companion-原生驗證與-release-流程)）。
 AMO 拒絕同一版本重複簽章，重新簽章必須先更新版本；不要把舊版套件改名
-冒充新版。無法安裝 extension 時，可改用 userscript（現行 1.5.10，前景
+冒充新版。無法安裝 extension 時，可改用 userscript（現行 1.5.11，前景
 功能大致對齊但非全部，見 [userscript README](../userscript/README.md)
 與 [Wiki：Companion 對照](../docs/wiki/companions.md)）。
 
 ## 使用
 
-Extension 設定頁的「瀏覽器操作風險確認」可開關，並可編輯個資、交易、
-交易按鈕及搜尋字詞的正規表示式。還原預設後需按儲存；關閉風險確認
+Extension 設定頁「分頁控制」區的「啟用瀏覽器操作風險確認」核取方塊
+可開關，並可編輯個人資料偵測字詞、交易偵測字詞、交易按鈕精確偵測
+字詞及搜尋偵測字詞的正規表示式。按「還原預設」後需按「儲存」；關閉風險確認
 不會關閉網域授權及其他存取限制。
 
 1. Chrome：在 `chrome://extensions` 開啟開發人員模式，載入未封裝的
@@ -66,11 +67,11 @@ Extension 設定頁的「瀏覽器操作風險確認」可開關，並可編輯�
    `auto`。若直連失敗，選「Extension 代理」，先儲存 Provider、重新
    解鎖，再查模型或聊天。建立 Passkey／保管復原金鑰後，首次傳送會
    開啟 ChatGPT 授權頁。
-5. 已有 vault 可用聊天頁「設定 → 模型」切換 provider；填新 ID，儲存後
+5. 已有 vault 可用聊天頁「設定 → 模型供應商」切換 provider；填新 ID，儲存後
    重新解鎖。不改 provider 時 ID／API key 留白會保留原值；切換種類
    必須提供新值。
-6. 在 ChatGPT provider 設定中按「登入 ChatGPT 並取得模型清單」，從可捲動
-   清單點選模型，再選推理強度並按「儲存」。`auto` 依帳號清單順序取
+6. 在 ChatGPT provider 設定中按「載入模型清單」（首次會先開啟 ChatGPT
+   授權頁），從可捲動清單點選模型，再選推理強度並按「儲存」。`auto` 依帳號清單順序取
    第一個可顯示模型。推理強度「預設」不傳 effort，其他選項傳
    `reasoning.effort`；可用強度依模型而異，伺服器不支援時會報錯，
    不暗中改設定。
@@ -108,10 +109,11 @@ ESR／Developer／Nightly 等允許停用簽章檢查的版本。
 ## 橋樑授權與權限
 
 橋樑授權以**確切 origin（scheme + host + port）**為單位，不以 host 為
-單位。預設只允許本機 `http://localhost:8080`、`http://127.0.0.1:8080`
-（與 userscript 預設一致）；HTTPS 本身不是授權，loopback 的其他埠
-（例如本機其他 dev server）一律不授權。app 在其他 loopback 埠或
-HTTPS 網域（含官方 Pages `https://cw20081.github.io`）時，點
+單位。預設只允許本機 `http://localhost:8080`、`http://127.0.0.1:8080`。
+注意與 userscript 預設不同：userscript 預設另外包含官方 Pages
+`https://cw20081.github.io`，extension 預設不含。HTTPS 本身不是授權，
+loopback 的其他埠（例如本機其他 dev server）一律不授權。app 在其他
+loopback 埠或 HTTPS 網域（含官方 Pages）時，點
 extension 圖示開設定頁，在清單加入 app 的完整 origin（例如
 `http://localhost:3000` 或 `https://agent.example.com`），儲存後重新
 整理 app。每個 origin 一行，含非預設埠；清單存在 extension storage，

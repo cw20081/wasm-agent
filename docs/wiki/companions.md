@@ -4,7 +4,7 @@ Companion 是瀏覽器端的選用放大器：跨來源 HTTP 代理（繞 CORS�
 OAuth 登入、artifact 下載、guest-http（unkernel／插件網路橋）、ACP／MCP HTTP 代理、網頁控制。
 不用 companion 也能用：直連 provider（受 CORS 約束）+ PWA 背景 tier。
 
-現行版本：**Extension 0.7.16**、**Userscript 1.5.10**。Userscript 的
+現行版本：**Extension 0.7.18**、**Userscript 1.5.11**。Userscript 的
 **主要前景功能**與 extension 對齊，但不是全部：網頁控制 https-only、
 OAuth callback 手動貼、無既有分頁列舉；安全保證亦不對齊（轉址只能
 事後偵測、無自我完整性檢查，見下表）。其餘落差為平台限制。
@@ -18,7 +18,7 @@ iPad Safari 實機尚未驗證，該路徑屬實驗性。
 
 ## 對照表
 
-| 能力 | Extension 0.7.16 | Userscript 1.5.10 |
+| 能力 | Extension 0.7.18 | Userscript 1.5.11 |
 | --- | --- | --- |
 | Provider／OAuth HTTP 代理 | fetch，轉址事前拒絕（`redirect: error`） | GM XHR；Safari 忽略 redirect／anonymous，只能事後以 final URL 偵測拒絕（轉址請求已送出） |
 | ChatGPT OAuth 登入 | webRequest 攔 loopback callback 自動完成；裝置碼 | 手動貼 callback；裝置碼 |
@@ -55,13 +55,17 @@ iPad Safari 實機尚未驗證，該路徑屬實驗性。
 
 ## 共同規則
 
-- 橋樑只接受 allowlist 內的確切 app origin。預設只允許本機
-  `http://localhost:8080`、`http://127.0.0.1:8080`；HTTPS 本身不是
-  授權，官方 Pages（`https://cw20081.github.io`）與自架部署都要明確
-  加入（extension：點工具列圖示開設定頁；userscript：選單指令，無
-  選單時用 `#wasm-agent-userscript-config` prompt）。一般未允許網站
-  不能使用橋樑。只加入你控制的 origin——同 origin 頁面程式碼能呼叫
-  代理。
+- 橋樑只接受 allowlist 內的確切 app origin，兩者預設不同：
+  **extension 只預授權本機** `http://localhost:8080`、
+  `http://127.0.0.1:8080`（localhost-only）；**userscript 另預授權
+  官方 Pages origin `https://cw20081.github.io`**，Pages 版配
+  userscript 開箱可用，代價是該共享 origin 上任何頁面都能使用橋樑。
+  HTTPS 本身不是授權；extension 配 Pages 版、以及任一 companion 配
+  自架部署（含 Cloudflare Pages，兩者都未預授權其 origin）都要明確
+  加入確切 origin（extension：點工具列圖示開設定頁；userscript：
+  選單指令，無選單時用 `#wasm-agent-userscript-config` prompt）。
+  一般未允許網站不能使用橋樑。只加入你控制的 origin——同 origin
+  頁面程式碼能呼叫代理。
 - `unknown`／完整性失敗的修復：以完整 release 封包覆蓋整個
   extension 資料夾（同一路徑、勿只複製部分檔案、勿先刪 `runtime/`），
   再重新載入 extension 與 app；userscript 重新安裝完整官方檔。

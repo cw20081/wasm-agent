@@ -9,12 +9,15 @@ function assignmentInput(body) {
 }
 
 function streamReply(route, content) {
-  const event = {choices:[{index:0,delta:{content},finish_reason:'stop'}]};
-  return route.fulfill({contentType:'text/event-stream',body:'data: '+JSON.stringify(event)+'\n\ndata: [DONE]\n\n'});
+  const event = { choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] };
+  return route.fulfill({
+    contentType: 'text/event-stream',
+    body: 'data: ' + JSON.stringify(event) + '\n\ndata: [DONE]\n\n',
+  });
 }
 
 module.exports = async ({ browser, origin, ready }) => {
-  const { stages } = await import('../app/src-web/campaign.mjs');
+  const { stages } = await import('../app/projects/campaign/logic.mjs');
   const recovery = process.env.CAMPAIGN_RECOVERY === '1';
   const base = process.env.CAMPAIGN_BASE;
   assert(['127.0.0.1', 'localhost', '[::1]'].includes(new URL(base).hostname));
@@ -30,14 +33,26 @@ module.exports = async ({ browser, origin, ready }) => {
     recordVideo: dir && { dir, size: viewport },
   });
   const mark = async (label) => {
-    events.push({ label, time: (Date.now() - start) / 1000, mode: 'wasm-agent · Qwen3 4B' });
-    if (dir) await page.waitForTimeout(1200);
+    events.push({
+      label,
+      time: (Date.now() - start) / 1000,
+      mode: recovery ? '模擬服務中斷' : '本機模型',
+    });
+    if (dir) {
+      console.log('VIDEO', JSON.stringify(events.at(-1)));
+      await page.waitForTimeout(5100);
+    }
   };
   page.on('dialog', (d) => d.accept());
   page.on('request', (r) => {
     if (r.url() === base + '/chat/completions') calls.push(r.postDataJSON());
   });
   page.on('pageerror', (err) => console.error(err.message));
+  if (!recovery) {
+    page.on('requestfailed', (req) => {
+      if (req.url() === base + '/chat/completions') console.error('Inference failed', req.failure());
+    });
+  }
   const brief =
     'English. Recruit enterprise IT leads for a wasm-agent pilot. Browser workspace with a self-hosted LLM. Users review selected excerpts before sending them to their approved endpoint. Focus on one document Q&A trial. Use only the stated workflow facts.';
   const draft = 'Get 100% secure workflows and guaranteed savings today.';
@@ -45,7 +60,10 @@ module.exports = async ({ browser, origin, ready }) => {
   const terms = 'secure, savings, faster, more accurate';
   const budget = 36001;
   try {
-    if (recovery) await page.route(base + '/models',r=>r.fulfill({json:{data:[{id:'campaign-test'}]}}));
+    if (recovery)
+      await page.route(base + '/models', (r) =>
+        r.fulfill({ json: { data: [{ id: 'campaign-test' }] } }),
+      );
     await page.goto(origin);
     await ready(page);
     await page.click('#create-vault');
@@ -60,12 +78,28 @@ module.exports = async ({ browser, origin, ready }) => {
     await page.check('#vault-key-only');
     await page.click('#provider-form button[type=submit]');
     await page.click('#close-recovery');
-    await page.waitForSelector('.team-start');
+    page.setDefaultTimeout(dir ? 90000 : 30000);
+    await page.waitForSelector('#empty-state .shelf-open');
+    // A CPU-only run may exceed the default vault idle interval. Set a
+    // finite interval explicitly on this new test vault, never fake activity.
+    if (process.env.CAMPAIGN_IDLE_MINUTES) {
+      const minutes = process.env.CAMPAIGN_IDLE_MINUTES;
+      assert(['1', '5', '15', '30', '60'].includes(minutes));
+      await page.click('#settings-toggle');
+      await page.getByRole('tab', { name: '驗證' }).click();
+      await page.selectOption('#idle', minutes);
+      await page.waitForFunction((v) => document.querySelector('#idle')?.value === v, minutes);
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('#empty-state .shelf-open');
+      console.log('Vault idle minutes', minutes);
+    }
     await page.waitForTimeout(800);
     await mark('全新金鑰庫 · 啟動行銷團隊');
-    await page.click('.team-start');
+    await page.click('#empty-state .shelf-open');
+    await page.click('[data-app="campaign"]');
+    const teamFrame = page.frameLocator('.app-window iframe');
     for (const [name, value] of Object.entries({ brief, draft, budget, cta, terms }))
-      await page.fill('.team-form [name=' + name + ']', String(value));
+      await teamFrame.locator('.team-form [name=' + name + ']').fill(String(value));
     await mark('企業試用專案 · 送審文案與預算');
     if (recovery) {
       // Simulate pausing while the first request is in flight, then losing the network once.
@@ -73,12 +107,11 @@ module.exports = async ({ browser, origin, ready }) => {
       await page.route(base + '/chat/completions', async (route) => {
         seen++;
         if (seen === 1) {
-          await page.click('.team-run button');
+          await teamFrame.locator('#pause').click();
           return streamReply(route, 'Request a pilot for document Q&A.');
         }
         if (seen === 2) return route.abort();
         const input = assignmentInput(route.request().postDataJSON());
-        console.log('Agent turn',seen,input.assignment.slice(0,24));
         const content = input.assignment.startsWith('Paid media')
           ? '55'
           : input.assignment.startsWith('Strategist')
@@ -87,28 +120,40 @@ module.exports = async ({ browser, origin, ready }) => {
         return streamReply(route, content);
       });
     }
-    await page.click('.team-form button[type=submit]');
-    await page.getByText(/原稿含禁用詞/).waitFor();
+    await teamFrame.locator('.team-form button[type=submit]').click();
+    await teamFrame.getByText(/原稿含禁用詞/).waitFor();
     if (recovery) {
-      await page.waitForSelector('.team-resume');
+      await teamFrame.locator('.team-resume').waitFor();
       assert.equal(calls.length, 1);
-      assert.equal(await page.locator('.team-run section').count(), 1);
-      await page.click('.team-resume');
-      await page.waitForSelector('.team-resume');
+      assert.equal(await teamFrame.locator('.team-run section').count(), 1);
+      await mark('已暫停。第一個角色的成果仍保留，接著模擬斷線。');
+      await teamFrame.locator('.team-resume').click();
+      await teamFrame.locator('.team-resume').waitFor();
       assert.equal(calls.length, 2);
-      assert.equal(await page.locator('.team-run section').count(), 1);
-      await page.click('.team-resume');
-      await page.waitForSelector('.team-open', {timeout:150000});
+      assert.equal(await teamFrame.locator('.team-run section').count(), 1);
+      await mark('網路失敗後從第二個角色繼續，第一個角色不重跑。');
+      await teamFrame.locator('.team-resume').click();
+      await teamFrame.locator('.team-open').waitFor({ timeout: dir ? 360000 : 150000 });
     }
     const outputs = {};
     let cursor = 0;
+    const locked = page
+      .locator('#recovery')
+      .waitFor({ timeout: 0 })
+      .then(() => {
+        throw Error('Vault locked during campaign');
+      });
     for (const { id, needs, assignment } of stages) {
-      const row = page.locator('.team-run [data-role=' + id + ']');
-      await row.or(page.locator('.team-run [role=alert]')).first().waitFor({ timeout: 940000 });
-      assert.equal(await page.locator('.team-run [role=alert]').count(), 0, 'Rejected stage ' + id);
+      const row = teamFrame.locator('.team-run [data-role=' + id + ']');
+      const failure = teamFrame.locator('#error[role=alert]').filter({ hasText: /\S/ });
+      const timeout = Number(process.env.CAMPAIGN_ROLE_TIMEOUT_MS || 940000);
+      await Promise.race([row.or(failure).first().waitFor({ timeout }), locked]);
+      if (await failure.isVisible())
+        throw Error('Rejected stage ' + id + ': ' + (await failure.innerText()));
       const text = await row.locator('p').last().textContent();
       const label = await row.locator('p').first().innerText();
       console.log(id, text);
+      if (dir) await row.scrollIntoViewIfNeeded();
       await mark(label + ' · 交接完成');
       const stepCalls = [];
       while (cursor < calls.length) {
@@ -119,10 +164,7 @@ module.exports = async ({ browser, origin, ready }) => {
         assert(req.stream && req.tools?.length);
         assert.equal(input.brief, brief);
         assert.equal(input.cta, cta);
-        assert.deepEqual(
-          input.handoffs,
-          Object.fromEntries(needs.map((key) => [key, outputs[key]])),
-        );
+        assert.deepEqual(input.handoffs, Object.fromEntries(needs.map((key) => [key, outputs[key]])));
         if (id === 'review') {
           assert.equal(input.source.draft, draft);
           assert.deepEqual(input.source.violations, ['secure', 'savings']);
@@ -146,7 +188,7 @@ module.exports = async ({ browser, origin, ready }) => {
     );
     assert.equal(new Set(channelText).size, channelText.length);
     for (const text of channelText.slice(1)) assert(!text.includes(channelText[0]));
-    await page.click('.team-open');
+    await teamFrame.locator('.team-open').click();
     const frame = page.frameLocator('.app-window iframe');
     await frame.locator('header b').waitFor();
     const result = await frame.locator('body').innerText();
@@ -158,8 +200,17 @@ module.exports = async ({ browser, origin, ready }) => {
         assert(result.replace(/\s/g, '').includes(value.replace(/\s/g, '')), id);
     await mark('檢查各渠道文案與投放預算');
     if (dir) {
+      for (const fraction of [0.4, 0.8, 1]) {
+        await frame
+          .locator('body')
+          .evaluate(
+            (el, part) => window.scrollTo({ top: el.scrollHeight * part, behavior: 'smooth' }),
+            fraction,
+          );
+        await page.waitForTimeout(4500);
+      }
       const download = page.waitForEvent('download');
-      await page.click('.app-actions button:nth-child(3)');
+      await page.locator('.app-actions').getByRole('button', { name: '下載', exact: true }).click();
       await (await download).saveAs(path.join(dir, 'campaign.html'));
     }
     await page.click('.app-save');
@@ -168,8 +219,9 @@ module.exports = async ({ browser, origin, ready }) => {
     await page.locator('.app-window [role=status]').filter({ hasText: '已儲存' }).waitFor();
     await page.click('.app-close');
     await page.keyboard.press('Escape');
-    await page.waitForSelector('.team-run', { state: 'detached' });
+    await teamFrame.locator('.team-run').waitFor({ state: 'detached' });
     await page.click('#new-session');
+    await page.click('.session-ordinary');
     await page.click('#local-sessions .shelf-open');
     await page.click('.resume-version');
     await frame.locator('header b').waitFor();

@@ -282,7 +282,7 @@ const mock = http.createServer(async (req, res) => {
         const results=[];
         for(const [query,expected] of cases){
           const count=await page.locator('#local-session-items .session-row').count();
-          await page.locator('#new-session').click();
+          await page.locator('#new-session').click();await page.click('.session-ordinary');
           await page.waitForFunction(n=>document.querySelectorAll('#local-session-items .session-row').length>n,count);
           firstRequest=null;
           await page.locator('#prompt').fill(query);
@@ -300,7 +300,7 @@ const mock = http.createServer(async (req, res) => {
         await block('記憶').locator('input[type=checkbox]:checked:not(:disabled)').waitFor({state:'attached'});
       }
       await page.locator('#settings-close').click();
-      await page.locator('#new-session').click();
+      await page.locator('#new-session').click();await page.click('.session-ordinary');
       await page.waitForFunction(()=>document.querySelectorAll('#local-session-items .session-row').length>=2);
       await page.locator('#prompt').fill('下午想喝咖啡，依我的喜好推薦一杯。');
       await page.locator('#send').click();
@@ -321,7 +321,7 @@ const mock = http.createServer(async (req, res) => {
       if(auto){
         const ask=async(text,expected)=>{
           const count=await page.locator('#local-session-items .session-row').count();
-          await page.locator('#new-session').click();
+          await page.locator('#new-session').click();await page.click('.session-ordinary');
           await page.waitForFunction(n=>document.querySelectorAll('#local-session-items .session-row').length>n,count);
           await page.locator('#prompt').fill(text);
           await page.locator('#send').click();
@@ -419,7 +419,7 @@ const mock = http.createServer(async (req, res) => {
     await page.waitForFunction(()=>document.querySelector('#history').innerText.split('LOCAL_OK').length>=4);
     assert.match(JSON.stringify(sent),/MCP_CONTEXT taipei/);
     await page.waitForFunction(()=>!document.querySelector('#send').disabled);
-    await page.locator('#new-session').click();
+    await page.locator('#new-session').click();await page.click('.session-ordinary');
     await page.waitForFunction(()=>document.querySelectorAll('#local-session-items .session-row').length>=2);
     await page.getByRole('button',{name:'搜尋本機對話',exact:true}).click();
     const searchDialog=page.getByRole('dialog',{name:'搜尋本機對話'});

@@ -531,11 +531,17 @@ test('view plugin bundle: provision, scoped call, state handoff', async () => {
     pluginCall: async ({bundle: b, tool, args, op}) => {
       if (op === 'end') { calls.push({op}); return null; }
       calls.push({id: b.id, kind: b.kind, tool, args});
-      return {result: {echo: args.text, count: 1}, pluginState: {count: '1'}};
+      const count = calls.filter(call=>!call.op).length;
+      if (count > 2) assert.deepEqual(JSON.parse(b.pkgJson).workspace.storageState, {count: '2'});
+      if (count === 1) await new Promise(resolve => setTimeout(resolve, 40));
+      assert.equal(calls.filter(call=>!call.op).length, count);
+      return {result: {echo: args.text, count}, pluginState: {count: String(count)}};
     },
     runtime: async (source, host) => {
       seenTools = JSON.parse(source).pluginTools;
-      const ok = await host.plugin({pluginId: 'bgview', tool: 'js_echo', args: {text: 'hi'}});
+      const [ok, second] = await Promise.all(['hi', 'bye'].map(text =>
+        host.plugin({pluginId: 'bgview', tool: 'js_echo', args: {text}})));
+      assert.deepEqual(second, {echo: 'bye', count: ok.count + 1});
       let denied = '';
       try { await host.plugin({pluginId: 'bgview', tool: 'js_other', args: {}}); }
       catch (e) { denied = e.message; }
@@ -559,13 +565,23 @@ test('view plugin bundle: provision, scoped call, state handoff', async () => {
   let result;
   await queue.handle({action: 'read', id: created.id}, 'owner', r => { result = r; });
   assert.equal(result.text, 'echo=hi:1 denied=BG_NEEDS_ATTENTION');
-  assert.deepEqual(result.pluginStates, {bgview: {count: '1'}});
+  assert.deepEqual(result.pluginStates, {bgview: {count: '2'}});
   assert.deepEqual(seenTools.map(t => t.name), ['wasm_ui_bgview__js_echo']);
   assert.deepEqual(calls, [
-    {id: 'bgview', kind: 'view', tool: 'js_echo', args: {text: 'hi'}}, {op: 'end'}]);
+    {id: 'bgview', kind: 'view', tool: 'js_echo', args: {text: 'hi'}},
+    {id: 'bgview', kind: 'view', tool: 'js_echo', args: {text: 'bye'}}, {op: 'end'}]);
+  assert.equal(result.pluginStateGuards.bgview.revision, 'rev1');
+  // Separate VMs must mount the last sealed state even without a foreground tab.
+  await queue.handle({action: 'enqueue',
+    ticket: await ticket({scope: scope({tools: ['wasm_ui_bgview__js_echo'],
+      plugins: ['bgview:js_echo']})}),
+    payload: {task: 'continue view plugin'}}, 'owner', row => { created = row; });
+  await queue.handle({action: 'read', id: created.id}, 'owner', r => { result = r; });
+  assert.equal(result.text, 'echo=hi:3 denied=BG_NEEDS_ATTENTION');
+  assert.deepEqual(result.pluginStates, {bgview: {count: '4'}});
   // Next provision hands the sealed state back exactly once.
   await queue.handle({action: 'provision', plugins: [bundle]}, 'owner', r => { reply = r; });
-  assert.deepEqual(reply.pluginStates, {bgview: {count: '1'}});
+  assert.deepEqual(reply.pluginStates, {bgview: {count: '4'}});
   await queue.handle({action: 'provision', plugins: [bundle]}, 'owner', r => { reply = r; });
   assert.deepEqual(reply.pluginStates, {});
 });

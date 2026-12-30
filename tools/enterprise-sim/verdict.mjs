@@ -8,6 +8,13 @@
 // vote and known evidence IDs is invalid and must be retried or
 // treated as insufficient_data — never as approve.
 export const VOTES = ['approve', 'conditional', 'reject', 'insufficient_data'];
+export const BLOCKER_CODES = ['CERTIFICATION', 'CAPACITY', 'PPM', 'AUDIT_SCORE',
+  'PPK_SAFETY_LOW', 'PPK_MAJOR_LOW', 'MSA_MARGINAL', 'MSA_NDC_LOW',
+  'DIMENSIONAL_FAIL', 'MATERIAL_FAIL', 'SAFETY_STOCK_LOW',
+  'REACH_INCOMPLETE', 'CRITICAL_CVE', 'PSW_NOT_APPROVED',
+  'MAJOR_AUDIT_OPEN', 'PPAP_SUPPLIER_MISMATCH', 'PPAP_MISSING',
+  'INVALID_CONTRACT_YEARS', 'INVALID_CASE_FIELDS'];
+export const MAX_EVIDENCE_IDS = 3;
 
 export function validateVerdict(text, { role, evidenceIds } = {}) {
   const fail = reason => ({ ok: false, reason, vote: 'insufficient_data' });
@@ -22,8 +29,18 @@ export function validateVerdict(text, { role, evidenceIds } = {}) {
   if (role && value.role !== role) return fail(`role mismatch: ${value.role}`);
   if (!VOTES.includes(value.vote))
     return fail(`vote is not a concrete decision: ${value.vote}`);
+  const codes = Object.hasOwn(value, 'blocker_codes') ? value.blocker_codes
+      : Object.hasOwn(value, 'blockerCodes') ? value.blockerCodes : [];
+  if (!Array.isArray(codes)) return fail('blocker_codes is not an array');
+  const unknownCodes = codes.filter(code => !BLOCKER_CODES.includes(code));
+  if (unknownCodes.length)
+    return fail(`unknown blocker_codes: ${unknownCodes.join(',')}`);
+  if (value.vote === 'approve' && codes.length)
+    return fail(`approve verdict carries blocker_codes: ${codes.join(',')}`);
   const ids = value.evidence_ids ?? value.evidenceIds ?? [];
   if (!Array.isArray(ids) || !ids.length) return fail('no evidence_ids');
+  if (ids.length > MAX_EVIDENCE_IDS)
+    return fail(`too many evidence_ids: ${ids.length} > ${MAX_EVIDENCE_IDS}`);
   if (evidenceIds) {
     const unknown = ids.filter(id => !evidenceIds.includes(id));
     if (unknown.length) return fail(`unknown evidence_ids: ${unknown.join(',')}`);

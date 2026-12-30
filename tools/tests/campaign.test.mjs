@@ -6,7 +6,7 @@ import {
   stages,
   campaignPage,
   runCampaign,
-} from '../../app/src-web/campaign.mjs';
+} from '../../app/projects/campaign/logic.mjs';
 
 const input = {
   brief: 'Accepted',

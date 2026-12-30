@@ -208,6 +208,40 @@ export function createJobQueue({
   // is persisted in the app origin.
   const memoryCredentials = new Map();
   const memoryPlugins = new Map();
+  // Tickets may share a plugin. Its invocation, state seal, and provision
+  // handoff must never overlap, even when a job issues parallel requests.
+  const pluginTails = new Map();
+  async function withPlugin(id, operation) {
+    const previous = pluginTails.get(id) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(operation);
+    pluginTails.set(id, next);
+    try { return await next; }
+    finally { if (pluginTails.get(id) === next) pluginTails.delete(id); }
+  }
+
+
+  // A guest VM is private to its ticket. Mount the last committed storage
+  // on the next ticket and reject stale VMs instead of merging opaque data.
+  async function storedView(id) {
+    if (tier !== 'A') return;
+    const key = 'plugin-state:' + id;
+    const row = await custodianGet(key);
+    if (!row?.sealed || row.version !== 2) return;
+    return JSON.parse(await openWith(await kek(), key, row.sealed));
+  }
+
+  async function mountView(bundle, previous) {
+    const pkg = JSON.parse(bundle.pkgJson);
+    if (!pkg.workspace?.hasStorage) return {bundle};
+    const base = await sha256Hex(canonicalJson(pkg.workspace.storageState ?? {}));
+    const guard = {revision: bundle.revision, bases: [base]};
+    if (previous?.guard.revision !== bundle.revision || !previous?.guard.bases.includes(base))
+      return {bundle, guard};
+    pkg.workspace.storageState = previous.state;
+    guard.bases.push(await sha256Hex(canonicalJson(previous.state)));
+    const pkgJson = JSON.stringify(pkg);
+    return {bundle: {...bundle, pkgJson, sha256: await sha256Hex(pkgJson)}, guard};
+  }
 
   function openDb(name, version, stores) {
     return new Promise((resolve, reject) => {
@@ -551,7 +585,7 @@ export function createJobQueue({
     // snapshot, hosted in a hidden extension page). Tier A seals them in
     // the custodian (extension origin); tier B keeps them memory-only and
     // has no plugin host, so calls there fail needs_attention.
-    const pluginStates = {};
+    const pluginStates = {}, pluginStateGuards = {};
     for (const bundle of message.plugins ?? []) {
       if (!/^[a-z][a-z0-9_]{0,23}$/.test(bundle?.id ?? '') ||
           !/^[a-f0-9]{64}$/.test(bundle?.sha256 ?? '')) {
@@ -576,27 +610,27 @@ export function createJobQueue({
         if (bytes.length > 8 * 1024 * 1024 ||
             await sha256HexBytes(bytes) !== bundle.sha256) throw Error('BG_INVALID');
       }
-      const id = 'plugin:' + bundle.id;
-      if (tier === 'A') {
-        const sealed = await sealWith(await kek(), id, JSON.stringify(bundle));
-        await custodianPut({id, sealed, sha256: bundle.sha256, updated: Date.now()});
-      } else {
-        memoryPlugins.set(bundle.id, bundle);
-      }
-      await audit('plugin-provisioned', null, {pluginId: bundle.id, sha256: bundle.sha256, tier});
-      // Hand back any state a background run flushed through the plugin's
-      // vault-storage channel so the unlocked app can apply it to the
-      // vault; the custodian copy is then cleared (single handoff).
-      if (tier === 'A') {
-        const stateRow = await custodianGet('plugin-state:' + bundle.id);
-        if (stateRow?.sealed) {
-          try {
-            pluginStates[bundle.id] = JSON.parse(
-              await openWith(await kek(), 'plugin-state:' + bundle.id, stateRow.sealed));
+      await withPlugin(bundle.id, async () => {
+        const id = 'plugin:' + bundle.id;
+        if (tier === 'A') {
+          const prior = await storedView(bundle.id);
+          const mounted = prior && bundle.kind === 'view' ? await mountView(bundle, prior) : {bundle};
+          const sealed = await sealWith(await kek(), id, JSON.stringify(mounted.bundle));
+          await custodianPut({id, sealed, sha256: mounted.bundle.sha256, updated: Date.now()});
+          if (prior) {
+            // Never transfer old state to a replacement package or overwrite
+            // a newer foreground edit. The original job retains its result.
+            if (mounted.bundle !== bundle) {
+              pluginStates[bundle.id] = prior.state;
+              pluginStateGuards[bundle.id] = prior.guard;
+            }
             await custodianPut({id: 'plugin-state:' + bundle.id, sealed: null, updated: Date.now()});
-          } catch { /* keep sealed copy for a later handoff */ }
+          }
+        } else {
+          memoryPlugins.set(bundle.id, bundle);
         }
-      }
+        await audit('plugin-provisioned', null, {pluginId: bundle.id, sha256: bundle.sha256, tier});
+      });
     }
     if (Number.isSafeInteger(message.revokeEpoch)) {
       const meta = await custodianGet('meta') ?? {id: 'meta', revokeEpoch: 0};
@@ -623,7 +657,7 @@ export function createJobQueue({
         }
       });
     }
-    return {provisioned, tier, pluginStates};
+    return {provisioned, tier, pluginStates, pluginStateGuards};
   }
 
   // ---- current origin grants (revocation intersection) ------------------
@@ -919,12 +953,13 @@ export function createJobQueue({
       await audit('run-started', ticket.ticketId, {runs: job.runs ?? 0, tier});
       const beat = setInterval(() => void heartbeat(job), Math.max(1000, leaseMs / 3));
       let result;
-      let pluginStates = {};
+      let pluginStates = {}, pluginStateGuards = {};
       try {
         runtime ??= loadRuntime();
         const run = await runtime;
         const host = makeHost(job, payload, credential.bundle);
         pluginStates = host.pluginStates;
+        pluginStateGuards = host.pluginStateGuards;
         try {
         result = await run(JSON.stringify({
           task: payload.task, context: payload.context ?? null,
@@ -995,7 +1030,7 @@ export function createJobQueue({
       }
       const output = {...parsed,sourceSession:payload.sourceSession,sourceTurn:payload.sourceTurn,task: payload.task, sessionId: payload.sessionId ?? null,
         scheduleId: job.scheduleId ?? null,
-        ...(Object.keys(pluginStates).length ? {pluginStates} : {})};
+        ...(Object.keys(pluginStates).length ? {pluginStates, pluginStateGuards} : {})};
       delete output.audit;
       delete output.checkpoint;
       const resultRef = await storeSealedChunks(job, key, 'result', JSON.stringify(output));
@@ -1047,10 +1082,11 @@ export function createJobQueue({
   function makeHost(job, payload, credentialBundle = null) {
     const ticket = job.ticket;
     const provider = providerOrigins(credentialBundle);
+    const views = new Map();
     const host = {
       ticket,
       browserUsed: false,
-      pluginStates: {},
+      pluginStates: {}, pluginStateGuards: {},
       // Intersection, checked fresh on every access so a revocation
       // mid-run also applies: ticket scope AND current grant list.
       // Provider origins are credential-bound, not domain grants.
@@ -1130,35 +1166,53 @@ export function createJobQueue({
           await audit('plugin-needs-attention', ticket.ticketId, {spec, tier});
           throw Error('BG_NEEDS_ATTENTION');
         }
-        const bundle = await pluginBundle(request.pluginId);
-        if(ticket.pluginRevisions && bundle?.revision!==ticket.pluginRevisions[ticket.scope.plugins.indexOf(spec)])
-          throw Error('BG_NEEDS_ATTENTION: plugin revision changed');
-        if (!bundle) {
-          await audit('plugin-needs-attention', ticket.ticketId, {spec, reason: 'not-provisioned'});
-          throw Error('BG_NEEDS_ATTENTION');
-        }
-        const outcome = await pluginCall({
-          bundle, tool: request.tool, args: request.args ?? {}, ticketId: ticket.ticketId,
-        });
-        await audit('plugin-call', ticket.ticketId, {spec, sha256: bundle.sha256});
-        if (bundle.kind === 'view') {
-          // View host wraps {result, pluginState}; seal flushed vault
-          // state in the custodian for handoff at next provision, and
-          // surface it in the job result for the reopened app.
-          const state = outcome?.pluginState;
-          if (state && typeof state === 'object' &&
-              JSON.stringify(state).length <= 1024 * 1024) {
-            host.pluginStates[request.pluginId] = state;
-            if (tier === 'A') {
-              const id = 'plugin-state:' + request.pluginId;
-              await custodianPut({id,
-                sealed: await sealWith(await kek(), id, JSON.stringify(state)),
-                updated: Date.now()}).catch(() => {});
+        return withPlugin(request.pluginId, async () => {
+          const bundle = await pluginBundle(request.pluginId);
+          if(ticket.pluginRevisions && bundle?.revision!==ticket.pluginRevisions[ticket.scope.plugins.indexOf(spec)])
+            throw Error('BG_NEEDS_ATTENTION: plugin revision changed');
+          if (!bundle) {
+            await audit('plugin-needs-attention', ticket.ticketId, {spec, reason: 'not-provisioned'});
+            throw Error('BG_NEEDS_ATTENTION');
+          }
+          let view;
+          if (bundle.kind === 'view') {
+            const prior = await storedView(bundle.id);
+            view = views.get(bundle.id);
+            if (!view) {
+              view = {...await mountView(bundle, prior), source: bundle.sha256, stamp: prior?.stamp};
+              views.set(bundle.id, view);
+            } else if (view.source !== bundle.sha256 || view.stamp !== prior?.stamp) {
+              throw Error('BG_NEEDS_ATTENTION: plugin storage changed');
             }
           }
-          return outcome?.result;
-        }
-        return outcome;
+          const outcome = await pluginCall({
+            bundle: view?.bundle ?? bundle, tool: request.tool, args: request.args ?? {}, ticketId: ticket.ticketId,
+          });
+          await audit('plugin-call', ticket.ticketId, {spec, sha256: bundle.sha256});
+          if (bundle.kind === 'view') {
+            // View host wraps {result, pluginState}; seal flushed vault
+            // state in the custodian for handoff at next provision, and
+            // surface it in the job result for the reopened app.
+            const state = outcome?.pluginState;
+            if (state && view.guard) {
+              if (typeof state !== 'object' || Array.isArray(state) ||
+                  encoder.encode(JSON.stringify(state)).length > 256 * 1024)
+                throw Error('BG_NEEDS_ATTENTION: invalid plugin storage');
+              const guard = view.guard;
+              if (tier === 'A') {
+                const id = 'plugin-state:' + request.pluginId;
+                const stamp = crypto.randomUUID();
+                const sealed = await sealWith(await kek(), id, JSON.stringify({state, guard, stamp}));
+                await custodianPut({id, version: 2, sealed, updated: Date.now()});
+                view.stamp = stamp;
+              }
+              host.pluginStates[request.pluginId] = state;
+              host.pluginStateGuards[request.pluginId] = guard;
+            }
+            return outcome?.result;
+          }
+          return outcome;
+        });
       },
       async createSubticket(request) {
         return createSubticket(job, request, payload.browserWindow);

@@ -124,8 +124,7 @@ module.exports = async function ({ browser, origin, ready, fix }) {
   try {
     await page.goto(origin);
     await unlock();
-    await page.click('.app-start');
-    assert((await page.inputValue('#prompt')).includes('網頁'));
+    assert.equal(await page.locator('.app-start').count(),0);
     await page.fill('#prompt', '幫我做北倉補貨試算網頁，用滑桿調整目標庫存。現有 150 件，單價 25 元。');
     await page.click('#send');
     await approve();

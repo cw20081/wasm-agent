@@ -25,15 +25,17 @@ const server = http.createServer(async (req,res) => {
     let context=await browser.newContext(), page=await context.newPage();
     await page.goto(url);
     await page.evaluate(()=>navigator.serviceWorker.ready);
-    await page.waitForFunction(()=>performance.getEntriesByType('navigation')[0]?.type==='reload'&&document.body.dataset.version==='old');
+    await page.waitForFunction(()=>navigator.serviceWorker.controller && document.body.dataset.version==='old');
     assert.equal(await page.locator('body').getAttribute('data-version'),'old');
+    assert.equal(await page.locator('.pwa-update-notice').count(),0);
+    await page.locator('#auth').evaluate(el=>el.remove());
     version='new';
-    await page.reload();
-    await page.waitForFunction(()=>document.body.dataset.version==='new',{timeout:15000});
+    await page.evaluate(async()=>{const reg=await navigator.serviceWorker.getRegistration();await reg.update();});
+    await page.waitForFunction(()=>document.body.dataset.version==='new',null,{timeout:15000});
     assert.equal(await page.locator('.pwa-update-notice').count(),0);
     await context.close();
     version='old'; context=await browser.newContext(); page=await context.newPage();
-    await page.goto(url); await page.evaluate(()=>navigator.serviceWorker.ready); await page.waitForFunction(()=>performance.getEntriesByType('navigation')[0]?.type==='reload'&&document.body.dataset.version==='old');
+    await page.goto(url); await page.evaluate(()=>navigator.serviceWorker.ready); await page.waitForFunction(()=>navigator.serviceWorker.controller && document.body.dataset.version==='old');
     await page.locator('#auth').evaluate(el=>el.hidden=true);
     version='new';
     await page.evaluate(async()=>{const reg=await navigator.serviceWorker.getRegistration();await reg.update();});
@@ -41,7 +43,7 @@ const server = http.createServer(async (req,res) => {
     assert.equal(await page.locator('body').getAttribute('data-version'),'old');
     await page.locator('.pwa-update-notice button').click();
     await page.waitForFunction(()=>document.body.dataset.version==='new');
-    console.log('PASS update reloads locked page and preserves unlocked page until user reloads');
+    console.log('PASS first claim is silent, updates reload before mount and preserve mounted pages');
     await context.close();
   } finally { await browser.close(); server.closeAllConnections(); server.close(); }
 })().catch(e=>{console.error(e);process.exitCode=1;});

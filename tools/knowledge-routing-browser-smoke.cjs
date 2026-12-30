@@ -121,7 +121,7 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
   await memory.getByText('Orchid coolant specification', {exact:true}).waitFor();
   await page.keyboard.press('Escape');
 
-  await page.click('#new-session');
+  await page.click('#new-session');await page.click('.session-ordinary');
   await send('Analyze the Orchid coolant specification');
   const relevant = JSON.stringify(payloads.at(-1));
   assert.match(relevant, /Orchid coolant mixing ratio is 73 units/);
@@ -130,13 +130,13 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
   await page.click('#send');
   await approval.getByRole('button', {name:'Allow once'}).click();
   await page.waitForFunction(() => !document.querySelector('#send').disabled);
-  await page.click('#new-session');
+  await page.click('#new-session');await page.click('.session-ordinary');
   await send('Analyze the Orchid coolant specification');
   const corrected = JSON.stringify(payloads.at(-1));
   assert.match(corrected, /Orchid coolant mixing ratio is 82 units/);
   assert.match(corrected, /unverified/);
   assert.doesNotMatch(corrected, /sources: supplier fixture/);
-  await page.click('#new-session');
+  await page.click('#new-session');await page.click('.session-ordinary');
   await send('Analyze an unrelated bicycle repair');
   assert.doesNotMatch(JSON.stringify(payloads.at(-1)), /Orchid coolant mixing ratio/);
   assert.deepEqual(errors, []);

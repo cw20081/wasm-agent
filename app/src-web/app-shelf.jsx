@@ -1,4 +1,7 @@
-import {Icon} from './icon.jsx';
+import projects from '../generated/projects.json';
+import { materialize } from './app-session.mjs';
+import { workspaceProjects } from './app-project.mjs';
+import { Icon } from './icon.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { captureState, listVersions, readVersion, removeVersion, saveVersion } from './app-shelf.mjs';
@@ -23,7 +26,7 @@ function Sheet({ title, close, children, tr }) {
       <div className="app-head">
         <strong>{title}</strong>
         <button className="sheet-close" onClick={close} aria-label={tr('ui.close.c7fdddf7')}>
-          <Icon name="close"/>
+          <Icon name="close" />
         </button>
       </div>
       {children}
@@ -75,7 +78,8 @@ export function SaveSheet({ app, source, frame, title, tr, close }) {
     }
   }
   return (
-    <Sheet tr={tr}
+    <Sheet
+      tr={tr}
       title={t('save')}
       close={() => {
         if (!busy) close(false);
@@ -129,16 +133,25 @@ export function SaveSheet({ app, source, frame, title, tr, close }) {
   );
 }
 
-export function AppShelf({ client, tr, close, renderApp }) {
+export function AppShelf({ client, tr, close, launch, remote, create, initialQuery }) {
+  const [workspace, setWorkspace] = useState([]);
   const [listing, setListing] = useState(null);
-  const [query, setQuery] = useState('');
-  const [opened, setOpened] = useState(null);
+  const [query, setQuery] = useState(initialQuery || '');
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const t = (key) => tr('ui.shelf.' + key);
   useEffect(() => {
     let active = true;
+    if (!remote)
+      workspaceProjects(client).then(
+        (items) => {
+          if (active) setWorkspace(items.map(item=>({...item,title:tr(item.title)})));
+        },
+        () => {
+          if (active) setError(true);
+        },
+      );
     listVersions(client).then(
       (data) => {
         if (active) setListing(data);
@@ -150,7 +163,7 @@ export function AppShelf({ client, tr, close, renderApp }) {
     return () => {
       active = false;
     };
-  }, [client, refresh]);
+  }, [client, refresh, remote]);
   async function select(item, remove = false) {
     if (busy || (remove && !confirm(t('confirm')))) return;
     setBusy(true);
@@ -159,33 +172,90 @@ export function AppShelf({ client, tr, close, renderApp }) {
       if (remove) {
         await removeVersion(item);
         setRefresh((n) => n + 1);
-      } else
-        setOpened({
-          ...(await readVersion(client, item)),
-          title: item.title,
-          origin: item.origin,
-          client,
-        });
+      } else {
+        const saved = await readVersion(client, item);
+        await launch(
+          await materialize(client, saved.definition || { source: saved.source, title: item.title }),
+          saved.state,
+          query,
+        );
+      }
     } catch {
       setError(true);
     } finally {
       setBusy(false);
     }
   }
+  async function start({ id, title, path, files }) {
+    if (busy) return;
+    setBusy(true);
+    setError(false);
+    try {
+      await launch(await materialize(client, { title, path, files, template: id }), null, query);
+    } catch {
+      setError(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const templates = Object.entries(projects).map(([id, files]) => ({
+    id,
+    files,
+    title: tr(files['APP.md'].match(/^# (.+)/m)[1]),
+  }));
+  const filter = (item) => item.title.toLowerCase().includes(query.trim().toLowerCase());
+  const group = (key, items) =>
+    items.some(filter) && (
+      <section className="project-group">
+        <strong>{tr('ui.project.' + key)}</strong>
+        <div>
+          {items.filter(filter).map((item) => (
+            <button
+              key={item.id || item.path}
+              disabled={busy}
+              data-app={item.id || item.path}
+              onClick={() => start(item)}
+            >
+              <Icon name={item.path ? 'file' : 'panel'} />
+              <span>{item.title}</span>
+              <Icon name="arrow" />
+            </button>
+          ))}
+        </div>
+      </section>
+    );
   const rows = listing?.items.filter((item) =>
     (item.title + ' ' + item.origin).toLowerCase().includes(query.trim().toLowerCase()),
   );
   return (
-    <Sheet tr={tr} title={t('title')} close={close}>
-      <input
-        type="search"
-        aria-label={t('search')}
-        placeholder={t('search')}
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-      />
-      {error && <p role="alert">{t('failed')}</p>}
-      {listing?.skipped && <p role="status">{t('skip')}</p>}
+    <section className="app-sheet app-library">
+      <div className="app-head">
+        <h1>{t('title')}</h1>
+        <button className="sheet-close" disabled={busy} onClick={close}>
+          {tr('ui.project.back')}
+        </button>
+      </div>
+      <p>{tr('ui.project.libraryHint')}</p>
+      <div className="library-search">
+        <input
+          type="search"
+          aria-label={t('search')}
+          placeholder={t('search')}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        {error && <p role="alert">{t('failed')}</p>}
+        {listing?.skipped && <p role="status">{t('skip')}</p>}
+        {!remote && (
+          <button disabled={busy} className="project-create" onClick={create}>
+            <Icon name="plus" />
+            {tr('ui.project.create')}
+          </button>
+        )}
+      </div>
+      {group('workspace', workspace)}
+      {group('templates', templates)}
+      <strong>{tr('ui.project.versions')}</strong>
       <div className="version-list">
         {!listing && !error && <p>{tr('ui.cap.loading')}</p>}
         {!rows?.length && listing && <p>{t(listing.items.length ? 'none' : 'empty')}</p>}
@@ -211,12 +281,7 @@ export function AppShelf({ client, tr, close, renderApp }) {
           </div>
         ))}
       </div>
-      <small>{t('privacy')}</small>
-      {opened &&
-        renderApp(opened, () => {
-          setOpened(null);
-          setRefresh((n) => n + 1);
-        })}
-    </Sheet>
+      <small>{tr('ui.project.storage')}</small>
+    </section>
   );
 }

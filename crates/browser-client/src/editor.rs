@@ -81,6 +81,52 @@ impl AcpClient {
                 };
                 json!({"context":context,"path":path,"mime":mime,"base64":STANDARD.encode(&bytes)})
             }
+            // User-initiated edit of a pinned app. Seed only a fresh local
+            // folder, so the Agent can use ordinary read_file/str_replace on
+            // the copy without receiving every asset in its initial prompt.
+            Some("forkApp") => {
+                let invalid = || editor_error("ui.editor.invalid_path");
+                let slug = path.strip_prefix("app/").ok_or_else(invalid)?;
+                if slug.len() != 32 || !slug.bytes().all(|c| c.is_ascii_hexdigit()) {
+                    return Err(invalid());
+                }
+                let files = p["files"].as_object().ok_or_else(invalid)?;
+                if !files.contains_key("APP.md") || files.len() > 65 {
+                    return Err(invalid());
+                }
+                let mut entries = Vec::new();
+                let mut total = 0;
+                for (name, source) in files {
+                    let text = source.as_str().ok_or_else(invalid)?;
+                    total += text.len();
+                    let dest = format!("{path}/{name}");
+                    if total > 4 * 1024 * 1024 || text.len() > EDITOR_LIMIT {
+                        return Err(editor_error("ui.editor.too_large"));
+                    }
+                    let ext = name.rsplit('.').next().unwrap_or_default();
+                    if dest.len() > 500
+                        || !matches!(ext, "html" | "css" | "js" | "md" | "json" | "yaml" | "yml")
+                        || name.split('/').any(|s| s.is_empty() || s.starts_with('.'))
+                        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_./".contains(&c))
+                    {
+                        return Err(invalid());
+                    }
+                    entries.push((dest, text));
+                }
+                if host.list("").await.map_err(js_error)?.iter().any(|(name, _)| name == "app")
+                    && host.list("app").await.map_err(js_error)?.iter().any(|(name, _)| name.eq_ignore_ascii_case(slug))
+                {
+                    return Err(editor_error("ui.editor.conflict"));
+                }
+                // Only complete copies appear in My Apps.
+                entries.sort_by_key(|(dest, _)| dest == &format!("{path}/APP.md"));
+                for (dest, text) in entries {
+                    check()?;
+                    runtime.write_upload(&dest, text.as_bytes()).await.map_err(js_error)?;
+                }
+                check()?;
+                json!({"context":context,"path":path})
+            }
             Some("save")=>{
                 if p["context"].as_str()!=Some(context.as_str()) { return Err(editor_error("ui.editor.workspace_changed")); }
                 if runtime.snapshot().read_only { return Err(editor_error("ui.editor.read_only")); }

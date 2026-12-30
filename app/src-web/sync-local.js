@@ -98,6 +98,54 @@ async function restoreSessions(client, log, index, local, result) {
   }
 }
 
+// OPFS cannot create a file in place of a directory (or vice versa).
+// Only prune empty directories: a file created after our snapshot must survive.
+async function pruneEmptyDirectory(parent, name) {
+  let child;
+  try {
+    child = await parent.getDirectoryHandle(name);
+  } catch (e) {
+    if (e.name === 'NotFoundError' || e.name === 'TypeMismatchError') return;
+    throw e;
+  }
+  for await (const [part, entry] of child.entries()) {
+    if (entry.kind !== 'directory') throw Error('Workspace changed during sync. Retry.');
+    await pruneEmptyDirectory(child, part);
+  }
+  await parent.removeEntry(name);
+}
+
+async function applyWorkspace(folder, files, local, result) {
+  const destinations = new Set(files.map(f => f.path)), parents = new Set();
+  const later = [];
+  const ancestors = (path) => {
+    const out = [];
+    for (let i = path.indexOf('/'); i !== -1; i = path.indexOf('/', i + 1))
+      out.push(path.slice(0, i));
+    return out;
+  };
+  for (const path of destinations) for (const parent of ancestors(path)) parents.add(parent);
+  const remove = async path => {
+    const parts = path.split('/'), name = parts.pop();
+    await (await dir(folder, parts.join('/'))).removeEntry(name);
+  };
+  for (const path of local.keys()) {
+    if (!path.startsWith('workspace/') || result.has(path)) continue;
+    const relative = path.slice(10);
+    // Unrelated deletions wait until the incoming files have been written.
+    if (parents.has(relative) || ancestors(relative).some(p => destinations.has(p))) await remove(relative);
+    else later.push(relative);
+  }
+  for (const file of files) {
+    if (!local.has('workspace/' + file.path)) {
+      const parts = file.path.split('/'), name = parts.pop();
+      await pruneEmptyDirectory(await dir(folder, parts.join('/'), true), name);
+    }
+    await putTree(folder, [file]);
+  }
+  return async () => { for (const path of later) await remove(path); };
+}
+
 // Only app-owned OPFS. External directory handles, plugin grants, credentials,
 // schedules and idle/security preferences never enter the shared index.
 export function syncLocal(client, store, config, rotateTo, { before, persist } = {}) {
@@ -161,14 +209,9 @@ export async function syncUnderMaintenance(client, store, config, rotateTo) {
       throw Error('Chat changed during sync. Retry.');
   }
   if (client.preferences() !== initialPrefs) throw Error('Settings changed during sync. Retry.');
-  await putTree(folder, files);
+  const finishRemovals = await applyWorkspace(folder, files, local, result);
   await restoreSessions(client, log, index, local, result);
-  for (const path of local.keys())
-    if (path.startsWith('workspace/') && !result.has(path)) {
-      const parts = path.slice(10).split('/'),
-        name = parts.pop();
-      await (await dir(folder, parts.join('/'))).removeEntry(name);
-    }
+  await finishRemovals();
   client.savePreferences(JSON.stringify(prefs));
   const references = [...result].filter(([k]) => /^(sources|providers)\//.test(k));
   return { checkpoint, conflicts, references };

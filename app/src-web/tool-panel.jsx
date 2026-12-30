@@ -1,3 +1,4 @@
+import {frameStorage} from './plugin-storage.mjs';
 import {Icon} from './icon.jsx';
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {ActionIcon,Button,FileButton,Group,NativeSelect,Text,TextInput} from '@mantine/core';
@@ -81,13 +82,10 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
           const launchConfig=selected.workspaceLaunchDefaults && JSON.parse(client.resolvePluginLaunch(selected.id,JSON.stringify({
             ...selected.workspaceLaunchDefaults,...JSON.parse(client.pluginLaunch(selected.id,false)),
           })));
-          return mountWorkspacePlugin(target,payload,signal,selected.workspaceStorage==='vault' ? {
-          state:{...selected.workspaceStorageDefaults,...JSON.parse(client.pluginState(selected.id))},
-          // A frame still flushing state while its plugin is removed (or
-          // replaced by an update) must not recreate the deleted settings.
-          save:value=>{if(installedPackages().some(row=>row.id===selected.id&&row.revision===selected.revision))
-            client.savePluginState(selected.id,value);},signal:abort.signal,
-        } : undefined, launchConfig, {pkg:selected,signal:abort.signal});
+          const storage=selected.workspaceStorage==='vault' ? frameStorage(client,selected,abort.signal,
+            ()=>installedPackages().some(row=>row.id===selected.id&&row.revision===selected.revision),
+            ()=>{setStatus(tr('ui.tools.storageConflict'));abort.abort();}) : undefined;
+          return mountWorkspacePlugin(target,payload,signal,storage,launchConfig,{pkg:selected,signal:abort.signal});
         })
         .catch(error=>{if(!abort.signal.aborted){clearTimeout(timer);
           const secret=/ui\.secrets\.(unauthorized|missing): ([A-Za-z0-9_-]+)/.exec(error.message||'');
@@ -158,8 +156,10 @@ function FileExchange({pkg,tr,ready}) {
     setBusy(true);
     setError('');
     try {
-      const call=await awaitToolPort(pkg,controller.signal);
-      await action((method,args)=>call(method,args,controller.signal));
+      await navigator.locks.request('wasm-agent-file-exchange:'+pkg.id,{signal:controller.signal},async()=>{
+        const call=await awaitToolPort(pkg,controller.signal);
+        await action((method,args)=>call(method,args,controller.signal));
+      });
     } catch(error) {
       if(!controller.signal.aborted)setError(error.message);
     } finally {

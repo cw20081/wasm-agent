@@ -1,11 +1,14 @@
+import {AppWorkspace,SessionChoice,useAppWorkspace} from './app-workspace.jsx';
+import {removeRun} from './app-session.mjs';
 import {taskPrompt} from './task-skills.js';
 import {Icon} from './icon.jsx';
-import {CampaignDialog} from './campaign-dialog.jsx';
-import {SavedApps} from './app-preview.jsx';
+import {ProjectContext} from './project-runtime.jsx';
+
 import {appStream} from './preview.mjs';
 import {commandInfo} from './review.mjs';
+import {miniAppRequest,dispatchMiniApp} from './app-entry.mjs';
 import {CapabilityDialog} from './capability-dialog.jsx';
-import {ReportDialog} from './report-dialog.jsx';
+
 import {DocumentDialog} from './document-dialog.jsx';
 import { changeSession, linked, verifySession } from './cloud-session.js';
 import { CloudGate } from './cloud-gate.jsx';
@@ -20,7 +23,8 @@ import {ProviderBudget} from './provider-budget.jsx';
 import {StorageUsage} from './storage-usage.jsx';
 import {ToolPanel} from './tool-panel.jsx';
 import {ToolPackages,usePackages} from './tool-packages.jsx';
-import {bindPluginVault,bindToolHost,editorPackage,isEnabledPlugin,watchPackages} from './tool-registry.js';
+import {createPluginCalls} from './plugin-calls.mjs';
+import {bindPluginVault,bindToolHost,editorPackage,isEnabledPlugin,packages,watchPackages} from './tool-registry.js';
 import {disconnectTool,awaitToolPort} from './tool-rpc.js';
 import {forgetBinaryState,invokeBinary} from './plugin-binary.js';
 import {SystemOneSettings, ModelRoutesSettings} from './system-one.jsx';
@@ -133,7 +137,7 @@ export function HtmlApp({AcpClient, i18n}) {
   const restartPlugin=id=>setLaunchGenerations(current=>({...current,[id]:(current[id]??0)+1}));
   const [selectedId,setSelectedTool]=useState(editorPackage.id);
   const selectedTool=enabledTools.find(row=>row.id===selectedId)||editorPackage;
-  const activeTool=useRef(selectedTool),cancelTool=useRef(()=>{}), pendingTool=useRef(null);
+  const activeTool=useRef(selectedTool),cancelTool=useRef(()=>{}), pluginCalls=useRef(null);
   const closeToolPanel=useCallback(()=>{cancelTool.current();setEditorOpen(false);},[]);
   // A plugin is running while its panel is open or its headless frame is
   // mounted for agent calls. Closing the panel unmounts the visible frame
@@ -147,7 +151,7 @@ export function HtmlApp({AcpClient, i18n}) {
     const pkg=tools.find(row=>row.id===id);
     if(!pkg)return;
     if(id===editorPackage.id && !discardEditor())return;
-    if(pendingTool.current?.revision===pkg.revision)pendingTool.current.abort();
+    pluginCalls.current?.cancel(pkg.revision);
     disconnectTool(pkg.revision);
     forgetBinaryState(pkg.revision);
     setHeadlessRevisions(current=>current.filter(revision=>revision!==pkg.revision));
@@ -169,46 +173,33 @@ export function HtmlApp({AcpClient, i18n}) {
     // Bind early so background-ticket plugin provision (from chat, before
     // any panel/settings visit) can resolve launch config and vault state.
     bindPluginVault(data.client);
-    let active=true,busy=false;
-    const currentCall= new AbortController();
+    const calls=createPluginCalls();
+    pluginCalls.current=calls;
     const unbind=bindToolHost(async ({pkg,tool},args,signal)=>{
-      if(!active)throw Error('ui.tools.unavailable');
-      if(busy)throw Error('ui.tools.busy');
-      // Canvas hit testing and animation frames require a visible iframe.
-      // Reveal the existing VM without remounting it for visual operations.
-      const reveal=!pkg.headless || (pkg.canvas && tool.name.startsWith('canvas_'));
-      if(pkg.view && reveal && activeTool.current.id!==pkg.id && !discardEditor())throw Error('ui.tools.cancelled');
-      const cancel=new AbortController();
-      const abort=()=>cancel.abort(Error('ui.tools.cancelled'));
-      busy=true;
-      pendingTool.current={revision:pkg.revision,abort};
-      if(reveal)cancelTool.current=abort;
-      currentCall.signal.addEventListener('abort',abort,{once:true});
-      signal.addEventListener('abort',abort,{once:true});
-      const unwatch=watchPackages(rows=>{if(!rows.some(row=>isEnabledPlugin(row)&&row.revision===pkg.revision))abort();});
+      const enabled=rows=>rows.some(row=>row.id===pkg.id&&isEnabledPlugin(row)&&row.revision===pkg.revision);
+      const unwatch=watchPackages(rows=>{if(!enabled(rows))calls.cancel(pkg.revision);});
+      const reveal=!!pkg.view && (!pkg.headless || (pkg.canvas && tool.name.startsWith('canvas_')));
       try {
-        if(signal.aborted || currentCall.signal.aborted)abort();
-        cancel.signal.throwIfAborted();
-        if(pkg.artifact)return await invokeBinary(pkg,args,cancel.signal);
-        if(pkg.headless) {
-          setHeadlessRevisions(current=>current.includes(pkg.revision)?current:[...current,pkg.revision]);
-        }
-        if(reveal) {
-          setSelectedTool(pkg.id);
-          setEditorOpen(true);
-        }
-        const call=await awaitToolPort(pkg,cancel.signal);
-        return await call(tool.name,args,cancel.signal);
-      } finally {
-        unwatch();
-        busy=false;
-        if(pendingTool.current?.abort===abort)pendingTool.current=null;
-        if(cancelTool.current===abort)cancelTool.current=()=>{};
-        currentCall.signal.removeEventListener('abort',abort);
-        signal.removeEventListener('abort',abort);
-      }
+        return await calls.run(pkg,reveal,signal,async (current,abort)=>{
+          if(!enabled(packages()))throw Error('ui.tools.unavailable');
+          if(pkg.artifact)return invokeBinary(pkg,args,current);
+          if(reveal && activeTool.current.id!==pkg.id && !discardEditor())throw Error('ui.tools.cancelled');
+          if(pkg.headless)setHeadlessRevisions(list=>list.includes(pkg.revision)?list:[...list,pkg.revision]);
+          if(reveal){
+            cancelTool.current=abort;
+            setSelectedTool(pkg.id);
+            setEditorOpen(true);
+          }
+          try{
+            const call=await awaitToolPort(pkg,current);
+            return await call(tool.name,args,current);
+          }finally{
+            if(cancelTool.current===abort)cancelTool.current=()=>{};
+          }
+        });
+      }finally{unwatch();}
     });
-    return()=>{active=false;currentCall.abort();unbind();};
+    return()=>{unbind();calls.cancel();pluginCalls.current=null;};
   },[data.client,discardEditor]);
   const catalogLoading=useRef(false);
   const [attachments,setAttachments]=useState({});
@@ -232,6 +223,21 @@ export function HtmlApp({AcpClient, i18n}) {
   const refresh=useCallback(()=>{if(!ref.current.client)return;const snapshot=state();update({snapshot,status:snapshot.warning||tr('ui.unlocked_state.368ce5a9',{state:tr(snapshot.running?'ui.running.60850418':'ui.ready.68ddad7f')})});},[state,update,tr]);
   const request=useCallback((method,params={})=>ref.current.client.request(method,JSON.stringify(params)),[]);
   const scoped=async fn=>{if(ref.current.busy||ref.current.cloudClosing)return;update({busy:true});try{await fn();}finally{if(ref.current.client)update({busy:!!state().running});else update({busy:false});}};
+  const [newBackend,setNewBackend]=useState(null);
+  const apps=useAppWorkspace({tr,client:data.client,id:data.snapshot?.active,remote:data.snapshot?.backend==='goose',request,refresh,scoped,state,update,report});
+  // App chat is scoped to its own run. Never bring a draft from the source
+  // conversation into an app session (or send it with a workflow action).
+  const appDrafts=useRef(new Map()), draftOwner=useRef('');
+  useLayoutEffect(()=>{
+    if(!data.client){appDrafts.current.clear();draftOwner.current='';return}
+    if(apps.loading)return;
+    const owner=apps.run?.id||(apps.current?.design?apps.id:'');
+    if(draftOwner.current===owner)return;
+    const {prompt,compact}=ref.current;
+    appDrafts.current.set(draftOwner.current,{prompt,compact});
+    draftOwner.current=owner;
+    update(appDrafts.current.get(owner)||{prompt:'',compact:false});
+  },[apps.loading,apps.run,apps.id,apps.current,data.client,update]);
   const [jobToOpen,setJobToOpen]=useState(()=>new URLSearchParams(location.hash.slice(1)).get('background'));
   const openBackground=useCallback(async (id,original=false)=>{
     await request('_wasm_agent/background/open',{
@@ -342,6 +348,25 @@ export function HtmlApp({AcpClient, i18n}) {
       update({cloudGate:{client,error:error.message}}));
   },[data.cloudClosing,data.busy,data.snapshot,data.pending,closeToolPanel,state,update]);
   const unlock=(passkey)=>run(()=>scoped(async()=>{let key=recoveryInput.current?.value||'';if(recoveryInput.current)recoveryInput.current.value='';update({status:tr('ui.unlocking_and_starting_agent.85a19f7b')});const c=passkey?await(ref.current.forceLocal?AcpClient.unlockPasskeyLocal():AcpClient.unlockPasskey()):await(ref.current.forceLocal?AcpClient.unlockRecoveryLocal(key):AcpClient.unlockRecovery(key));key='';if(!await checkCloud(c))return;c.subscribe(onEvent);let prefs=JSON.parse(c.preferences());if(explicitLocale.current){prefs.locale=ref.current.prefs.locale;c.savePreferences(JSON.stringify(prefs));}explicitLocale.current=false;i18n.setLocale(prefs.locale);const acp=JSON.parse(await c.request(acpSettings,'{}')),config=JSON.parse(c.publicConfig());update({client:c,prefs,acp,prompt:'',error:'',model:config.model,appliedModel:config.model,effort:config.reasoning_effort||''});refresh();security();update({workspaceName:await c.restoreWorkspace(false)});activity.current=Date.now();requestAnimationFrame(()=>document.getElementById('prompt')?.focus());}));
+  // Single user-facing mini-app dispatcher shared by composer, capability
+  // catalog, My Apps creation/revision, and the Designer's internal stage.
+  function invokeMiniApp(command){
+    return dispatchMiniApp(command,{
+      entry:({source,draft='',autoStart=false})=>{
+        const current=state();
+        update({dialog:''});
+        return apps.design(source,{draft,autoStart,mode:current.backend==='local'?current.mode||'smart':undefined});
+      },
+      build:async({prompt})=>{
+        const current=state();
+        if(current.backend!=='local'||apps.page!=='design'||!apps.current?.design||!prompt)
+          throw Error('ui.project.changeFailed');
+        const answer=await sendTurn({client:ref.current.client,id:current.active,text:prompt});
+        if(!answer)throw Error('ui.project.changeFailed');
+        return answer;
+      },
+    });
+  }
   const send = () => run(() => sendTurn());
   const sendTurn = async (task) => {
     const x = ref.current;
@@ -357,6 +382,21 @@ export function HtmlApp({AcpClient, i18n}) {
     }
     const files = task ? [] : attachments[id] || [];
     if (!text && !files.length) return;
+    // Only explicit user Send from an ordinary local conversation can enter
+    // the Designer. Internal runtime.send(task), remote ACP, app chat and
+    // model-generated messages never enter this branch.
+    const entry=!task&&state().backend==='local'&&!apps.current?.run&&!apps.current?.design&&miniAppRequest(text);
+    if(entry){
+      if(apps.loading){update({error:'ui.cap.loading'});return;}
+      if(files.length){update({error:'ui.project.entryAttachments'});return;}
+      const original=x.prompt;
+      update({prompt:'',compact:false,dialog:'',error:''});
+      const opened=await invokeMiniApp({stage:'entry',...entry,autoStart:true});
+      if(!opened&&ref.current.client===c&&state().active===id)
+        update({prompt:original,compact:x.compact});
+      return;
+    }
+
     if (linked()) {
       update({ busy: true });
       if (!(await checkCloud(c)) || ref.current.client !== c) return;
@@ -496,7 +536,7 @@ export function HtmlApp({AcpClient, i18n}) {
     const observer=new ResizeObserver(updateHeight);
     observer.observe(dock);updateHeight();
     return()=>{observer.disconnect();main.style.removeProperty('--composer-dock-height');};
-  },[data.client]);
+  },[data.client,apps.show,apps.page,apps.loading]);
   useEffect(()=>{update({catalog:[],modelQuery:'',catalogError:''});},[data.snapshot?.backend,data.snapshot?.active,update]);
   useEffect(()=>{if(data.snapshot?.backend==='goose')update({model:data.snapshot.models?.currentModelId||'',appliedModel:data.snapshot.models?.currentModelId||''});},[data.snapshot?.backend,data.snapshot?.active,data.snapshot?.models?.currentModelId,update]);
   const loadModels=async()=>{const x=ref.current;if(!x.client||catalogLoading.current)return;if(x.snapshot?.backend==='goose'){update({catalog:(x.snapshot.models?.availableModels||[]).map(m=>({id:m.modelId,name:m.name||m.modelId})),catalogLoading:false});return;}catalogLoading.current=true;const c=x.client,active=x.snapshot?.active;update({catalogLoading:true});try{const models=JSON.parse(await c.modelCatalog());if(ref.current.client===c&&ref.current.snapshot?.active===active)update({catalog:models.map(m=>({id:m.name,name:m.name})),catalogError:''});}catch(e){if(ref.current.client===c&&ref.current.snapshot?.active===active){update({catalogError:String(e?.message||e)});report(e);}}finally{catalogLoading.current=false;if(ref.current.client===c)update({catalogLoading:false});}};
@@ -606,8 +646,9 @@ export function HtmlApp({AcpClient, i18n}) {
   const acpServer=data.acp.servers.find(server=>server.id===data.acp.selected);
   const pendingMessage=data.optimistic[s.active], transcript=s.transcript||[];
   const showPending=pendingMessage?.text&&!transcript.slice(pendingMessage.base).some(([user,text])=>user&&text===pendingMessage.text);
+
   const sessionLabels={newChat:tr('ui.new_chat.a09bb84d'),options:tr('ui.conversation_options.5b12342a'),rename:tr('ui.rename.a605609f'),delete:tr('ui.delete.3c8f5b36')};
-  const sessionProps={labels:sessionLabels,remoteCanDelete:s.remote_can_delete,onSelect:item=>{update({sidebar:false});if(!item.active)doSession('session/load',{sessionId:item.id,cwd:'/workspace',mcpServers:[]});},onRename:item=>run(async()=>{const title=window.prompt(tr('ui.chat_title.2bdacec2'),item.title);if(title?.trim()){await request('_wasm_agent/session/rename',{sessionId:item.id,title:title.trim()});refresh();}}),onDelete:item=>run(async()=>{if(confirm(tr('ui.delete_this_conversation.f8edf104'))){await request('_wasm_agent/session/delete',{sessionId:item.id});refresh();}})};
+  const sessionProps={labels:sessionLabels,remoteCanDelete:s.remote_can_delete,onSelect:item=>{apps.home();if(!item.active)doSession('session/load',{sessionId:item.id,cwd:'/workspace',mcpServers:[]});},onRename:item=>run(async()=>{const title=window.prompt(tr('ui.chat_title.2bdacec2'),item.title);if(title?.trim()){await request('_wasm_agent/session/rename',{sessionId:item.id,title:title.trim()});refresh();}}),onDelete:item=>run(async()=>{if(confirm(tr('ui.delete_this_conversation.f8edf104'))){await request('_wasm_agent/session/delete',{sessionId:item.id});refresh();await removeRun(item.id);}})};
   const snapshotMode=s.backend==='goose'?(s.modes||[]):[{id:'review',name:tr('ui.review_for_me')},{id:'smart',name:tr('ui.ask_before_changes.a8d65832')},{id:'approve',name:tr('ui.ask_every_time.cf7aef73')},{id:'auto',name:tr('ui.run_automatically.b1360bce')},{id:'chat',name:tr('ui.chat_only.585bf7c5')}];
   const copy=text=>run(()=>navigator.clipboard.writeText(text));
   const language=id=><label className="language-setting">{tr('ui.language.df028fd6')} <select id={id} value={data.prefs.locale} onChange={e=>{if(!discardEditor())return;closeToolPanel();const prefs={...ref.current.prefs,locale:e.target.value};i18n.setLocale(prefs.locale);explicitLocale.current=!ref.current.client;if(ref.current.client)ref.current.client.savePreferences(JSON.stringify(prefs));update({prefs});}}><option value="zh-Hant">正體中文</option><option value="en">English</option></select></label>;
@@ -633,32 +674,36 @@ export function HtmlApp({AcpClient, i18n}) {
     window.addEventListener('keydown',shortcut);
     return ()=>window.removeEventListener('keydown',shortcut);
   },[canBrowse,data.dialog,update]);
-  const taskProps = () => {
-    const remote = s.backend === 'goose';
-    const bases = JSON.parse(AcpClient.documentBases());
-    const target = remote
-      ? bases
-        ? null
-        : ['ACP', acpServer?.name || 'ACP']
-      : JSON.parse(data.client.documentTarget());
-    return {
-      client: data.client,
-      tr,
-      target,
-      bases,
-      suspended: !!data.pending.length,
-      close: () => update({ dialog: '' }),
-      ask: async (input) => {
-        if (!target || !s.active) throw Error();
-        const answer = await sendTurn({
-          client: data.client,
-          id: s.active,
-          text: taskPrompt(data.dialog, input, remote),
-        });
-        if (!answer) throw Error();
-        return answer;
-      },
-    };
+  const remote = s.backend==='goose';
+  const bases = JSON.parse(AcpClient.documentBases());
+  const target = !active ? null : remote ? (bases ? null : ['ACP',acpServer?.name||'ACP'])
+    : data.dialog==='documents'||apps.show ? JSON.parse(data.client.documentTarget()) : null;
+  // An approval scope belongs to one local conversation and one mode.
+  // Switching modes invalidates remembered app actions, even if switching
+  // back. Reloading/replacing the client also requires a fresh explicit grant.
+  const appApprovalScopes=useRef(new Map());
+  const appApprovalClient=useRef(null);
+  if(appApprovalClient.current!==data.client){appApprovalScopes.current.clear();appApprovalClient.current=data.client;}
+  const approvalMode=s.mode||'smart';
+  let approvalScope=appApprovalScopes.current.get(s.active);
+  if(!approvalScope||approvalScope.mode!==approvalMode){
+    approvalScope={mode:approvalMode,token:crypto.randomUUID()};
+    appApprovalScopes.current.set(s.active,approvalScope);
+  }
+  const projectRuntime={
+    launch:apps.launch,miniApp:invokeMiniApp,remote,mode:approvalMode,approvalScope:approvalScope.token,
+    workspace:params=>settingsRequest('_wasm_agent/settings/workspace',params),
+    servers:data.acp.servers,suspended:!!data.pending.length,
+    available:!!s.active && !busy && !data.cloudClosing,
+    skill:(name,input)=>{
+      if(!target)throw Error();
+      return taskPrompt(name,input,remote);
+    },
+    send:async text=>{
+      const answer=await sendTurn({client:data.client,id:s.active,text});
+      if(!answer)throw Error();
+      return answer;
+    },
   };
   const appDraft=({path,source}={})=>{
     if(data.prompt.trim()&&!confirm(tr('ui.cap.replace')))return false;
@@ -670,10 +715,8 @@ export function HtmlApp({AcpClient, i18n}) {
     onClick={()=>update({dialog:'capabilities'})}><Icon name="sparkle"/>{tr('ui.cap.title')} <kbd>{/Mac|iPhone|iPad/.test(navigator.platform)?'⌘':'Ctrl'} K</kbd></button>;
   const documentsButton = <button type="button" className="open-documents" disabled={busy||!!data.cloudClosing}
     onClick={()=>update({dialog:'documents'})}>{tr('ui.docs.title')}</button>;
-  const taskButtons=<>
-      <button className="team-start" onClick={()=>update({dialog:'team'})} disabled={busy||!!data.cloudClosing}>{tr('ui.team.title')}</button>
-      <button className="report-start" onClick={()=>update({dialog:'report'})} disabled={busy||!!data.cloudClosing}>{tr('ui.report.title')}</button>
-  </>;
+  const shelfButton=<button className="shelf-open" disabled={!projectRuntime.available}
+    onClick={()=>apps.go('library')}>{tr('ui.shelf.title')}</button>;
   const openReport=source=>update({reportSource:source});
   const reportButton=<button type="button" className="report-open" onClick={()=>openReport('')}>{tr('ui.table.import')}</button>;
   useLayoutEffect(()=>{
@@ -695,7 +738,7 @@ export function HtmlApp({AcpClient, i18n}) {
     const observer=new ResizeObserver(resize);
     observer.observe(input.parentElement);
     return ()=>observer.disconnect();
-  },[data.prompt,data.compact,data.client,s.active]);
+  },[data.prompt,data.compact,data.client,s.active,apps.show,apps.page,apps.loading]);
   const controls={
     'auth':{hidden:!locked},'workspace':{hidden:locked},'empty-state':{hidden:!active||!!s.transcript?.length||s.running},
     'remote-sessions':{hidden:!acpServer,'data-connected':!!s.remote_connected},'refresh-sessions':{hidden:!acpServer,disabled:busy||s.sessions_loading,children:tr(s.remote_connected?'ui.refresh_sessions.ab49ae88':'ui.acp.connect'),onClick:()=>doSession(s.remote_connected?'session/list':'_wasm_agent/server/connect',{})},
@@ -716,7 +759,7 @@ export function HtmlApp({AcpClient, i18n}) {
       onKeyDown:handlePromptKey,
     },
     'send':{disabled:locked||busy||!!data.cloudClosing,onClick:send},'cancel':{disabled:locked||!busy,onClick:()=>data.client?.cancel()},'lock':{disabled:locked,onClick:()=>run(manualLock)},
-    'new-session':{disabled:locked||busy,onClick:()=>{update({sidebar:false});doSession('session/new',{backend:'local',cwd:'/workspace',mcpServers:[]});}},'new-server-session':{disabled:locked||busy||!s.remote_connected,onClick:()=>{update({sidebar:false});doSession('session/new',{backend:'goose'});}},
+    'new-session':{disabled:locked||busy,onClick:()=>{update({sidebar:false});setNewBackend('local');}},'new-server-session':{disabled:locked||busy||!s.remote_connected,onClick:()=>{update({sidebar:false});setNewBackend('goose');}},
     'mode':{disabled:locked||busy,value:s.mode||'smart',children:snapshotMode.map(m=><option value={m.id} key={m.id}>{tr(m.name)}</option>),onChange:e=>doSession('session/set_mode',{sessionId:s.active,modeId:e.target.value})},
     'effort':{disabled:s.backend==='goose'||busy,value:data.effort,onChange:e=>{const value=e.target.value;update({effort:value});if(ref.current.model.trim())applyModel(ref.current.model,value);}},
     'language':{value:data.prefs.locale,onChange:e=>{if(!discardEditor())return;closeToolPanel();const prefs={...data.prefs,locale:e.target.value};i18n.setLocale(prefs.locale);explicitLocale.current=!data.client;if(data.client)data.client.savePreferences(JSON.stringify(prefs));update({prefs});}},
@@ -775,9 +818,7 @@ export function HtmlApp({AcpClient, i18n}) {
         {React.cloneElement(capabilitiesButton, {}, <>{capabilitiesButton.props.children}<small>{tr('ui.review.capHint')}</small></>)}
         {React.cloneElement(documentsButton, {}, <><Icon name="file"/>{documentsButton.props.children}<small>{tr('ui.review.docHint')}</small></>)}
       </div>
-      <button className="shelf-open" onClick={()=>update({dialog:'shelf'})}>{tr('ui.shelf.title')}</button>
-      {taskButtons}
-      <button className="app-start" onClick={()=>appDraft()} disabled={!canBrowse}><Icon name="plus"/> {tr('ui.cap.skill.mini_app')}</button>
+      {shelfButton}
     </>;
     if(node.props.id==='auth'){
       // Anti-phishing: show the exact origin, put Passkey (origin-bound)
@@ -895,18 +936,29 @@ export function HtmlApp({AcpClient, i18n}) {
         {!s.remote_connected&&s.warning&&<p className="acp-connection-warning" role="status">{tr(s.warning)}</p>}
         {rows}</>;
     }
-    if(node.props.id==='local-sessions')children=<>{s.backend==='local'&&<Button className="shelf-open" variant="subtle" onClick={()=>update({dialog:'shelf',sidebar:false})}>{tr('ui.shelf.title')}</Button>}<Button variant="subtle" onClick={()=>setSearch(x=>({...x,open:true}))}>{tr('ui.search_local_sessions.4053fbbb')}</Button>{children}</>;
+    if(node.props.id==='local-sessions')children=<>{s.backend==='local'&&<Button className="shelf-open" variant="subtle" disabled={busy} onClick={()=>apps.go('library')}>{tr('ui.shelf.title')}</Button>}<Button variant="subtle" onClick={()=>setSearch(x=>({...x,open:true}))}>{tr('ui.search_local_sessions.4053fbbb')}</Button>{children}</>;
     if(node.props.id==='session-sidebar')children=<><div className="sidebar-heading"><strong className="sidebar-brand">WASM AGENT</strong><ActionIcon className="sidebar-collapse" aria-label={tr(sidebarCollapsed?'ui.sidebar.expand':'ui.sidebar.collapse')} title={tr(sidebarCollapsed?'ui.sidebar.expand':'ui.sidebar.collapse')} aria-expanded={!sidebarCollapsed} variant="subtle" onClick={()=>setSidebarCollapsed(value=>!value)}><Icon name="panel"/></ActionIcon></div><div className="sidebar-content">{children}</div><div className="sidebar-actions"><ActionIcon id="settings-toggle" aria-expanded={data.dialog==='settings'} aria-label={tr('ui.settings.0d8619aa')} title={tr('ui.settings.0d8619aa')} variant="subtle" onClick={()=>{profiles();update({dialog:'settings',sidebar:false});}}><Icon name="settings"/></ActionIcon><ActionIcon id="lock" aria-label={tr('ui.lock.f0dcdd26')} title={tr('ui.lock.f0dcdd26')} variant="subtle" onClick={()=>run(manualLock)}><Icon name="lock"/></ActionIcon></div></>;
     if(node.type==='main'){
       const nodes=React.Children.toArray(node.props.children);
       const composer=nodes.find(child=>React.isValidElement(child)&&child.props.className==='composer');
       const conversation=nodes.filter(child=>child!==composer);
       children=<><div className="conversation-scroll" onScroll={e=>{const el=e.currentTarget;scroll.current.follow=el.scrollHeight-el.scrollTop-el.clientHeight<60;}}>{conversation.map(decorate)}{(s.running||!!data.optimistic[s.active])&&<div className="agent-running" role="status" aria-live="polite"><span>{tr(data.pending.length?'ui.running.waiting_approval':(s.details||[]).some(d=>d.status==='running'&&d.kind==='tool')?'ui.running.tool':'ui.running.waiting_model')}</span><span className="agent-running-dots" aria-hidden="true"><i/><i/><i/></span></div>}</div><div className="composer-dock">{decorate(composer)}</div></>;
+
+      if(active && apps.loading)children=<p role="status">{tr('ui.cap.loading')}</p>;
+      else if(active && apps.show) {
+        const permission=conversation.find(child=>child?.props?.id==='permissions');
+        children=<>
+          <AppWorkspace key={s.active} workspace={apps} invokeMiniApp={invokeMiniApp} client={data.client} tr={tr} remote={remote} target={target}/>
+          {permission&&decorate(permission)}
+        </>;
+      } else if(active && apps.run){
+        children=<><button className="app-return" onClick={apps.home}>{tr('ui.project.resume')} · {apps.run.definition.title}</button>{children}</>;
+      } else if(apps.current?.error)children=<><p role="alert">{tr(apps.current.error)}</p>{children}</>;
     }
     if(node.props.className==='controls'){
       const list=React.Children.toArray(node.props.children);
       const pick=(ids)=>list.filter(n=>React.isValidElement(n)&&ids.includes(n.props.id||n.props.htmlFor)).map(decorate);
-      children=<><Popover position="top-start" withArrow shadow="md"><Popover.Target><ActionIcon variant="light" radius="xl" size="lg" aria-label={tr('ui.files.a11ac5ef')}><Icon name="plus"/></ActionIcon></Popover.Target><Popover.Dropdown className="composer-framework-popover">{documentsButton}{taskButtons}{s.backend==='goose'?<>
+      children=<><Popover position="top-start" withArrow shadow="md"><Popover.Target><ActionIcon variant="light" radius="xl" size="lg" aria-label={tr('ui.files.a11ac5ef')}><Icon name="plus"/></ActionIcon></Popover.Target><Popover.Dropdown className="composer-framework-popover">{documentsButton}{shelfButton}{s.backend==='goose'?<>
         {[
           ['attach',tr('ui.attach_to_remote_message.ed96fc00')],
           ['upload',tr('ui.upload_files_to_remote_workspace.fef11d27')],
@@ -960,8 +1012,10 @@ export function HtmlApp({AcpClient, i18n}) {
     return React.cloneElement(node,props,children);
   }
   if(data.cloudGate)return <CloudGate gate={data.cloudGate} prefs={data.prefs}/>;
-  return <MantineProvider forceColorScheme={data.prefs.light?'light':'dark'}>{data.cloudClosing&&<div id="cloud-draining" role="status" style={{position:'fixed',top:0,zIndex:9999}}>{tr('ui.inline.waiting_for_current_task.58796293')}</div>}{decorate(HtmlView())}
-    {data.dialog==='shelf'&&active&&<SavedApps key={s.active} client={data.client} tr={tr} close={()=>update({dialog:''})}/>}
+  return <ProjectContext.Provider value={projectRuntime}><MantineProvider forceColorScheme={data.prefs.light?'light':'dark'}>{data.cloudClosing&&<div id="cloud-draining" role="status" style={{position:'fixed',top:0,zIndex:9999}}>{tr('ui.inline.waiting_for_current_task.58796293')}</div>}{decorate(HtmlView())}
+    {newBackend&&active&&<SessionChoice tr={tr} close={()=>setNewBackend(null)}
+      chat={()=>{setNewBackend(null);doSession('session/new',newBackend==='local'?{backend:'local',cwd:'/workspace',mcpServers:[]}:{backend:'goose'});}}
+      choose={()=>{apps.go('library',{backend:newBackend});setNewBackend(null);}}/>}
     {data.dialog==='capabilities'&&data.client&&s.backend==='local'&&<CapabilityDialog key={s.active} searchTerms={i18n.searchTerms}
       tr={tr} request={settingsRequest} plugins={tools} draft={data.prompt}
       submit={attachments[s.active]?.length ? null : command=>{
@@ -969,6 +1023,8 @@ export function HtmlApp({AcpClient, i18n}) {
         update({prompt:command,dialog:''});
         send();
       }}
+      openDesigner={canBrowse&&!apps.loading&&!apps.current?.run&&!apps.current?.design ?
+        ()=>run(()=>invokeMiniApp({stage:'entry',draft:ref.current.prompt.trim()})) : null}
       chat={s.mode==='chat'} close={()=>update({dialog:''})} insert={text=>insertCommand(text,text.startsWith('/recipe '))}
       launch={id=>{
         if(id!==selectedTool.id&&!discardEditor())return;
@@ -976,9 +1032,9 @@ export function HtmlApp({AcpClient, i18n}) {
         setEditorOpen(true);
         update({dialog:''});
       }}/>}
-    {data.dialog==='team'&&active&&<CampaignDialog key={s.backend+':'+s.active} {...taskProps()}/>}
-    {data.dialog==='report'&&active&&<ReportDialog key={s.backend+':'+s.active} {...taskProps()}/>}
-    {data.dialog==='documents'&&active&&<DocumentDialog key={s.backend+':'+s.active} {...taskProps()}
+    {data.dialog==='documents'&&active&&<DocumentDialog key={s.backend+':'+s.active}
+      target={target} bases={bases} tr={tr} suspended={projectRuntime.suspended} close={()=>update({dialog:''})}
+      ask={input=>projectRuntime.send(projectRuntime.skill('document-qa',input))}
       append={answer=>insertCommand([data.prompt,tr('ui.docs.answer')+'\n'+answer].filter(Boolean).join('\n\n'))}/>}
     {!locked&&data.reportSource!=null&&<TableReportDialog tr={tr} source={data.reportSource} onClose={()=>update({reportSource:null})}
       onDraft={busy||data.cloudClosing?null:s.backend==='local'?summary=>{
@@ -993,7 +1049,7 @@ export function HtmlApp({AcpClient, i18n}) {
       {search.results.map((item,index)=><button className="search-result" key={index} onClick={()=>openResult(item)}><strong>{item.title||item.session_id}</strong><span>{item.text}</span></button>)}
     </Modal>
 
-  </MantineProvider>;
+  </MantineProvider></ProjectContext.Provider>;
 }
 
 function VoiceButtons({tr,disabled,listening,speaking,onToggleListen,onToggleSpeak}) {

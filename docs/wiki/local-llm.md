@@ -32,19 +32,22 @@ redirect fail-closed，GGUF 抓不下來。模型是 manifest 裡 SHA-256
 不足白話報錯）。換模型安裝對應 manifest 變體：預設 SmolLM2-135M
 （101 MiB）、Qwen2.5-1.5B-Instruct（940 MiB）、Laya decision
 （429 MiB），體積與下載時間估計在 plugin 頁面與 README 明標。
-`n_ctx` 明寫 4096，不用 wllama 預設 1024。
+`n_ctx` 逐模型明寫：SmolLM2／Laya 4096、Qwen2.5-1.5B 16384，
+不用 wllama 預設 1024。
 
 wllama v4 介面要點：OpenAI 形狀 `createChatCompletion`、原生
 `createSystemOne({state, questions})`（choice/score/noul +
 probabilities/confidence，僅 decision 模型）、`response_format`
-json_schema 約束、`abortSignal` 取消、串流 async iterator、
-CPU+WebGPU 混合（`n_gpu_layers`）。
+json_schema 約束、`abortSignal` 取消、串流 async iterator。推論
+**CPU-only**：不設 `n_gpu_layers`、不走 WebGPU（介面上明標 CPU），
+速度以 CPU prefill 為準。
 
 ## 缺口與邊界
 
 - 背景分頁關閉不能跑（proxy scheme 前景限定，排程明確拒絕）。
-- WebGPU 本機未驗（headless Firefox 無 `navigator.gpu`，走 CPU）；
-  真 tailnet 未驗（`tail://` 形狀以 echo 範例驗證）。
+- CPU-only 是刻意選擇、不是 fallback：WebGPU 未啟用也未驗證，
+  不要假設有 GPU 加速。真 tailnet 未驗（`tail://` 形狀以 echo
+  範例驗證）。
 - instruct 模型合成的 probabilities 未校準；路由信心要靠
   decision GGUF 的原生輸出，失敗 fallback System 2 既有機制不變。
 - provider profile 的 API key 會經過 plugin，授權卡明講；

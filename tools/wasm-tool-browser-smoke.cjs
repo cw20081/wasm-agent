@@ -217,8 +217,12 @@ const source=http.createServer(async(req,res)=>{
       drag:{from:{x:0.25,y:0.25},to:{x:0.75,y:0.75}},
     };
     const args=name==='wasm_ui_sqlite_gui__js_query'?{sql:'SELECT 6 * 7 AS answer'}:name==='wasm_ui_photocraft__canvas_snapshot'?{}:name==='wasm_ui_photocraft__canvas_click'?{x:0.18,y:0.072}:name==='wasm_ui_official_extism__echo'?{input:'Official plugin test'}:name.endsWith('__open')?{path:'plugin-test.md'}:argumentsByOperation[operation]??{a:21,b:26};
+    // The model receives third-party output inside an untrusted-data fence.
+    // Check the actual payload and keep the fixture reply readable.
+    const payload=String(latest.content).match(/^<untrusted_tool_output tool="([^"]+)">\n([\s\S]*?)\n<\/untrusted_tool_output>/);
+    if (payload) assert.equal(payload[1],name);
     const delta=call?{tool_calls:[{index:0,id:'tool-a',type:'function',function:{name,arguments:JSON.stringify(args)}}]}:
-      {content:exposed?'Result '+latest.content:'Tool missing'};
+      {content:exposed?'Result '+(payload?.[2]??latest.content):'Tool missing'};
     res.setHeader('Content-Type','text/event-stream');
     const send=(delta,reason)=>res.write('data: '+JSON.stringify({
       id:'tool-test',object:'chat.completion.chunk',choices:[{index:0,delta,finish_reason:reason}],
@@ -244,7 +248,9 @@ const source=http.createServer(async(req,res)=>{
     const external='http://127.0.0.1:'+tool.address().port;
     const fixture=JSON.parse(cp.execFileSync('cargo',['run','--quiet','--offline','-p','broker','--example','ui_fixture','--',origin+'/v1','gpt-4o'],{encoding:'utf8'}));
     browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
-    const context=await browser.newContext({viewport:{width:1440,height:1000}});
+    const viewport={width:1440,height:1000};
+    const video=require('./e2e-video.cjs').recording('tools',viewport);
+    const context=await browser.newContext({viewport,...video.options});
     await context.addInitScript(value=>{
       if(!sessionStorage.getItem('seeded')){
         localStorage.setItem('wasm-agent/vault/v1',value);
@@ -253,15 +259,23 @@ const source=http.createServer(async(req,res)=>{
       }
     },fixture.vault);
     const page=await context.newPage();
+    if (process.env.E2E_VIDEO_DIR) page.setDefaultTimeout(90000);
+    const mark=(label,hold)=>video.mark(page,label,hold);
+    await mark('start');
     if(process.env.TOOL_TRACE)page.on('console',message=>console.error(message.type(),message.text()));
     await page.goto(origin+scope);
-    await page.waitForFunction(()=>navigator.serviceWorker.controller && performance.getEntriesByType('navigation')[0]?.type==='reload');
+    await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
     const unlock=async()=>{
       await page.locator('#key').fill(fixture.recovery);
       await page.locator('#recovery').click();
       await page.locator('#prompt').waitFor();
     };
     await unlock();
+    // Only approve the routed fixtures and this test's separate tool origin.
+    const grantFixture=dialog=>dialog.type()==='confirm' &&
+      [external,'https://api.github.com','https://github.com'].some(url=>dialog.message().includes(url))
+      ? dialog.accept() : dialog.dismiss();
+    page.on('dialog',grantFixture);
     await page.evaluate(async ({componentBytes,textComponentBytes,pointerBytes,wasiFilesBytes,extismBytes,officialExtismBytes})=>{
       const dir=await (await (await navigator.storage.getDirectory()).getDirectoryHandle('wasm-agent')).getDirectoryHandle('workspace',{create:true});
       const save=async(name,content)=>{
@@ -611,7 +625,8 @@ const source=http.createServer(async(req,res)=>{
     assert.equal(inspection.remoteManifest.manifestValid,true);
     assert.equal(inspection.remoteInstalled.id,'canvas_math');
     assert.equal(inspection.manifest.manifestValid,true);assert.equal(inspection.installed.id,'canvas_math');
-    await page.evaluate(()=>localStorage.removeItem('wasm-agent-ui-tools-v1'));
+    await page.evaluate(()=>wasmAgentUiTools(JSON.stringify({action:'call',name:'wasm_ui_plugin__uninstall',
+      revision:'builtin:plugin-management:1',arguments:{id:'canvas_math'}}),new AbortController().signal));
     await page.evaluate(async url=>{
       const dir=await (await (await navigator.storage.getDirectory()).getDirectoryHandle('wasm-agent')).getDirectoryHandle('workspace');
       const manifest=await (await fetch(url+'/manifest.json')).json();
@@ -625,6 +640,7 @@ const source=http.createServer(async(req,res)=>{
       const list=JSON.parse(await wasmAgentUiTools('{"action":"list"}',new AbortController().signal));
       if(list.some(item=>item.name.startsWith('wasm_ui_unsupported__'))) throw Error('Unsupported UI was registered');
     },external);
+    await mark('安裝、檢查與移除已完成。接著從設定頁安裝互動式 WASM 插件。', 4400);
     const settings=async()=>{
       await page.locator('#settings-toggle').click();
       await page.getByRole('tab',{name:'擴充功能'}).click();
@@ -634,13 +650,15 @@ const source=http.createServer(async(req,res)=>{
     // install above already granted this origin, so revoke that grant and
     // require the native confirm dialog before the manifest is fetched.
     await page.evaluate(()=>localStorage.removeItem('wasm-agent-agent-network-grants-v1'));
+    page.off('dialog',grantFixture);
     let installDialog='';
     page.once('dialog',async dialog=>{installDialog=dialog.message();await dialog.accept();});
     await page.getByLabel('Manifest 網址').fill(external+'/manifest.json');
+    await mark('從測試站載入插件清單，連到新來源必須先取得授權。',4400);
     await page.getByRole('button',{name:'安裝',exact:true}).click();
     await page.getByText('Canvas Math',{exact:true}).waitFor();
     assert(installDialog.includes(external),'settings UI install must ask before connecting to a stranger origin');
-    assert.equal(await page.getByLabel('Manifest 網址').inputValue(),'');
+    await page.waitForFunction(el=>el.value==='',await page.getByLabel('Manifest 網址').elementHandle());
     await page.locator('#settings-close').click();
     await page.locator('#editor-toggle').click();
     await page.getByLabel('選擇 WASM Plugin').selectOption('canvas_math');
@@ -652,19 +670,27 @@ const source=http.createServer(async(req,res)=>{
     assert.equal(await remoteFrame.evaluate(()=>{
       try{void parent.document;return false;}catch{ return true; }
     }),true);
+    await mark('插件在沙箱內運行，不能讀取主頁面。先展示預設計算結果。',4100);
     await view.locator('input[type=file]').setInputFiles({name:'nums.json',mimeType:'application/json',buffer:Buffer.from('[31,4]')});
     await view.locator('output').getByText('35',{exact:true}).waitFor();
+    await mark('匯入含有 31 和 4 的檔案。插件計算結果為 35。',4400);
     await page.getByRole('button',{name:'關閉編輯器面板',exact:true}).click();
 
     const start=async text=>{
       await page.locator('#prompt').fill(text);
+      await mark('透過對話操作　'+text,2600);
       await page.locator('#send').click();
     };
     const finished=async text=>{
       await page.waitForFunction(value=>document.querySelector('#history').textContent.includes(value),text);
       await page.waitForFunction(()=>!document.querySelector('#send').disabled);
     };
-    const approve=()=>page.locator('#permissions').getByRole('button',{name:'允許一次'}).click();
+    const approve=async()=>{
+      const allow=page.locator('#permissions button[data-kind=allow_once]');
+      await allow.waitFor();
+      await mark('只授權這次呼叫，觀察右側插件和對話中的回覆。',3400);
+      await allow.click();
+    };
 
     if(process.env.OFFICIAL_EXTISM_WASM){
       await page.evaluate(async()=>wasmAgentUiTools(JSON.stringify({action:'call',name:'wasm_ui_plugin__install',
@@ -687,7 +713,7 @@ const source=http.createServer(async(req,res)=>{
       revision:'builtin:plugin-management:1',arguments:{id:'core_math'}}),new AbortController().signal));
 
     await start('TOOL SUM denied');
-    await page.locator('#permissions').getByRole('button',{name:'拒絕',exact:true}).click();
+    await page.locator('#permissions button[data-kind=reject_once]').click();
     await finished('The user denied this action');
     assert.equal(await panel.count(),0,'denial never opened the tool');
     await start('TOOL SUM');
@@ -710,35 +736,42 @@ const source=http.createServer(async(req,res)=>{
     await finished('Canvas preview');
     assert(snapshotSeen,'Goose forwarded the preview image to the provider');
 
+    await mark('點擊、拖曳、滾動和畫面擷取完成。已核對模型收到影像。',4600);
     version='1.1.0';
     await settings();
-    await page.getByRole('button',{name:'更新 manifest',exact:true}).click();
-    await page.getByText('1.1.0',{exact:true}).waitFor();
+    const plugin=page.locator('[data-plugin-block=canvas_math]');
+    await plugin.getByRole('button',{name:'更新 manifest',exact:true}).click();
+    await plugin.getByText('1.1.0',{exact:true}).waitFor();
     assert.match(await panel.getAttribute('src'),/\/v2\/index\.html/);
-    await page.getByText('啟用',{exact:true}).click();
+    await plugin.getByText('啟用',{exact:true}).click();
     await page.locator('#settings-close').click();
     await start('TOOL SUM disabled');
     await finished('Tool missing');
     assert.equal(observed.at(-1).exposed,false);
 
+    await mark('停用後工具已從清單消失。重新載入以驗證設定。',4100);
+    await mark('reload');
     await page.reload();
     await unlock();
+    await mark('再次檢查版本與啟用狀態，然後讓 Agent 打開工作區檔案。',3200);
     await settings();
-    await page.getByText('1.1.0',{exact:true}).waitFor();
-    assert.equal(await page.getByRole('switch',{name:'啟用'}).isChecked(),false);
-    await page.getByText('啟用',{exact:true}).click();
+    await plugin.getByText('1.1.0',{exact:true}).waitFor();
+    assert.equal(await plugin.getByRole('switch',{name:'啟用'}).isChecked(),false);
+    await plugin.getByText('啟用',{exact:true}).click();
     await page.locator('#settings-close').click();
 
     await start('TOOL EDITOR');
     await approve();
-    await view.locator('canvas').waitFor({timeout:30000});
+    await view.locator('.cm-content').filter({hasText:'Standalone editor test'}).waitFor({timeout:30000});
     await finished('{"path":"plugin-test.md"}');
     const editor=page.frames().find(frame=>frame.url().includes('editor.html'));
     assert(editor);
-    assert.equal(await editor.evaluate(()=>crossOriginIsolated),true,'trusted GPUI maintains SharedArrayBuffer context');
+    await mark('已在 CodeMirror 核對實際檔案內容，下一步移除剛安裝的插件。',4700);
+    assert.equal(await editor.evaluate(()=>crossOriginIsolated),true,'trusted editor maintains SharedArrayBuffer context');
 
     await settings();
-    await page.getByRole('button',{name:'移除',exact:true}).click();
+    page.once('dialog',dialog=>dialog.message().includes('Canvas Math')?dialog.accept():dialog.dismiss());
+    await plugin.getByRole('button',{name:'移除',exact:true}).click();
     await page.getByText('Canvas Math',{exact:true}).waitFor({state:'detached'});
     await page.locator('#settings-close').click();
     await start('TOOL SUM removed');
@@ -808,7 +841,9 @@ const source=http.createServer(async(req,res)=>{
       assert(photoSnapshotSeen,'Goose did not forward the PhotoCraft image to its provider');
       console.log('PASS official PhotoCraft WASM installed via plugin host and operated by Goose canvas click');
     }
-    console.log('PASS Core WASM, Component and WASI lifecycle, approved Goose calls, canvas capture and input, GPUI file open, update and removal');
+    await mark('插件移除後，模型列出的可用工具也不再包含它。',4700);
+    await context.close();
+    console.log('PASS Core WASM, Component and WASI lifecycle, approved Goose calls, canvas capture and input, CodeMirror file open, update and removal');
   } finally {
     await browser?.close();
     for(const server of [source,tool]){server.closeAllConnections();server.close();}

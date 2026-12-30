@@ -1,5 +1,27 @@
 # Local LLM (wllama)
 
+## 形狀宣告（非標準形狀例外）
+
+本範例**不是**標準形狀（manifest + README + manifest 旁 SHA-256 釘選
+archive）：目錄裡是 `index.html`、`app.js` 與三份 manifest，沒有
+archive。manifest 以相對 URL 引用同目錄的 `index.html`／`app.js`，
+並以**絕對 URL** 引用外部資產——wllama 固定版本走 jsDelivr、GGUF
+模型走 Hugging Face——全部以 SHA-256 釘選，安裝時 host 下載並驗證，
+不符拒絕安裝。三份 manifest 共用同一插件 ID `local_llm`、版本
+**1.1.1**，差別只在內建模型資產；對外工具只有一個：`js_status`
+（查模型載入狀態）。聊天／決策不是工具，走下方 scheme handler。
+
+## 安裝
+
+設定 → 擴充功能 → WASM Plugin，貼其中一份 manifest URL 安裝
+（換模型 = 用另一份 URL 更新，同 ID 取代目前套件）：
+
+```text
+https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/local-llm/manifest.json
+https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/local-llm/manifest-qwen2.5-1.5b.json
+https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/local-llm/manifest-decision.json
+```
+
 agent 呼叫 wasm 跑的 LLM，不需要新接口。
 安裝後先在設定 → 擴充功能 → Local LLM 區塊新增內部協定綁定
 `llm -> http`（獨立設定，不在啟動 JSON 裡，manifest 不建議）；
@@ -82,10 +104,29 @@ plugin 頁面列出全部選項、體積與下載時間估計，選了非內建�
 
 ## 來源與限制
 
-- 上游：wllama 4.1.0（ngxson/wllama，llama.cpp wasm 綁定），資產以
-  SHA-256 釘選 jsDelivr 固定版本 URL；模型 bartowski / ggml-org GGUF
-  轉檔，SmolLM2 為 HuggingFaceTB、Apache-2.0。本 repo 變更只有
-  `app.js` handler、頁面與 manifest，未改上游。
+- 來源與授權逐項：
+  - `index.html`、`app.js`、三份 manifest：本 repo 撰寫，Apache-2.0
+    （repo 根目錄 `LICENSE`）；未改上游程式碼。
+  - wllama 4.1.0（ngxson/wllama，`wllama/index.js` +
+    `wllama/wllama.wasm`，jsDelivr 固定版本 URL）：MIT；其內含的
+    llama.cpp／ggml 亦為 MIT。資產不含授權檔，再散布時須保留其
+    MIT 通知。
+  - SmolLM2-135M-Instruct Q4_K_M（bartowski GGUF 轉檔，原模型
+    HuggingFaceTB/SmolLM2-135M-Instruct）：Apache-2.0。
+  - Qwen2.5-1.5B-Instruct Q4_K_M（bartowski GGUF 轉檔，原模型
+    Qwen/Qwen2.5-1.5B-Instruct）：Apache-2.0（此尺寸為 Apache-2.0，
+    非 Qwen 其他尺寸的限制授權）。
+  - Laya Q8_0（ggml-org/Laya-GGUF 轉檔，原模型
+    convaiinnovations/laya）：Apache-2.0。
+- 模型 URL 風險：三顆模型的 URL 都指向 Hugging Face 的
+  `resolve/main/`，**不是 commit 釘選**，上游隨時可換檔、改名、
+  設 gated 或下架。SHA-256 釘選保證完整性——內容被換掉時安裝會
+  因雜湊不符被拒絕，不會靜默裝到別的模型——但不保證可用性：
+  上游一變，安裝就失敗，要等本 repo 更新 manifest 的 URL／SHA
+  才能裝。wllama 資產是 jsDelivr 固定版本 URL（`@wllama/wllama@4.1.0`），
+  風險較低，但同樣依賴 jsDelivr 與 npm 套件持續存在。安裝需要
+  能連到 `huggingface.co` 與 `cdn.jsdelivr.net`；離線或被牆的環境
+  裝不了（已安裝的模型在 OPFS 快取，不受影響）。
 - 工作區套件上限 2 GiB（資產串流寫 OPFS，不整包進記憶體）；
   companion artifact 路由仍有其上限，大模型請直連下載安裝。
 - 記憶體牆：單 tab 約 3–4 GB；長 prompt prefill 是死穴，

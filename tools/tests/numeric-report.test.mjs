@@ -5,7 +5,7 @@ import {
   parseRow,
   reportPage,
   validateReport,
-} from '../../app/src-web/numeric-report.mjs';
+} from '../../app/projects/numeric-report/logic.mjs';
 
 const sample = '✔ request 2 (worker) (1.717601ms)';
 const response = (extra = {}) =>

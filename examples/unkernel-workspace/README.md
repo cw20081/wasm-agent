@@ -12,9 +12,96 @@
 
 在 wasm-agent 解鎖後，進入「設定 → 擴充功能 → WASM Plugin」，匯入上表的單一 JSON 檔，或將該檔的 Raw URL 貼到 manifest 網址欄安裝。安裝器會下載並驗證 JSON 宣告的資產。安裝完成後，可在同一插件的「啟動設定」編輯 JSON，儲存後從右側面板開啟終端機。切換網路模式請選上表的 manifest，每次掛載使用一種網路模式。
 
-一般 MITM 和 base shell MITM 清單共用插件 ID `unkernel_terminal`。切換時使用既有項目的更新功能，並在「啟動設定」載入新版預設值再儲存，避免沿用舊的 distro 或網路設定。Tailscale 清單有自己的 ID，可另行安裝。
+插件 ID：一般 MITM 和 base shell MITM 清單共用 `unkernel_terminal`，切換時使用既有項目的更新功能，並在「啟動設定」載入新版預設值再儲存，避免沿用舊的 distro 或網路設定。Guest HTTP 清單有**獨立 ID** `unkernel_guest_http`，可與 `unkernel_terminal` 並存安裝、互不取代。兩份 Tailscale 清單共用自己的 ID `unkernel_tailscale_dev`，切換時更新既有項目。
 
-來源：unkernel SDK 來自 [pithings/unkernel](https://github.com/pithings/unkernel) 的 `v0.3.0-261130-3ef745b` release；各 manifest 以 SHA-256 釘選其 archive 與本目錄的 `terminal.html`、`guest-tls/` 資產。
+## 形狀宣告（例外）、五份清單差異、來源與授權
+
+本範例是標準形狀的**例外**：沒有單一 manifest + manifest 旁
+archive，而是五份 manifest，資產大量使用**絕對 URL**（上游
+release、npm registry、本 repo 釘選 commit `73bdc36` 的 raw URL）
+與 manifest 內嵌 base64，全部 SHA-256 釘選；目錄還含原始碼與
+面板檔案（`terminal.html`、`gui.js`、`jobs.js`、`workspace.js`、
+`guest-tls/`、`source-manifest.json`）。新範例不要比照。
+
+五份清單版本、ID 與差異（工具面相同，見下）：
+
+| manifest | ID | 版本 | unkernel archive | terminal | guest-tls | 其他差異 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `manifest.json` | `unkernel_terminal` | 0.3.6 | 本 repo A1-patched（見下） | 純終端版內嵌 | 有 | 內嵌 WebRTC 版 `client.mjs` + 絕對 URL 的 `wasm_exec.js`／`main-webrtc.wasm`；Alpine+Debian 映像；預設 Debian 1024 MiB；無 GUI |
+| `manifest.base.json` | `unkernel_terminal` | 0.3.6 | 本 repo A1-patched | 純終端版內嵌 | 有 | 同上 WebRTC client；無 distro 映像，改附 static-curl 資產；預設 base shell 512 MiB；無 GUI |
+| `manifest.guest-http.json` | `unkernel_guest_http`（獨立） | 0.4.0 | **上游原版** release（未含 A1 patch） | GUI 版內嵌 | 有 | `client.mjs` 取自上游 archive；Alpine+Debian；預設 Debian 2048 MiB + 800×600 GUI；`upgradeHttpHosts` 鏡像升級 |
+| `manifest.tailscale.json` | `unkernel_tailscale_dev` | 0.4.0-derp | 本 repo A1-patched | GUI 版內嵌 | **無** | `client.mjs` 取自 A1 archive（上游 DERP client）；Alpine+Debian；預設 base shell 512 MiB + GUI；native network + vault |
+| `manifest.tailscale-base.json` | `unkernel_tailscale_dev` | 0.4.0-derp | 本 repo A1-patched | GUI 版內嵌 | **無** | 同上，但無 distro 映像、無 smp kernel，只支援 base shell 單核心 |
+
+- **A1 patch 揭露**：本目錄的 `unkernel.tgz`（SHA-256
+  `0bed07a52f4dfed38b05e1df039bd90ed8daacc4a2070ce33c0e3fde1eb5e502`）
+  不是上游原檔，而是上游 `v0.3.0-261130-3ef745b` release 的
+  `unkernel.tgz`（SHA-256
+  `5c1c7de2663a6ef5a66ac527c8e5eb6cbc2b815f0f5d8d08a0f6275dab77ee90`）
+  加上 A1 patch：只改 `dist/_chunks/core.mjs`，加入 `serveDns()`
+  DNS-over-TCP server，讓 guest 的 10.0.2.3 DNS forwarder 聽
+  TCP 53（上游只聽 UDP，`dig +tcp` 會被 RST）；檔案清單與其他
+  內容與上游相同。四份清單（`manifest.json`、`.base`、
+  `.tailscale`、`.tailscale-base`）以絕對 URL 引用本 repo 釘選
+  commit `73bdc36` 的這份 patched archive；
+  `manifest.guest-http.json` 引用上游原版，**沒有 A1 patch**，
+  其 guest DNS over TCP（`dig +tcp`）不保證可用。
+- **terminal 差異**：五份清單的 `terminal.html` 都是 manifest
+  內嵌 base64，不是安裝時讀本目錄檔案。`manifest.json`／
+  `.base` 內嵌純終端版，與本目錄 `terminal.html` 相同
+  （SHA-256 `9aad8f6e…`）；`.guest-http`／`.tailscale`／
+  `.tailscale-base` 內嵌 GUI 版（SHA-256 `672c529f…`），由
+  `tools/build-unkernel-gui.cjs` 在 `terminal.html` 上注入
+  `gui.mjs` 掛載（`attachGuestDisplay`）產生，另內嵌 `gui.mjs`
+  （源自 `gui.js`）並宣告 canvas。五份都另內嵌 `jobs.mjs`／
+  `workspace.mjs`（源自 `jobs.js`／`workspace.js`）。
+- **guest-tls 差異**：只有走 guest-net／MITM 的三份
+  （`manifest.json`、`.base`、`.guest-http`）引用
+  `guest-tls/` 資產（絕對 URL 釘選 commit `73bdc36`，SHA-256
+  釘選 `guest-tls.mjs` 與 `pkg-web/` 二檔）；兩份 Tailscale
+  清單不含 guest-tls，guest 網路走 Tailscale client 本身。
+- **版本與工具**：五份清單工具面相同，共 **15 個工具**：
+  `js_exec`、`js_execute`、`js_write`、`js_read`、`js_file_put`、
+  `js_file_get`、`js_start`、`js_job`、`js_jobs`、`js_job_output`、
+  `js_job_export`、`js_workspace_has`、`js_workspace_restore`、
+  `js_workspace_snapshot`、`js_workspace_apply`。版本見上表
+  （0.3.6／0.4.0／0.4.0-derp，依清單）。
+- **資產來源逐項**（全部 SHA-256 釘選，絕對 URL 為例外形狀）：
+  - `unkernel.tgz`：上游 [pithings/unkernel](https://github.com/pithings/unkernel)
+    `v0.3.0-261130-3ef745b` release；四份清單用本 repo A1-patched
+    版（上），guest-http 用上游原版。只取 `dist/web.mjs`、
+    `dist/_chunks/core.mjs`、`dist/unkernel.wasm`（及部分清單的
+    `dist/_chunks/client.mjs`）。
+  - `dist/unkernel-smp.wasm.gz`、Alpine／Debian `*.erofs`：
+    同上游 release（tailscale-base 不含 smp 與 distro）。
+  - `dist/_chunks/client.mjs`（`manifest.json`／`.base` 內嵌版）：
+    本 repo 的 WebRTC Tailscale client 替代實作，搭配絕對 URL
+    釘選的 `dist/_chunks/wasm_exec.js`（Go runtime）與
+    `dist/_chunks/main-webrtc.wasm`（Tailscale fork 編譯）；
+    這兩個檔案不在目前目錄樹裡，只存在於釘選 commit `73bdc36`
+    的 raw URL。其餘三份的 `client.mjs` 取自各自 archive 的
+    上游 DERP client。
+  - xterm 5.5.0（`lib/xterm.js`、`css/xterm.css`）與
+    @xterm/addon-fit 0.10.0：npm registry 固定版本 tarball。
+  - `tools/curl-aarch64`（僅 `.base`）：moparisthebest/static-curl
+    v8.11.0 release。
+  - `terminal.html`、`gui.js`、`jobs.js`、`workspace.js`、
+    `guest-tls/`：本 repo 撰寫（guest-tls 見其 README）。
+  - `source-manifest.json`：早期來源清單（unkernel.dev 資產），
+    五份安裝清單都不引用它，不是安裝入口。
+- **授權逐項**：unkernel 套件為 **MIT + GPL** 混合——其
+  `package.json` 宣告 `MIT AND GPL-2.0-only`，archive 內
+  `THIRD-PARTY.md` 說明 unkernel 自身程式碼 GPL-2.0-or-later、
+  SDK 與頁面 MIT（`LICENSE` 為 GPLv2 全文、`LICENSE-MIT` 為
+  MIT）；kernel bundle 內含 Linux 7.3（GPL-2.0）與 BusyBox
+  1.37.0（GPL-2.0），Alpine／Debian 映像內套件各依其授權
+  （Debian 見 guest 內 `/usr/share/doc/*/copyright`）。xterm 與
+  addon-fit 為 MIT；static-curl 依 curl 授權（MIT 式）及其靜態
+  連結函式庫授權；`main-webrtc.wasm` 的 Tailscale 上游為
+  BSD-3-Clause、Go runtime 為 BSD-3-Clause；本 repo 的
+  terminal／gui／jobs／workspace 為 Apache-2.0，`guest-tls`
+  crate 宣告 MIT OR Apache-2.0（其 rustls／ring／rcgen 等依賴
+  各依其授權）。再散布時須同時滿足 MIT 與 GPL 條款並保留通知。
 
 ## 在 Linux 執行工作區任務
 
@@ -73,7 +160,7 @@ Guest HTTP、Tailscale 與 Tailscale Base 均內建 800 × 600 畫面。升級�
 
 ## MITM，不需 Tailscale
 
-1. 安裝並啟用與應用程式配套的 native companion：wasm-agent extension（現行 0.7.16）或 支援 Guest HTTP 的 userscript（現行 1.5.10，支援條件見[配套元件](../../docs/wiki/companions.md)）。companion 預設只允許本機開發 origin；GitHub Pages（`https://cw20081.github.io`）或自架部署需把網站 origin 加入允許清單（不要加路徑），儲存後重新整理應用頁。此範例的 guest DNS、HTTP 和 HTTPS 走 companion 的 guest-http，成功日誌會顯示 `via extension`（userscript 路徑同樣經 broker 授權）。
+1. 安裝並啟用與應用程式配套的 native companion：wasm-agent extension（現行 0.7.18）或 支援 Guest HTTP 的 userscript（現行 1.5.11，支援條件見[配套元件](../../docs/wiki/companions.md)）。companion 預設只允許本機開發 origin；GitHub Pages（`https://cw20081.github.io`）或自架部署需把網站 origin 加入允許清單（不要加路徑），儲存後重新整理應用頁。此範例的 guest DNS、HTTP 和 HTTPS 走 companion 的 guest-http，成功日誌會顯示 `via extension`（userscript 路徑同樣經 broker 授權）。
 2. 安裝一般版、Guest HTTP 或 base shell 版，保留其預設啟動設定。一般版的 `distro` 可用 `debian`、`alpine` 或 `none`。要使用附有 curl 的 base shell，請匯入 **base shell 專用清單**，其中包含 curl 資產及其啟動設定。
 3. 開啟終端機，按需核准插件使用的網域。DNS 走 `https://dns.google`，外站依目的 origin 個別授權。啟動時會自動把本次掛載的公開 CA 放進 guest。等終端顯示 `[ca-provision] ... exit=0` 後測試。
 

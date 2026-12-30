@@ -1,0 +1,104 @@
+* {
+  box-sizing: border-box;
+}
+html {
+  color-scheme: light dark;
+}
+body {
+  font: 16px/1.55 system-ui;
+  max-width: 48rem;
+  padding: clamp(1rem, 4vw, 3rem);
+  margin: auto;
+  overflow-wrap: anywhere;
+  color: #183633;
+  background: #f6f9f8;
+}
+h1 {
+  font-size: clamp(1.5rem, 4vw, 2rem);
+  line-height: 1.2;
+  margin: 0 0 1rem;
+}
+p {
+  white-space: pre-wrap;
+}
+label {
+  display: block;
+  margin: 0.85rem 0;
+  font-weight: 600;
+}
+input,
+textarea,
+button {
+  font: inherit;
+  border-radius: 0.7rem;
+  padding: 0.7rem 0.9rem;
+}
+input,
+textarea {
+  display: block;
+  width: 100%;
+  margin-top: 0.3rem;
+  border: 1px solid #78958e;
+  font-weight: 400;
+}
+.pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+  gap: 0 1rem;
+}
+button {
+  color: white;
+  background: #08665e;
+  border: 0;
+  font-weight: 650;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.55;
+}
+summary {
+  cursor: pointer;
+}
+section {
+  padding: 0.6rem 0;
+  border-bottom: 1px solid #78958e66;
+}
+section p {
+  margin: 0.25rem 0;
+}
+section p:first-child {
+  font-weight: 650;
+}
+progress {
+  display: block;
+  width: 100%;
+  margin: 1rem 0;
+  accent-color: #16867d;
+}
+#privacy {
+  font-size: 0.9rem;
+  opacity: 0.84;
+}
+#error,
+#rejected {
+  color: #ac471c;
+}
+.team-run button {
+  position: sticky;
+  bottom: 1rem;
+  margin-top: 1rem;
+}
+@media (prefers-color-scheme: dark) {
+  body {
+    background: #151d20;
+    color: #eff9f8;
+  }
+  button {
+    background: #8ce3cc;
+    color: #152e30;
+  }
+  #error,
+  #rejected {
+    color: #ffa879;
+  }
+}

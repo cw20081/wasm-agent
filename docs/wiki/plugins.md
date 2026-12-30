@@ -37,10 +37,17 @@ Host 下載 manifest、相對解析 archive、驗 SHA-256 後安裝。不需要
 GitHub release 上傳步驟。開發工具（adapter 原始碼、build script、測試）
 放 `tools/`，不冒充範例。
 
-例外形狀：unkernel 與 tailscale 範例的 manifest 另引用釘選 commit
-的絕對 URL 資產與上游 release 資產（同樣 SHA-256 釘選）；unkernel 目錄還
-含 `terminal.html` 與 `guest-tls/` 原始碼，tailscale 目錄含 `bridge/`
-建置原始碼與面板檔案。這些範例可安裝，但新範例應採用上述標準形狀。
+例外形狀（僅下列既有範例，新範例應採用上述標準形狀；各範例 README
+有逐項宣告）：unkernel 五份 manifest 引用絕對 URL 資產（上游
+release、npm registry、本 repo 釘選 commit 的 raw URL，含 A1-patched
+`unkernel.tgz`）與內嵌 base64，目錄還含 `terminal.html`、`gui.js`、
+`jobs.js`、`workspace.js`、`guest-tls/` 原始碼；tailscale 目錄含
+`bridge/` 建置原始碼與面板檔案，archive 與面板以相對 URL +
+SHA-256 釘選；local-llm 目錄含 `app.js`／`index.html` 面板原始碼與
+三份 manifest 變體（選模型），wllama 與模型 GGUF 是 manifest 裡
+SHA-256 釘選的絕對 URL `workspaceAssets`、安裝時串流進 OPFS，
+沒有 archive。這些範例可安裝。最小 canvas 形狀參考不在
+`examples/`，已移至 `tools/canvas-tool-example/`，不可直接安裝。
 
 ## 內部協定 scheme（plugin 設定綁定）
 
@@ -77,9 +84,12 @@ plugin 的 `fetch('tail://...')` 與 guest 的 HTTP 請求——全部消費者�
   正常流量不會被劫持；目標協定只能是 `http` 或 `https`。
 - 同 scheme 被兩個 plugin 設定綁定時由使用者選承載者
   （設定 → 應用程式 → 網路權限可切換），不默默搶。
-- 目的地授權以 scheme+host+承載 plugin+method 為單位：陌生目的地跳卡、
-  記住、可撤銷；換承載 plugin 要重問。帶憑證（API key／授權標頭）的
-  請求另有 scope，卡上明講憑證會經過 plugin。
+- 目的地授權以 scheme+host+承載 plugin+method 為單位，**GET 與 HEAD
+  共用同一份授權**（核准 GET 即涵蓋 HEAD，其餘 method 各自授權），
+  不區分路徑與查詢字串：陌生目的地跳瀏覽器**原生 `confirm()` 對話框**
+  （不是 app 核准卡）、記住、可撤銷；換承載 plugin 要重問。帶憑證
+  （API key／授權標頭）的請求另有 scope、另行詢問，對話框明講憑證
+  會經過 plugin。
 - 沒有任何設定綁定的 scheme 明確報錯，**絕不降級成 https 直連**
   （內部主機名不會洩漏到公開 DNS）。Redirect 由 broker 跟隨並逐跳重新
   比對設定與授權；Location 寫成目標協定形狀時映射回內部 scheme，
@@ -119,7 +129,7 @@ plugin 的 `fetch('tail://...')` 與 guest 的 HTTP 請求——全部消費者�
 | [unkernel terminal](../../examples/unkernel-workspace/README.md) | 瀏覽器內 Linux VM（Alpine／Debian／base shell） | 五份清單支援長命令，Guest HTTP 與兩種 Tailscale 另有 GUI，見[安全模型](security.md#guest-httpsmitm) |
 | [Tailscale Bridge](../../examples/tailscale/README.md) | 瀏覽器內 Tailscale 節點（DERP 中繼） | HTTP／TCP／WebSocket 工具 + 內網網頁面板；插件 ID 保留 `tailscale_webrtc` 是相容性考量，不代表用 WebRTC |
 | [Local LLM](../../examples/local-llm/README.md) | wasm 本機 LLM（wllama）承載 `llm://`，provider/System 1/其他 plugin 全走代理 scheme | 前景限定；模型為釘選資產，安裝時串流下載 + SHA 驗證，OPFS 快取；三份 manifest 變體選模型 |
-| [Canvas Math](../../examples/wasm-canvas-tool/README.md) | 最小 canvas 工具範例 | manifest + view 形狀參考（非標準可安裝形狀，見其 README） |
+| [Canvas Math](../../tools/canvas-tool-example/README.md) | 最小 canvas 工具範例 | manifest + view 形狀參考（非標準可安裝形狀，見其 README） |
 
 PhotoCraft／DeckCraft 的共同模式是 **craft adapter**：上游 app 在 wasm 內
 暴露 MCP 工具面，通用 adapter（`tools/mcp-adapter/`）從模組自己的
@@ -134,7 +144,7 @@ PhotoCraft 釘選 explicit spec 凍結 16 工具面。面板是原編輯器介�
 
 先看懂形狀，再寫自己的：
 
-1. 讀 [Canvas Math README](../../examples/wasm-canvas-tool/README.md)
+1. 讀 [Canvas Math README](../../tools/canvas-tool-example/README.md)
    與其 `manifest.json`：一個工具（`sum`）、一個 view、canvas 宣告。
    這是形狀參考，不是可直接安裝的標準封包。
 2. 複製標準形狀：`examples/<你的插件>/manifest.json` + README +

@@ -22,7 +22,7 @@ let requests=0;
 // Exercise that button when present and verify the new document is controlled.
 function readyAfterInstall(release) {
  if (!navigator.serviceWorker.controller || typeof globalThis.wasmAgentProbeCompanions !== 'function') return false;
- if (!release || performance.getEntriesByType('navigation')[0]?.type === 'reload') return true;
+ if (!release || !document.querySelector('.pwa-update-notice')) return true;
  document.querySelector('.pwa-update-notice button')?.click();
  return false;
 }

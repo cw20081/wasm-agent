@@ -5,7 +5,7 @@ description: Inspect and update local and remote Goose settings, including skill
 
 Use `goose_settings_read` without a path to list workspace settings. Read the target file before editing and keep its `content` value as `previous`. For a new file use null as `previous`.
 
-Use `goose_settings_write` to submit the proposed replacement. Each write asks the user for approval. If the file changed, read it again before preparing a new proposal.
+Use `goose_settings_write` to submit the proposed replacement. Each write asks the user for approval. If the file changed, read it again before preparing a new proposal. New skills always go to `.agents/skills/<name>/SKILL.md` (`.goose/skills/` is read as a legacy location only); recipes go to `.goose/recipes/<name>.yaml`. Repo example recipes are not seeded into the workspace — copy one in with `goose_settings_write` before running or scheduling it.
 
 The workspace tools cover workspace files. Provider credentials, permission policies, and remote connection setup are managed in the app settings.
 
