@@ -36,7 +36,7 @@ jobs:
           python3 tools/build-companion-manifest.py --check
           node --test extension/tests/bridge-auth.test.js extension/tests/companion-identity.test.js
           node tools/system-one-model-routing-e2e.mjs
-          node tools/app-audio-test.mjs
+          node --test tools/tests/app-preview.test.mjs
       - name: Test shared Composer against actual WASM
         run: |
           npm install --prefix "$RUNNER_TEMP/composer-dom" --no-save --no-audit --no-fund jsdom@31.3.0

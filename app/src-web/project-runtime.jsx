@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useLayoutEffect, useRef, useState } from 'react';
 import { actionCommand, verifyRecipe, resolveActionPin, activeActionGrants, autoAppAction } from './app-project.mjs';
 import { workflowReply } from './review.mjs';
+import { appFrameMessage } from './preview.mjs';
 
 export const ProjectContext = createContext(null);
 
@@ -32,7 +33,7 @@ export function projectScript(config) {
   );
 }
 
-export function ProjectActions({ app, project, frame, present, tr, checkpoint, recovery, revoking, onInterrupted, working }) {
+export function ProjectActions({ app, project, frame, sandboxEnabled = true, present, tr, checkpoint, recovery, revoking, onInterrupted, working }) {
   const runtime = useContext(ProjectContext);
   const [review, setReview] = useState(null);
   const [error, setError] = useState('');
@@ -40,7 +41,7 @@ export function ProjectActions({ app, project, frame, present, tr, checkpoint, r
   const pending = useRef(false);
   useLayoutEffect(() => {
     const receive = async (event) => {
-      if (!frame.current || event.source !== frame.current.contentWindow || event.origin !== 'null')
+      if (!appFrameMessage(event, frame.current, sandboxEnabled))
         return;
       const { type, name, input, html } = event.data || {};
       if (
@@ -146,7 +147,7 @@ export function ProjectActions({ app, project, frame, present, tr, checkpoint, r
     };
     window.addEventListener('message', receive);
     return () => window.removeEventListener('message', receive);
-  }, [runtime, app, project, frame, present, tr, checkpoint, recovery, revoking, onInterrupted, working]);
+  }, [runtime, app, project, frame, sandboxEnabled, present, tr, checkpoint, recovery, revoking, onInterrupted, working]);
   if (running) return <small role="status">{tr('ui.docs.working')}</small>;
   if (error && !review) return <p role="alert">{tr(error)}</p>;
   if (!review) return null;

@@ -266,7 +266,7 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
                 {t(key)}
               </button>
             ))}
-            {tab === 'preview' && <small className="design-muted" title={t('sandboxWhy')}>
+            {tab === 'preview' && <small className="design-muted" title={t('sandboxOnHint')}>
               {t('sandboxOn')} · {t('sandboxTestHint')}
             </small>}
             {tab === 'preview' && project?.actions.size > 0 && (

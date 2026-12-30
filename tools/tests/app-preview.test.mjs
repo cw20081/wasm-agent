@@ -57,3 +57,25 @@ test('do not put a streaming HTML response in a live region', () => {
   assert(appStream('```html\n<!doctype html>'));
   assert(!appStream('Show me an example of HTML.'));
 });
+
+test('explicit host opt-out alone permits native APIs and trusted origin; strict is default', async () => {
+  const {appFrameMessage,appFramePolicy,PREVIEW_ALLOW}=await import('../../app/src-web/preview.mjs');
+  const source='<html><script>test()</script></html>';
+  for(const value of [undefined,null,0,'false',true]) {
+    assert.equal(appFramePolicy(value).sandbox,PREVIEW_SANDBOX);
+    assert.equal(appFramePolicy(value).allow,PREVIEW_ALLOW);
+    assert.match(previewDocument(source,'',value),/connect-src 'none'/);
+  }
+  assert.deepEqual(appFramePolicy(false),{sandbox:undefined,allow:undefined});
+  assert.equal(previewDocument(source,'',false),source);
+  assert.match(previewDocument(source,'<script>bootstrap()</script>',false),/bootstrap\(\)/);
+  const frame={contentWindow:{}},other={},host='https://wasm-agent.test';
+  for(const mode of [true,false]) {
+    const origin=mode?'null':host;
+    assert(appFrameMessage({source:frame.contentWindow,origin},frame,mode,host));
+    assert(!appFrameMessage({source:other,origin},frame,mode,host));
+    assert(!appFrameMessage({source:frame.contentWindow,origin:mode?host:'null'},frame,mode,host));
+    assert(!appFrameMessage({source:frame.contentWindow,origin:'https://other.test'},frame,mode,host));
+    assert(!appFrameMessage({source:frame.contentWindow,origin},null,mode,host));
+  }
+});
