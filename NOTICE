@@ -1,7 +1,22 @@
 wasm-agent
 
-The GPUI text input in app/src/text_input.rs is adapted from Zed's GPUI
-input example. See app/LICENSE-APACHE for the Zed copyright and license.
-The vendored wasm_thread sources include local changes for browser CSP
-compatibility. See patches/wasm_thread.patch and patches/wasm_thread.LICENSE-MIT.
-Bundled fonts retain the license notices under app/assets/fonts.
+wasm-agent as a whole is licensed under the GNU Affero General Public
+License v3.0 only (AGPL-3.0-only); see LICENSE. No additional permission
+or linking exception is granted.
+
+Third-party components retain their original licenses, which continue to
+apply to those components:
+
+- Goose SDK crates (goose-agent, goose-context-management,
+  goose-provider-types, goose-sdk-types, and the vendored copies under
+  vendor/) are licensed under the Apache License 2.0 by their respective
+  copyright holders. See vendor/goose-context-management/LICENSE and
+  vendor/goose-providers/LICENSE.
+- The GPUI text input in app/src/text_input.rs is adapted from Zed's GPUI
+  input example. See app/LICENSE-APACHE for the Zed copyright and license.
+- The vendored wasm_thread sources include local changes for browser CSP
+  compatibility. See patches/wasm_thread.patch and
+  patches/wasm_thread.LICENSE-MIT.
+- Bundled fonts retain the license notices under app/assets/fonts.
+- Example plugins under examples/ retain the licenses stated in their own
+  directories.

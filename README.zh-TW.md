@@ -302,4 +302,4 @@ flowchart TB
 
 ## 授權
 
-[Apache License 2.0](LICENSE)。第三方聲明見 [NOTICE](NOTICE)。
+[GNU Affero General Public License v3.0](LICENSE)（AGPL-3.0-only）。第三方元件保留其原始授權，聲明與細節見 [NOTICE](NOTICE)。
