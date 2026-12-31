@@ -1,20 +1,21 @@
-// One mutable VM / persistent state namespace per plugin, one visible panel
+import {instanceKey} from './plugin-instances.mjs';
+// One serialized writer per mutable runtime, one visible panel
 // per window. Always acquire the plugin before the panel, never in reverse.
 export function createPluginCalls(locks = navigator.locks) {
   const panel = 'wasm-agent-panel:' + crypto.randomUUID();
   const pending = new Set();
-  const cancel = (revision) => {
+  const cancel = (revision, scope) => {
     for (const call of pending) {
-      if (revision === undefined || revision === call.revision) call.abort();
+      if ((revision === undefined || revision === call.revision) && (scope === undefined || scope===call.scope)) call.abort();
     }
   };
-  async function run(pkg, visible, caller, invoke) {
+  async function run(pkg, visible, caller, invoke, scope=null) {
     if (caller.aborted) throw Error('ui.tools.cancelled');
     if (pending.size >= 32) throw Error('ui.tools.busy');
     const controller = new AbortController();
     const { signal } = controller;
     const abort = () => controller.abort(Error('ui.tools.cancelled'));
-    const entry = { revision: pkg.revision, abort };
+    const entry = { revision: pkg.revision, scope, abort };
     pending.add(entry);
     caller.addEventListener('abort', abort, { once: true });
     // This timeout covers waiting only. The VM enforces its execution limit.
@@ -27,7 +28,7 @@ export function createPluginCalls(locks = navigator.locks) {
       return result;
     };
     try {
-      return await locks.request('wasm-agent-plugin:' + pkg.id, { signal }, () =>
+      return await locks.request('wasm-agent-plugin:' + instanceKey(pkg.id,scope), { signal }, () =>
         visible ? locks.request(panel, { signal }, start) : start(),
       );
     } catch (error) {

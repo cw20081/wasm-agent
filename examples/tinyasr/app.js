@@ -4,14 +4,29 @@ const MAX_SAMPLES = 20 * 16000;
 const MAX_B64 = 4 * Math.ceil((MAX_SAMPLES * 2 + 4096) / 3);
 let worker, idle, pending;
 
-function languagePack(tag) {
-  const locale = new Intl.Locale(tag);
-  if (locale.language === 'zh') {
-    const script = locale.maximize().script;
-    if (script === 'Hans' || script === 'Hant') return ['zh', 'zh-' + script];
-  }
-  if (['en','es','it','pt'].includes(locale.language)) return ['en-es-it-pt', locale.language];
-  throw Error('TinyASR: language is not supported by this package: ' + locale.baseName);
+// A path comes only from owner launch config, never from per-invocation arguments.
+function assetSpec(path,ext) {
+  if(typeof path!=='string'||!path||path.length>1024||/[\\?#%:\u0000-\u001f]/u.test(path)||!(path.endsWith(ext)||path.endsWith(ext+'.gz')))throw Error('TinyASR: expected a local '+ext+' or '+ext+'.gz path.');
+  const workspace=path.startsWith('/workspace/');
+  if((workspace?path.slice(11):path).split('/').some(p=>!p||p==='.'||p==='..'))throw Error('TinyASR: invalid asset path.');
+  return {workspace,path};
+}
+function selection(tag,cfg=globalThis.wasmAgentLaunchConfig||{}) {
+  const locale=new Intl.Locale(tag),script=locale.maximize().script;
+  const lang=locale.language==='zh'&&['Hans','Hant'].includes(script)?'zh-'+script:locale.language;
+  const map=cfg.languageModels??{};
+  if(typeof map!=='object'||Array.isArray(map))throw Error('TinyASR: invalid languageModels.');
+  const key=[locale.baseName,lang,locale.language].find(k=>Object.hasOwn(map,k)),path=key?map[key]:cfg.modelPath;
+  if(!path)throw Error('TinyASR: set modelPath or a languageModels entry for '+locale.baseName+' in plugin launch settings.');
+  return {lang,acoustic:assetSpec(path,'.tzf'),vad:assetSpec(cfg.vadPath||'silero_vad.onnx.gz','.onnx')};
+}
+async function snapshot(spec) {
+  if(!spec.workspace)return {path:spec.path};
+  const api=globalThis.wasmAgentWorkspaceFiles;
+  if(typeof api?.open!=='function')throw Error('TinyASR: host cannot open the selected workspace file.');
+  const file=await api.open(spec.path);
+  if(!(file instanceof Blob))throw Error('TinyASR: workspace file is unavailable.');
+  return {path:spec.path,file};
 }
 
 function pcm16(base64, type) {
@@ -54,21 +69,20 @@ function stop() {
 
 async function transcribe(audioBase64,mimeType,language) {
   if(pending) throw Error('TinyASR is busy.');
-  const [pack,lang]=languagePack(language), pcm=pcm16(audioBase64,mimeType);
-  clearTimeout(idle);
-  worker ??= new Worker('./worker.js',{type:'module'});
-  return new Promise((resolve,reject)=>{
-    pending=true;
-    const finish=(error,result)=>{
-      clearTimeout(timer); pending=false;
-      if(error) { stop(); reject(error); }
-      else { idle=setTimeout(stop,60000); resolve(result); }
-    };
-    const timer=setTimeout(()=>finish(Error('TinyASR inference timed out.')),90000);
-    worker.onerror=e=>finish(Error(e.message || 'TinyASR worker failed.'));
-    worker.onmessage=({data})=>data.error ? finish(Error(data.error)) : finish(null,data.result);
-    try { worker.postMessage({pcm,pack,lang},[pcm.buffer]); }
-    catch(error){ finish(error); }
-  });
+  const {lang,acoustic,vad}=selection(language),pcm=pcm16(audioBase64,mimeType);
+  pending=true; clearTimeout(idle);
+  try {
+    const [pack,detector]=await Promise.all([snapshot(acoustic),snapshot(vad)]);
+    worker??=new Worker('./worker.js',{type:'module'});
+    const result=await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('TinyASR inference timed out.')),90000);
+      worker.onerror=e=>{clearTimeout(timer);reject(Error(e.message||'TinyASR worker failed.'));};
+      worker.onmessage=({data})=>{clearTimeout(timer);data.error?reject(Error(data.error)):resolve(data.result);};
+      try {worker.postMessage({pcm,pack,detector,lang},[pcm.buffer]);}
+      catch(error){clearTimeout(timer);reject(error);}
+    });
+    idle=setTimeout(stop,60000);return result;
+  }catch(error){stop();throw error;}
+  finally{pending=false;}
 }
 globalThis.tinyasr={transcribe};

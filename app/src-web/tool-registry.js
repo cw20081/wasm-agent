@@ -1,7 +1,9 @@
+import {pluginScope} from './plugin-instances.mjs';
 import {applyPluginState} from './plugin-storage.mjs';
 import {connectorBroker} from './connections.mjs';
 import {componentWorld} from '../js/wasm-tool-view.js';
-import {inspectPlugin,workspaceFile,workspaceDirectory,fetchBytes} from './plugin-inspect.js';
+import {workspaceReader,revokeWorkspaceFiles} from './plugin-workspace-reader.mjs';
+import {inspectPlugin,workspaceRoot,workspaceFile,workspaceDirectory,fetchBytes} from './plugin-inspect.js';
 import {binaryBytes,binaryManifest,downloadBinary,removeBinary,runBinary,saveBinary,forgetBinaryState} from './plugin-binary.js';
 import {connectToolFrame} from './tool-rpc.js';
 import {checkExchangeName,listWorkspaceExchangePaths,projectCacheFile,projectCacheRoot,pullPluginWorkspace,pushPluginWorkspace,readProjectCacheFile,receivePluginFile,sendPluginFile,stagePluginWorkspace,workspaceDigest} from './plugin-file-exchange.js';
@@ -56,8 +58,12 @@ function queueRemoved(id){
 function dropRemoved(id){
   writeRemoved(readRemoved().filter(value=>value!==id));
 }
+export function workspaceModelReader(client,pkg,signal){
+  return workspaceReader(client,pkg,signal,()=>client===vaultClient && packages().some(row=>row.id===pkg.id && row.revision===pkg.revision && row.workspaceReadOnlyFiles && isEnabledPlugin(row)),()=>workspaceRoot(false,client.localWorkspaceFolder()));
+}
 export function bindPluginVault(client){
   if(!client)return;
+  if(vaultClient && vaultClient!==client)revokeWorkspaceFiles(vaultClient);
   vaultClient=client;
   // Background-run plugin state waiting for an unlocked vault.
   try { globalThis.wasmAgentApplyPluginStates?.({}); } catch { /* retried on next bind */ }
@@ -124,6 +130,7 @@ export function pluginCapabilities(entry){
   const capabilities=[];
   if(entry?.workspaceGuestNetwork)capabilities.push('guestNetwork');
   if(entry?.workspaceNativeNetwork)capabilities.push('nativeNetwork');
+  if(entry?.workspaceReadOnlyFiles)capabilities.push('readOnlyFiles');
   if(entry?.workspaceFileExchange)capabilities.push('fileExchange');
   if(entry?.headless)capabilities.push('headless');
   if(entry?.canvas && entry?.bridge==='javascript')capabilities.push('canvasUi');
@@ -178,7 +185,7 @@ function applySecretConsent(id,{grant=[],revoke=false}={}){
 // were consented for the old code, so re-confirm. Declining restores the
 // sandbox / revokes secret grants instead of blocking the update.
 const manifestTrustFields=row=>JSON.stringify([row?.workspaceLaunchDefaults,row?.workspaceStorageDefaults,
-  row?.workspaceGuestNetwork,row?.workspaceNativeNetwork,row?.workspaceFileExchange,row?.headless,row?.tools,
+  row?.workspaceGuestNetwork,row?.workspaceNativeNetwork,row?.workspaceFileExchange,row?.workspaceReadOnlyFiles,row?.headless,row?.tools,
   row?.canvas,row?.canvasSelector]);
 function confirmUpdateTrust(entry,current,changed){
   const result={sandbox:current?.sandbox!==false,revokeSecrets:false};
@@ -344,6 +351,9 @@ function manifest(value, source, allowLegacy = false, workspaceManifest = null) 
   // (not the launch JSON), and the broker matches non-http(s) requests
   // against those settings. Any legacy internalSchemes/proxySchemes field
   // in an old manifest is ignored, never seeded.
+  const workspaceReadOnlyFiles=value?.workspaceReadOnlyFiles;
+  if(workspaceReadOnlyFiles!==undefined && (workspaceReadOnlyFiles!==true || !workspaceLaunchDefaults ||
+      legacy || !workspaceManifest || bridge!=='javascript'))throw invalid();
   const workspaceFileExchange=value?.workspaceFileExchange;
   if(workspaceFileExchange!==undefined && (workspaceFileExchange!==true || !workspaceManifest || bridge!=='javascript')) throw invalid();
   if (value?.headless !== undefined &&
@@ -414,7 +424,7 @@ function manifest(value, source, allowLegacy = false, workspaceManifest = null) 
   return {manifestVersion:value.manifestVersion,id:value.id,name:value.name,version:value.version,
     view,tools,canvas,bridge,headless:value.headless,componentWorld:legacy?undefined:componentWorld,
     ...(canvas && bridge==='javascript' ? {canvasSelector:canvasSelector ?? 'canvas'} : {}),
-    ...(workspaceManifest ? {workspaceManifest,workspaceResources,workspaceMethods,workspaceStartupError,workspaceStorage,workspaceStorageDefaults,workspaceLaunchDefaults,workspaceFileExchange,workspaceGuestNetwork,workspaceNativeNetwork,viewFallback} : {})};
+    ...(workspaceManifest ? {workspaceManifest,workspaceResources,workspaceMethods,workspaceStartupError,workspaceStorage,workspaceStorageDefaults,workspaceLaunchDefaults,workspaceFileExchange,workspaceReadOnlyFiles,workspaceGuestNetwork,workspaceNativeNetwork,viewFallback} : {})};
 }
 
 export function packages() {
@@ -752,7 +762,7 @@ export function compatibility(pkg, operation, {background=false, revision, grant
   if(!isSupportedPlugin(pkg))return result('unsupported','runtime');
   if(![...pkg.tools,...(pkg.canvas?canvasTools:[])].some(tool=>tool.name===operation))return result('unsupported','operation');
   if(background){
-    const restriction=pkg.builtin?'builtin':pkg.workspaceGuestNetwork?'guest-network':
+    const restriction=pkg.builtin?'builtin':pkg.workspaceReadOnlyFiles?'workspace-read-only-files':pkg.workspaceGuestNetwork?'guest-network':
       pkg.workspaceNativeNetwork?'native-network':pluginSchemeSettings(pkg).length?'proxy-scheme':pkg.workspaceFileExchange?'file-exchange':
       pkg.workspaceManifest && pkg.sandbox===false?'sandbox-off':null;
     if(restriction)return result('foreground_only',restriction);
@@ -840,14 +850,40 @@ const managementTools = [
     revision:'builtin:plugin-management:1',input_schema:record({id:{type:'string',maxLength:24}})})),
 ];
 
-let handler;
-export function bindToolHost(dispatch) {
-  handler=dispatch;
-  return ()=>{if(handler===dispatch)handler=undefined;};
+let handler,releaseScope;
+const childLifetimes=new Map();
+function endChild(id) {
+  childLifetimes.get(id)?.abort();
+  childLifetimes.delete(id);
+  releaseScope?.(id);
+}
+export function bindToolHost(dispatch,release) {
+  handler=dispatch;releaseScope=release;
+  return ()=>{if(handler===dispatch){
+    for(const id of childLifetimes.keys())endChild(id);
+    handler=undefined;releaseScope=undefined;
+  }};
 }
 
 globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
   const request = JSON.parse(source);
+  const scope=pluginScope(request.childSession);
+  if(request.action==='release'){
+    if(!scope)throw invalid();
+    endChild(scope);
+    return '{}';
+  }
+  if(scope && (request.action!=='call' || request.name?.startsWith('wasm_ui_plugin__') || request.name?.startsWith('wasm_ui_text_editor__') || !request.name?.startsWith('wasm_ui_')))
+    throw Error('ui.tools.unavailable');
+  if(scope){
+    if(!handler)throw Error('ui.tools.unavailable');
+    if(!childLifetimes.has(scope)){
+      if(childLifetimes.size>=32)throw Error('ui.tools.busy');
+      childLifetimes.set(scope,new AbortController());
+    }
+    // Bind queued and active calls to the host-issued lifetime.
+    signal=AbortSignal.any([signal,childLifetimes.get(scope).signal]);
+  }
   if(request.action==='preflight')return JSON.stringify(globalThis.wasmAgentPluginPreflight(request.specs));
   if (request.action === 'list') {
     return JSON.stringify(handler?[...connectedTools(),...managementTools,...pluginOperations().map(({tool,pkg,name})=>({
@@ -859,7 +895,7 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
   const dispatch=(entry,args)=>{
     signal.throwIfAborted();
     if(!bound || handler!==bound)throw Error('ui.tools.unavailable');
-    return bound(entry,args,signal);
+    return bound(entry,args,signal,scope);
   };
   const connector=connectedTools().find(tool=>tool.name===request.name&&tool.revision===request.revision);
   if(request.action==='call'&&connector&&handler){
@@ -1083,7 +1119,9 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
   // Multi-chunk imports and exports already own this outer lock. Ordinary
   // calls must wait for a complete transfer before inspecting guest files.
   const execute=()=>dispatch(entry,request.arguments);
-  const result = entry.pkg.workspaceFileExchange
+  // Children cannot invoke transfer/management tools or interact with the
+  // manual panel. Their per-instance dispatcher is already serialized.
+  const result = !scope && entry.pkg.workspaceFileExchange
     ? await navigator.locks.request('wasm-agent-file-exchange:'+entry.pkg.id,{signal},execute)
     : await execute();
   signal.throwIfAborted();

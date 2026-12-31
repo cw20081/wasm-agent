@@ -9,7 +9,15 @@ const fixtureDir=process.env.TINYASR_ASSETS;
 if(!fixtureDir)throw Error('Set TINYASR_ASSETS to a directory containing the pinned engine, model(s), and VAD.');
 const ui=process.env.TINYASR_UI_COMPONENT||path.join(root,'app/runtime/ui-plugin');
 const manifest=JSON.parse(fs.readFileSync(path.join(__dirname,process.env.TINYASR_BOTH==='1'?'manifest.json':'manifest-en.json')));
+const both=process.env.TINYASR_BOTH==='1';
+const custom={languageModels:{en:'/workspace/models/english-custom.tzf.gz',zh:'/workspace/models/chinese-custom.tzf.gz'},vadPath:'/workspace/models/activity-custom.onnx.gz'};
+const seeds=[['english-custom.tzf.gz','en-es-it-pt.tzf.gz','manifest-en.json'],['chinese-custom.tzf.gz','zh.tzf.gz','manifest-zh.json'],['activity-custom.onnx.gz','silero_vad.onnx.gz','manifest.json']];
 const routes=new Map(),headers={'Cross-Origin-Opener-Policy':'same-origin','Cross-Origin-Embedder-Policy':'require-corp','Cross-Origin-Resource-Policy':'same-origin'};
+if(both)for(const [dest,src,json] of seeds){
+  const f=path.join(fixtureDir,src),a=JSON.parse(fs.readFileSync(path.join(__dirname,json))).workspaceAssets.find(x=>x.path===src);
+  assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex'),a.sha256,src);
+  routes.set('/seed/'+dest,f);
+}
 for(const a of manifest.workspaceAssets){
   const f=/^https:/.test(a.url)?path.join(fixtureDir,a.path):path.join(__dirname,a.path);
   assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex'),a.sha256,a.path);
@@ -25,11 +33,26 @@ const harness=esbuild.buildSync({stdin:{resolveDir:path.join(root,'app/src-web')
  import React from 'react'; import {createRoot} from 'react-dom/client';
  import {MantineProvider} from '@mantine/core'; import {ToolPanel} from './tool-panel.jsx';
  import {installPackageSource,bindToolHost,packages} from './tool-registry.js'; import {awaitToolPort} from './tool-rpc.js';
+ import {workspaceRoot} from './plugin-inspect.js';
+ import {workspaceFilePaths,pinWorkspaceFiles,grantWorkspaceFiles,revokeWorkspaceFiles} from './plugin-workspace-reader.mjs';
  bindToolHost(async ({pkg,tool},args,signal)=>(await awaitToolPort(pkg,signal))(tool.name,args,signal));
  const root=createRoot(document.getElementById('root'));
- window.test={install:()=>installPackageSource(location.origin+'/pkg/manifest.json'),open(pkg){
-   root.render(<MantineProvider><ToolPanel selected={pkg} packages={[pkg]} tr={k=>k} workspace="test" locale="en" visible client={{pluginState:()=>'{}',pluginLaunch:()=>'{}',resolvePluginLaunch:(_id,v)=>v}} onClose={()=>{}}/></MantineProvider>);
- },call:(pkg,args)=>wasmAgentUiTools(JSON.stringify({action:'call',name:'wasm_ui_tinyasr__js_transcribe',arguments:args,revision:pkg.revision}),AbortSignal.timeout(120000)).then(JSON.parse)};
+ let saved='{}';
+ const client={localWorkspaceFolder:()=>null,pluginState:()=>'{}',pluginLaunch:()=>saved,resolvePluginLaunch:(_id,v)=>v};
+ window.test={install:()=>installPackageSource(location.origin+'/pkg/manifest.json'),async open(pkg,config){
+   if(config){
+     const workspace=await workspaceRoot(true), models=await workspace.getDirectoryHandle('models',{create:true});
+     const paths=workspaceFilePaths(config);
+     for(const p of paths){
+       const name=p.split('/').pop(),handle=await models.getFileHandle(name,{create:true});
+       const r=await fetch('/seed/'+name);if(!r.ok)throw Error('Local test fixture missing');
+       await r.body.pipeTo(await handle.createWritable());
+     }
+     saved=JSON.stringify(config);
+     grantWorkspaceFiles(client,pkg,await pinWorkspaceFiles(paths,workspace));
+   }
+   root.render(<MantineProvider><ToolPanel selected={pkg} packages={[pkg]} tr={k=>k} workspace="test" locale="en" visible client={client} onClose={()=>{}}/></MantineProvider>);
+ },revoke:pkg=>revokeWorkspaceFiles(client,pkg.id),call:(pkg,args)=>wasmAgentUiTools(JSON.stringify({action:'call',name:'wasm_ui_tinyasr__js_transcribe',arguments:args,revision:pkg.revision}),AbortSignal.timeout(120000)).then(JSON.parse)};
 `},bundle:true,format:'iife',write:false}).outputFiles[0].contents;
 const pageCsp=fs.readFileSync(path.join(root,'app/index.html'),'utf8').match(/http-equiv="Content-Security-Policy" content="([^"]+)"/)[1];
 let reads=0;
@@ -41,7 +64,7 @@ const server=http.createServer((req,res)=>{
  if(p==='/harness.js')return res.end(harness);
  if(p==='/plugin-frame.html')return res.end(frame);
  if(!routes.has(p)){res.statusCode=404;return res.end();}
- if(p.startsWith('/pkg/'))reads++;
+ if(p.startsWith('/pkg/')||p.startsWith('/seed/'))reads++;
  fs.createReadStream(routes.get(p)).on('error',e=>res.destroy(e)).pipe(res);
 });
 const run=async()=>{
@@ -55,7 +78,7 @@ const run=async()=>{
    const origin='http://127.0.0.1:'+server.address().port, outbound=[];
    await page.route(/^https?:\/\//,route=>{if(new URL(route.request().url()).origin!==origin){outbound.push(route.request().url());return route.abort();}return route.continue();});
    await page.goto(origin);
-   console.info('Installing pinned test package...');const pkg=await page.evaluate(()=>test.install());console.info('Installed; mounting...');assert.equal(pkg.id,'tinyasr');await page.evaluate(p=>test.open(p),pkg);
+   console.info('Installing pinned test package...');const pkg=await page.evaluate(()=>test.install());console.info('Installed; mounting...');assert.equal(pkg.id,'tinyasr');await page.evaluate(([p,c])=>test.open(p,c),[pkg,both?custom:null]);
    const call=arg=>page.evaluate(({pkg,arg})=>test.call(pkg,arg),{pkg,arg});const n=reads;
    const t=Date.now(),result=await call(args),ms=Date.now()-t;
    assert.equal(result.text.toLowerCase().replace(/[^a-z ]/g,''),'please open the window and read the next sentence');
@@ -74,6 +97,7 @@ const run=async()=>{
    if(process.env.TINYASR_BOTH==='1'){const zh=await call({...args,audioBase64:wav(Buffer.alloc(32000)),language:'zh-TW'});assert.equal(zh.language,'zh-Hant');assert.equal(zh.text,'');console.log('Traditional-Chinese pack loaded; silence returned no text (not an accuracy test).');}
    await assert.rejects(()=>call({...args,mimeType:'audio/mpeg'}));
    await assert.rejects(()=>call({...args,audioBase64:'AAAA'}));
+   if(both){await page.evaluate(p=>test.revoke(p),pkg);await assert.rejects(()=>call(args),/call_failed|workspace file|approv/i);console.log('Warm model cannot transcribe another clip after exact-file grant is revoked.');}
    assert.equal(reads,n);assert.deepEqual(outbound,[]);console.log('PASS pinned OPFS install, real sandboxed plugin RPC and local WASM, no asset re-download or external requests.');
  } finally {await browser.close();}
 };

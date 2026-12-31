@@ -1,100 +1,113 @@
-// Exercises examples/local-llm/app.js pure logic and manifest consistency:
-// catalog entries must match the pinned workspaceAssets in each manifest
-// variant, errors classify into plain language, and the handler shapes
-// (models list, embeddings refusal, invalid requests) stay honest.
-// Run with `node --test tools/tests/local-llm.test.mjs`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import {
-  MODELS, classifyError, downloadEstimate, formatBytes, handleRequest, systemOne,
-} from '../../examples/local-llm/app.js';
-
-const dir = new URL('../../examples/local-llm/', import.meta.url);
-const read = name => fs.readFileSync(new URL(name, dir));
-
-test('catalog is complete: default small, 1-3B instruct, decision', () => {
-  assert.equal(MODELS[0].id, 'smollm2-135m');
-  assert.ok(MODELS.some(m => m.kind === 'instruct' && m.bytes > 900e6 && m.bytes < 3.5e9));
-  assert.ok(MODELS.some(m => m.kind === 'decision'));
-  for (const model of MODELS) {
-    assert.match(model.sha256, /^[a-f0-9]{64}$/);
-    assert.ok(model.nCtx >= 4096, 'n_ctx explicit, never the 1024 default');
-    assert.match(downloadEstimate(model.bytes), /Mbps/);
-    assert.match(formatBytes(model.bytes), /MiB|GiB/);
+import { EnginePool, parseConfig, inferenceError } from '../../examples/local-llm/runtime.js';
+import { createHandler } from '../../examples/local-llm/app.js';
+const p=(id,more={})=>({id,modelPath:'/workspace/models/'+id+'.gguf',...more});
+const req=(fn,path,obj,signal)=>fn({method:obj?'POST':'GET',url:'http://local'+path,signal,
+  body:obj?new TextEncoder().encode(JSON.stringify(obj)):undefined});
+const wait=()=>new Promise(r=>setImmediate(r));
+const gate=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
+const message=model=>({model,messages:[{role:'user',content:'hi'}]});
+test('one model-free manifest pins every executable',()=>{
+  const dir=new URL('../../examples/local-llm/',import.meta.url);
+  const m=JSON.parse(fs.readFileSync(new URL('manifest.json',dir)));
+  const item=m.tools[0].outputSchema.properties.models.items;
+  const pool=new EnginePool({models:[p('x')]});assert.deepEqual(Object.keys(pool.status().models[0]).sort(),Object.keys(item.properties).sort());pool.dispose();
+  assert.equal(m.workspaceReadOnlyFiles,true);assert.deepEqual(m.workspaceLaunchDefaults.models,[]);
+  for(const a of m.workspaceAssets){
+    assert.ok(!a.path.endsWith('.gguf'));assert.match(a.sha256,/^[a-f0-9]{64}$/);
+    if(!a.url.startsWith('https:'))assert.equal(crypto.createHash('sha256').update(fs.readFileSync(new URL(a.path,dir))).digest('hex'),a.sha256);
   }
 });
-
-test('each manifest variant pins its model and the shipped files', () => {
-  for (const model of MODELS) {
-    const manifest = JSON.parse(read(model.manifest));
-    assert.equal(manifest.id, 'local_llm');
-    assert.equal(manifest.internalSchemes, undefined, 'manifest does not suggest schemes; user defines llm binding in plugin settings');
-    const assets = new Map(manifest.workspaceAssets.map(a => [a.path, a]));
-    const pinned = assets.get(model.file);
-    assert.ok(pinned, `${model.manifest} bundles ${model.file}`);
-    assert.equal(pinned.sha256, model.sha256);
-    assert.equal(pinned.url, model.url);
-    for (const name of ['index.html', 'app.js']) {
-      const actual = crypto.createHash('sha256').update(read(name)).digest('hex');
-      assert.equal(assets.get(name).sha256, actual, `${model.manifest} ${name} hash`);
-    }
-    assert.ok(assets.has('wllama/wllama.wasm'), 'wasm engine pinned');
+test('profiles specify supported modes and exact workspace paths',()=>{
+  for(const bad of [p('x',{modelPath:'https://elsewhere/a.gguf'}),p('x',{modelPath:'/workspace/../x.gguf'}),p('x',{modelPath:'/workspace/a.onnx'}),
+    p('x',{mode:'ASR'}),p('x',{nParallel:0}),p('x',{nParallel:2,mode:'decision'}),p('')])assert.throws(()=>parseConfig({models:[bad]}));
+  assert.throws(()=>parseConfig({models:[p('x'),p('x')]}));
+  assert.equal(parseConfig({models:[p('x',{n_parallel:2})]}).models.get('x').nParallel,2);
+  assert.throws(()=>parseConfig({models:[p('x',{nParallel:2,n_parallel:4})]}));
+  assert.throws(()=>parseConfig({models:[p('x',{parallel:2})]}));
+  assert.equal(parseConfig({models:[p('decision-in-name')]}).models.values().next().value.mode,'chat');
+});
+test('list and validate before loading; native/simulated decisions and embedding routed by exact id',async()=>{
+  const loads=[];
+  const {pool,handle}=createHandler({models:[p('a'),p('b',{mode:'decision'}),p('e',{mode:'embedding'})]},async m=>{
+    loads.push(m.id);
+    return {createChatCompletion:async()=>({choices:[{message:{content:'{"answer":"blue"}'}}]}),createSystemOne:async()=>({answers:{color:{choice:'blue'}}}),
+      createEmbedding:async()=>({data:[{embedding:[0.5]}]}),exit(){}};
+  });
+  assert.deepEqual((await(await req(handle,'/v1/models')).json()).data.map(x=>x.id),['a','b','e']);
+  for(const [path,obj,code] of [['/v1/chat/completions',message('no'),404],['/v1/chat/completions',message(null),400],
+    ['/v1/chat/completions',message('b'),400],['/v1/embeddings',{model:'a',input:'hi'},400],['/v1/chat/completions',{model:'a'},400],['/nope',{},404]])
+    assert.equal((await req(handle,path,obj)).status,code);
+  assert.deepEqual(loads,[]);assert.equal((await(await req(handle,'/v1/chat/completions',message('a'))).json()).model,'a');
+  const d={state:'blue',questions:{color:{type:'choice',criteria:{red:'red',blue:'blue'},instructions:'color?'}}};
+  for(const [id,native] of [['b',true],['a',false]]){
+    const x=await(await req(handle,'/systemone',{...d,model:id})).json();
+    assert.equal(x.model,id);assert.equal(x.native,native);assert.equal(x.answers.color.choice,'blue');
   }
+  const e=await(await req(handle,'/v1/embeddings',{model:'e',input:'hi'})).json();assert.deepEqual(e.data[0].embedding,[0.5]);assert.equal(e.model,'e');pool.dispose();
+});
+test('same model slots, FIFO overflow, distinct engines concurrently',async()=>{
+  const loads=[],started=[],g=[gate(),gate(),gate(),gate()];
+  const pool=new EnginePool({models:[p('a',{nParallel:2}),p('b')]},async m=>{loads.push(m.id);return {id:m.id,exit(){}};});
+  const runs=['a','a','a','b'].map((id,i)=>pool.run(pool.profile(id),null,async w=>{assert.equal(w.id,id);started.push(i);await g[i].promise;return i;}));
+  await wait();assert.deepEqual(loads,['a','b']);assert.deepEqual(started,[0,1,3]);g[1].resolve();await wait();assert.deepEqual(started,[0,1,3,2]);
+  g.forEach(x=>x.resolve());assert.deepEqual(await Promise.all(runs),[0,1,2,3]);pool.dispose();
+});
+test('no active evictions, queued abort affects only that request, next worker waits for exit',async()=>{
+  const log=[],hold=gate(),closing=gate(),pool=new EnginePool({models:[p('a'),p('b')],maxResidentModels:1},async m=>{
+    log.push('load '+m.id);return {exit:async()=>{log.push('exit '+m.id);await closing.promise;}};});
+  const a=pool.run(pool.profile('a'),null,()=>hold.promise);const ac=new AbortController();
+  const canceled=pool.run(pool.profile('a'),ac.signal,()=>assert.fail('unexpected run'));ac.abort();await assert.rejects(canceled);
+  const b=pool.run(pool.profile('b'),null,()=>42);await wait();assert.deepEqual(log,['load a']);
+  hold.resolve();await a;await wait();assert.deepEqual(log,['load a','exit a']);closing.resolve();assert.equal(await b,42);pool.dispose();
+});
+test('stream cancellation keeps sibling queued until producer has truly exited',async()=>{
+  const finish=gate(),seen=[];
+  const {pool,handle}=createHandler({models:[p('a')]},async()=>({async createChatCompletion(opts){seen.push(opts);
+    if(!opts.stream)return {choices:[{message:{content:'peer'}}]};opts.onData({choices:[{delta:{content:'first'}}]});await finish.promise;},exit(){}}));
+  const r=await req(handle,'/v1/chat/completions',{...message('a'),stream:true});
+  const peer=req(handle,'/v1/chat/completions',message('a')),reader=r.body.getReader();
+  assert.match(new TextDecoder().decode((await reader.read()).value),/"model":"a"/);await reader.cancel();await wait();
+  assert.equal(seen[0].abortSignal.aborted,true);assert.equal(seen.length,1);finish.resolve();
+  assert.equal((await(await peer).json()).choices[0].message.content,'peer');pool.dispose();
+});
+test('model load failure allows retry, no fallback',async()=>{
+  let attempts=0;const pool=new EnginePool({models:[p('a')]},async()=>{if(!attempts++)throw Error('missing file');return {exit(){}};});
+  await assert.rejects(pool.run(pool.profile('a'),null,()=>0),/missing file/);assert.equal(await pool.run(pool.profile('a'),null,()=>1),1);pool.dispose();
 });
 
-test('errors classify into plain language with a cause', () => {
-  assert.equal(classifyError(new Error('QuotaExceededError')).code, 'storage-quota');
-  assert.equal(classifyError(new Error('model size mismatch')).code, 'model-integrity');
-  assert.equal(classifyError(new Error('This model is not a decision model')).code, 'not-decision');
-  assert.equal(classifyError(new Error('prompt exceeds context')).code, 'context-overflow');
-  assert.match(classifyError(new Error('boom')).message, /boom/);
+test('permission, memory and mode errors preserve the diagnosis',()=>{
+  assert.equal(inferenceError(Error('Workspace file not approved for this plugin launch')).status,403);
+  assert.equal(inferenceError(Error('This model is not a decision model')).code,'not-decision');
+  assert.equal(inferenceError(Error('out of memory')).code,'out-of-memory');
 });
 
-test('handler refuses embeddings and bad requests plainly, lists models', async () => {
-  const post = (path, body) => handleRequest({
-    method: 'POST', url: `http://local${path}`,
-    body: new TextEncoder().encode(JSON.stringify(body)),
-  });
-  // No bundled model in node: chat must fail closed with install guidance.
-  const chat = await post('/v1/chat/completions', { messages: [{ role: 'user', content: 'hi' }] });
-  assert.equal(chat.status, 503);
-  assert.match((await chat.json()).error.message, /manifest|模型/);
-  const bad = await handleRequest({ method: 'POST', url: 'http://local/v1/chat/completions', body: new TextEncoder().encode('{') });
-  assert.equal(bad.status, 400);
-  const models = await handleRequest({ method: 'GET', url: 'http://local/v1/models' });
-  assert.equal(models.status, 200);
-  assert.equal((await models.json()).object, 'list');
-  const method = await handleRequest({ method: 'DELETE', url: 'http://local/v1/models' });
-  assert.equal(method.status, 405);
+test('a stream of requests for one hot model cannot starve an earlier cold model',async()=>{
+  const pool=new EnginePool({models:[p('hot',{nParallel:2}),p('cold')],maxResidentModels:1},async()=>({exit(){}}));
+  const gateA=gate(),gateB=gate(),log=[];
+  const run=(id,step,g)=>pool.run(pool.profile(id),null,async()=>{log.push(step);if(g)await g.promise;});
+  const jobs=[run('hot',1,gateA),run('hot',2,gateB),run('cold',3),run('hot',4)];
+  await wait();gateA.resolve();await wait();assert.deepEqual(log,[1,2]);gateB.resolve();await Promise.all(jobs);
+  assert.deepEqual(log,[1,2,3,4]);pool.dispose();
+});
+test('a queued aborted caller never gets inference; an idle worker exits',async()=>{
+  const loading=gate(),ac=new AbortController();let exited=0;
+  const pool=new EnginePool({models:[p('a')],idleSeconds:1},async()=>{await loading.promise;return {exit(){exited++;}};});
+  const run=pool.run(pool.profile('a'),ac.signal,()=>assert.fail());ac.abort();await assert.rejects(run);loading.resolve();
+  await new Promise(r=>setTimeout(r,1100));assert.equal(exited,1);assert.equal(pool.status().models[0].state,'unloaded');pool.dispose();
 });
 
-test('instruct systemOne fallback shapes answers and validates options', async () => {
-  const fake = {
-    async createChatCompletion(params) {
-      const schema = params.response_format.json_schema.schema;
-      const answer = schema.properties.answer.enum ? schema.properties.answer.enum[1] : 0.75;
-      return { choices: [{ message: { content: JSON.stringify({ answer }) } }] };
-    },
-  };
-  const response = await systemOne(fake, {
-    state: 'The fruit is a banana.',
-    questions: {
-      fruit: { type: 'choice', instructions: 'Which fruit?', criteria: { apple: '', banana: '' } },
-      ripe: { type: 'noul', instructions: 'Is it ripe?' },
-    },
-  });
-  const body = await response.json();
-  assert.equal(body.answers.fruit.choice, 'banana');
-  assert.equal(body.answers.fruit.probabilities.banana, 1);
-  assert.equal(body.simulated, true);
-  assert.equal(body.answers.fruit.native, false);
-  assert.equal(body.answers.fruit.confidence, 0);
-  assert.equal(body.answers.ripe.noul, 0.75);
-  const invalid = await systemOne(fake, {
-    state: 'x',
-    questions: { only: { type: 'choice', instructions: '?', criteria: { one: '' } } },
-  });
-  assert.equal(invalid.status, 400);
+test('disposing a runtime aborts its admitted producers as well as queued jobs',async()=>{
+  const started=gate(),exited=gate();const pool=new EnginePool({models:[p('a')]},async()=>({exit:()=>exited.resolve()}));
+  const running=pool.run(pool.profile('a'),null,async (_,signal)=>{started.resolve();await new Promise(r=>signal.addEventListener('abort',r,{once:true}));signal.throwIfAborted();});
+  const queued=pool.run(pool.profile('a'),null,()=>assert.fail('must not start'));
+  await started.promise;pool.dispose();await Promise.all([assert.rejects(running),assert.rejects(queued)]);await exited.promise;
+});
+
+test('missing workspace grant uses the actual sandbox port denial, never generic 500',()=>{
+  const err=inferenceError(Error('Workspace file unavailable. Approve it in plugin Launch settings.'));
+  assert.equal(err.status,403);assert.equal(err.code,'file-not-approved');
 });

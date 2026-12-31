@@ -10,7 +10,7 @@ const publicErrors = new Set([
   'ui.tools.file_limit',
 ]);
 
-export function awaitToolPort(pkg,signal) {
+export function awaitToolPort(pkg,signal,key=pkg.revision) {
   return new Promise((resolve,reject)=>{
     const finish = (error,port)=>{
       clearTimeout(timer);
@@ -20,9 +20,9 @@ export function awaitToolPort(pkg,signal) {
     };
     const aborted=()=>finish(Error('ui.tools.cancelled'));
     const ready=()=>{
-      const port=connects.get(pkg.revision)?.call;
+      const port=connects.get(key)?.call;
       if(port)finish(null,port);
-      else if(connectionErrors.has(pkg.revision))finish(Error(connectionErrors.get(pkg.revision)));
+      else if(connectionErrors.has(key))finish(Error(connectionErrors.get(key)));
     };
     const timer=setTimeout(()=>finish(Error('ui.tools.timeout')),timeout);
     signal.addEventListener('abort',aborted,{once:true});
@@ -35,16 +35,17 @@ export function awaitToolPort(pkg,signal) {
 // plugin revision even if its frame component has not unmounted yet.
 export function disconnectTool(revision) {
   connects.get(revision)?.disconnect();
+  connectionErrors.delete(revision);
 }
 
-export function connectToolFrame({frame,pkg,locale,onDirty,onReady,onError=()=>{},editorRequest}) {
+export function connectToolFrame({frame,pkg,key=pkg.revision,locale,onDirty,onReady,onError=()=>{},editorRequest}) {
   const expectedOrigin = pkg.builtin || (pkg.workspaceManifest && pkg.sandbox===false) ? location.origin : 'null';
-  connectionErrors.delete(pkg.revision);
+  connectionErrors.delete(key);
   let port, initialized=false, negotiated=false, sequence=0;
   const waiting=new Map();
   const reply=(id,value,error)=>port?.postMessage(error?{jsonrpc:'2.0',id,error:{code:-32000,message:error}}:{jsonrpc:'2.0',id,result:value});
   const disconnect=()=>{
-    if(connects.get(pkg.revision)?.call===call)connects.delete(pkg.revision);
+    if(connects.get(key)?.call===call)connects.delete(key);
     initialized=false;
     negotiated=false;
     port?.close();
@@ -113,13 +114,13 @@ export function connectToolFrame({frame,pkg,locale,onDirty,onReady,onError=()=>{
         const raw=data.params?.message;
         const message=typeof raw==='string' && (raw.startsWith('Plugin startup timed out; unavailable operations: ') || raw.startsWith('Plugin startup failed: '))
           ? raw.slice(0,512) : 'ui.tools.protocol';
-        connectionErrors.set(pkg.revision,message);
+        connectionErrors.set(key,message);
         onError(message);
         dispatchEvent(new Event(changed));
       }else if(data.method==='ui/notifications/initialized' && negotiated){
         initialized=true;
         onReady(true);
-        connects.set(pkg.revision,{call,disconnect});
+        connects.set(key,{call,disconnect});
         dispatchEvent(new Event(changed));
       }else if(initialized && pkg.builtin && data.method==='wasm-agent/editor/dirty'){
         onDirty(data.params?.dirty===true);
@@ -140,6 +141,6 @@ export function connectToolFrame({frame,pkg,locale,onDirty,onReady,onError=()=>{
       if(loaded){removeEventListener('message',connect);disconnect();onReady(false);}
       loaded=true;
     },
-    close(){removeEventListener('message',connect);disconnect();},
+    close(){removeEventListener('message',connect);disconnect();connectionErrors.delete(key);},
   };
 }

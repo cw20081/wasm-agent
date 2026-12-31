@@ -1,6 +1,6 @@
 // Runs only the pinned, single-threaded upstream WASM with one clock import.
 // Relative fetches read SHA-256-verified package assets, not remote hosts.
-const packs = { 'en-es-it-pt':36923569, zh:49852403 };
+const MIB=1024*1024;
 let x, active, model;
 const memory=()=>new Uint8Array(x.memory.buffer);
 const put=b=>{ const p=x.tinyasr_alloc(b.byteLength); memory().set(b,p); return [p,b.byteLength]; };
@@ -8,11 +8,21 @@ const free=a=>x.tinyasr_dealloc(...a);
 const str=p=>{ const m=memory(), e=m.indexOf(0,p); if(!p||e<0) throw Error('Invalid TinyASR result.');
   return new TextDecoder().decode(m.subarray(p,e)); };
 
-// Inflate directly into the Wasm allocation. Refuse wrong inflated lengths.
-async function inflated(path,n) {
-  const r=await fetch('./'+path);
-  if(!r.ok || !r.body) throw Error('Missing installed TinyASR asset: '+path);
-  const reader=r.body.pipeThrough(new DecompressionStream('gzip')).getReader();
+// The native ABI needs a single destination allocation. Read bounded gzip
+// ISIZE, then verify the true length while copying directly to WASM memory.
+async function loadBytes(spec,cap) {
+  let blob=spec.file;
+  if(!blob){
+    if(spec.path.startsWith('/')||spec.path.includes(':'))throw Error('Invalid package asset.');
+    const r=await fetch('./'+spec.path);if(!r.ok)throw Error('TinyASR asset not installed: '+spec.path);
+    blob=await r.blob();
+  }
+  if(!(blob instanceof Blob)||!blob.size||blob.size>cap)throw Error('Invalid/oversize TinyASR file.');
+  const gz=spec.path.endsWith('.gz');
+  if(gz&&blob.size<18)throw Error('Invalid gzip file.');
+  const n=gz?new DataView(await blob.slice(-4).arrayBuffer()).getUint32(0,true):blob.size;
+  if(!n||n>cap)throw Error('Invalid/oversize TinyASR decoded length.');
+  const src=blob.stream(),reader=(gz?src.pipeThrough(new DecompressionStream('gzip')):src).getReader();
   const dst=[x.tinyasr_alloc(n),n]; let len=0;
   try {
     for (;;) {
@@ -26,9 +36,9 @@ async function inflated(path,n) {
   finally { reader.releaseLock(); }
 }
 
-async function load(pack) {
-  if(active===pack && model) return;
-  if(!Object.hasOwn(packs,pack)) throw Error('Unsupported TinyASR pack.');
+async function load(pack,detector) {
+  const key=JSON.stringify([pack,detector].map(s=>[s.path,s.file?.size,s.file?.lastModified]));
+  if(active===key&&model)return;
   if(!x) {
     const r=await fetch('./tinyasr.wasm'); if(!r.ok) throw Error('TinyASR WASM is not installed.');
     const {instance}=await WebAssembly.instantiate(await r.arrayBuffer(),{env:{now:()=>performance.now()/1000}});
@@ -37,15 +47,15 @@ async function load(pack) {
   if(model){ x.tinyasr_free(model); model=0; active=null; }
   let a,v; const err=[x.tinyasr_alloc(512),512]; memory()[err[0]]=0;
   try {
-    a=await inflated(pack+'.tzf.gz',packs[pack]); v=await inflated('silero_vad.onnx.gz',2204103);
+    a=await loadBytes(pack,192*MIB); v=await loadBytes(detector,16*MIB);
     model=x.tinyasr_load(...a,...v,...err); if(!model) throw Error(str(err[0]) || 'TinyASR model failed to load.');
-    active=pack;
+    active=key;
   } finally { if(a)free(a); if(v)free(v); free(err); }
 }
 
-async function transcribe({pcm,pack,lang}) {
+async function transcribe({pcm,pack,detector,lang}) {
   if(!(pcm instanceof Float32Array) || !pcm.length || pcm.length>320000) throw Error('Invalid TinyASR PCM.');
-  await load(pack);
+  await load(pack,detector);
   const l=put(new TextEncoder().encode(lang+'\0')), err=[x.tinyasr_alloc(512),512];
   memory()[err[0]]=0;
   let f=0; const words=[];

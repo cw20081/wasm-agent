@@ -531,7 +531,12 @@ impl<S: MachineSession + MaybeSend + MaybeSync + 'static> SubagentRunner<S> for 
             if let Err(error) = plan.record_plan_child(&job.id, Status::Running, None).await {
                 return SubagentUpdate::Finished(SubagentOutcome::Failed(error));
             }
+            let mut guard = ChildScopeGuard { host: job.plugins.clone(), id: job.id.clone() };
             let result = run_child(execution, depth, &parent, &job, &cancel).await;
+            // Clean up after success, failure or cancellation. Only this job's runtimes.
+            if let Some(host) = &job.plugins {
+                if host.end_child(&job.id).await.is_ok() { guard.host = None; }
+            }
             let outcome = match result {
                 Ok(text) => SubagentOutcome::Completed(text),
                 Err(_) if cancel.is_cancelled() => SubagentOutcome::Cancelled,
@@ -571,7 +576,18 @@ impl<S: MachineSession + MaybeSend + MaybeSync + 'static> SubagentRunner<S> for 
 // A child may use installed operations through its own approval flow.
 // Never pass through the host management, connector or editor interfaces.
 // LeaseFs rechecks the parent workspace epoch even after an approval wait.
+struct ChildScopeGuard {
+    host: Option<Arc<dyn crate::UiTools>>,
+    id: String,
+}
+impl Drop for ChildScopeGuard {
+    fn drop(&mut self) {
+        if let Some(host) = &self.host { host.abandon_child(&self.id); }
+    }
+}
+
 struct ChildPlugins {
+    id: String,
     lease: Arc<dyn Fs>,
     host: Arc<dyn crate::UiTools>,
 }
@@ -603,7 +619,23 @@ impl crate::UiTools for ChildPlugins {
         if self.lease.read_only() || !installed_operation(tool) {
             return Err("ui.tools.unavailable".into());
         }
-        self.host.call(tool, args).await
+        self.host.call_child(&self.id, tool, args).await
+    }
+
+    // Nested children retain their own host-issued identity. Recheck every
+    // ancestor lease and installed-operation filter on the way to the host.
+    async fn call_child(&self, id: &str, tool: &crate::UiTool, args: &rmcp::model::JsonObject) -> Result<serde_json::Value, String> {
+        if self.lease.read_only() || !installed_operation(tool) {
+            return Err("ui.tools.unavailable".into());
+        }
+        self.host.call_child(id, tool, args).await
+    }
+
+    async fn end_child(&self, id: &str) -> Result<(), String> {
+        self.host.end_child(id).await
+    }
+    fn abandon_child(&self, id: &str) {
+        self.host.abandon_child(id);
     }
 }
 
@@ -668,6 +700,7 @@ async fn run_child(
     }
     if !job.research && let Some(host) = &job.plugins {
         child.set_ui_tools(Arc::new(ChildPlugins {
+            id: job.id.clone(),
             lease: job.fs.clone(),
             host: host.clone(),
         }));
@@ -898,6 +931,33 @@ mod tests {
     use crate::{Event, MemFs, MemoryStore, SessionStore, log::test_support::FakeCipher};
     use serde_json::{Value, json};
     use std::sync::atomic::AtomicBool;
+    #[tokio::test]
+    async fn plugin_identity_is_job_bound_and_nested_jobs_do_not_collapse_into_parent() {
+        use crate::{UiTool, UiTools};
+        struct IdentityHost;
+        #[async_trait]
+        impl UiTools for IdentityHost {
+            async fn list(&self) -> Result<Vec<UiTool>, String> { Ok(vec![]) }
+            async fn call(&self, _: &UiTool, _: &rmcp::model::JsonObject) -> Result<Value, String> {
+                Ok(json!("foreground"))
+            }
+            async fn call_child(&self, id: &str, _: &UiTool, _: &rmcp::model::JsonObject) -> Result<Value, String> {
+                Ok(json!(id))
+            }
+        }
+        let tool = UiTool { name:"wasm_ui_counter__tick".into(), description:String::new(),
+            revision:uuid::Uuid::new_v4().to_string(), input_schema:Default::default() };
+        let lease: Arc<dyn Fs> = Arc::new(MemFs::default());
+        let root: Arc<dyn UiTools> = Arc::new(IdentityHost);
+        let child = Arc::new(ChildPlugins { id:"child-A".into(), host:root.clone(), lease:lease.clone() });
+        let nested = ChildPlugins { id:"grandchild-B".into(), host:child.clone(), lease };
+        let args = json!({"childSession":"s-ffffffffffffffffffffffffffffffff"}).as_object().unwrap().clone();
+        assert_eq!(root.call(&tool,&args).await.unwrap(), json!("foreground"));
+        assert_eq!(child.call(&tool,&args).await.unwrap(), json!("child-A"));
+        assert_eq!(nested.call(&tool,&args).await.unwrap(), json!("grandchild-B"));
+        let management=UiTool {name:"wasm_ui_plugin__send_file".into(), ..tool};
+        assert!(nested.call(&management,&args).await.is_err());
+    }
     struct Mock {
         seen: Mutex<Vec<Value>>,
         child_started: Arc<AtomicBool>,

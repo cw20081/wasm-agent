@@ -2,6 +2,7 @@
 import {init,parse} from 'es-module-lexer';
 import {moduleSpecifier,packagePath} from './workspace-web-graph.js';
 import workerBootstrap from './plugin-worker-bootstrap.txt';
+import {readOnlyFileApi} from './plugin-workspace-port.mjs';
 import {guestFetch} from './plugin-guest-fetch.js';
 
 const virtualOrigin = 'https://workspace-plugin.invalid';
@@ -14,7 +15,7 @@ const mime = {
   woff:'font/woff', woff2:'font/woff2', ttf:'font/ttf',
 };
 
-async function mount({entry,files,resources={},bridge,storageState,launchConfig,validation=false,socketOrigins=[],allowRtc=false,offscreen=false},storagePort,networkPort,guestNetPort,proxyPort) {
+async function mount({entry,files,resources={},bridge,storageState,launchConfig,validation=false,socketOrigins=[],allowRtc=false,offscreen=false},storagePort,networkPort,guestNetPort,proxyPort,filePort) {
   // Canvas-declared plugins: keep the WebGL drawing buffer readable so the
   // host-injected canvas_snapshot can capture the interface. Installed
   // before any package code runs, scoped to the declared selector.
@@ -167,6 +168,8 @@ async function mount({entry,files,resources={},bridge,storageState,launchConfig,
     };
     globalThis.wasmAgentGuestNet={...guestNet,fetch:(url,options)=>guestFetch(guestNet,url,options)};
   }
+  if(filePort && !validation && !offscreen)
+    Object.defineProperty(globalThis,'wasmAgentWorkspaceFiles',{value:readOnlyFileApi(filePort)});
   if(launchConfig!==undefined)
     Object.defineProperty(globalThis,'wasmAgentLaunchConfig',{value:launchConfig});
   Object.defineProperty(globalThis,'wasmAgentWorkspaceValidation',{value:validation});
@@ -441,7 +444,7 @@ async function mount({entry,files,resources={},bridge,storageState,launchConfig,
 
 if (parent!==window && (self.origin==='null' || self.origin===location.origin)) {
   const accept=event=>{
-    if(event.source!==parent || event.data?.type!=='wasm-agent-workspace-mount' || event.ports.length<1 || event.ports.length>5) return;
+    if(event.source!==parent || event.data?.type!=='wasm-agent-workspace-mount' || event.ports.length<1 || event.ports.length>6) return;
     removeEventListener('message',accept);
     const port=event.ports[0];
     let idx=1;
@@ -449,7 +452,8 @@ if (parent!==window && (self.origin==='null' || self.origin===location.origin)) 
     const networkPort=event.data.hasNetwork?event.ports[idx++]:undefined;
     const guestNetPort=event.data.hasGuestNet?event.ports[idx++]:undefined; // PROBE: guest-net
     const proxyPort=event.data.hasProxy?event.ports[idx++]:undefined;
-    mount(event.data,storagePort,networkPort,guestNetPort,proxyPort).then(result=>{proxyPort?.postMessage({op:'ready',proxyHandler:!!result?.proxyHandler});port.postMessage({ok:true,proxyHandler:!!result?.proxyHandler});},error=>port.postMessage({error:String(error.message || error)}))
+    const filePort=event.data.hasWorkspaceFiles?event.ports[idx++]:undefined;
+    mount(event.data,storagePort,networkPort,guestNetPort,proxyPort,filePort).then(result=>{proxyPort?.postMessage({op:'ready',proxyHandler:!!result?.proxyHandler});port.postMessage({ok:true,proxyHandler:!!result?.proxyHandler});},error=>port.postMessage({error:String(error.message || error)}))
       .finally(()=>port.close());
   };
   addEventListener('message',accept);

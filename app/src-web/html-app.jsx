@@ -24,6 +24,9 @@ import {StorageUsage} from './storage-usage.jsx';
 import {ToolPanel} from './tool-panel.jsx';
 import {ToolPackages,usePackages} from './tool-packages.jsx';
 import {createPluginCalls} from './plugin-calls.mjs';
+import {createPluginInstances} from './plugin-instances.mjs';
+import {workspaceTransition,restoreWorkspaceBeforeExpose} from './workspace-transition.mjs';
+import {revokeWorkspaceFiles} from './plugin-workspace-reader.mjs';
 import {bindPluginVault,bindToolHost,editorPackage,isEnabledPlugin,packages,watchPackages} from './tool-registry.js';
 import {disconnectTool,awaitToolPort} from './tool-rpc.js';
 import {forgetBinaryState,invokeBinary} from './plugin-binary.js';
@@ -44,7 +47,7 @@ import {VoiceSettings} from './voice-settings.jsx';
 import {InfoHeading} from './info-tip.jsx';
 
 const defaults={openai:'https://api.openai.com/v1',anthropic:'https://api.anthropic.com',chatgptplan:'https://api.openai.com/v1',google:'https://generativelanguage.googleapis.com/v1beta',openrouter:'https://openrouter.ai/api/v1',responses:'https://api.openai.com/v1',cloudflaredecision:'https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1'};
-const initial={reportSource:null,client:null,busy:false,snapshot:null,prefs:{locale:'zh-Hant',light:false,idle_minutes:15},status:'ui.locked.4bd7d013',prompt:'',stream:'',sidebar:false,dialog:'',provider:{},providerAction:'setup',providerOriginal:{},acp:{servers:[],selected:''},model:'',appliedModel:'',effort:'',catalog:[],modelQuery:'',profiles:null,passkeys:[],backupPending:false,workspaceName:'ui.sandbox.05fdf304',recovery:'',recoveryDescription:'',pending:[],optimistic:{},forceLocal:false};
+const initial={reportSource:null,client:null,busy:false,snapshot:null,prefs:{locale:'zh-Hant',light:false,idle_minutes:15},status:'ui.locked.4bd7d013',prompt:'',stream:'',sidebar:false,dialog:'',provider:{},providerAction:'setup',providerOriginal:{},acp:{servers:[],selected:''},model:'',appliedModel:'',effort:'',catalog:[],modelQuery:'',profiles:null,passkeys:[],backupPending:false,workspaceName:'ui.sandbox.05fdf304',workspaceEpoch:0,recovery:'',recoveryDescription:'',pending:[],optimistic:{},forceLocal:false};
 
 function ReviewHistory({request,tr,busy}) {
   const [rows,setRows]=useState(null);
@@ -135,6 +138,7 @@ export function HtmlApp({AcpClient, i18n}) {
   };
   const tools=usePackages(),enabledTools=tools.filter(row=>isEnabledPlugin(row)&&row.view);
   const [headlessRevisions,setHeadlessRevisions]=useState([]);
+  const [ownedInstances,setOwnedInstances]=useState([]), owners=useRef(null);
   // Connection-proxy plugins mount headless on first routed request.
   useEffect(()=>bindProxyMounter(pkg=>{
     setHeadlessRevisions(current=>current.includes(pkg.revision)?current:[...current,pkg.revision]);
@@ -151,6 +155,7 @@ export function HtmlApp({AcpClient, i18n}) {
   // cleanup); headless frames stay mounted by design until force-closed.
   const runningPluginIds=[...new Set([
     ...(editorOpen?[selectedTool.id]:[]),
+    ...ownedInstances.map(item=>item.id),
     ...enabledTools.filter(pkg=>headlessRevisions.includes(pkg.revision)).map(pkg=>pkg.id),
   ])];
   const forceClosePlugin=id=>{
@@ -158,6 +163,7 @@ export function HtmlApp({AcpClient, i18n}) {
     if(!pkg)return;
     if(id===editorPackage.id && !discardEditor())return;
     pluginCalls.current?.cancel(pkg.revision);
+    owners.current?.remove(item=>item.revision===pkg.revision);
     disconnectTool(pkg.revision);
     forgetBinaryState(pkg.revision);
     setHeadlessRevisions(current=>current.filter(revision=>revision!==pkg.revision));
@@ -172,6 +178,7 @@ export function HtmlApp({AcpClient, i18n}) {
     if(pkg?.headless)setHeadlessRevisions(current=>current.includes(pkg.revision)?current:[...current,pkg.revision]);
   };
   const tr=useCallback((x,args)=>i18n.t(x,args),[i18n]);
+  useLayoutEffect(()=>()=>{if(data.client)revokeWorkspaceFiles(data.client);},[data.client]);
   const discardEditor=useCallback(()=>!editorDirty.current||confirm(tr('ui.editor.discard')),[tr]);
   useEffect(()=>{
     setHeadlessRevisions([]);
@@ -181,32 +188,63 @@ export function HtmlApp({AcpClient, i18n}) {
     bindPluginVault(data.client);
     const calls=createPluginCalls();
     pluginCalls.current=calls;
-    const unbind=bindToolHost(async ({pkg,tool},args,signal)=>{
+    const instances=createPluginInstances({change:setOwnedInstances,dispose:item=>{
+      calls.cancel(item.revision,item.scope);
+      disconnectTool(item.key);
+      forgetBinaryState(item.key);
+    }});
+    owners.current=instances;
+    const unwatchInstances=watchPackages(rows=>instances.remove(item=>!rows.some(pkg=>
+      pkg.revision===item.revision&&isEnabledPlugin(pkg))));
+    const unbind=bindToolHost(async ({pkg,tool},args,signal,scope=null)=>{
       const enabled=rows=>rows.some(row=>row.id===pkg.id&&isEnabledPlugin(row)&&row.revision===pkg.revision);
       const unwatch=watchPackages(rows=>{if(!enabled(rows))calls.cancel(pkg.revision);});
-      const reveal=!!pkg.view && (!pkg.headless || (pkg.canvas && tool.name.startsWith('canvas_')));
+      const reveal=!scope && !!pkg.view && (!pkg.headless || (pkg.canvas && tool.name.startsWith('canvas_')));
       try {
         return await calls.run(pkg,reveal,signal,async (current,abort)=>{
           if(!enabled(packages()))throw Error('ui.tools.unavailable');
-          if(pkg.artifact)return invokeBinary(pkg,args,current);
+          const instance=scope?instances.get(pkg,scope):null;
+          if(pkg.artifact)return invokeBinary(pkg,args,current,instance?.key??pkg.revision);
           if(reveal && activeTool.current.id!==pkg.id && !discardEditor())throw Error('ui.tools.cancelled');
-          if(pkg.headless)setHeadlessRevisions(list=>list.includes(pkg.revision)?list:[...list,pkg.revision]);
+          if(!scope && pkg.headless)setHeadlessRevisions(list=>list.includes(pkg.revision)?list:[...list,pkg.revision]);
           if(reveal){
             cancelTool.current=abort;
             setSelectedTool(pkg.id);
             setEditorOpen(true);
           }
           try{
-            const call=await awaitToolPort(pkg,current);
+            const call=await awaitToolPort(pkg,current,instance?.key??pkg.revision);
             return await call(tool.name,args,current);
           }finally{
             if(cancelTool.current===abort)cancelTool.current=()=>{};
           }
-        });
+        },scope);
       }finally{unwatch();}
-    });
-    return()=>{unbind();calls.cancel();pluginCalls.current=null;};
-  },[data.client,discardEditor]);
+    },scope=>{calls.cancel(undefined,scope);instances.remove(item=>item.scope===scope);});
+    return()=>{unbind();unwatchInstances();calls.cancel();instances.remove(()=>true);owners.current=null;pluginCalls.current=null;};
+  },[data.client,data.workspaceEpoch,discardEditor]);
+  const pluginWorkspace=String(data.workspaceEpoch),changingWorkspace=useRef(false);
+  const changeWorkspace=async select=>{
+    if(changingWorkspace.current || !discardEditor())return;
+    const client=ref.current.client;
+    if(!client)return;
+    changingWorkspace.current=true;
+    try{await workspaceTransition(client,()=>select(client),()=>ref.current.client===client,name=>{
+      // The basename and persisted settings do not identify an execution
+      // context. Stop every old runtime before opening the next workspace.
+      revokeWorkspaceFiles(client);
+      pluginCalls.current?.cancel();
+      owners.current?.remove(()=>true);
+      for(const pkg of packages()){
+        disconnectTool(pkg.revision);
+        forgetBinaryState(pkg.revision);
+      }
+      setHeadlessRevisions([]);
+      closeToolPanel();
+      update(current=>({workspaceName:name,workspaceEpoch:current.workspaceEpoch+1}));
+    },name=>update({workspaceName:name}));}
+    finally{changingWorkspace.current=false;}
+  };
   const catalogLoading=useRef(false);
   const [attachments,setAttachments]=useState({});
   const [online,setOnline]=useState(navigator.onLine);
@@ -395,7 +433,7 @@ export function HtmlApp({AcpClient, i18n}) {
     changeSession(client,cloudClosing).then(()=>location.reload()).catch(error=>
       update({cloudGate:{client,error:error.message}}));
   },[data.cloudClosing,data.busy,data.snapshot,data.pending,closeToolPanel,state,update]);
-  const unlock=(passkey)=>run(()=>scoped(async()=>{let key=recoveryInput.current?.value||'';if(recoveryInput.current)recoveryInput.current.value='';update({status:tr('ui.unlocking_and_starting_agent.85a19f7b')});const c=passkey?await(ref.current.forceLocal?AcpClient.unlockPasskeyLocal():AcpClient.unlockPasskey()):await(ref.current.forceLocal?AcpClient.unlockRecoveryLocal(key):AcpClient.unlockRecovery(key));key='';if(!await checkCloud(c))return;c.subscribe(onEvent);let prefs=JSON.parse(c.preferences());if(explicitLocale.current){prefs.locale=ref.current.prefs.locale;c.savePreferences(JSON.stringify(prefs));}explicitLocale.current=false;i18n.setLocale(prefs.locale);const acp=JSON.parse(await c.request(acpSettings,'{}')),config=JSON.parse(c.publicConfig());update({client:c,prefs,acp,prompt:'',error:'',model:config.model,appliedModel:config.model,effort:config.reasoning_effort||''});refresh();security();update({workspaceName:await c.restoreWorkspace(false)});activity.current=Date.now();requestAnimationFrame(()=>document.getElementById('prompt')?.focus());}));
+  const unlock=(passkey)=>run(()=>scoped(async()=>{let key=recoveryInput.current?.value||'';if(recoveryInput.current)recoveryInput.current.value='';update({status:tr('ui.unlocking_and_starting_agent.85a19f7b')});const c=passkey?await(ref.current.forceLocal?AcpClient.unlockPasskeyLocal():AcpClient.unlockPasskey()):await(ref.current.forceLocal?AcpClient.unlockRecoveryLocal(key):AcpClient.unlockRecovery(key));key='';if(!await checkCloud(c))return;c.subscribe(onEvent);let prefs=JSON.parse(c.preferences());if(explicitLocale.current){prefs.locale=ref.current.prefs.locale;c.savePreferences(JSON.stringify(prefs));}explicitLocale.current=false;i18n.setLocale(prefs.locale);const acp=JSON.parse(await c.request(acpSettings,'{}')),config=JSON.parse(c.publicConfig()),workspaceState=await restoreWorkspaceBeforeExpose(c);update({client:c,prefs,acp,prompt:'',model:config.model,appliedModel:config.model,effort:config.reasoning_effort||'',...workspaceState});refresh();security();activity.current=Date.now();requestAnimationFrame(()=>document.getElementById('prompt')?.focus());}));
   // Single user-facing mini-app dispatcher shared by composer, capability
   // catalog, My Apps creation/revision, and the Designer's internal stage.
   function invokeMiniApp(command){
@@ -855,7 +893,7 @@ export function HtmlApp({AcpClient, i18n}) {
     'settings-notice':{children:notice},'provider-error':{children:notice},
 
     'theme':{value:data.prefs.light?'light':'dark',onChange:e=>savePreferences({light:e.target.value==='light'})},'idle':{value:String(data.prefs.idle_minutes),onChange:e=>savePreferences({idle_minutes:Number(e.target.value)})},
-    'workspace-name':{children:tr(data.workspaceName)},'pick-workspace':{onClick:()=>run(async()=>{if(!discardEditor())return;const name=await data.client.pickWorkspace();if(name){closeToolPanel();update({workspaceName:name});}})},'reauthorize-workspace':{onClick:()=>run(async()=>{if(!discardEditor())return;const name=await data.client.restoreWorkspace(true);closeToolPanel();update({workspaceName:name});})},'sandbox-workspace':{onClick:()=>run(async()=>{if(!discardEditor())return;await data.client.useSandbox();closeToolPanel();update({workspaceName:tr('ui.sandbox.05fdf304')});})},
+    'workspace-name':{children:tr(data.workspaceName)},'pick-workspace':{onClick:()=>run(()=>changeWorkspace(client=>client.pickWorkspace()))},'reauthorize-workspace':{onClick:()=>run(()=>changeWorkspace(client=>client.restoreWorkspace(true)))},'sandbox-workspace':{onClick:()=>run(()=>changeWorkspace(async client=>{await client.useSandbox();return tr('ui.sandbox.05fdf304');}))},
     'read-only':{checked:!!s.local_read_only,disabled:busy,onChange:e=>doSession('_wasm_agent/settings/local-read-only',{readOnly:e.target.checked})},
     'add-provider':{onClick:()=>providerOpen('create')},
     'forget-plan':{onClick:()=>run(async()=>{if(confirm(tr('ui.clear_chatgpt_sign_in_authorize_on.382ce59d')))await data.client.forgetPlanLogin();update({status:'ui.local_chatgpt_sign_in_cleared_save.f0829de2'});})},
@@ -942,7 +980,11 @@ export function HtmlApp({AcpClient, i18n}) {
         <Backup tr={tr} AcpClient={AcpClient} locked/><Maintenance tr={tr} stop={stopForMaintenance} compact/>
       </div></>;
     }
-    if(node.props.id==='workspace'){props.className=(node.props.className||'layout')+(editorOpen?' editor-open':'')+(sidebarCollapsed?' sidebar-collapsed':'')+(resizing?' panel-resizing':'');props.ref=layoutRef;props.style={...props.style,'--editor-ratio':panelRatio};children=<><button id="sidebar-toggle" aria-controls="session-sidebar" aria-expanded={data.sidebar} aria-label={tr('ui.open_conversations.9b5a774f')} onClick={()=>update({sidebar:!data.sidebar})}><Icon name="menu"/></button><ActionIcon id="editor-toggle" className="editor-toggle" aria-label={tr('ui.editor.expand')} title={tr('ui.editor.expand')} aria-expanded={editorOpen} variant="subtle" onClick={()=>setEditorOpen(true)}><Icon name="panel"/></ActionIcon>{children}{editorOpen&&data.client&&<div className="panel-resize" role="separator" tabIndex={0} aria-orientation="vertical" aria-label={tr('ui.editor.resize')} aria-valuemin={20} aria-valuemax={80} aria-valuenow={Math.round(panelRatio*100)} onPointerDown={e=>{if(e.button!==0)return;e.currentTarget.setPointerCapture(e.pointerId);setResizing(true);updatePanelWidth(e.clientX);}} onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))updatePanelWidth(e.clientX);}} onPointerUp={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);setResizing(false);}} onLostPointerCapture={()=>setResizing(false)} onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();setPanelRatio(value=>Math.max(.2,Math.min(.8,value+(e.key==='ArrowLeft'?.02:-.02))));}}}/ >}{editorOpen&&data.client&&!selectedTool.headless&&<ToolPanel key={selectedTool.revision} client={data.client} tr={tr} locale={data.prefs.locale} workspace={data.workspaceName} selected={selectedTool} generation={launchGenerations[selectedTool.id]} packages={enabledTools} onSelect={selectTool} onDirty={value=>{editorDirty.current=value;}} onClose={closeToolPanel}/>}{data.client&&enabledTools.filter(pkg=>pkg.headless&&(headlessRevisions.includes(pkg.revision)||(editorOpen&&selectedTool.id===pkg.id))).map(pkg=><ToolPanel key={pkg.revision} client={data.client} tr={tr} locale={data.prefs.locale} workspace={data.workspaceName} selected={pkg} generation={launchGenerations[pkg.id]} visible={editorOpen&&selectedTool.id===pkg.id} packages={enabledTools} onSelect={selectTool} onClose={closeToolPanel}/>)}</>;}
+    if(node.props.id==='workspace'){props.className=(node.props.className||'layout')+(editorOpen?' editor-open':'')+(sidebarCollapsed?' sidebar-collapsed':'')+(resizing?' panel-resizing':'');props.ref=layoutRef;props.style={...props.style,'--editor-ratio':panelRatio};children=<><button id="sidebar-toggle" aria-controls="session-sidebar" aria-expanded={data.sidebar} aria-label={tr('ui.open_conversations.9b5a774f')} onClick={()=>update({sidebar:!data.sidebar})}><Icon name="menu"/></button><ActionIcon id="editor-toggle" className="editor-toggle" aria-label={tr('ui.editor.expand')} title={tr('ui.editor.expand')} aria-expanded={editorOpen} variant="subtle" onClick={()=>setEditorOpen(true)}><Icon name="panel"/></ActionIcon>{children}{editorOpen&&data.client&&<div className="panel-resize" role="separator" tabIndex={0} aria-orientation="vertical" aria-label={tr('ui.editor.resize')} aria-valuemin={20} aria-valuemax={80} aria-valuenow={Math.round(panelRatio*100)} onPointerDown={e=>{if(e.button!==0)return;e.currentTarget.setPointerCapture(e.pointerId);setResizing(true);updatePanelWidth(e.clientX);}} onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))updatePanelWidth(e.clientX);}} onPointerUp={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);setResizing(false);}} onLostPointerCapture={()=>setResizing(false)} onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();setPanelRatio(value=>Math.max(.2,Math.min(.8,value+(e.key==='ArrowLeft'?.02:-.02))));}}}/ >}{editorOpen&&data.client&&!selectedTool.headless&&<ToolPanel key={selectedTool.revision} client={data.client} tr={tr} locale={data.prefs.locale} workspace={pluginWorkspace} selected={selectedTool} generation={launchGenerations[selectedTool.id]} packages={enabledTools} onSelect={selectTool} onDirty={value=>{editorDirty.current=value;}} onClose={closeToolPanel}/>}{data.client&&enabledTools.filter(pkg=>pkg.headless&&(headlessRevisions.includes(pkg.revision)||(editorOpen&&selectedTool.id===pkg.id))).map(pkg=><ToolPanel key={pkg.revision} client={data.client} tr={tr} locale={data.prefs.locale} workspace={pluginWorkspace} selected={pkg} generation={launchGenerations[pkg.id]} visible={editorOpen&&selectedTool.id===pkg.id} packages={enabledTools} onSelect={selectTool} onClose={closeToolPanel}/>)}{data.client&&ownedInstances.map(instance=>{
+        const pkg=enabledTools.find(row=>row.revision===instance.revision);
+        return pkg?<ToolPanel key={instance.key} instance={instance} client={data.client} tr={tr} locale={data.prefs.locale}
+          workspace={pluginWorkspace} selected={pkg} generation={launchGenerations[pkg.id]} visible={false}/>:null;
+      })}</>;}
     if(node.props.className==='settings-content'){
       const fields=React.Children.toArray(children);
       const field=id=>fields.find(child=>child.props?.id===id);
