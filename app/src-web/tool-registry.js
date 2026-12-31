@@ -483,14 +483,14 @@ async function readManifest(response) {
 async function validateView(entry,revision,signal,payload) {
   const frame=document.createElement('iframe');
   frame.hidden=true;
-  frame.sandbox='allow-scripts';
+  if(!payload)frame.sandbox='allow-scripts';
   frame.referrerPolicy='no-referrer';
   frame.allow="cross-origin-isolated; camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'";
   const url=new URL(payload?workspaceFrameUrl(entry):entry.view);
   if(!payload) url.searchParams.set('wasm-agent-revision',revision);
   const candidate={...entry,revision};
   let connection;
-  let blobUrl=null;
+  let blobUrl=null,guardNavigation;
   // The validation frame is torn down afterwards; its mount channels
   // (network/proxy ports) must unregister with it, or a stale proxy frame
   // registration would swallow later routed requests.
@@ -511,7 +511,7 @@ async function validateView(entry,revision,signal,payload) {
       const finishReady=()=>{if(ready && mounted)finish();};
       const timer=setTimeout(()=>finish(Error(payload?'Plugin startup timed out before the bridge became ready':'ui.tools.protocol')),payload?120000:10000);
       signal.addEventListener('abort',abort,{once:true});
-      connection=connectToolFrame({frame:{current:frame},pkg:candidate,locale:'en',onDirty:()=>{},
+      connection=connectToolFrame({frame:{current:frame},pkg:candidate,expectedOrigin:payload?location.origin:undefined,locale:'en',onDirty:()=>{},
         onReady:value=>{ready=value;finishReady();},onError:message=>finish(Error(message)),editorRequest:()=>{throw invalid();}});
       frame.addEventListener('load',()=>{
         if(payload && !frame.src.startsWith('blob:')) return;
@@ -533,6 +533,11 @@ async function validateView(entry,revision,signal,payload) {
         }
       });
       if(payload) {
+        guardNavigation=event=>{
+          if(event.source===frame.contentWindow && event.origin===location.origin &&
+             event.data?.type==='wasm-agent-plugin-guard-navigated')finish(Error('Plugin frame navigated away from its package document'));
+        };
+        addEventListener('message',guardNavigation);
         pluginFrameBlobUrl(signal).then(blob=>{blobUrl=blob;frame.src=blob;},finish);
       } else {
         frame.src=url.href;
@@ -540,7 +545,7 @@ async function validateView(entry,revision,signal,payload) {
       document.body.append(frame);
       if(signal.aborted)abort();
     });
-  } finally { mountAbort.abort(); connection?.close(); frame.remove(); if(blobUrl)URL.revokeObjectURL(blobUrl); }
+  } finally { if(guardNavigation)removeEventListener('message',guardNavigation); mountAbort.abort(); connection?.close(); frame.remove(); if(blobUrl)URL.revokeObjectURL(blobUrl); }
 }
 
 export async function installPackage({url,file,binary,resolveBinary,workspaceManifest,update,signal,onProgress}) {

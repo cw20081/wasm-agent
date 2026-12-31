@@ -1,3 +1,4 @@
+import {pluginFrameGuard} from './plugin-frame-guard.mjs';
 import {bindReadOnlyPort} from './plugin-workspace-port.mjs';
 import {fetchBytes,workspacePackageFiles,workspaceRoot} from './plugin-inspect.js';
 import {fetchPlugin,maxWorkspaceBytes} from './plugin-fetch.js';
@@ -195,12 +196,12 @@ export function workspaceFrameUrl(pkg) {
 // same-origin plugin-frame.html under COEP require-corp: Firefox blocks the
 // navigation on its CORP check whatever Cross-Origin-Resource-Policy value
 // the document carries. Fetch the shell and hand the frame a blob URL
-// instead; the frame keeps its opaque origin and the shell's own CSP.
+// instead. The wrapper owns navigation policy; the sandboxed guest stays opaque.
 // Callers own the returned URL and must revoke it when the frame goes away.
-export async function pluginFrameBlobUrl(signal) {
+export async function pluginFrameBlobUrl(signal,interactive=false,title='') {
   const response=await fetch(new URL('plugin-frame.html',document.baseURI),{signal});
   if(!response.ok) throw Error('Unable to load plugin frame');
-  return URL.createObjectURL(new Blob([await response.text()],{type:'text/html'}));
+  return URL.createObjectURL(new Blob([pluginFrameGuard(await response.text(),interactive,title)],{type:'text/html'}));
 }
 
 export async function readWorkspacePlugin(pkg,signal) {
@@ -241,7 +242,7 @@ export async function readWorkspacePlugin(pkg,signal) {
   return {files,entry,integrity,resources,bridge};
 }
 
-export async function mountWorkspacePlugin(frame,payload,signal,storage,launchConfig,network) {
+export async function mountWorkspacePlugin(frame,payload,signal,storage,launchConfig,network,targetOrigin=location.origin) {
   const socketOrigins = [];
   if (network?.pkg.workspaceNativeNetwork) {
     const origins = launchConfig?.nativeNetworkOrigins ?? [];
@@ -309,7 +310,7 @@ export async function mountWorkspacePlugin(frame,payload,signal,storage,launchCo
     };
     signal.addEventListener('abort',abort,{once:true});
     channel.port1.onmessage=({data})=>finish(data?.ok ? null : Error(data?.error || 'Workspace plugin could not start'),data);
-    try {frame.contentWindow.postMessage({type:'wasm-agent-workspace-mount',...payload,launchConfig,...(storage?{storageState:storage.state}:{}),hasStorage:!!stateChannel,hasNetwork:!!networkChannel,hasGuestNet:!!guestNetChannel,hasProxy:!!proxyChannel,hasWorkspaceFiles:!!fileChannel,socketOrigins,allowRtc:!!network?.pkg.workspaceNativeNetwork},'*',[channel.port2,...(stateChannel?[stateChannel.port2]:[]),...(networkChannel?[networkChannel.port2]:[]),...(guestNetChannel?[guestNetChannel.port2]:[]),...(proxyChannel?[proxyChannel.port2]:[]),...(fileChannel?[fileChannel.port2]:[])]);}
+    try {frame.contentWindow.postMessage({type:'wasm-agent-workspace-mount',...payload,launchConfig,...(storage?{storageState:storage.state}:{}),hasStorage:!!stateChannel,hasNetwork:!!networkChannel,hasGuestNet:!!guestNetChannel,hasProxy:!!proxyChannel,hasWorkspaceFiles:!!fileChannel,socketOrigins,allowRtc:!!network?.pkg.workspaceNativeNetwork},targetOrigin,[channel.port2,...(stateChannel?[stateChannel.port2]:[]),...(networkChannel?[networkChannel.port2]:[]),...(guestNetChannel?[guestNetChannel.port2]:[]),...(proxyChannel?[proxyChannel.port2]:[]),...(fileChannel?[fileChannel.port2]:[])]);}
     catch(error){fileChannel?.port2.close();channel.port2.close();stateChannel?.port1.close();stateChannel?.port2.close();networkChannel?.port1.close();networkChannel?.port2.close();guestNetChannel?.port2.close();proxyChannel?.port2.close();unregisterProxy?.();finish(error);}
   });
 }

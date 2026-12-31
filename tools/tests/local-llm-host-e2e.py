@@ -51,7 +51,11 @@ with tempfile.TemporaryDirectory(dir=out.parent,prefix='wllama-test-browser-') a
         ctx.route(url,lambda route,req,n=name:route.fulfill(path=str(assets/'wllama'/n),headers={'Access-Control-Allow-Origin':'*','Cross-Origin-Resource-Policy':'cross-origin','Content-Type':'application/wasm' if n.endswith('wasm') else 'text/javascript'}))
     def dialog(d):
         report['dialogs'].append(d.message); print('Dialog:',d.message[:240],flush=True)
-        if d.type=='confirm' and ('https://cdn.jsdelivr.net（GET）' in d.message or 'local' in d.message.lower() or 'LLM' in d.message or 'plugin' in d.message.lower()):d.accept()
+        cdn_get=any(text in d.message for text in (
+            '目前對 https://cdn.jsdelivr.net 的請求使用 GET。',
+            'The current request to https://cdn.jsdelivr.net uses GET.',
+        ))
+        if d.type=='confirm' and (cdn_get or 'local' in d.message.lower() or 'LLM' in d.message or 'plugin' in d.message.lower()):d.accept()
         elif d.type=='alert':d.accept()
         else:d.dismiss()
     page.on('dialog',dialog)
@@ -118,7 +122,7 @@ with tempfile.TemporaryDirectory(dir=out.parent,prefix='wllama-test-browser-') a
         note('Explicit host read-only file grant for both exact paths')
         page.click('#settings-close')
         page.click('#editor-toggle');picker=page.get_by_label(re.compile('選擇 WASM Plugin|Select WASM Plugin'),exact=False)
-        picker.select_option('local_llm');frame=page.frame_locator('iframe[title="Local LLM (wllama)"]')
+        picker.select_option('local_llm');frame=page.frame_locator('iframe[title="Local LLM (wllama)"]').frame_locator('iframe[data-plugin-guest]')
         frame.locator('#model-list option[value=chat-fast]').wait_for(state='attached')
         first=frame.locator('#model-list');first.select_option('chat-fast');show('Production plugin panel: chat-fast')
         frame.locator('#chat-input').fill('Say hello in three words.');frame.locator('#chat-send').click()

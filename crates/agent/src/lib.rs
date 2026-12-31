@@ -39,7 +39,7 @@ pub mod workspace_config;
 
 pub use backend::{LineStream, ModelBackend};
 pub use event::{Event, assistant_text, tool_calls};
-pub use fs::{Entry, Fs, MemFs, ReadOnlyFs, ScopedFs, clean_path, path_in_prefixes, unique_name};
+pub use fs::{Entry, Fs, MemFs, ReadOnlyFs, ScopedFs, clean_path, directory_in_prefixes, path_in_prefixes, unique_name};
 #[cfg(target_arch = "wasm32")]
 pub use fs::{FsaFs, OpfsFs};
 pub use goose_agent::events::AgentEvent;

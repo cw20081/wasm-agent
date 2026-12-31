@@ -67,6 +67,7 @@ function ReviewHistory({request,tr,busy}) {
 
 function OptimizePanel({request,tr,busy}) {
   const [data,setData]=useState(null);
+  const [routingBySlug,setRoutingBySlug]=useState({});
   useEffect(()=>{load();},[]);
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
@@ -76,9 +77,10 @@ function OptimizePanel({request,tr,busy}) {
   };
   const load=async()=>{const result=await call({action:'list'});if(result)setData(result);};
   const review=async()=>{const result=await call({action:'review'});if(result){setNotice(result.report||'');await load();}};
-  const enable=async slug=>{
-    const result=await call({action:'enable',slug});
-    if(result){setNotice(tr('ui.optimize.enabled',{path:result.enabled||''}));await load();}
+  const enable=async draft=>{
+    const routingPhrase=(routingBySlug[draft.slug]||'').trim();
+    const result=await call({action:'enable',slug:draft.slug,routingPhrase,expectedSha256:draft.sha256});
+    if(result){setRoutingBySlug(current=>{const next={...current};delete next[draft.slug];return next;});setNotice(tr('ui.optimize.enabled',{path:result.enabled||''}));await load();}
   };
   const reject=async slug=>{
     const result=await call({action:'reject',slug});
@@ -105,7 +107,14 @@ function OptimizePanel({request,tr,busy}) {
         <p>SHA-256：{draft.sha256}</p>
         {draft.content && <details><summary>{tr('ui.optimize.content')}</summary><pre>{draft.content}</pre></details>}
       </details>
-      <Button variant="default" disabled={busy} onClick={()=>enable(draft.slug)}>{tr('ui.optimize.enable')}</Button>{' '}
+      <label>
+        {tr('ui.optimize.routing_phrase')}
+        <input type="text" maxLength={160} disabled={busy}
+          value={routingBySlug[draft.slug]||''}
+          onChange={event=>setRoutingBySlug(current=>({...current,[draft.slug]:event.target.value}))} />
+      </label>
+      <p>{tr('ui.optimize.routing_warning')}</p>
+      <Button variant="default" disabled={busy} onClick={()=>enable(draft)}>{tr('ui.optimize.enable')}</Button>{' '}
       <Button variant="subtle" color="red" disabled={busy} onClick={()=>{if(confirm(tr('ui.optimize.reject_confirm',{slug:draft.slug})))reject(draft.slug);}}>{tr('ui.optimize.reject')}</Button>
     </div>)}
     {data?.enabled.map(slug=><p key={slug}>{tr('ui.optimize.enabled',{path:'.goose/recipes/'+slug+'.yaml'})}{' '}

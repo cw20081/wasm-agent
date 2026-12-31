@@ -19,6 +19,16 @@ aliases / tags / sources / verified / status（active|stable|deprecated|
 retracted|historical）/ superseded_by / relations（supersedes|contradicts|
 corroborates|extends|complements）/ effective_from / stale_after`。
 
+## 驗證與來源
+
+來源是引用參考，並不證明內容已查證。Agent 的 put / correct / merge
+或接受復盤草稿均不能自行把筆記標成 verified；修改筆記後必須重新審查。
+設定 → 代理 → 記憶 → 檢視完整知識筆記，可自行檢查完整內容及來源，
+再將該版本標記為使用者已驗證（至少有一個非空來源），或取消標記。
+審閱時若版本已變更，必須重新載入檢查。此功能不是自動來源驗真。
+舊版 verified 標記未區分模型聲稱與本人驗證，升級後一律視為未驗證；
+保留原筆記與來源，不刪除資料，可重新驗證。
+
 ## 怎麼用
 
 - `knowledge_search`（唯讀）：`search` 多欄位 BM25（title 3.0、aliases 2.5、

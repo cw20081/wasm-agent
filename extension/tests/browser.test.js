@@ -136,6 +136,9 @@ test('live risk check allows ordinary search and stops contact and checkout acti
     getBoundingClientRect() { return {top:5,left:5,right:30,bottom:30,width:25,height:25}; }
     matches(selector) {
       if (selector.startsWith('a[')) return true;
+      if (selector === ':disabled') return !!this.attrs.disabled;
+      if (selector.startsWith('input:not([type])')) return this.tagName === 'INPUT' && ['text','search','email','tel'].includes(this.type);
+      if (selector.startsWith('input[type=password]')) return this.tagName === 'INPUT' && ['password','file','hidden'].includes(this.type);
       return this.type === 'submit' && selector.includes('button[type=submit]');
     }
     closest() { return null; }
@@ -147,7 +150,7 @@ test('live risk check allows ordinary search and stops contact and checkout acti
   const search = new Control('Search', 'submit', form);
   const payment = new Control('Confirm order', 'button');
   const contact = new Control('Submit', 'submit', {action:'https://site.example/contact',method:'post',elements:[
-    new Control('Email address', 'text')
+    Object.assign(new Control('Email address', 'text'), {name:'email',tagName:'INPUT'})
   ]});
   const presetSearch = new Control('Search', 'submit',
     {action:'https://site.example/collect?preset=formquery',method:'get',elements:[]});
@@ -158,11 +161,29 @@ test('live risk check allows ordinary search and stops contact and checkout acti
   // Relative formaction resolves against <base href>, not location.
   const baseFormaction = new Control('Search', 'submit', form, {formaction:'/search'});
   baseFormaction.formAction = 'https://evil.example/search?preset=basequery';
-  const controls = [search, payment, contact, presetSearch, emptyFormaction, baseFormaction];
+  const field = (name, type, value, attrs = {}) => Object.assign(
+    new Control('', type, null, attrs), {tagName:'INPUT', name, value});
+  const normalQuery = field('q','search','garden flowers');
+  const disabledDefault = field('category','hidden','flowers',{disabled:true});
+  const uncheckedFilter = field('category','checkbox','flowers');
+  const harmlessSearchForm = {method:'get',action:form.action,elements:[normalQuery, disabledDefault, uncheckedFilter, field('', 'hidden','unused')]};
+  const normalSearch = new Control('Search','submit',harmlessSearchForm);
+  const extraSearch = new Control('Search','submit',{...harmlessSearchForm,elements:[normalQuery,field('category','hidden','flowers')]});
+  const postSearch = Object.assign(new Control('Search','submit',harmlessSearchForm,{formmethod:'post'}), {formMethod:'post'});
+  const getSearch = Object.assign(new Control('Search','submit',{...harmlessSearchForm,method:'post'},{formmethod:'get'}), {formMethod:'get'});
+  const accessibleBooking = new Control('Booking action','button',null,{'aria-label':'Book now'});
+  const visibleBooking = new Control('Book now','button',null,{'aria-label':'Reservation action'});
+  const associatedContact = Object.assign(field('detail','text',''), {
+    labels:[{textContent:'Phone',innerText:'Phone'}], type:'text', attrs:{'aria-label':'Details'}
+  });
+  const controls = [search, payment, contact, presetSearch, emptyFormaction, baseFormaction,
+    normalSearch, extraSearch, postSearch, getSearch, accessibleBooking, visibleBooking, associatedContact,
+    new Control('Search','submit',{...harmlessSearchForm,elements:[normalQuery,Object.assign(new Control('', '', null), {tagName:'CATALOG-FILTER',name:undefined})]})];
   let focused;
   const sandbox = {
     crypto:webcrypto, URL, innerWidth:800, innerHeight:600, scrollX:0, scrollY:0,
-    HTMLInputElement:class {}, HTMLAnchorElement:class {}, HTMLSelectElement:class {},
+    HTMLInputElement:class { static [Symbol.hasInstance](value) { return value?.tagName === 'INPUT'; } },
+    HTMLTextAreaElement:class {}, HTMLAnchorElement:class {}, HTMLSelectElement:class {},
     getComputedStyle:() => ({visibility:'visible',opacity:'1'}),
     location:{origin:'https://site.example', pathname:'/', href:'https://site.example/'},
     document:{body:{}, title:'Form', baseURI:'https://evil.example/', elementFromPoint:() => focused, createTreeWalker() {
@@ -211,6 +232,20 @@ test('live risk check allows ordinary search and stops contact and checkout acti
   assert.equal(page(42,'inspect',attempt('n2',payment),undefined,custom).risk,'transaction');
   assert.equal(sandbox.wasmAgentBrowserNavigationRisk(new URL('https://site.example/?x=1'), {enabled:false}),null);
   assert.equal(sandbox.wasmAgentBrowserNavigationRisk(new URL('https://site.example/specialword'), custom),'transaction');
+  // Read-only risk checks for ordinary typed queries, form defaults,
+  // submitter overrides, and multiple legitimate descriptions.
+  assert.equal(page(42,'inspect',attempt('n7',normalSearch)).risk,null);
+  const extra = attempt('n8',extraSearch);
+  assert.deepEqual(Object.keys(page(42,'inspect',extra)).sort(),['destination','risk']);
+  assert.equal(page(42,'inspect',extra).risk,'personal_data');
+  assert.equal(page(42,'inspect',attempt('n9',postSearch)).risk,'submission');
+  assert.equal(page(42,'inspect',attempt('n10',getSearch)).risk,null);
+  assert.equal(page(42,'inspect',attempt('n11',accessibleBooking)).risk,'transaction');
+  assert.equal(page(42,'inspect',attempt('n12',visibleBooking)).risk,'transaction');
+  const fill = attempt('n13',associatedContact);
+  fill.request.action = {type:'fill',node:'n13',value:'example'};
+  assert.equal(page(42,'inspect',fill).risk,'personal_data');
+  assert.equal(page(42,'inspect',attempt('n14',controls[13])).risk,'personal_data');
 });
 
 test('target frame clears only when its controlling turn ends', async () => {

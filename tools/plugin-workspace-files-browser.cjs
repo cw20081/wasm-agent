@@ -19,7 +19,7 @@ import React from 'react';import {createRoot} from 'react-dom/client';import {Ma
 import {workspaceTransition} from './workspace-transition.mjs';
 import {ToolPackages} from './tool-packages.jsx';import {packages,workspaceModelReader,bindPluginVault} from './tool-registry.js';
 import {pinWorkspaceFiles,grantWorkspaceFiles,revokeWorkspaceFiles,workspaceFilePaths,workspaceReader} from './plugin-workspace-reader.mjs';
-import {mountWorkspacePlugin} from './workspace-plugin.js';import {sendPluginFile} from './plugin-file-exchange.js';
+import {mountWorkspacePlugin,pluginFrameBlobUrl} from './workspace-plugin.js';import {sendPluginFile} from './plugin-file-exchange.js';
 const name='rdr',path='/workspace/models/A.gguf',cfg={path},key='wasm-agent-ui-tools-v1';
 let saved='{}',folder,pkg,h,root,reader;const recorded={},abort=new AbortController();
 const client={localWorkspaceFolder:()=>folder,pluginLaunch:()=>saved,savePluginLaunch:(_,raw)=>saved=raw};
@@ -46,8 +46,8 @@ globalThis.prepare=async()=>{
 };
 globalThis.mountModel=async()=>{
  reader=workspaceModelReader(client,pkg,abort.signal);
- const frame=document.createElement('iframe');frame.sandbox='allow-scripts';
- const loaded=new Promise(r=>frame.onload=r);frame.srcdoc=await(await fetch('/frame')).text();document.body.append(frame);await loaded;
+ const frame=document.createElement('iframe');
+ const loaded=new Promise(r=>frame.onload=r);frame.src=await pluginFrameBlobUrl(abort.signal);document.body.append(frame);await loaded;
  await mountWorkspacePlugin(frame,{entry:'index.html',files:[{path:'index.html',file:new Blob([GUEST],{type:'text/html'})}]},AbortSignal.timeout(15000),null,cfg,{pkg,signal:abort.signal,readWorkspaceFile:reader});
 };
 globalThis.check=async()=>{
@@ -76,7 +76,7 @@ globalThis.check=async()=>{
 };`.replace('GUEST',JSON.stringify(guest))},bundle:true,format:'iife',write:false}).outputFiles[0].contents;
 const frame=esbuild.buildSync({entryPoints:[path.join(base,'plugin-frame.js')],loader:{'.txt':'text'},bundle:true,format:'iife',write:false}).outputFiles[0].text;
 const frameHtml=fs.readFileSync(path.join(base,'../plugin-frame.html'),'utf8').replace('<!-- PLUGIN_BOOTSTRAP -->',()=>'<script>'+frame.replaceAll('</script','<\\/script')+'</script>');
-const server=http.createServer((req,res)=>{res.setHeader('Content-Type',req.url==='/host.js'?'text/javascript':'text/html');res.end(req.url==='/frame'?frameHtml:req.url==='/host.js'?host:'<!doctype html><div id="root"></div><script src="/host.js"></script>');});
+const server=http.createServer((req,res)=>{res.setHeader('Content-Type',req.url==='/host.js'?'text/javascript':'text/html');res.end(req.url==='/plugin-frame.html'?frameHtml:req.url==='/host.js'?host:'<!doctype html><div id="root"></div><script src="/host.js"></script>');});
 (async()=>{await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
  try{
  browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage',...(process.env.CHROMIUM_SINGLE_PROCESS?['--single-process','--no-zygote']:[])]});
@@ -87,7 +87,7 @@ const server=http.createServer((req,res)=>{res.setHeader('Content-Type',req.url=
  const consent=page.waitForEvent('dialog');const click=page.getByRole('button',{name:'ui.tools.launch_save'}).click();
  const dialog=await consent;assert.match(dialog.message(),/\/workspace\/models\/A\.gguf/);await dialog.accept();await click;
  await page.getByRole('button',{name:'ui.tools.launch_settings',exact:true}).waitFor();await page.evaluate(()=>mountModel());
- const out=page.frameLocator('iframe').locator('output');await out.filter({hasText:/.+/}).waitFor({timeout:15000});
+ const out=page.frameLocator('iframe').frameLocator('iframe[data-plugin-guest]').locator('output');await out.filter({hasText:/.+/}).waitFor({timeout:15000});
  const raw=await out.textContent();assert.deepEqual(JSON.parse(raw),['A.gguf',101*1024*1024+2,[87,51],'undefined',true],raw);
  const result=await page.evaluate(()=>check());for(const [k,v] of Object.entries(result))if(!['size','legacyLimit'].includes(k))assert.equal(v,true,k);
  console.log('PASS selected workspace → Settings → opaque plugin → Worker',JSON.stringify(result));

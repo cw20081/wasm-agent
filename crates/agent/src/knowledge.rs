@@ -60,7 +60,13 @@ impl KnowledgeNote {
             "deprecated" | "archived" | "superseded" | "retracted"
         )
     }
+    pub fn has_source(&self) -> bool {
+        self.sources.iter().any(|source| !source.trim().is_empty())
+    }
     pub fn validate(&self) -> Result<(), String> {
+        if self.verified && !self.has_source() {
+            return Err("Verified knowledge requires a non-empty source".into());
+        }
         if self.id.trim().is_empty() || self.id.len() > 512 || self.id.chars().any(char::is_control)
         {
             return Err("Knowledge id must contain 1-512 bytes without controls".into());

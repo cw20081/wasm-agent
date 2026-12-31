@@ -250,3 +250,27 @@ impl WorkspaceCall<'_> {
         Ok(out.join("\n"))
     }
 }
+
+#[cfg(test)]
+mod scoped_enumeration_tests {
+    use super::*;
+    use crate::{MemFs, ScopedFs};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn recursive_search_reaches_only_authorized_scope() {
+        let inner = Arc::new(MemFs::default());
+        for name in ["data/allowed/one.txt", "data/other/two.txt", "three.txt"] {
+            inner.write(name, "synthetic fixture").await.unwrap();
+        }
+        let fs = ScopedFs::new(inner, vec!["data/allowed".into()], vec![], "test".into(), vec![]);
+        let glob_args = json!({"pattern":"**/*.txt","path":"/workspace"});
+        let glob = WorkspaceCall { fs: &fs, args: glob_args.as_object().unwrap() };
+        assert_eq!(glob.glob().await.unwrap(), "data/allowed/one.txt");
+        let grep_args = json!({"pattern":"fixture","path":"data"});
+        let grep = WorkspaceCall { fs: &fs, args: grep_args.as_object().unwrap() };
+        let result = grep.grep().await.unwrap();
+        assert!(result.contains("data/allowed/one.txt"));
+        assert!(!result.contains("two.txt") && !result.contains("three.txt"));
+    }
+}

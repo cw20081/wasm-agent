@@ -452,3 +452,151 @@ test('malformed route or redirect errors do not echo raw URL query credentials',
     assert.equal(requests.length, 1);
   } finally { unregister(); }
 });
+
+// Defense regressions: a regular destination grant must not be sufficient
+// for requests containing recognized credential fields. All requests stay in
+// the in-memory carrier, and all credential values are synthetic.
+test('structured credential fields and conventional auth headers require the credential grant', async () => {
+  const dummy = 'SYNTHETIC-TEST-VALUE';
+  const url = 'tail://nas.internal/api';
+  const json = value => ({headers: [['Content-Type', 'application/json; charset=UTF-8']],
+    body: new TextEncoder().encode(JSON.stringify(value))});
+  const form = value => ({headers: [['Content-Type', 'application/x-www-form-urlencoded']],
+    body: new TextEncoder().encode(new URLSearchParams(value).toString())});
+  const cases = [
+    ...['secret', 'session_token', 'private_key'].map(name => ({url: url + '?' + name + '=' + dummy})),
+    ...['X-Auth-Token', 'Api-Key'].map(name => ({headers: [[name, dummy]]})),
+    json({api_key: dummy}),
+    json({auth: {password: dummy}}),
+    json({nested: [{sessionToken: dummy}]}),
+    form({api_key: dummy}),
+    form({password: dummy}),
+    {...json({Api_Key: dummy}), headers: [['Content-Type', 'application/example+json']]},
+  ];
+  for (const request of cases) {
+    store.clear(); bindTail(); confirmTexts.length = 0; confirmAnswer = true;
+    const requests = [];
+    const unregister = registerFake(pkg, echoHandler(requests));
+    try {
+      await (await proxyFetch({url, method: 'POST', ...json({model: 'local'})})).text();
+      assert.deepEqual(proxyGrants(pkg.id), ['tail://nas.internal POST']);
+      confirmAnswer = false;
+      await assert.rejects(proxyFetch({url, method: 'POST', ...request}),
+        error => error.code === 'NETWORK_PERMISSION_DENIED');
+      assert.equal(requests.length, 1);
+      assert.equal(confirmTexts.length, 2);
+      assert.match(confirmTexts.at(-1), /Warning:.*credentials/);
+      assert(!confirmTexts.at(-1).includes(dummy));
+      confirmAnswer = true;
+      await (await proxyFetch({url, method: 'POST', ...request})).text();
+      assert.equal(requests.length, 2);
+      assert.deepEqual(proxyGrants(pkg.id),
+        ['tail://nas.internal POST', 'tail://nas.internal POST credential']);
+      assert(!JSON.stringify([...store]).includes(dummy));
+    } finally { unregister(); confirmAnswer = true; }
+  }
+});
+
+test('ordinary local inference JSON and noncredential fields keep the normal POST grant', async () => {
+  store.clear(); bindTail(); confirmTexts.length = 0; confirmAnswer = true;
+  const requests = [];
+  const unregister = registerFake(pkg, echoHandler(requests));
+  try {
+    const body = new TextEncoder().encode(JSON.stringify({
+      model: 'local-model', max_tokens: 256, top_k: 10,
+      messages: [{role: 'user', content: 'Explain password storage and what an API key is.'}],
+      tools: [{function: {parameters: {type: 'object', properties: {password: {type: 'string', description: 'Password field'}}}}}],
+      metadata: {nextPageToken: 'cursor', api_key_hint: 'hint', api_key: ''},
+    }));
+    const request = {url: 'tail://nas.internal/v1/chat/completions', method: 'POST',
+      headers: [['Content-Type', 'application/json']], body};
+    await (await proxyFetch(request)).text();
+    await (await proxyFetch(request)).text();
+    assert.equal(requests.length, 2);
+    assert.equal(confirmTexts.length, 1);
+    assert(!confirmTexts[0].includes('Warning:'));
+    assert.deepEqual(proxyGrants(pkg.id), ['tail://nas.internal POST']);
+  } finally { unregister(); }
+});
+
+test('unverified declared JSON uses conservative credential authorization without echoing content', async () => {
+  store.clear(); bindTail(); confirmTexts.length = 0; confirmAnswer = false;
+  const requests = [];
+  const unregister = registerFake(pkg, echoHandler(requests));
+  try {
+    const body = new TextEncoder().encode('{broken synthetic body');
+    await assert.rejects(proxyFetch({url: 'tail://nas.internal/api', method: 'POST',
+      headers: [['Content-Type', 'application/json']], body}),
+      error => error.code === 'NETWORK_PERMISSION_DENIED');
+    assert.equal(requests.length, 0);
+    assert.match(confirmTexts[0], /Warning:.*credentials/);
+    assert(!confirmTexts[0].includes('broken synthetic body'));
+  } finally { unregister(); confirmAnswer = true; }
+});
+
+test('credential body is checked again when a redirect preserves POST', async () => {
+  store.clear(); bindTail(); confirmTexts.length = 0; confirmAnswer = true;
+  const requests = [];
+  const unregister = registerFake(pkg, echoHandler(requests, 307));
+  try {
+    const jsonHeaders = [['content-type', 'application/json']];
+    const jsonBody = value => new TextEncoder().encode(JSON.stringify(value));
+    // Enroll ordinary POST on the target, not its credential scope.
+    await (await proxyFetch({url: 'tail://other.internal/x', method: 'POST',
+      headers: jsonHeaders, body: jsonBody({model: 'local'})})).text();
+    // First origin may carry credentials; redirect target needs its own
+    // credential consent before the same body is forwarded.
+    await (await proxyFetch({url: 'tail://nas.internal/api', method: 'POST',
+      headers: jsonHeaders, body: jsonBody({password: 'DUMMY'})})).text();
+    confirmAnswer = false;
+    // Simulate a redirect which explicitly preserves POST and body.
+    unregister();
+    const redirectRequests = [];
+    const handler = echoHandler(redirectRequests);
+    const close = registerFake(pkg, (message, reply) => {
+      if (message.op === 'fetch' && new URL(message.request.url).pathname === '/start') {
+        redirectRequests.push(message.request);
+        reply({id: message.id, head: {status: 307, headers: [['location', 'tail://other.internal/x']]}});
+      } else handler(message, reply);
+    });
+    try {
+      await assert.rejects(proxyFetch({url: 'tail://nas.internal/start', method: 'POST',
+        headers: jsonHeaders, body: jsonBody({password: 'DUMMY'})}),
+        error => error.code === 'NETWORK_PERMISSION_DENIED');
+      assert.equal(redirectRequests.length, 1);
+      assert.match(confirmTexts.at(-1), /Warning:.*credentials/);
+      assert(!proxyGrants(pkg.id).includes('tail://other.internal POST credential'));
+    } finally { close(); }
+  } finally { unregister(); confirmAnswer = true; }
+});
+
+test('303 removes POST credential body and uses normal GET authorization after conversion', async () => {
+  store.clear(); bindTail(); confirmTexts.length = 0; confirmAnswer = true;
+  const requests = [];
+  const unregister = registerFake(pkg, echoHandler(requests, 303));
+  try {
+    await (await proxyFetch({url: 'tail://nas.internal/redirect', method: 'POST',
+      headers: [['content-type', 'application/json']],
+      body: new TextEncoder().encode(JSON.stringify({password: 'DUMMY'}))})).text();
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].method, 'GET');
+    assert.deepEqual(proxyGrants(pkg.id),
+      ['tail://nas.internal POST credential', 'tail://nas.internal']);
+    assert.match(confirmTexts[0], /Warning:.*credentials/);
+    assert(!confirmTexts[1].includes('Warning:'));
+  } finally { unregister(); }
+});
+
+test('JSON inspection field budget falls back to credential authorization', async () => {
+  store.clear(); bindTail(); confirmTexts.length = 0; confirmAnswer = false;
+  const requests = [];
+  const unregister = registerFake(pkg, echoHandler(requests));
+  try {
+    const body = new TextEncoder().encode(JSON.stringify(Array(100_001).fill(0)));
+    await assert.rejects(proxyFetch({url: 'tail://nas.internal/api', method: 'POST',
+      headers: [['content-type', 'application/json']], body}),
+      error => error.code === 'NETWORK_PERMISSION_DENIED');
+    assert.equal(requests.length, 0);
+    assert.match(confirmTexts[0], /Warning:.*credentials/);
+  } finally { unregister(); confirmAnswer = true; }
+});

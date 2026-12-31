@@ -65,20 +65,26 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
   await page.click('#settings-toggle');
   await page.getByRole('tab', { name: 'Models' }).click();
   const settings=page.locator('.system-one-model-inventory');
-  await settings.getByRole('button',{name:/cheap-primary/}).click();
-  const lowProfile=settings.getByLabel('Provider profile',{exact:true});
-  const lowModel=settings.getByLabel(/Model ID/);
+  // Mantine mounts multiple route panels, and required fields append "*".
+  // Keep the selected panel's stable aria-controls ID as its profile/model changes.
+  const candidate=settings.getByRole('button',{name:/cheap-primary/});
+  await candidate.click();
+  const panelId=await candidate.getAttribute('aria-controls');
+  assert(panelId);
+  const panel=settings.locator('[id='+JSON.stringify(panelId)+']');
+  const lowProfile=panel.getByLabel(/^Provider profile(?:\s*\*)?$/);
+  const lowModel=panel.getByLabel(/Model ID/);
   await lowProfile.selectOption('strong');
   assert.equal(await lowModel.inputValue(),'strong-model','Selecting a profile explicitly fills its saved model ID');
   await lowProfile.selectOption('cheap');
   await lowModel.fill('unavailable-model');
-  await settings.getByRole('checkbox',{name:'Tool calling',exact:true}).check();
-  await settings.getByLabel('Context token limit (optional)').fill('128000');
-  await settings.getByLabel('General / writing',{exact:true}).selectOption('2');
-  await settings.getByLabel('Coding',{exact:true}).selectOption('2');
-  await settings.getByLabel('Reasoning / analysis',{exact:true}).selectOption('1');
-  await settings.getByLabel('Relative cost',{exact:true}).selectOption('1');
-  await settings.getByLabel('Relative latency',{exact:true}).selectOption('1');
+  await panel.getByRole('checkbox',{name:'Tool calling',exact:true}).check();
+  await panel.getByLabel('Context token limit (optional)').fill('128000');
+  await panel.getByLabel('General / writing',{exact:true}).selectOption('2');
+  await panel.getByLabel('Coding',{exact:true}).selectOption('2');
+  await panel.getByLabel('Reasoning / analysis',{exact:true}).selectOption('1');
+  await panel.getByLabel('Relative cost',{exact:true}).selectOption('1');
+  await panel.getByLabel('Relative latency',{exact:true}).selectOption('1');
   await settings.getByRole('button',{name:'Save',exact:true}).click();
   await settings.getByText('Task model settings saved.').waitFor();
   await page.keyboard.press('Escape');
@@ -139,15 +145,20 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
   const memory = page.locator('details.settings-block').filter({
     has: page.locator('summary').filter({hasText:/^Memory$/}),
   });
-  await memory.locator('summary').click();
+  await memory.locator(':scope > summary').click();
   await memory.getByText('Orchid coolant specification', {exact:true}).waitFor();
+  assert.equal(await memory.getByText(/User-verified/).count(), 0);
+  await memory.getByText('Review full knowledge note', {exact:true}).click();
+  page.once('dialog', dialog => dialog.accept());
+  await memory.getByRole('button',{name:'Mark user-verified',exact:true}).click();
+  await memory.getByRole('button',{name:'Remove verification',exact:true}).waitFor();
   await page.keyboard.press('Escape');
 
   await page.click('#new-session');await page.click('.session-ordinary');
   await send('Analyze the Orchid coolant specification');
   const relevant = JSON.stringify(payloads.at(-1));
   assert.match(relevant, /Orchid coolant mixing ratio is 73 units/);
-  assert.match(relevant, /STALE: re-verify before use/);
+  assert.match(relevant, /\|verified\|STALE: re-verify before use/);
   await page.fill('#prompt', 'Analyze and correct Orchid coolant record to 82 units');
   await page.click('#send');
   await approval.getByRole('button', {name:'Allow once'}).click();
@@ -162,5 +173,5 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
   await send('Analyze an unrelated bicycle repair');
   assert.doesNotMatch(JSON.stringify(payloads.at(-1)), /Orchid coolant mixing ratio/);
   assert.deepEqual(errors, []);
-  console.log('PASS approved knowledge write, settings index, staleness, correction evidence and unrelated-turn isolation');
+  console.log('PASS approved knowledge write, user-only attestation, staleness, correction invalidation and unrelated-turn isolation');
 };
