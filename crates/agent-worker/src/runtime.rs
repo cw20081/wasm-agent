@@ -985,9 +985,15 @@ impl Runtime {
                     }
                     "enable" => {
                         let slug = text(&p, "slug")?;
-                        let path = agent::optimize::enable(self.fs().as_ref(), &slug)
-                            .await
-                            .map_err(err)?;
+                        for field in ["routingPhrase", "expectedSha256"] {
+                            if !p[field].is_null() && !p[field].is_string() {
+                                return Err(RpcError::invalid("Invalid optimization approval metadata"));
+                            }
+                        }
+                        let path = agent::optimize::enable_with_routing_phrase(
+                            self.fs().as_ref(), &slug, p["routingPhrase"].as_str(),
+                            p["expectedSha256"].as_str(),
+                        ).await.map_err(err)?;
                         Ok(json!({"enabled": path}))
                     }
                     "reject" => {
@@ -1044,6 +1050,11 @@ impl Runtime {
                 let key = p["key"].as_str().unwrap_or_default();
                 if action=="allow-auto" && (p["scope"]!=p["preferenceScope"] || !p["scope"].is_string()){
                     return Err(err("Provider or workspace changed. Reload settings."));
+                }
+                if matches!(action.as_str(), "knowledge-verify" | "knowledge-unverify") {
+                    let revision = p["revision"].as_u64().ok_or_else(|| err("Knowledge review requires a revision"))?;
+                    services.attest_knowledge(key, revision, action == "knowledge-verify").await.map_err(err)?;
+                    return Ok(json!({}));
                 }
                 let result = if matches!(action.as_str(),"allow-auto"|"deny-auto"){
                     services.memory(&action,key,Some(&json!({"revision":p["revision"],"scope":p["preferenceScope"]}).to_string())).await

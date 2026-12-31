@@ -202,7 +202,7 @@ async function allowUntil(text, time = 9e4) {
     if (rec) await sleep(6600);
     if (!await page.locator(".workspace-editor-panel:visible").count()) await page.click("#editor-toggle");
     await page.locator(".workspace-editor-panel:visible .workspace-editor-toolbar select").first().selectOption("task_counter");
-    const frame = page.frameLocator('iframe[title="WASM 任務計數器"]');
+    const frame = page.frameLocator('iframe[title="WASM 任務計數器"]').frameLocator('iframe[data-plugin-guest]');
     for (let i = 0; i < 2; i++) {
       await frame.locator("#add").click();
       seq.M.push(Number(await frame.locator("#value").innerText()));

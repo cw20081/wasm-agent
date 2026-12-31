@@ -40,7 +40,7 @@ assert.deepEqual(await call(),{tally:1});
 assert.deepEqual(await call(),{tally:2});
 log('RELAUNCH','New verified blob and fresh VM; calls 1 then 2');
 await page.screenshot({path:out+'/remount-ok.png'});
-const guest=frame.contentFrame();
+const guest=frame.contentFrame().frameLocator('iframe[data-plugin-guest]');
 await guest.locator('#go').click();
 await page.getByText('插件框已導航離開其套件文件，已終止。').waitFor();
 assert.equal(await frame.getAttribute('src'),'about:blank');

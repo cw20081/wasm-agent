@@ -38,8 +38,8 @@ export function disconnectTool(revision) {
   connectionErrors.delete(revision);
 }
 
-export function connectToolFrame({frame,pkg,key=pkg.revision,locale,onDirty,onReady,onError=()=>{},editorRequest}) {
-  const expectedOrigin = pkg.builtin || (pkg.workspaceManifest && pkg.sandbox===false) ? location.origin : 'null';
+export function connectToolFrame({frame,pkg,key=pkg.revision,locale,onDirty,onReady,onError=()=>{},editorRequest,
+  expectedOrigin=pkg.builtin || (pkg.workspaceManifest && pkg.sandbox===false) ? location.origin : 'null'}) {
   connectionErrors.delete(key);
   let port, initialized=false, negotiated=false, sequence=0;
   const waiting=new Map();
@@ -130,7 +130,7 @@ export function connectToolFrame({frame,pkg,key=pkg.revision,locale,onDirty,onRe
       }else if(Number.isSafeInteger(id))reply(id,null,'ui.tools.unsupported_method');
     };
     port.start();
-    event.source.postMessage({type:'wasm-agent-component-connect-v1',nonce},pkg.builtin?location.origin:'*',[channel.port2]);
+    event.source.postMessage({type:'wasm-agent-component-connect-v1',nonce},expectedOrigin==='null'?'*':expectedOrigin,[channel.port2]);
   };
   addEventListener('message',connect);
   let loaded=false;

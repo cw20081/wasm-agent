@@ -20,6 +20,9 @@ struct MemoryState {
     /// Compiled-knowledge notes, same encrypted blob as preferences.
     #[serde(default)]
     knowledge: BTreeMap<String, crate::knowledge::KnowledgeNote>,
+    /// Legacy verified flags came from model input, not user attestation.
+    #[serde(default)]
+    knowledge_user_attestation: bool,
 }
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub struct MemoryCandidate {
@@ -223,7 +226,7 @@ impl Services {
     }
     async fn memories(&self) -> Result<(MemoryState, Option<String>), String> {
         let sealed = self.store.get(MEMORY).await?;
-        let state = match sealed.as_ref() {
+        let mut state: MemoryState = match sealed.as_ref() {
             Some(s) => {
                 let bytes = self.cipher.open(MEMORY, s).await?;
                 serde_json::from_slice(&bytes)
@@ -237,6 +240,18 @@ impl Services {
             }
             None => MemoryState::default(),
         };
+        // Read-time migration is non-destructive: leave the note and
+        // references intact, but do not present legacy claims as reviewed.
+        // A subsequent successful save persists this migration.
+        if !state.knowledge_user_attestation {
+            for note in state.knowledge.values_mut() {
+                note.verified = false;
+            }
+            state.knowledge_user_attestation = true;
+        }
+        for note in state.knowledge.values_mut() {
+            if !note.has_source() { note.verified = false; }
+        }
         Ok((state, sealed))
     }
     async fn save(&self, state: &MemoryState, head: Option<String>) -> Result<(), String> {
@@ -320,6 +335,24 @@ impl Services {
             serde_json::to_string(&selected).unwrap()
         })
     }
+    /// Host settings action only, not reachable through model tools.
+    /// The user must attest the exact note revision displayed for review.
+    pub async fn attest_knowledge(&self, id: &str, revision: u64, verified: bool) -> Result<(), String> {
+        let _guard = self.lock.lock().await;
+        let (mut state, head) = self.memories().await?;
+        let note = state.knowledge.get_mut(id).ok_or("Unknown knowledge note")?;
+        if note.revision != revision {
+            return Err("Knowledge note changed. Reload settings and review it again.".into());
+        }
+        if verified && (!note.has_source() || note.demoted()) {
+            return Err("Verification requires a current note with a non-empty source.".into());
+        }
+        note.verified = verified;
+        state.serial += 1;
+        note.revision = state.serial;
+        self.save(&state, head).await
+    }
+
     pub async fn memory(
         &self,
         action: &str,
@@ -406,6 +439,8 @@ impl Services {
                     let mut note: kn::KnowledgeNote =
                         serde_json::from_value(payload["note"].clone())
                             .map_err(|e| format!("Invalid knowledge note: {e}"))?;
+                    // Source strings and claimed verified flags are model-supplied.
+                    note.verified = false;
                     note.validate()?;
                     let existing = state.knowledge.get(&note.id).cloned();
                     if existing.is_none() && !force {
@@ -480,12 +515,8 @@ impl Services {
                             updated.sources.push(src.into());
                         }
                     }
-                    if let Some(verified) = payload["verified"].as_bool() {
-                        updated.verified = verified && !updated.sources.is_empty();
-                    }
-                    if updated.sources.is_empty() {
-                        updated.verified = false;
-                    }
+                    // Any newly saved revision requires a new user review.
+                    updated.verified = false;
                     if let Some(eff) = payload["effective_from"].as_str() {
                         updated.effective_from = Some(eff.into());
                     }
@@ -505,6 +536,8 @@ impl Services {
                                     target: key.into(),
                                 });
                             }
+                            other.verified = false;
+                            other.revision = state.serial;
                         }
                     }
                 }
@@ -542,10 +575,13 @@ impl Services {
                         }
                     }
                     state.serial += 1;
+                    target.verified = false;
                     target.revision = state.serial;
                     state.knowledge.insert(target.id.clone(), target);
                     let mut deprecated = source;
                     deprecated.status = "deprecated".into();
+                    deprecated.verified = false;
+                    deprecated.revision = state.serial;
                     deprecated.superseded_by = Some(target_id.into());
                     state.knowledge.insert(key.into(), deprecated);
                 }
@@ -576,6 +612,8 @@ impl Services {
                     let mut note: crate::knowledge::KnowledgeNote =
                         serde_json::from_str(&candidate.content)
                             .map_err(|e| format!("Invalid knowledge draft: {e}"))?;
+                    // Accepting a draft is approval to store, not attestation.
+                    note.verified = false;
                     note.validate()?;
                     state.serial += 1;
                     note.revision = state.serial;
@@ -1097,6 +1135,56 @@ mod tests {
         assert_eq!(archived["content"], "old rate");
         assert_eq!(archived["status"], "deprecated");
         assert_eq!(archived["superseded_by"], "rates");
+    }
+
+
+    #[tokio::test]
+    async fn knowledge_user_attestation_is_host_only_and_revision_bound() {
+        let service = Services::new(
+            Arc::new(crate::MemoryStore::default()),
+            Arc::new(crate::log::test_support::FakeCipher),
+        );
+        async fn get(service: &Services, id: &str) -> crate::knowledge::KnowledgeNote {
+            serde_json::from_str(&service.memory("knowledge-get", id, None).await.unwrap()).unwrap()
+        }
+        // A claim with sources is still not proof of verification. Legacy flags
+        // also lack the marker which distinguishes attestation from model input.
+        let mut old_state = MemoryState::default();
+        old_state.serial = 1;
+        let legacy = crate::knowledge::KnowledgeNote {
+            id: "legacy".into(), title: "Legacy sample".into(), content: "A blue swatch".into(),
+            sources: vec!["reference".into()], verified: true, status: "active".into(),
+            revision: 1, ..Default::default()
+        };
+        old_state.knowledge.insert(legacy.id.clone(), legacy);
+        service.save(&old_state, None).await.unwrap();
+        assert!(!get(&service, "legacy").await.verified);
+        assert_eq!(get(&service, "legacy").await.sources, vec!["reference"]);
+        let mut payload = serde_json::json!({"note":{"id":"color","title":"Color sample","content":"A green swatch","sources":[],"verified":true}});
+        service.memory("knowledge-put", "", Some(&payload.to_string())).await.unwrap();
+        let unsourced = get(&service, "color").await;
+        assert!(!unsourced.verified);
+        assert!(service.attest_knowledge("color", unsourced.revision, true).await.is_err());
+
+        payload["note"]["sources"] = serde_json::json!(["sample card"]);
+        service.memory("knowledge-put", "", Some(&payload.to_string())).await.unwrap();
+        let note = get(&service, "color").await;
+        assert!(!note.verified);
+        assert!(service.memory("knowledge-verify", "color", Some("true")).await.is_err());
+        assert!(service.attest_knowledge("color", unsourced.revision, true).await.is_err());
+        service.attest_knowledge("color", note.revision, true).await.unwrap();
+        let verified = get(&service, "color").await;
+        assert!(verified.verified);
+        assert_ne!(verified.revision, note.revision);
+        service.memory("knowledge-correct", "color", Some(r#"{"content":"A red swatch","source":"new sample","verified":true}"#)).await.unwrap();
+        let corrected = get(&service, "color").await;
+        assert!(!corrected.verified);
+        assert_eq!(corrected.sources, vec!["new sample"]);
+        assert!(service.attest_knowledge("color", verified.revision, true).await.is_err());
+        service.attest_knowledge("color", corrected.revision, true).await.unwrap();
+        let reviewed = get(&service, "color").await;
+        service.attest_knowledge("color", reviewed.revision, false).await.unwrap();
+        assert!(!get(&service, "color").await.verified);
     }
 
     #[tokio::test]

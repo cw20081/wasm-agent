@@ -230,9 +230,19 @@ function Memory({request, tr}) {
     {overview && knowledge.length === 0 && <Text size="sm" c="dimmed">{tr('ui.memory.knowledge_empty')}</Text>}
     {knowledge.map(note=><Stack key={note.id} gap={2} style={{border:'1px solid var(--mantine-color-default-border)',borderRadius:8,padding:8}}>
       <Text fw={500}>{note.title}</Text>
-      <Text size="xs" c="dimmed">{note.kind} · {note.status}{note.verified ? ' · verified' : ''}{note.superseded_by ? ` · superseded_by ${note.superseded_by}` : ''}</Text>
+      <Text size="xs" c="dimmed">{note.kind} · {note.status}{note.verified ? ' · '+tr('ui.memory.knowledge_verified') : ''}{note.superseded_by ? ` · superseded_by ${note.superseded_by}` : ''}</Text>
       <Text size="sm">{String(note.content||'').slice(0,240)}</Text>
       {(note.sources||[]).length>0 && <Text size="xs" c="dimmed">{note.sources.join(' · ')}</Text>}
+      <details>
+        <summary>{tr('ui.memory.knowledge_review')}</summary>
+        <Code block>{JSON.stringify(note, null, 2)}</Code>
+        <Text size="xs" c="dimmed">{tr('ui.memory.knowledge_attestation_detail')}</Text>
+        <Button size="xs" variant="default"
+          disabled={busy || (!note.verified && (!(note.sources||[]).some(source=>String(source).trim()) || ['deprecated','archived','superseded','retracted'].includes(note.status)))}
+          onClick={()=>{if(note.verified || confirm(tr('ui.memory.knowledge_verify_confirm')))run(async()=>{
+            await request(MEMORY,{action:note.verified?'knowledge-unverify':'knowledge-verify',key:note.id,revision:note.revision});await load();
+          });}}>{tr(note.verified?'ui.memory.knowledge_unverify':'ui.memory.knowledge_verify')}</Button>
+      </details>
       <Group><Button variant="subtle" color="red" size="xs" disabled={busy} onClick={()=>{if(confirm(tr('ui.memory.knowledge_delete_confirm')))run(async()=>{await request(MEMORY,{action:'knowledge-forget',key:note.id});await load();});}}>{tr('ui.delete.3c8f5b36')}</Button></Group>
     </Stack>)}
     <Text size="sm" role="status">{tr(notice)}</Text>

@@ -153,13 +153,16 @@ impl TicketApprover {
                     return deny(&format!("write path {path} outside ticket writePaths"));
                 }
             }
-            "read_file" | "list_dir" | "grep" | "glob" | "file_info" => {
-                if let Some(path) = args["path"].as_str() {
-                    if !path.is_empty()
-                        && !agent::path_in_prefixes(path, &self.scope.read_paths)
-                    {
-                        return deny(&format!("read path {path} outside ticket readPaths"));
-                    }
+            "list_dir" | "grep" | "glob" => {
+                let path = args["path"].as_str().unwrap_or_default();
+                if !agent::directory_in_prefixes(path, &self.scope.read_paths) {
+                    return deny(&format!("directory {path} outside ticket readPaths"));
+                }
+            }
+            "read_file" | "file_info" => {
+                let path = args["path"].as_str().unwrap_or_default();
+                if !agent::path_in_prefixes(path, &self.scope.read_paths) {
+                    return deny(&format!("read path {path} outside ticket readPaths"));
                 }
             }
             "browser_open" => {

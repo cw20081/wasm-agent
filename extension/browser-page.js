@@ -65,11 +65,70 @@
     };
     return {personal:compile('personal', personal), transaction:compile('transaction', transaction), transactionExact:compile('transactionExact', transactionExact), search:compile('search', search)};
   };
-  const fieldMetadata = el => [label(el), el.name, el.id, el.getAttribute('autocomplete')]
+  // A display name chooses one accessible label. Risk checks must not make
+  // the same choice: every independent description can indicate intent.
+  const normalize = value => String(value ?? '').replace(/\s+/gu, ' ').trim();
+  const riskNames = el => {
+    const text = node => [node.innerText, node.textContent];
+    const names = [label(el), el.getAttribute('aria-label'), el.getAttribute('placeholder'),
+      el.getAttribute('title'), el.getAttribute('alt')];
+    for (const associated of el.labels ?? []) names.push(...text(associated));
+    for (const id of (el.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean)) {
+      const ref = el.getRootNode?.()?.getElementById?.(id);
+      if (ref && !sensitive(ref) && !ref.matches('script,style,template')) names.push(...text(ref));
+    }
+    if (el.tagName === 'INPUT' || el instanceof HTMLInputElement) {
+      if (['button','submit','reset'].includes(el.type)) names.push(el.value);
+    } else if (!['TEXTAREA','SELECT'].includes(el.tagName)) {
+      names.push(...text(el));
+    }
+    return [...new Set(names.map(normalize).filter(Boolean))];
+  };
+  const fieldMetadata = el => [...riskNames(el), el.name, el.id, el.getAttribute('autocomplete')]
     .join(' ').replace(/([a-z])([A-Z])/g, '$1 $2');
   const isPersonalField = (field, matcher = personal) => matcher.test(fieldMetadata(field)) ||
-    /^(?:name|姓名|聯絡人|联系人)$/i.test(label(field)) ||
+    riskNames(field).some(name => matcher.test(name)) ||
+    riskNames(field).some(name => /^(?:name|姓名|聯絡人|联系人)$/i.test(name)) ||
     field.matches('input[type=email],input[type=tel]');
+  const isSubmitter = el => !!el.form &&
+    ((el.tagName === 'BUTTON' && el.type === 'submit') ||
+      (el.tagName === 'INPUT' && ['submit','image'].includes(el.type)));
+  // Form method is chosen by the submitter override when specified. Use
+  // the reflected browser properties (including the default GET method).
+  const effectiveMethod = el => el.hasAttribute?.('formmethod')
+    ? (el.formMethod || 'get').toLowerCase() : (el.form?.method || 'get').toLowerCase();
+  function successful(field, submitter) {
+    if (field.matches(':disabled') || field.closest('datalist')) return false;
+    if (['FIELDSET','OUTPUT'].includes(field.tagName)) return false;
+    // Form-associated custom elements may contribute FormData through
+    // ElementInternals without exposing a native name or value property.
+    if (!['INPUT','BUTTON','TEXTAREA','SELECT'].includes(field.tagName)) return true;
+    if (!field.name) return false;
+    if (field.tagName === 'BUTTON') return field === submitter && field.type === 'submit';
+    if (field.tagName === 'INPUT') {
+      if (['button','reset'].includes(field.type)) return false;
+      if (['submit','image'].includes(field.type)) return field === submitter;
+      if (['checkbox','radio'].includes(field.type) && !field.checked) return false;
+    }
+    return true;
+  }
+  // Never serialize FormData (it can fire page handlers) or reveal raw
+  // values. A recognizable visible search input is the narrow exception;
+  // other populated controls may carry information not evident in labels.
+  function carriesNonQueryData(field) {
+    if (field.tagName === 'SELECT') {
+      return Array.from(field.selectedOptions ?? []).some(option =>
+        !option.disabled && !option.closest('optgroup[disabled]') && !!option.value);
+    }
+    if (field.tagName === 'INPUT' && field.type === 'file') return !!field.files?.length;
+    // Form-associated custom elements can supply entries inaccessible via
+    // .value; treat them as opaque rather than assume empty.
+    if (!['INPUT','BUTTON','TEXTAREA'].includes(field.tagName)) return true;
+    if (!field.value) return false;
+    return !(field.tagName === 'INPUT' && ['search','text'].includes(field.type) &&
+      /^(?:q|query|search|keyword|keywords|search[_-]?query)$/i.test(field.name) &&
+      !sensitive(field) && !!box(field) && !containsEmail(field.value));
+  }
   const containsEmail = value => /[^\s@]+@[^\s@]+\.[^\s@]+/.test(String(value));
   function navigationRisk(url, policy) {
     if (policy?.enabled === false) return null;
@@ -99,18 +158,18 @@
       if (risk) return risk;
     }
     const own = fieldMetadata(el) + ' ' + target(el);
-    const name = label(el);
-    if (transactionExact.test(name))
+    if (riskNames(el).some(name => transactionExact.test(name)))
       return 'transaction';
-    if (transaction.test(own)) return 'transaction';
+    if (transaction.test(own) || riskNames(el).some(name => transaction.test(name))) return 'transaction';
     if (['fill', 'select'].includes(action.type)) {
       if (isPersonalField(el, personal) || containsEmail(action.value)) return 'personal_data';
       return null;
     }
-    const submits = action.type === 'submit' ||
-      (el.form && el.matches('button:not([type]),button[type=submit],input[type=submit],input[type=image]'));
+    const submits = action.type === 'submit' || (action.type === 'click' && isSubmitter(el));
     if (submits) {
-      if (el.form && Array.from(el.form.elements).some(field => isPersonalField(field, personal))) return 'personal_data';
+      const fields = [...new Set([...Array.from(el.form?.elements ?? []), el])]
+        .filter(field => successful(field, el));
+      if (fields.some(field => isPersonalField(field, personal))) return 'personal_data';
       // The form destination itself gets the same check as a link or
       // navigate target: a preset query (POST sends it verbatim) or a
       // transaction path must card even when the button reads "Search"
@@ -119,8 +178,8 @@
         const risk = navigationRisk(new URL(formDestination(el), document.baseURI), policy);
         if (risk) return risk;
       } catch { /* destination validation reports the bad URL later */ }
-      if (!(search.test(own) && (el.form?.method ?? 'get') === 'get' && (el.getAttribute('formmethod') ?? 'get').toLowerCase() === 'get'))
-        return 'submission';
+      if (!((search.test(own) || riskNames(el).some(name => search.test(name))) && effectiveMethod(el) === 'get')) return 'submission';
+      if (fields.some(carriesNonQueryData)) return 'personal_data';
     }
     return null;
   }
@@ -369,11 +428,8 @@
         destination = new URL(el.href);
         if (el.hasAttribute('download') ||
             !['http:', 'https:'].includes(destination.protocol)) return clear('UNSUPPORTED_LINK');
-      } else if (action.type === 'submit' ||
-          (action.type === 'click' && el.form &&
-            el.matches('button:not([type]),button[type=submit],input[type=submit],input[type=image]'))) {
-        if (action.type === 'submit' &&
-            !el.matches('button[type=submit],button:not([type]),input[type=submit]'))
+      } else if (action.type === 'submit' || (action.type === 'click' && isSubmitter(el))) {
+        if (action.type === 'submit' && (!isSubmitter(el) || el.type === 'image'))
           return clear('SUBMIT_BUTTON_REQUIRED');
         // The form destination is known before submission: validate it like
         // a link destination (scoped origins, userscript https-only) instead

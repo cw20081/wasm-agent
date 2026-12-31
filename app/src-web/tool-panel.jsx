@@ -1,3 +1,4 @@
+import {pluginFrameAllow} from './plugin-frame-guard.mjs';
 import {frameStorage} from './plugin-storage.mjs';
 import {Icon} from './icon.jsx';
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
@@ -27,7 +28,7 @@ function ToolPanelMount({client,tr,locale,workspace,onClose,onDirty,onSelect,sel
   useEffect(()=>{
     if(instance)return; // A hidden child has no interactive clipboard UI.
     const onClipboard=async event=>{
-      if(event.source!==frame.current?.contentWindow || event.data?.type!=='wasm-agent-clipboard' || event.ports.length!==1)return;
+      if(event.source!==frame.current?.contentWindow || event.origin!==(selected.builtin||selected.workspaceManifest?location.origin:'null') || event.data?.type!=='wasm-agent-clipboard' || event.ports.length!==1)return;
       const port=event.ports[0];
       try {
         if(!navigator.userActivation?.isActive)throw Error('User activation required');
@@ -40,7 +41,7 @@ function ToolPanelMount({client,tr,locale,workspace,onClose,onDirty,onSelect,sel
       finally{port.close();}
     };
     window.addEventListener('message',onClipboard);return()=>window.removeEventListener('message',onClipboard);
-  },[selected.id,selected.name,instance]);
+  },[selected.id,selected.name,selected.builtin,selected.workspaceManifest,instance]);
   const [frameSrc,setFrameSrc]=useState(null);
   // Registry reads create fresh objects. Only a new revision or launch context should restart the frame.
   const inputs=useRef();
@@ -50,7 +51,8 @@ function ToolPanelMount({client,tr,locale,workspace,onClose,onDirty,onSelect,sel
     setStatus('ui.tools.connecting');
     const timer=setTimeout(()=>setStatus('ui.tools.timeout'),selected.workspaceManifest?120000:10000);
     const abort=new AbortController();
-    const connection=connectToolFrame({frame,pkg:selected,key:instance?.key??selected.revision,locale,
+    const strict=selected.workspaceManifest && selected.sandbox!==false;
+    const connection=connectToolFrame({frame,pkg:selected,expectedOrigin:strict?location.origin:undefined,key:instance?.key??selected.revision,locale,
       onDirty:value=>{dirty.current=value;onDirty?.(value);},
       onReady:ready=>{clearTimeout(timer);setStatus(ready?'':'ui.tools.disconnected');},
       onError:message=>{clearTimeout(timer);setStatus(message);},
@@ -62,12 +64,8 @@ function ToolPanelMount({client,tr,locale,workspace,onClose,onDirty,onSelect,sel
       if(selected.workspaceManifest && selected.sandbox!==false && !frame.current?.src.startsWith('blob:')) return;
       connection.navigation();
       if (loaded) {
-        // Second load: the frame navigated away from its initial document
-        // (CSP navigate-to is deprecated/unsupported in Firefox, so this
-        // host-side detection is the enforcement). Terminate the frame so
-        // it cannot keep running or exfiltrate further; data already sent
-        // in the navigation URL cannot be recalled, which is why secrets
-        // require explicit grants in the first place.
+        // Teardown after unexpected loads is a fallback. In strict workspace
+        // mode the parent guard already enforces frame-src before dispatch.
         terminated=true;
         abort.abort();
         clearTimeout(timer);
@@ -106,8 +104,13 @@ function ToolPanelMount({client,tr,locale,workspace,onClose,onDirty,onSelect,sel
           setStatus(secret?tr('ui.secrets.'+secret[1],{name:secret[2]}):error.message);}});
     };
     let blobUrl=null;
-    if(selected.workspaceManifest && selected.sandbox!==false) {
-      pluginFrameBlobUrl(abort.signal).then(blob=>{
+    const guardNavigation=event=>{
+      if(event.source===frame.current?.contentWindow && event.origin===location.origin &&
+         event.data?.type==='wasm-agent-plugin-guard-navigated')navigation.current?.();
+    };
+    if(strict) {
+      addEventListener('message',guardNavigation);
+      pluginFrameBlobUrl(abort.signal,!instance,selected.name).then(blob=>{
         if(abort.signal.aborted)return URL.revokeObjectURL(blob);
         blobUrl=blob;
         setFrameSrc(blob);
@@ -121,6 +124,7 @@ function ToolPanelMount({client,tr,locale,workspace,onClose,onDirty,onSelect,sel
     return()=>{
       clearTimeout(timer);
       abort.abort();
+      if(strict)removeEventListener('message',guardNavigation);
       if(blobUrl)URL.revokeObjectURL(blobUrl);
       navigation.current=null;
       connection.close();
@@ -145,8 +149,8 @@ function ToolPanelMount({client,tr,locale,workspace,onClose,onDirty,onSelect,sel
   const strict=selected.workspaceManifest && selected.sandbox!==false;
   const src=strict ? frameSrc : url.href;
   const pluginFrame=src&&<iframe ref={frame} src={src} title={title}
-    referrerPolicy="no-referrer" sandbox={selected.builtin?undefined:selected.workspaceManifest&&selected.sandbox===false?'allow-scripts allow-same-origin':'allow-scripts'}
-    allow={selected.builtin?undefined:instance?"cross-origin-isolated; clipboard-read 'none'; clipboard-write 'none'; camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'":"cross-origin-isolated; clipboard-read; clipboard-write; camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'"}
+    referrerPolicy="no-referrer" sandbox={selected.builtin||strict?undefined:selected.workspaceManifest&&selected.sandbox===false?'allow-scripts allow-same-origin':'allow-scripts'}
+    allow={selected.builtin?undefined:pluginFrameAllow(!instance)}
     onLoad={event=>{if(event.currentTarget===frame.current)navigation.current?.();}}/>;
   return <section className={visible?'workspace-editor-panel':undefined} hidden={!visible} aria-label={title}>
     <div className="workspace-editor-toolbar">

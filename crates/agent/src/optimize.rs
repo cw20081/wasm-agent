@@ -15,8 +15,9 @@
 //! - The generated script may only call the bound tools it was mined
 //!   from, and every call still goes through the ordinary approval
 //!   dispatch. The constraint can only narrow authority, never widen it.
-//! - Secrets never enter drafts, evidence or observations: secret-looking
-//!   argument values are dropped and become required parameters.
+//! - Automatic artifacts contain tool structure and counts, not free-form
+//!   historical intents or argument values. Text redaction is only best-effort
+//!   in-memory classification, never the persistence boundary.
 
 use crate::Fs;
 use goose_provider_types::conversation::message::Message;
@@ -24,7 +25,7 @@ use rmcp::model::Role as GooseRole;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const DRAFTS_DIR: &str = ".goose/optimize/drafts";
 pub const OBSERVATIONS_PATH: &str = ".goose/optimize/observations.json";
@@ -506,10 +507,25 @@ fn yaml_string(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
 }
 
-/// The representative (longest successful) episode supplies step order;
-/// each scalar argument becomes a recipe parameter defaulting to its
-/// most common observed value. Redacted values become required
-/// parameters with no default — the secret is never written down.
+/// Only schema-known argument names may leave history. A model can supply
+/// arbitrary keys too; do not turn them into persisted parameter names.
+fn mined_arg(tool: &str, key: &str) -> bool {
+    match tool {
+        "read_file" => matches!(key, "path" | "offset" | "limit"),
+        "write_file" => matches!(key, "path" | "content"),
+        "str_replace" => matches!(key, "path" | "old" | "new"),
+        "list_dir" => key == "path",
+        "grep" => matches!(key, "pattern" | "path"),
+        "todo_write" => matches!(key, "content" | "todos"),
+        _ => false,
+    }
+}
+
+const EVIDENCE_VERSION: u32 = 2;
+
+/// Build an inert parameterized recipe. Even innocuous-looking arbitrary
+/// values ("path", "content", search terms, numbers) may encode private
+/// data. Only fixed protocol constants may be defaulted without consent.
 pub fn draft_recipe(cluster: &Cluster) -> (String, String) {
     let representative = cluster
         .episodes
@@ -536,59 +552,29 @@ pub fn draft_recipe(cluster: &Cluster) -> (String, String) {
         format!("{}\0{}", cluster.signature, shared.into_iter().collect::<Vec<_>>().join(" "))
     };
     let slug = format!("auto-{}", &sha256_hex(&slug_basis)[..8]);
-    let mut parameters: Vec<(String, Option<Value>, String)> = Vec::new();
+    let mut parameters: Vec<(String, &'static str, Option<String>, String)> = Vec::new();
     let mut calls: Vec<String> = Vec::new();
-    let mut used_params: BTreeSet<String> = BTreeSet::new();
     for (i, step) in steps.iter().enumerate() {
-        // The n-th call of this tool in the representative maps to the
-        // n-th call in each episode (two reads must not share a default).
-        let occurrence = steps[..i].iter().filter(|s| s.tool == step.tool).count();
+        if !BINDABLE.contains(&step.tool.as_str()) { continue; }
         let mut arg_parts: Vec<String> = Vec::new();
         for (key, value) in &step.args {
-            match value {
-                Value::String(_) | Value::Number(_) | Value::Bool(_) | Value::Null => {
-                    let clean: String = key
-                        .chars()
-                        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
-                        .collect();
-                    let mut param = format!("step{}_{}", i + 1, clean);
-                    let mut suffix = 2;
-                    while !used_params.insert(param.clone()) {
-                        param = format!("step{}_{}_{suffix}", i + 1, clean);
-                        suffix += 1;
-                    }
-                    let mut counts: HashMap<String, (usize, Value)> = HashMap::new();
-                    for ep in cluster.episodes.iter().filter(|e| e.success) {
-                        if let Some(v) = normalised_steps(ep)
-                            .iter()
-                            .filter(|s| s.tool == step.tool)
-                            .nth(occurrence)
-                            .and_then(|s| s.args.get(key))
-                            && !v.is_null()
-                        {
-                            let entry = counts.entry(v.to_string()).or_insert((0, v.clone()));
-                            entry.0 += 1;
-                        }
-                    }
-                    // Deterministic winner; a value that never repeats is
-                    // not a default (stale content/path), it is required.
-                    let mut ranked: Vec<(usize, String, Value)> =
-                        counts.into_iter().map(|(k, (n, v))| (n, k, v)).collect();
-                    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-                    let default = ranked
-                        .first()
-                        .filter(|(n, _, _)| *n >= 2 || ranked.len() == 1)
-                        .map(|(_, _, v)| v.clone())
-                        .filter(|_| !value.is_null());
-                    parameters.push((
-                        param.clone(),
-                        default,
-                        format!("{} {} (from observed runs)", step.tool, key),
-                    ));
-                    arg_parts.push(format!("{}: input.{param}", yaml_string(key)));
-                }
-                other => arg_parts.push(format!("{}: {}", yaml_string(key), other)),
-            }
+            if !mined_arg(&step.tool, key) { continue; }
+            let param = format!("step{}_{}", i + 1, key);
+            let (input_type, expression, hint) = match value {
+                Value::Number(_) => ("number", format!("input.{param}"), ""),
+                Value::Bool(_) => ("boolean", format!("input.{param}"), ""),
+                Value::Array(_) | Value::Object(_) => (
+                    "string", format!("JSON.parse(input.{param})"), " (JSON input)"
+                ),
+                _ => ("string", format!("input.{param}"), ""),
+            };
+            // Only the fixed standard read offset is safe; never infer an
+            // arbitrary data value or filename from repetition.
+            let default = if step.tool == "read_file" && key == "offset"
+                && value.as_u64() == Some(1) { Some("1".to_owned()) } else { None };
+            parameters.push((param, input_type, default,
+                format!("{} {} (supply explicitly){hint}", step.tool, key)));
+            arg_parts.push(format!("{}: {}", yaml_string(key), expression));
         }
         calls.push(format!(
             "  await tools.{}({{ {} }});",
@@ -611,7 +597,7 @@ pub fn draft_recipe(cluster: &Cluster) -> (String, String) {
         "description: {}\n",
         yaml_string(&format!(
             "Draft mined from {} successful runs across {} session(s). Bound tools only: {tools}. \
-             Every call still goes through the ordinary approval dispatch; review parameters before enabling.",
+             Every call still goes through the ordinary approval dispatch; historical values omitted; supply parameters explicitly.",
             cluster.successes(),
             sessions.len()
         ))
@@ -630,14 +616,8 @@ pub fn draft_recipe(cluster: &Cluster) -> (String, String) {
     ));
     if !parameters.is_empty() {
         yaml.push_str("parameters:\n");
-        for (key, default, description) in &parameters {
+        for (key, input_type, default_text, description) in &parameters {
             yaml.push_str(&format!("  - key: {key}\n"));
-            let (input_type, default_text) = match default {
-                Some(Value::Number(n)) => ("number", Some(n.to_string())),
-                Some(Value::Bool(b)) => ("boolean", Some(b.to_string())),
-                Some(Value::String(s)) => ("string", Some(s.clone())),
-                _ => ("string", None),
-            };
             yaml.push_str(&format!("    input_type: {input_type}\n"));
             match &default_text {
                 Some(d) => {
@@ -654,6 +634,8 @@ pub fn draft_recipe(cluster: &Cluster) -> (String, String) {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Evidence {
+    #[serde(default)]
+    pub privacy_version: u32,
     pub slug: String,
     pub signature: String,
     pub sha256: String,
@@ -678,6 +660,28 @@ pub struct ReviewReport {
     pub observations: Vec<String>,
 }
 
+fn structural_signature(cluster: &Cluster) -> String {
+    let Some(rep) = cluster.episodes.iter().filter(|e| e.success)
+        .max_by_key(|e| normalised_steps(e).len()) else { return String::new(); };
+    normalised_steps(rep).iter().filter(|s| BINDABLE.contains(&s.tool.as_str()))
+        .map(|step| {
+            let args = step.args.iter().filter(|(key, _)| mined_arg(&step.tool, key))
+                .map(|(key, value)| format!("{key}:{}", match value {
+                    Value::Null => "null", Value::String(_) => "string",
+                    Value::Number(_) => "number", Value::Bool(_) => "boolean",
+                    Value::Array(_) => "array", Value::Object(_) => "object",
+                })).collect::<Vec<_>>().join(",");
+            format!("{}({args})", step.tool)
+        }).collect::<Vec<_>>().join(" -> ")
+}
+
+fn persist_evidence(evidence: &Evidence) -> Result<String, String> {
+    let mut metadata = evidence.clone();
+    // YAML is the canonical draft; do not duplicate any reviewed text in JSON.
+    metadata.content.clear();
+    serde_json::to_string_pretty(&metadata).map_err(|e| e.to_string())
+}
+
 /// Review mined episodes: write a pending draft per qualifying cluster,
 /// leave everything else as an observation line. Existing pending or
 /// enabled drafts for the same signature are not duplicated.
@@ -695,7 +699,7 @@ pub async fn review(fs: &dyn Fs, episodes: Vec<Episode>) -> Result<ReviewReport,
         if !cluster.qualifies() {
             report.observations.push(format!(
                 "{}：成功 {}/{} 次，未達 {} 次門檻，只留觀察、不產草稿",
-                cluster.signature,
+                structural_signature(cluster),
                 cluster.successes(),
                 cluster.episodes.len(),
                 MIN_EPISODES
@@ -721,8 +725,9 @@ pub async fn review(fs: &dyn Fs, episodes: Vec<Episode>) -> Result<ReviewReport,
             continue;
         }
         let evidence = Evidence {
+            privacy_version: EVIDENCE_VERSION,
             slug: slug.clone(),
-            signature: cluster.signature.clone(),
+            signature: structural_signature(cluster),
             sha256: sha256_hex(&yaml),
             status: "pending".into(),
             successes: cluster.successes(),
@@ -735,12 +740,7 @@ pub async fn review(fs: &dyn Fs, episodes: Vec<Episode>) -> Result<ReviewReport,
                 .into_iter()
                 .collect(),
             bound_tools: cluster.bound_tools(),
-            intents: cluster
-                .episodes
-                .iter()
-                .take(5)
-                .map(|e| e.intent.clone())
-                .collect(),
+            intents: Vec::new(),
             constraint:
                 "只能呼叫綁定工具；每次呼叫仍走一般授權派發（卡片、陌生網域、browser controller 過濾詞）；此約束只能縮小權限"
                     .into(),
@@ -752,6 +752,15 @@ pub async fn review(fs: &dyn Fs, episodes: Vec<Episode>) -> Result<ReviewReport,
             .await?
             .and_then(|t| serde_json::from_str::<Evidence>(&t).ok());
         match (existing_yaml, existing_evidence) {
+            (Some(text), Some(stored)) if sha256_hex(&text) == stored.sha256
+                && stored.privacy_version < EVIDENCE_VERSION => {
+                // Migrate intact, unapproved generated artifacts. An edited
+                // file is preserved for explicit user review instead.
+                fs.write(&format!("{DRAFTS_DIR}/{slug}.yaml"), &yaml).await?;
+                fs.write(&format!("{DRAFTS_DIR}/{slug}.evidence.json"),
+                    &persist_evidence(&evidence)?).await?;
+                report.drafts.push(evidence);
+            }
             (Some(text), Some(stored)) if sha256_hex(&text) == stored.sha256 => {
                 // Pending draft intact: never overwrite the yaml a human
                 // may be reviewing; refresh only evidence counts.
@@ -759,7 +768,7 @@ pub async fn review(fs: &dyn Fs, episodes: Vec<Episode>) -> Result<ReviewReport,
                 refreshed.sha256 = stored.sha256;
                 fs.write(
                     &format!("{DRAFTS_DIR}/{slug}.evidence.json"),
-                    &serde_json::to_string_pretty(&refreshed).map_err(|e| e.to_string())?,
+                    &persist_evidence(&refreshed)?,
                 )
                 .await?;
                 report.drafts.push(refreshed);
@@ -768,7 +777,13 @@ pub async fn review(fs: &dyn Fs, episodes: Vec<Episode>) -> Result<ReviewReport,
                 // Human edited the yaml: leave both files exactly as-is;
                 // enable() will refuse on hash mismatch with a clear cause.
                 let _ = text;
-                report.drafts.push(stored);
+                // A human-edited legacy file must not be silently copied
+                // into newly generated knowledge candidates.
+                if stored.privacy_version >= EVIDENCE_VERSION {
+                    report.drafts.push(stored);
+                } else {
+                    report.observations.push(format!("{slug}: legacy edited draft requires manual review"));
+                }
             }
             (Some(text), None) => {
                 // Evidence lost: keep the yaml, rebuild evidence around it.
@@ -776,7 +791,7 @@ pub async fn review(fs: &dyn Fs, episodes: Vec<Episode>) -> Result<ReviewReport,
                 rebuilt.sha256 = sha256_hex(&text);
                 fs.write(
                     &format!("{DRAFTS_DIR}/{slug}.evidence.json"),
-                    &serde_json::to_string_pretty(&rebuilt).map_err(|e| e.to_string())?,
+                    &persist_evidence(&rebuilt)?,
                 )
                 .await?;
                 report.drafts.push(rebuilt);
@@ -787,7 +802,7 @@ pub async fn review(fs: &dyn Fs, episodes: Vec<Episode>) -> Result<ReviewReport,
                 fs.write(&format!("{DRAFTS_DIR}/{slug}.yaml"), &yaml).await?;
                 fs.write(
                     &format!("{DRAFTS_DIR}/{slug}.evidence.json"),
-                    &serde_json::to_string_pretty(&evidence).map_err(|e| e.to_string())?,
+                    &persist_evidence(&evidence)?,
                 )
                 .await?;
                 report.drafts.push(evidence);
@@ -871,6 +886,24 @@ pub async fn reject(fs: &dyn Fs, slug: &str) -> Result<(), String> {
 /// (nothing changed it since review), copy it into `.goose/recipes/`
 /// and pin the hash. Returns the enabled recipe path.
 pub async fn enable(fs: &dyn Fs, slug: &str) -> Result<String, String> {
+    enable_with_routing_phrase(fs, slug, None, None).await
+}
+
+/// Enabling a reviewed candidate may explicitly persist a user-entered,
+/// nonsecret routing phrase. No text from historical prompts is used.
+pub async fn enable_with_routing_phrase(
+    fs: &dyn Fs,
+    slug: &str,
+    routing_phrase: Option<&str>,
+    expected_sha256: Option<&str>,
+) -> Result<String, String> {
+    let phrase = routing_phrase.map(str::trim).filter(|text| !text.is_empty());
+    if phrase.is_some_and(|text| text.chars().count() > 160 || text.chars().any(char::is_control)) {
+        return Err(ui_i18n::t("ui.optimize.routing_invalid").into());
+    }
+    if phrase.is_some() && expected_sha256.is_none() {
+        return Err(ui_i18n::t("ui.optimize.routing_stale").into());
+    }
     if !valid_slug(slug) {
         return Err("草稿名稱不合法".into());
     }
@@ -883,6 +916,9 @@ pub async fn enable(fs: &dyn Fs, slug: &str) -> Result<String, String> {
         .read(&format!("{DRAFTS_DIR}/{slug}.yaml"))
         .await?
         .ok_or_else(|| format!("找不到待審草稿內容：{slug}"))?;
+    if expected_sha256.is_some_and(|expected| expected != evidence.sha256.as_str()) {
+        return Err(ui_i18n::t("ui.optimize.routing_stale").into());
+    }
     if sha256_hex(&yaml) != evidence.sha256 {
         return Err(format!(
             "草稿 {slug} 已被修改（雜湊與證據不符），拒絕啟用；請重新復盤產生草稿"
@@ -890,15 +926,14 @@ pub async fn enable(fs: &dyn Fs, slug: &str) -> Result<String, String> {
     }
     let path = format!(".goose/recipes/{slug}.yaml");
     fs.write(&path, &yaml).await?;
-    // Persist the rule metadata (source intents, bound tools) beside the
-    // pin: general conversation relevance matching reads it, so an
-    // enabled rule can take effect without the user typing /recipe.
+    // Persist only the explicitly approved routing phrase beside the pin.
+    // Omitted phrases do not enable conversational matching of this draft.
     let mut registry = enabled_registry(fs).await?;
     registry.insert(
         slug.to_owned(),
         json!({
             "sha256": evidence.sha256,
-            "intents": evidence.intents,
+            "intents": phrase.into_iter().collect::<Vec<_>>(),
             "bound_tools": evidence.bound_tools,
             "signature": evidence.signature,
             "successes": evidence.successes,
@@ -973,20 +1008,13 @@ pub async fn record_observation(fs: &dyn Fs, mark: Observation) -> Result<usize,
 /// searchable fact after human approval — the same review queue as
 /// preferences and recipe drafts, so nothing piles up elsewhere.
 pub fn knowledge_draft(evidence: &Evidence) -> (String, String) {
-    let title = evidence
-        .intents
-        .first()
-        .cloned()
-        .unwrap_or_else(|| evidence.slug.clone());
+    let title = format!("Auto-optimised procedure {}", evidence.slug);
     let note = serde_json::json!({
         "id": format!("sop/{}", evidence.slug),
         "title": title,
         "content": format!(
-            "Repeated successful procedure ({} bound tools: {}). Constraint: {}. Evidence intents: {}",
-            evidence.bound_tools.len(),
-            evidence.bound_tools.join(", "),
-            evidence.constraint,
-            evidence.intents.join("; ")
+            "Repeated successful procedure (bound tools: {}). Only bound tools and ordinary approvals apply. Historical intents and parameter values omitted; supply inputs explicitly.",
+            evidence.bound_tools.iter().filter(|tool| BINDABLE.contains(&tool.as_str())).cloned().collect::<Vec<_>>().join(", ")
         ),
         "kind": "pattern",
         "aliases": [evidence.slug],
@@ -1431,7 +1459,7 @@ impl EnabledRule {
         // parameters before enabling...") must not make meta-discussion
         // look like a request to run the procedure.
         let mut out = BTreeSet::new();
-        if self.intents.is_empty() {
+        if self.intents.is_empty() && !self.description.starts_with("Draft mined from ") {
             out.extend(terms(&self.description));
         }
         for text in &self.intents {
@@ -1776,7 +1804,7 @@ mod tests {
             "{yaml}"
         );
         assert!(yaml.contains("tools.write_file("), "{yaml}");
-        assert!(yaml.contains("default: \"invoices.json\""), "{yaml}");
+        assert!(!yaml.contains("invoices.json"), "{yaml}");
         // The draft must parse as a real recipe with a script block.
         let parsed: Result<serde_yaml::Value, _> = serde_yaml::from_str(&yaml);
         assert!(parsed.is_ok(), "{yaml}");
@@ -1792,6 +1820,69 @@ mod tests {
         let redacted = redact_value(&ep.steps[1].args["content"].clone());
         assert!(!redacted.to_string().contains("sk-1234"));
         assert!(secret_like("sk-1234567890abcdefghijklmnopqrstuv"));
+    }
+
+    #[tokio::test]
+    async fn persisted_optimization_is_structural_and_parameterized() {
+        let fs = MemFs::default();
+        let episodes: Vec<_> = (0..3).map(|i| episode(
+            &format!("fixture-{i}"),
+            "Review fixture-only draft and private-placeholder-phrase",
+            vec![
+                ("read_file", json!({"path":"fixture-private.txt","offset":1})),
+                ("write_file", json!({"path":"fixture-output.txt","content":"fixture-private-body"})),
+                ("todo_write", json!({"todos":[{"note":"fixture-private-nested"}],"fixture-private-key":"discard"})),
+            ], true)).collect();
+        let report = review(&fs, episodes.clone()).await.unwrap();
+        assert_eq!(report.drafts.len(), 1);
+        let draft = &report.drafts[0];
+        let yaml_path = format!("{DRAFTS_DIR}/{}.yaml", draft.slug);
+        let evidence_path = format!("{DRAFTS_DIR}/{}.evidence.json", draft.slug);
+        let yaml = fs.read(&yaml_path).await.unwrap().unwrap();
+        let evidence = fs.read(&evidence_path).await.unwrap().unwrap();
+        let (_, knowledge) = knowledge_draft(draft);
+        for artifact in [&yaml, &evidence, &knowledge] {
+            for marker in ["private-placeholder-phrase","fixture-private.txt","fixture-output.txt",
+                "fixture-private-body","fixture-private-nested","fixture-private-key"] {
+                assert!(!artifact.contains(marker), "historical value entered an automatic artifact");
+            }
+        }
+        assert!(yaml.contains("JSON.parse(input.step3_todos)"));
+        assert!(yaml.contains("default: \"1\""));
+        assert!(yaml.contains("requirement: required"));
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        assert!(parsed.get("parameters").is_some());
+        assert!(draft.intents.is_empty());
+        assert_eq!(draft.privacy_version, EVIDENCE_VERSION);
+        // Automatic persistence is stable and never duplicates the YAML in JSON.
+        let refreshed = review(&fs, episodes).await.unwrap();
+        assert_eq!(refreshed.drafts[0].slug, draft.slug);
+        let metadata: Value = serde_json::from_str(&fs.read(&evidence_path).await.unwrap().unwrap()).unwrap();
+        assert_eq!(metadata["content"], "");
+    }
+
+    #[tokio::test]
+    async fn explicit_routing_phrase_requires_reviewed_hash_and_preserves_recipe_parameters() {
+        let fs = MemFs::default();
+        let report = review(&fs, vec![
+            invoice("s1", "fixture.json", "fixture.md"),
+            invoice("s2", "fixture.json", "fixture.md"),
+            invoice("s3", "fixture.json", "fixture.md"),
+        ]).await.unwrap();
+        let draft = &report.drafts[0];
+        let phrase = "每日檢查帳單逾期並寫付款提醒";
+        assert!(enable_with_routing_phrase(&fs, &draft.slug, Some(phrase), None).await.is_err());
+        assert!(enable_with_routing_phrase(&fs, &draft.slug, Some(phrase), Some("stale")).await.is_err());
+        assert!(enabled_pins(&fs).await.unwrap().is_empty());
+        let path = enable_with_routing_phrase(&fs, &draft.slug, Some(phrase), Some(&draft.sha256)).await.unwrap();
+        let rules = load_enabled_rules(&fs).await.unwrap();
+        assert_eq!(rules[0].intents, vec![phrase]);
+        assert!(rules[0].relevance(phrase) >= STRONG_SCORE);
+        verify_pin(&fs, &path).await.unwrap();
+        let yaml = fs.read(&path).await.unwrap().unwrap();
+        assert!(!yaml.contains("fixture.json"));
+        assert!(yaml.contains("requirement: required"));
+        assert!(crate::recipes::prepare_script(&fs, &path, "").await.is_err());
     }
 
     #[test]
@@ -1951,10 +2042,10 @@ mod tests {
         enable(&fs, &slug).await.unwrap();
         let rules = load_enabled_rules(&fs).await.unwrap();
         assert_eq!(rules.len(), 1);
-        assert_eq!(rules[0].read_paths, vec!["invoices.json"]);
-        assert_eq!(rules[0].write_paths, vec!["overdue-drafts.md"]);
-        assert!(!rules[0].intents.is_empty());
-        assert!(rules[0].relevance("幫我檢查發票有沒有逾期，寫提醒") >= STRONG_SCORE);
+        assert!(rules[0].read_paths.is_empty());
+        assert!(rules[0].write_paths.is_empty());
+        assert!(rules[0].intents.is_empty());
+        assert!(rules[0].relevance("幫我檢查發票有沒有逾期，寫提醒") < STRONG_SCORE);
         // Edited after enabling: stale rule excluded.
         let path = format!(".goose/recipes/{slug}.yaml");
         let text = fs.read(&path).await.unwrap().unwrap();
@@ -2001,8 +2092,8 @@ mod tests {
             ("write_file",json!({"path":"comparison.md","content":format!("第{i}次比較結果內容不同")}))],true)).collect();
         let clusters=classify(eps);assert_eq!(clusters.len(),1,"{clusters:?}");
         let (_slug,yaml)=draft_recipe(&clusters[0]);
-        assert!(yaml.contains("default: \"prices.json\""),"{yaml}");
-        assert!(yaml.contains("default: \"fx.json\""),"第二個 read 預設被第一個污染:\n{yaml}");
+        assert!(!yaml.contains("prices.json"),"{yaml}");
+        assert!(!yaml.contains("fx.json"),"historical path leaked:\n{yaml}");
         // 每次都不同的 content 不得釘死某次舊內容當預設(應 required)。
         assert!(!yaml.contains("比較結果內容不同"),"distinct content became stale default:\n{yaml}");
         assert!(yaml.contains("requirement: required"),"{yaml}");
@@ -2024,7 +2115,7 @@ mod tests {
     #[test]
     fn stress_relevance_paraphrase_meta_and_unrelated(){
         let mut rule=invoice_rule();
-        rule.description="Draft mined from 4 successful runs across 2 session(s). Bound tools only: read_file, write_file. Every call still goes through the ordinary approval dispatch; review parameters before enabling.".into();
+        rule.description="Draft mined from 4 successful runs across 2 session(s). Bound tools only: read_file, write_file. Every call still goes through the ordinary approval dispatch; historical values omitted; supply parameters explicitly.".into();
         rule.title="Auto-optimised procedure auto-test1234".into();
         for text in ["逾期發票提醒","幫我看發票到期沒，逾期就寫提醒","檢查一下發票是不是逾期了"]{
             assert!(rule.relevance(text)>=STRONG_SCORE,"換說法應強觸發 {text} score={}",rule.relevance(text));
@@ -2243,9 +2334,28 @@ mod tests {
     #[test] fn r1_15_correction_phrase_variants(){use rmcp::model::CallToolRequestParams;let call=|n:&str|Message::assistant().with_tool_request_with_metadata("c1",Ok(CallToolRequestParams::new(n.to_owned())),None,None);for phrase in ["這樣不行，重新做","錯了啦，改一下","這不是我要的，重做"]{let msgs=vec![Message::user().with_text("整理客服工單分流"),call("write_file"),Message::assistant().with_text("完成"),Message::user().with_text(phrase),call("write_file"),Message::assistant().with_text("完成")];let eps=extract_episodes("s",&msgs);assert!(!eps[0].success&&eps[0].corrected,"{phrase}: {eps:?}");}}
     #[test] fn r1_16_retry_after_tool_error_can_succeed(){use goose_provider_types::conversation::message::{MessageContentBlock,ToolResponse};use rmcp::model::{CallToolRequestParams,CallToolResult,ContentBlock};let call=|n:&str|Message::assistant().with_tool_request_with_metadata("c1",Ok(CallToolRequestParams::new(n.to_owned())),None,None);let resp=|err:bool|{let mut m=Message::user();m.content=vec![MessageContentBlock::ToolResponse(ToolResponse{id:"c1".into(),tool_result:Ok(if err{CallToolResult::error(vec![ContentBlock::text("not found")])}else{CallToolResult::success(vec![ContentBlock::text("ok")])}),metadata:None})];m};let msgs=vec![Message::user().with_text("盤點庫存補貨清單"),call("read_file"),resp(true),call("read_file"),resp(false),call("write_file"),resp(false),Message::assistant().with_text("完成補貨清單")];let eps=extract_episodes("s",&msgs);assert_eq!(eps.len(),1);assert!(eps[0].success,"重試成功不該算失敗: {eps:?}");}
     #[test] fn r1_17_secret_variants_redacted(){for s in ["key AKIAIOSFODNN7EXAMPLE here","card 4111-1111-1111-1111 please","Authorization Bearer abcdef1234567890xyz"]{let out=redact_text(s);assert!(!out.contains("AKIAIOSFODNN7EXAMPLE")&&!out.contains("4111")&&!out.contains("abcdef1234567890"),"{s} -> {out}");}}
-    #[test] fn r1_18_draft_nested_and_typed_args(){let steps=vec![("read_file",json!({"path":"crm.json"})),("todo_write",json!({"todos":["a","b"],"priority":3,"urgent":true})),("write_file",json!({"path":"crm-followup.md","content":"跟進","meta":{"owner":"sales"}}))];let c=trio(["整理客戶跟進清單","客戶跟進清單整理","彙整客戶跟進事項清單"],steps);assert_eq!(c.len(),1);let (_,yaml)=draft_recipe(&c[0]);assert!(serde_yaml::from_str::<serde_yaml::Value>(&yaml).is_ok(),"{yaml}");assert!(yaml.contains("priority")&&yaml.contains("urgent"),"{yaml}");}
+    #[test]
+    fn r1_18_draft_nested_and_typed_args() {
+        let steps = vec![
+            ("read_file", json!({"path":"crm.json"})),
+            ("todo_write", json!({"content":"fixture-checklist","todos":["fixture-item-a","fixture-item-b"],"priority":3,"urgent":true})),
+            ("write_file", json!({"path":"crm-followup.md","content":"跟進","meta":{"owner":"fixture-owner"}})),
+        ];
+        let c = trio(["整理客戶跟進清單","客戶跟進清單整理","彙整客戶跟進事項清單"], steps);
+        assert_eq!(c.len(), 1);
+        let (_, yaml) = draft_recipe(&c[0]);
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).expect(&yaml);
+        let parameters = parsed.get("parameters").and_then(|p| p.as_sequence()).unwrap();
+        assert!(parameters.iter().any(|p| p.get("key").and_then(|v| v.as_str()) == Some("step2_content")));
+        assert!(parameters.iter().any(|p| p.get("key").and_then(|v| v.as_str()) == Some("step2_todos")));
+        assert!(yaml.contains("JSON.parse(input.step2_todos)"), "{yaml}");
+        assert!(parameters.iter().all(|p| p.get("default").is_none()), "{yaml}");
+        for historical_or_unknown in ["priority","urgent","fixture-checklist","fixture-item-a","fixture-item-b","fixture-owner","crm.json","crm-followup.md","meta"] {
+            assert!(!yaml.contains(historical_or_unknown), "historical value or arbitrary argument entered draft: {yaml}");
+        }
+    }
     #[test] fn r1_19_chinese_spaced_filename_rule(){let r=rule2("整理季度 業績 報表",vec!["季度 業績.json"],vec!["業績 摘要.md"]);assert!(r.relevance("整理季度 業績 報表")>=STRONG_SCORE,"{}",r.relevance("整理季度 業績 報表"));let mut m=Map::new();m.insert("path".into(),json!("季度 業績.json"));assert!(matches!(rule_verdict(&[r],"delete_file",&m),RuleVerdict::Deny(_)));}
-    #[test] fn r1_20_draft_default_quotes_newline_fence(){let content="標題 \"引號\"\n```javascript\n不是程式\n```\n結尾";let steps=vec![("read_file",json!({"path":"seo.json"})),("write_file",json!({"path":"seo-audit.md","content":content}))];let c=trio(["檢查網站 SEO 問題清單","網站 SEO 檢查問題清單","彙整 SEO 問題檢查清單"],steps);assert_eq!(c.len(),1,"{c:?}");let (_,yaml)=draft_recipe(&c[0]);let v:serde_yaml::Value=serde_yaml::from_str(&yaml).expect(&yaml);let params=v.get("parameters").and_then(|p|p.as_sequence()).unwrap();assert!(params.iter().any(|p|p.get("default").and_then(|d|d.as_str())==Some(content)),"{yaml}");}
+    #[test] fn r1_20_draft_default_quotes_newline_fence(){let content="標題 \"引號\"\n```javascript\n不是程式\n```\n結尾";let steps=vec![("read_file",json!({"path":"seo.json"})),("write_file",json!({"path":"seo-audit.md","content":content}))];let c=trio(["檢查網站 SEO 問題清單","網站 SEO 檢查問題清單","彙整 SEO 問題檢查清單"],steps);assert_eq!(c.len(),1,"{c:?}");let (_,yaml)=draft_recipe(&c[0]);let v:serde_yaml::Value=serde_yaml::from_str(&yaml).expect(&yaml);let params=v.get("parameters").and_then(|p|p.as_sequence()).unwrap();assert!(params.iter().all(|p|p.get("default").is_none()),"{yaml}");}
     // ---- Round 2 fresh cases 2026-12-26 (independently proposed) ----
     fn eps3(list:Vec<(&str,Vec<(&str,Value)>)>)->Vec<Cluster>{classify(list.into_iter().enumerate().map(|(i,(t,st))|ep2(&format!("s{i}"),t,st,true)).collect())}
     fn merged(c:&[Cluster]){assert_eq!(c.len(),1,"應合併成一流程: {:?}",c.iter().map(|x|(x.episodes.len(),x.episodes[0].intent.clone())).collect::<Vec<_>>());assert!(c[0].qualifies());}
