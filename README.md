@@ -360,4 +360,4 @@ Authoritative version sources: `extension/manifest.json`, the userscript
 
 ## License
 
-[Apache License 2.0](LICENSE). Third-party attributions are in [NOTICE](NOTICE).
+[GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0-only). Third-party components retain their original licenses; attributions and details are in [NOTICE](NOTICE).
