@@ -94,7 +94,8 @@ Reply in the user's language. \
 For substantial work with multiple objectives, use task_plan before acting. Give each objective a \
 clear acceptance condition and order its dependencies. Dispatch independent read-only workspace research \
 together. Handle changes, browser work, and dependent tasks as lead objectives. Review evidence and mark \
-each objective verified, failed, or still outstanding before the final reply. Use a single operation for \
+each objective verified, failed, or still outstanding before the final reply. \
+For an existing plan call task_plan(action=inspect) first. For each lead objective call task_plan(action=start,id=...) before its work, then task_plan(action=verify,id=...,evidence=...) after checking the actual acceptance condition. Start and verify the prerequisites before beginning dependent work. File creation or a successful tool call alone does not verify an objective. If retrying an interrupted task, inspect existing artifacts first, retain verified work, and use task_plan(action=retry,id=...) to retry cancelled or failed objectives. Do not mark unverified objectives complete. Use a single operation for \
 simple tasks. When the choice is unclear during a turn, optionally ask system_one_choose_tool to select from the \
 available tools for the original request. Narrow to exact tool names or an MCP server, and supply \
 resolved arguments when useful. Recommendations or abstentions leave the decision to you. \
@@ -1473,7 +1474,12 @@ impl Agent {
                 }
             }
         };
-        if stop.is_cancelled() || outcome.is_err() {
+        // GDK reports provider failures as a trailing error in an otherwise successful
+        // state-machine result. Treat those as an interrupted plan too; otherwise
+        // the user sees a running objective long after the failed turn has ended.
+        if stop.is_cancelled() || outcome.is_err()
+            || outcome.as_ref().is_ok_and(|session| trailing_error(&session.conversation).is_some())
+        {
             self.delegations.plan.interrupt_plan().await.map_err(|error| anyhow!(error))?;
         }
         let proposals = self.tools.finish_memory_review();
@@ -2223,6 +2229,102 @@ mod tests {
             map.iter().all(|(k, v)| v.starts_with(&format!("{k}|"))),
             "sealed under its own label"
         );
+    }
+
+    #[tokio::test]
+    async fn provider_failure_interrupts_running_plan_but_preserves_verified_progress_and_files() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct PlannedFailure(AtomicUsize);
+        #[async_trait]
+        impl ModelBackend for PlannedFailure {
+            fn kind(&self) -> llm::ProviderKind { llm::ProviderKind::Anthropic }
+            async fn open(&self, _: &Value) -> Result<LineStream, String> {
+                let step = self.0.fetch_add(1, Ordering::SeqCst);
+                let (name, args) = match step {
+                    0 => ("task_plan", json!({"action":"create","title":"Build app","items":[
+                        {"id":"inventory","goal":"Inspect","accept":"List folder","execution":"lead"},
+                        {"id":"implement","goal":"Implement","accept":"Finish files","execution":"lead","depends_on":["inventory"]},
+                        {"id":"validate","goal":"Validate","accept":"Read files","execution":"lead","depends_on":["implement"]}
+                    ]})),
+                    1 => ("task_plan", json!({"action":"start","id":"inventory"})),
+                    2 => ("task_plan", json!({"action":"verify","id":"inventory","evidence":"Folder inspected."})),
+                    3 => ("task_plan", json!({"action":"start","id":"implement"})),
+                    4 => ("write_file", json!({"path":"index.html","content":"partial implementation"})),
+                    5 => return Err("fixture provider interrupted".into()),
+                    _ => panic!("failed provider was retried"),
+                };
+                let id = format!("plan-{step}");
+                Ok(sse(&[
+                    json!({"type":"message_start","message":{"id":id,"type":"message","role":"assistant","model":"m","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}),
+                    json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":format!("tool-{id}"),"name":name,"input":{}}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":args.to_string()}}),
+                    json!({"type":"content_block_stop","index":0}),
+                    json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":2}}),
+                    json!({"type":"message_stop"}),
+                ]))
+            }
+        }
+        let backend = Arc::new(PlannedFailure(AtomicUsize::new(0)));
+        let fs = Arc::new(crate::MemFs::default());
+        let store = Arc::new(MemoryStore::default());
+        let (agent, _) = Agent::open(backend.clone(), Arc::new(FakeCipher), store.clone(), fs.clone(), "m", "interrupted-build").await;
+        agent.set_mode(crate::GooseMode::Auto);
+        let mut snapshots = Vec::new();
+        let result = agent.send_with("Build the app", &mut |event| {
+            if let AgentEvent::Message(message)=event {
+                if let Some(plan)=Agent::live_task_plan(&message) { snapshots.push(plan.clone()); }
+            }
+        }).await;
+        assert_eq!(result.unwrap_err().to_string(), "fixture provider interrupted");
+        assert_eq!(backend.0.load(Ordering::SeqCst), 6);
+        assert_eq!(fs.read("index.html").await.unwrap().as_deref(), Some("partial implementation"));
+        let plan = serde_json::to_value(agent.task_plan()).unwrap();
+        assert_eq!(plan["items"][0]["status"], "completed");
+        assert_eq!(plan["items"][1]["status"], "cancelled");
+        assert_eq!(plan["items"][2]["status"], "pending");
+        assert_eq!(snapshots.last().unwrap(), &plan);
+        // Reopening restores exactly these truthful statuses.
+        let (reloaded, warning) = Agent::open(backend, Arc::new(FakeCipher), store, fs, "m", "interrupted-build").await;
+        assert!(warning.is_none());
+        assert_eq!(serde_json::to_value(reloaded.task_plan()).unwrap(), plan);
+    }
+
+    #[tokio::test]
+    async fn output_limit_is_actionable_without_retrying_or_executing_partial_tools() {
+        struct Limited {
+            calls: std::sync::atomic::AtomicUsize,
+            fixture: &'static str,
+        }
+        #[async_trait]
+        impl ModelBackend for Limited {
+            fn kind(&self) -> llm::ProviderKind { llm::ProviderKind::OpenAi }
+            async fn open(&self, _: &Value) -> Result<LineStream, String> {
+                let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if n != 0 { return Err("unexpected second provider request".into()); }
+                // Replay the observed shape: 330 synthetic reasoning deltas, then one
+                // terminal JSON event and [DONE]. Do not store the user's model output.
+                let frames = self.fixture.split("\n\n").flat_map(|frame| {
+                    let count = if frame.contains("\"reasoning_content\"") { 330 } else { 1 };
+                    std::iter::repeat_n(frame, count)
+                }).flat_map(|frame| [Ok(frame.trim().to_owned()), Ok(String::new())]).collect::<Vec<_>>();
+                Ok(Box::pin(futures::stream::iter(frames)))
+            }
+        }
+        for fixture in [
+            include_str!("../tests/fixtures/openai-reasoning-length.sse"),
+            include_str!("../tests/fixtures/openai-tool-length.sse"),
+        ] {
+            let backend = Arc::new(Limited { calls: Default::default(), fixture });
+            let fs = Arc::new(crate::MemFs::default());
+            fs.write("index.html", "previous revision").await.unwrap();
+            let (agent, _) = Agent::open(backend.clone(), Arc::new(FakeCipher),
+                Arc::new(MemoryStore::default()), fs.clone(), "fixture", "length").await;
+            let result = agent.send("Build an English study app").await;
+            assert!(result.unwrap_err().to_string().contains("WASM_AGENT_MODEL_OUTPUT_LIMIT"));
+            assert_eq!(backend.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            assert_eq!(fs.read("index.html").await.unwrap().as_deref(), Some("previous revision"));
+            assert!(agent.transcript().is_empty(), "failed turn must not be reported as a completed edit");
+        }
     }
 
     #[tokio::test]

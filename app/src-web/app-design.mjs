@@ -1,4 +1,4 @@
-import { readProject } from './app-project.mjs';
+import { isProject, readProject } from './app-project.mjs';
 import { revisionOf } from './app-session.mjs';
 
 // APP.md owns step order and one-based references. Keep localization and
@@ -48,13 +48,17 @@ export function designIndex({ flow, actions, files }, focus) {
   return { focus: index.focus, stepCount: flow.length, read: 'APP.md' };
 }
 
-export function instructions(path, text, project, focus, draft) {
+export function instructions(path, text, project, focus, draft, previousPartial) {
   const lines = [
     '/skill mini-app',
     'Design conversation. Use existing tools. Write only inside ' + path.slice(0, -6) + '.',
     'Destination: ' + path,
-    'Include goals, ordered flow and web files. Write APP.md last. Reply briefly in the user’s language without code or paths.',
+    'Inspect existing partial files before continuing. Write required files first and APP.md last. Re-read the manifest and every include before announcing success. Reply briefly in the user’s language.',
+    'APP.md must contain a ~~~flow fenced JSON array, e.g. [{"kind":"ui","label":"Choose lesson"},{"kind":"result","label":"Show feedback"}], a closing ~~~, and a separate {{include index.html}} line. Optional ~~~actions is a JSON object. Mermaid or prose is not a replacement. Use only real relative files and matched action IDs.',
+    'If a task_plan exists, inspect it on resume. For each pending lead objective start it, perform the work (or inspect the previous partial files), then verify against its acceptance criterion with evidence. Never mark an objective done merely because a file exists; leave unverified objectives incomplete.',
   ];
+  if (previousPartial && previousPartial !== path && isProject(previousPartial)) lines.push(
+    'A previous incomplete build was preserved under '+previousPartial.slice(0,-6)+'. Read it only as a reference. Check its files against the request; carry verified changes into the new destination. Never write into the preserved folder.');
   if (draft) lines.push(
     'Before writing implementation files, write this turn’s plan to '+draft+'. Use title, goals, and the same validated flow/actions fences as APP.md, without includes. Update this plan when design changes; the host renders workflow and architecture from declarations while you build. The final APP.md remains canonical. For a planned MCP call use a tool step with target "mcp_call_tool: server/tool" and its enclosing action if known. Do not claim execution from plan declarations.',
   );

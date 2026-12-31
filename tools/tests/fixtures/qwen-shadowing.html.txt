@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <title>TOEIC Office, Shopping, IELTS Travel</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 20px;
+        }
+        h1 {
+            text-align: center;
+        }
+        .content {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+        .option {
+            padding: 10px;
+            border: 1px solid #ccc;
+            cursor: pointer;
+        }
+        .option:hover {
+            background-color: #f0f0f0;
+        }
+        .sentence {
+            padding: 10px;
+            border: 1px solid #ccc;
+            margin-bottom: 20px;
+        }
+        .sentence:hover {
+            background-color: #f0f0f0;
+        }
+        button {
+            padding: 10px 20px;
+            margin-top: 20px;
+            cursor: pointer;
+        }
+        button:hover {
+            background-color: #ddd;
+        }
+        .transcript {
+            margin-top: 20px;
+        }
+        .compare {
+            margin-top: 20px;
+        }
+        .word-correction {
+            margin-top: 20px;
+        }
+    </style>
+</head>
+<body>
+
+<h1>TOEIC Office, Shopping, IELTS Travel</h1>
+
+<div class="content">
+    <button class="option" onclick="selectOption('TOEIC office')">TOEIC office</button>
+    <button class="option" onclick="selectOption('TOEIC shopping')">TOEIC shopping</button>
+    <button class="option" onclick="selectOption('IELTS travel')">IELTS travel</button>
+</div>
+
+<div class="sentence" id="selectedSentence">
+    <p id="selectedSentenceText"></p>
+</div>
+
+<button onclick="awaitWasmAgentVoice.speak('TOEIC office')">Listen</button>
+<button onclick="awaitWasmAgentVoice.listen('TOEIC office')">Repeat</button>
+
+<div class="transcript" id="transcript">
+    <p id="transcriptText"></p>
+</div>
+
+<div class="compare" id="compare">
+    <p id="compareText"></p>
+</div>
+
+<div class="word-correction" id="wordCorrection">
+    <p id="wordCorrectionText"></p>
+</div>
+
+<script>
+    function selectOption(option) {
+        document.getElementById('selectedSentenceText').textContent = option;
+        document.getElementById('selectedSentence').textContent = option;
+        document.getElementById('transcriptText').textContent = option;
+        document.getElementById('compareText').textContent = option;
+        document.getElementById('wordCorrectionText').textContent = option;
+    }
+
+    function awaitWasmAgentVoice(speak) {
+        const voice = new Promise((resolve) => {
+            wasmAgentVoice.speak(speak, {lang:"en-US"});
+            resolve();
+        });
+        return voice;
+    }
+
+    function awaitWasmAgentVoiceListen(speak) {
+        const voice = new Promise((resolve) => {
+            wasmAgentVoice.listen(speak, {lang:"en-US"});
+            resolve();
+        });
+        return voice;
+    }
+
+    function getNormalizedText(text) {
+        return text.toLowerCase();
+    }
+
+    function compareNormalizedText(normalizedText, selectedText) {
+        const normalized = getNormalizedText(selectedText);
+        const normalizedText = getNormalizedText(normalizedText);
+        return normalizedText === normalized ? "No change" : "Change";
+    }
+
+    function getWordCorrections(text) {
+        return text.split(/\s+/).map(word => word.toLowerCase()).join(' ');
+    }
+
+    function displayTranscript() {
+        document.getElementById('transcriptText').textContent = 'Transcript: ' + selectedText;
+    }
+
+    function displayCompare() {
+        document.getElementById('compareText').textContent = compareNormalizedText(normalizedText, selectedText);
+    }
+
+    function displayWordCorrections() {
+        document.getElementById('wordCorrectionText').textContent = getWordCorrections(selectedText);
+    }
+</script>
+
+</body>
+</html>

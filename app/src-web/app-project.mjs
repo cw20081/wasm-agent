@@ -34,26 +34,56 @@ export async function workspaceProjects(client) {
   return items;
 }
 
-export async function readProject(client, path) {
+export class DesignOutputError extends Error {
+  constructor(key, file, partial=false) {
+    super('ui.project.' + key); this.key=key; this.file=file; this.partial=partial;
+  }
+}
+// A failed read alone does not prove a file is missing. Confirm using the
+// containing directory and the same workspace context.
+async function designFile(client, base, file, context) {
+  if (!relative.test(file)) throw new DesignOutputError('manifestInvalid');
+  const path=base+file;
+  let part;
+  try { part=await editor(client,'read',path); }
+  catch {
+    let parent;
+    try { parent=await editor(client,'list',path.slice(0,path.lastIndexOf('/'))); } catch {}
+    const name=path.slice(path.lastIndexOf('/')+1);
+    if (Array.isArray(parent?.entries) && (context===undefined || parent.context===context) &&
+        !parent.entries.some(([entry,dir])=>entry===name && !dir))
+      throw new DesignOutputError(file==='APP.md'?'manifestMissing':'includeMissing',file,file!=='APP.md'||parent.entries.some(([,dir])=>!dir));
+    throw new DesignOutputError('outputUnreadable');
+  }
+  if (context!==undefined && context!==part.context) throw new DesignOutputError('outputUnreadable');
+  return part;
+}
+export async function readProject(client, path, diagnose=false) {
   if (!isProject(path)) throw Error();
   const base = path.slice(0, path.lastIndexOf('/') + 1);
-  const main = await editor(client, 'read', path);
+  const read=(file,ctx)=>diagnose ? designFile(client,base,file,ctx) : editor(client,'read',base+file);
+  const main = await read('APP.md');
   const files = { 'APP.md': main.content };
-  const project = await assemble(main.content, async (file) => {
-    const part = await editor(client, 'read', base + file);
-    if (part.context !== main.context) throw Error();
-    files[file] = part.content;
-    return part.content;
-  });
-  let total = 0;
-  for (const { kind, value } of project.actions.values()) {
-    if (kind !== 'recipe' || installedRecipe.test(value) || Object.hasOwn(files, value)) continue;
-    check(Object.keys(files).length < 65);
-    const part = await editor(client, 'read', base + value);
-    check(part.context === main.context && (total += part.content.length) <= 1048576);
-    files[value] = part.content;
+  try {
+    const project = await assemble(main.content, async (file) => {
+      const part = await read(file,main.context);
+      if (part.context !== main.context) throw Error();
+      files[file] = part.content;
+      return part.content;
+    });
+    let total = 0;
+    for (const { kind, value } of project.actions.values()) {
+      if (kind !== 'recipe' || installedRecipe.test(value) || Object.hasOwn(files, value)) continue;
+      check(Object.keys(files).length < 65);
+      const part = await read(value,main.context);
+      check(part.context === main.context && (total += part.content.length) <= 1048576);
+      files[value] = part.content;
+    }
+    return { ...project, files };
+  } catch (cause) {
+    if (diagnose && !(cause instanceof DesignOutputError)) throw new DesignOutputError('manifestInvalid',undefined,true);
+    throw cause;
   }
-  return { ...project, files };
 }
 
 function check(value) {

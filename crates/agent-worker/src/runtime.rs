@@ -1673,6 +1673,7 @@ impl Runtime {
             runtime.peer.notify(
                 "_wasm_agent/model_route",
                 json!({
+                    "sessionId": agent.id(),
                     "profileName": resolved["profileName"],
                     "model": resolved["config"]["model"],
                     "category": resolved["category"],
@@ -1776,7 +1777,11 @@ impl Runtime {
                 .as_ref()
                 .err()
                 .is_some_and(|e| e.downcast_ref::<agent::TurnCancelled>().is_some());
-            if outcome.is_err() && attempt == 0 && !output_seen.get() && !cancelled
+            // A confirmed output cap is not a failed delivery. Retrying another paid model
+            // would silently spend more and cannot make this response complete.
+            let limited = outcome.as_ref().err()
+                .is_some_and(|e| e.to_string() == agent::MODEL_OUTPUT_LIMIT);
+            if outcome.is_err() && attempt == 0 && !output_seen.get() && !cancelled && !limited
                 && auto_route_category.is_some() {
                 let failed_profile = self.profile.borrow().clone();
                 let failed_model = self.config.borrow().model.clone();

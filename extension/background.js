@@ -148,7 +148,7 @@ async function clearTarget(key, target) {
       origin:new URL(tab.url).origin, owner:key, op:'end'}, {frameId:0});
   } catch { /* The document or tab may already be closed. */ }
 }
-async function sendBrowser(target, owner, op, request, signal, origin, appOrigins) {
+async function sendBrowser(target, owner, op, request, signal, origin, appOrigins, step) {
   const deadline = Date.now() + 8000;
   while (!signal.aborted) {
     const tab = await api.tabs.get(target.tabId).catch(() => null);
@@ -156,7 +156,7 @@ async function sendBrowser(target, owner, op, request, signal, origin, appOrigin
     if (tab.discarded || tab.frozen) throw Error('TARGET_UNAVAILABLE');
     if (tab.status === 'loading' || (tab.pendingUrl && tab.pendingUrl !== tab.url)) {
       if (op !== 'snapshot' && op !== 'capabilities') throw Error('STALE_SNAPSHOT');
-      if (Date.now() >= deadline) throw Error('TARGET_LOADING');
+      if (Date.now() >= deadline) {step?.('browser-target-timeout');throw Error('TARGET_LOADING');}
       await new Promise(resolve => setTimeout(resolve, 200));
       continue;
     }
@@ -176,14 +176,15 @@ async function sendBrowser(target, owner, op, request, signal, origin, appOrigin
     const response = await Promise.race([
       api.tabs.sendMessage(target.tabId, {type:'wasm-agent-browser-target-v1',
         tabId:target.tabId, origin:observed.origin, owner, op, request}, {frameId:0}),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(Error('TARGET_UNAVAILABLE')), 20000); }),
+      new Promise((_, reject) => { timer = setTimeout(() => {step?.('browser-target-timeout');reject(Error('TARGET_UNAVAILABLE'));}, 20000); }),
     ]).finally(() => clearTimeout(timer));
     if (!response || response.error) throw Error(response?.error ?? 'TARGET_UNAVAILABLE');
+    step?.('browser-target-ready');
     return response.value;
   }
   throw Error('BROWSER_CANCELLED');
 }
-async function browser(origin, source, appOrigins, payload, signal) {
+async function browser(origin, source, appOrigins, payload, signal, step) {
   if (!['capabilities', 'snapshot', 'inspect', 'action', 'inspect_open', 'open', 'end'].includes(payload?.op) ||
       !/^[0-9a-f]{32}$/.test(payload.turn ?? '') || !Number.isInteger(source?.id))
     throw Error('INVALID_BROWSER_REQUEST');
@@ -278,6 +279,7 @@ async function browser(origin, source, appOrigins, payload, signal) {
       if (pinned.tabId !== tab.id) await unprotectBrowserTab(pinned.tabId).catch(() => {});
     }
     await api.storage.session.set({[key]:target, [sessionKey]:target});
+    step?.('browser-target-opened');
     return {version:1, tab_id:tab.id, url:url.origin + url.pathname};
   }
   let target = pinned ?? remembered;
@@ -297,7 +299,7 @@ async function browser(origin, source, appOrigins, payload, signal) {
   if (!pinned) await api.storage.session.set({[key]:target});
   const currentTab = await api.tabs.get(target.tabId).catch(() => null);
   if (currentTab?.url) await protectBrowserTab(target.tabId, currentTab.url);
-  return sendBrowser(target, key, op, payload.request, signal, origin, appOrigins);
+  return sendBrowser(target, key, op, payload.request, signal, origin, appOrigins, step);
 }
 
 // Only exact authorized application origins can use the bridge: the two
@@ -345,15 +347,23 @@ api.runtime.onConnect.addListener(port => {
       }
       if (started) throw new Error('auth.bridge.duplicate_provider_request');
       started = true;
-      if (message.type === 'probe') { send({type:'result',value:{http:true,rpcHttp:true,artifact:true,guestHttp:true,browser:true,background:backgroundJobsAvailable() ? 3 : 0,identity:{...companionIdentity,integrity:await selfIntegrity()}}}); return; }
+      // Only the already-authorized request port, never broadcast to tabs or
+      // persist without an authenticated workspace owner. A failed optional
+      // diagnostic frame must not change execution or cancel the operation.
+      const step = stage => { if (message.diagnostics === 1 && !abort.signal.aborted)
+        try { port.postMessage({type:'diagnostic-v1',stage}); } catch {} };
+      if (message.type === 'probe') { step('identity-check'); send({type:'result',value:{http:true,rpcHttp:true,artifact:true,guestHttp:true,browser:true,background:backgroundJobsAvailable() ? 3 : 0,identity:{...companionIdentity,integrity:await selfIntegrity()}}}); return; }
       if (message.type === 'background-job') {
+        step('job-dispatch');
         await backgroundJob(port.sender,message.payload,value=>send({type:'result',value}));
         return;
       }
-      if (message.type === 'login') { send({type: 'result', value: await (message.payload?.device ? deviceLogin(message.payload?.host_id, abort.signal, send) : login(port, message.payload?.host_id))}); return; }
-      if (message.type === 'browser') { send({type: 'result', value: await browser(origin, port.sender.tab, [...DEFAULT_APP_ORIGINS, ...appOrigins], message.payload, abort.signal)}); return; }
+      if (message.type === 'login') { step('oauth-dispatch'); send({type: 'result', value: await (message.payload?.device ? deviceLogin(message.payload?.host_id, abort.signal, send) : login(port, message.payload?.host_id))}); return; }
+      if (message.type === 'browser') { step('browser-dispatch'); send({type: 'result', value: await browser(origin, port.sender.tab, [...DEFAULT_APP_ORIGINS, ...appOrigins], message.payload, abort.signal, message.diagnostics===1?step:undefined)}); return; }
       if (message.type !== 'http') throw new Error('auth.bridge.unknown_provider_operation');
+      step('http-dispatch');
       const response = await openRequest(message.payload, abort.signal);
+      step('http-response');
       if (message.payload.route === 'guest-http') {
         reader = (response.body ?? new ReadableStream({start: controller => controller.close()})).getReader();
         send({type:'ready',url:response.url,status:response.status,headers:response.status===307&&response.headers.has('x-agent-redirect')?[['x-agent-redirect',response.headers.get('x-agent-redirect')]]:guestResponseHeaders(response)});

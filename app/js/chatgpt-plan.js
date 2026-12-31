@@ -30,8 +30,14 @@ const bridgeRetryable = (operation, json, error) => {
 };
 window.wasmAgentPlan = (extensionId, operation, json, onDownloadProgress, beforeDispatch) => {
 let cancelAttempt, cancelled = false;
+// Capture the originating workspace just once; retries must not inherit a
+// different tab/workspace selection or a debug switch enabled mid-request.
+let diagnostic;
+try { diagnostic = globalThis.wasmAgentDebugBridge?.(extensionId==='userscript'?'userscript':'extension',operation); } catch {}
+const log = (status, reason) => { try { diagnostic?.(status, reason); } catch {} };
 const attempt = () => new Promise((resolve, reject) => {
   if (!['login', 'http', 'browser', 'probe', 'background-job'].includes(operation)) { reject(new Error(bridgeText('auth.bridge.invalid_operation'))); return; }
+  let traced = false;
   const channel = new MessageChannel();
   const port = channel.port1;
   let closed = false, settled = false, waiting, failure, connected = false, panel, dispatched = false;
@@ -44,6 +50,11 @@ const attempt = () => new Promise((resolve, reject) => {
     port.postMessage({type: 'cancel'}); port.close();
   };
   function fail(message, status, retry_after_ms) {
+    if (closed) return;
+    // Raw exception/provider text never enters the logger.
+    const reason = message==='auth.bridge.canceled'?'cancelled':message==='auth.bridge.timeout'?'timeout':
+      ['auth.bridge.not_found','auth.bridge.disconnected'].includes(message)?'unavailable':'error';
+    log(reason==='cancelled'?'cancelled':reason==='timeout'?'timeout':'failed',reason);
     failure = new Error(bridgeError(message));
     failure.code = message;
     failure.dispatched = dispatched;
@@ -56,6 +67,13 @@ const attempt = () => new Promise((resolve, reject) => {
   let activityMs = 180000;
   const armTimer = () => { clearTimeout(timer); timer = setTimeout(() => fail('auth.bridge.timeout'), activityMs); };
   port.onmessage = ({data: message}) => {
+    if (closed || !message || typeof message !== 'object') return;
+    if (message.type === 'diagnostic-v1') {
+      // Never use claims about the source, workspace or operation in a frame,
+      // and do not let diagnostics keep a stalled operation alive.
+      if (traced && connected && dispatched) try { diagnostic.step(message.stage); } catch {}
+      return;
+    }
     // The timeout measures silence, not total duration: a long model
     // stream or download that keeps producing data must not be killed
     // at a fixed wall-clock deadline.
@@ -69,14 +87,24 @@ const attempt = () => new Promise((resolve, reject) => {
       // The callback is local only, never serialized or sent to the companion.
       try { beforeDispatch?.(); } catch { fail('auth.bridge.canceled'); return; }
       connected = true; clearTimeout(timer);
-      const artifact = operation === 'http' && ['artifact','artifact-v2'].includes(JSON.parse(json).route);
+      const payload = JSON.parse(json);
+      const artifact = operation === 'http' && ['artifact','artifact-v2'].includes(payload.route);
+      try {
+        traced = diagnostic?.traceEnabled?.() === true;
+        // The local logger aliases these short-lived ids. No workspace,
+        // session or job identifier is added to the diagnostics protocol.
+        diagnostic?.bindIds?.(operation === 'browser' ? payload?.session : undefined,
+          operation === 'background-job' ? (payload?.request?.ticketId ?? payload?.request?.ticket?.ticketId ?? payload?.request?.id) : undefined);
+      } catch {}
+      log('connected');
       activityMs = operation === 'login' ? 960000 : artifact ? 900000 : 180000;
       armTimer();
       dispatched = true;
-      port.postMessage({type: operation, payload: JSON.parse(json)}); return;
+      port.postMessage({type: operation, payload, ...(traced ? {diagnostics:1} : {})}); return;
     }
-    if (message.type === 'result') { settled = true; resolve(JSON.stringify(message.value)); cancel(); }
+    if (message.type === 'result') { if (connected) log('completed'); settled = true; resolve(JSON.stringify(message.value)); cancel(); }
     else if (message.type === 'ready') {
+      if (connected) log('ready');
       settled = true; clearTimeout(timer);
       resolve({url:message.url,status:message.status,headers:message.headers,reader: {read() {
         if (failure) return Promise.reject(failure);
@@ -87,7 +115,7 @@ const attempt = () => new Promise((resolve, reject) => {
       clearTimeout(timer); // Backpressure between reads is not a stalled download.
       const current = waiting; waiting = undefined;
       current.resolve({done: message.done, value: new Uint8Array(message.bytes || [])});
-      if (message.done) cancel();
+      if (message.done) { if (connected) log('completed'); cancel(); }
     }
   };
   port.start();

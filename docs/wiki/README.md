@@ -23,8 +23,8 @@ COOP/COEP/CORP 跨來源隔離標頭）；GitHub Pages
 | --- | --- | --- |
 | App（workspace） | 0.1.0 | `Cargo.toml` `[workspace.package]` |
 | Goose GDK | 0.1.0-alpha.13（crates.io 釘選，`goose-context-management` 本機 WASM patch） | `Cargo.toml` |
-| Extension companion | 0.7.24 | `extension/manifest.json` |
-| Userscript companion | 1.5.13 | `userscript/wasm-agent.user.js` `@version` |
+| Extension companion | 0.7.25 | `extension/manifest.json` |
+| Userscript companion | 1.5.14 | `userscript/wasm-agent.user.js` `@version` |
 | PhotoCraft 範例插件 | 0.24.6 | `examples/photocraft/manifest.json` |
 | DeckCraft 範例插件 | 0.20.0 | `examples/deckcraft/manifest.json` |
 | unkernel 範例插件 | 0.3.6（一般／base）/ 0.4.0（guest-http）/ 0.4.0-derp（tailscale／tailscale-base）（依 manifest） | `examples/unkernel-workspace/manifest*.json` |

@@ -78,15 +78,16 @@ test('Chrome opens a background tab, follows its new origin, and resumes its ID 
   try {
     await import('../background.js');
     const appOrigin = 'http://localhost:8080';
+    let tracing=false;const stages=[];
     const request = (op, request, turn = turns[0], window_options = {}) => new Promise(resolve => {
       let receive;
       connect({
         name:'wasm-agent-plan-v1',sender:{id:'companion',url:appOrigin+'/',frameId:0,tab:{id:2,windowId:3}},
         onDisconnect:event(()=>{}),onMessage:event(fn => {receive=fn;}),
         // 'connected' is the post-authorization handshake, not the result.
-        postMessage:message => { if (message.type !== 'connected') resolve(message); },
+        postMessage:message => { if(message.type==='diagnostic-v1'){stages.push(message.stage);return;}if (message.type !== 'connected') resolve(message); },
       });
-      receive({type:'browser',payload:{op,turn,session:'conversation',request,window_options}});
+      receive({type:'browser',...(tracing?{diagnostics:1}:{}),payload:{op,turn,session:'conversation',request,window_options}});
     });
     local.browserControl = {paused:true,epoch:'human'};
     assert.equal((await request('open',{url:opened.url})).error,'BROWSER_CONTROL_PAUSED');
@@ -95,8 +96,10 @@ test('Chrome opens a background tab, follows its new origin, and resumes its ID 
     await assert.rejects(custodianBrowserCall({op:'open',ticketId:'scheduled'}),/BROWSER_CONTROL_PAUSED/);
     local.browserControl = {paused:false,epoch:'returned'};
     assert.equal((await request('inspect_open',{url:opened.url})).value.risk,null);
+    assert.deepEqual(stages,[]);tracing=true;
     assert.equal((await request('open',{url:opened.url})).value.tab_id,22);
     assert.equal((await request('snapshot')).type,'result');
+    assert.deepEqual(stages,['browser-dispatch','browser-target-opened','browser-dispatch','browser-target-ready']);tracing=false;
     opened.url = 'https://booking.example/';
     assert.equal((await request('snapshot')).type,'result');
     const old = {request:{binding:{tab_id:22,origin:'https://search.example'},action:{type:'scroll'}}};

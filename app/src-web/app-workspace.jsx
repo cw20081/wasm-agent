@@ -169,7 +169,7 @@ function appConfig(tr, target) {
   };
 }
 
-export function AppWorkspace({ workspace: w, invokeMiniApp, client, tr, remote, target, composer, composerReady, designerSubmit, message, setMessage, attachmentCount, sendDraft }) {
+export function AppWorkspace({ workspace: w, invokeMiniApp, client, tr, remote, target, snapshot, activityLabels, composer, composerReady, designerSubmit, message, setMessage, attachmentCount, sendDraft }) {
   const { page, run, view } = w;
   const destination = target?.join(' · ');
   const config = React.useMemo(() => appConfig(tr, destination), [tr, destination]);
@@ -193,6 +193,8 @@ export function AppWorkspace({ workspace: w, invokeMiniApp, client, tr, remote, 
         config={config}
         design={w.current.design}
         sessionId={w.id}
+        snapshot={snapshot}
+        activityLabels={activityLabels}
         {...{composer,composerReady,designerSubmit,message,setMessage,attachmentCount,sendDraft}}
         startRequested={w.current.startDraft}
         consumeStart={w.consumeStart}

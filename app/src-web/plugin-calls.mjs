@@ -1,3 +1,4 @@
+import {debugLog} from './debug-log.mjs';
 import {instanceKey} from './plugin-instances.mjs';
 // One serialized writer per mutable runtime, one visible panel
 // per window. Always acquire the plugin before the panel, never in reverse.
@@ -23,7 +24,7 @@ export function createPluginCalls(locks = navigator.locks) {
     const start = async () => {
       clearTimeout(deadline);
       signal.throwIfAborted();
-      const result = await invoke(signal, abort);
+      const result = await debugLog.run('plugin',null,null,()=>invoke(signal, abort));
       signal.throwIfAborted();
       return result;
     };

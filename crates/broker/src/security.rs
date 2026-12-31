@@ -2,12 +2,27 @@
 use crate::{Broker, BrokerError, STORAGE_KEY, load_file, storage};
 use serde::{Deserialize, Serialize};
 use vault::{RecoveryKey, Slot, SlotKind, Vault, VaultFile};
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DebugLevel {
+    Trace,
+    Debug,
+    #[default]
+    Info,
+    Warn,
+    Error,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UiPreferences {
     #[serde(default)]
     pub locale: ui_i18n::Locale,
     pub light: bool,
     pub idle_minutes: u32,
+    #[serde(default)]
+    pub debug_enabled: bool,
+    #[serde(default)]
+    pub debug_level: DebugLevel,
 }
 impl Default for UiPreferences {
     fn default() -> Self {
@@ -15,6 +30,8 @@ impl Default for UiPreferences {
             locale: Default::default(),
             light: false,
             idle_minutes: 15,
+            debug_enabled: false,
+            debug_level: DebugLevel::default(),
         }
     }
 }

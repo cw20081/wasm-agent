@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         wasm-agent provider bridge
 // @namespace    wasm-agent
-// @version      1.5.13
+// @version      1.5.14
 // @downloadURL  https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @updateURL    https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @description  OAuth and HTTP bridge for the wasm-agent application
@@ -125,7 +125,7 @@ void (async () => {
   // the same host (or its www. variant) as before.
   const allowCrossHostRedirects = true;
   // Console diagnostics: host names and failure reasons only, never tickets, keys, URLs paths or page content.
-  const debug = true;
+  const debug = false;
   // Also log one line on every https page this script runs on (host name only), so a popup that "never
   // pairs" can be told apart from "the script did not run there". Turn off after debugging.
   const verbose = false;
@@ -164,9 +164,9 @@ void (async () => {
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = 'cce75e8e05043cb55bea628831faac183bd0ef446f8100784babe345bdce688a';
+  const companionBuildHash = '8731dfd8413cd04af7258fea483c0127864ea75d7cfb287bed96fb80be122429';
   const companionIdentity = () => ({kind: 'userscript',
-    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.13',
+    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.14',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
   /* BROWSER_BLOCK */
 
@@ -421,7 +421,24 @@ void (async () => {
       if(data.type==='cancel'){state.closed=true;state.abort?.abort?.();port.close();return;}
       if(data.type==='pull'){state.pull?.();return;}
       if(started){send({error:'auth.bridge.duplicate_request'});return;} started=true;
-      Promise.resolve().then(async()=>{if(data.type==='probe')send({type:'result',value:{http:typeof xhrApi==='function',rpcHttp:typeof xhrApi==='function',artifact:typeof xhrApi==='function',guestHttp:typeof xhrApi==='function' && guestRedirectSafe,browser:(await browser({op:'capabilities',turn:'00000000000000000000000000000000',session:'companion-probe'},()=>false)).available===true,background:'host-page',identity:companionIdentity()}});else if(data.type==='login')send({type:'result',value:await login(data.payload,send,()=>state.closed,locale)});else if(data.type==='http')openHttp(data.payload,send,state);else if(data.type==='browser')send({type:'result',value:await browser(data.payload,()=>state.closed)});else throw Error('auth.bridge.unknown_operation');}).catch(e=>send({error:e.message}));
+      const step=stage=>{if(data.diagnostics===1 && !state.closed)try{port.postMessage({type:'diagnostic-v1',stage});}catch{}};
+      Promise.resolve().then(async()=>{
+        if(data.type==='probe'){
+          step('identity-check');
+          send({type:'result',value:{http:typeof xhrApi==='function',rpcHttp:typeof xhrApi==='function',artifact:typeof xhrApi==='function',guestHttp:typeof xhrApi==='function' && guestRedirectSafe,browser:(await browser({op:'capabilities',turn:'00000000000000000000000000000000',session:'companion-probe'},()=>false)).available===true,background:'host-page',identity:companionIdentity()}});
+        }else if(data.type==='login'){
+          step('oauth-dispatch');send({type:'result',value:await login(data.payload,send,()=>state.closed,locale)});
+        }else if(data.type==='http'){
+          step('http-dispatch');
+          let received=false;
+          openHttp(data.payload,message=>{
+            if(!received && (message.type==='ready'||message.type==='result')){received=true;step('http-response');}
+            send(message);
+          },state);
+        }else if(data.type==='browser'){
+          step('browser-dispatch');send({type:'result',value:await browser(data.payload,()=>state.closed,data.diagnostics===1?step:undefined)});
+        }else throw Error('auth.bridge.unknown_operation');
+      }).catch(e=>send({error:e.message}));
     };
     port.start();send({type:'connected'});
   };

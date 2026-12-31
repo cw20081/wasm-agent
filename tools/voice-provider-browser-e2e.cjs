@@ -218,7 +218,18 @@ async function browserSpeechDoubles(page){
     check('Designer inline preview exposes no live voice capability',await canvasGuest.evaluate(()=>typeof window.wasmAgentVoice==='undefined'));
     await page.click('.design-test');const test=page.locator('dialog.app-window');
     const testVoice=page.frameLocator('dialog.app-window iframe').frameLocator('iframe[data-preview-guest]');
-    await testVoice.locator('#speak').click();await test.locator('.app-voice-start').waitFor();
+    // The inner srcdoc can expose its button before Chromium has painted the
+    // modal. Wait for the guest's handlers and first paint, then click once.
+    const testSpeak=testVoice.locator('#speak');
+    await testSpeak.evaluate(async button=>{
+      if(document.readyState!=='complete')await new Promise(r=>window.addEventListener('load',r,{once:true}));
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      if(typeof button.onclick!=='function'||typeof window.wasmAgentVoice?.speak!=='function')
+        throw Error('Designer Test speech controls are not ready');
+    });
+    await testSpeak.click();
+    await testVoice.locator('#result').filter({hasText:'WAIT'}).waitFor();
+    await test.locator('.app-voice-start').waitFor();
     check('Designer Test previews require host consent and cannot retain a TTS session grant',!await test.locator('.app-voice-session').isVisible());
     await test.locator('.app-voice-deny').click();await testVoice.locator('#result').filter({hasText:'ERR:'}).waitFor();
     await test.locator('.app-sandbox').click();const trusted=page.frameLocator('dialog.app-window iframe');

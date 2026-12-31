@@ -1,0 +1,5 @@
+data: {"id":"limit","object":"chat.completion.chunk","model":"fixture","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"…"},"finish_reason":null}]}
+
+data: {"id":"limit","object":"chat.completion.chunk","model":"fixture","choices":[{"index":0,"delta":{},"finish_reason":"length"}]}
+
+data: [DONE]

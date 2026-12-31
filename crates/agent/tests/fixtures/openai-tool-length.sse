@@ -1,0 +1,7 @@
+data: {"id":"limit","object":"chat.completion.chunk","model":"fixture","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"t1","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"index.html\",\"content\":"}}]},"finish_reason":null}]}
+
+data: {"id":"limit","object":"chat.completion.chunk","model":"fixture","choices":[{"index":0,"delta":{},"finish_reason":"length"}]}
+
+data: {"id":"limit","object":"chat.completion.chunk","model":"fixture","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":4,"total_tokens":13}}
+
+data: [DONE]

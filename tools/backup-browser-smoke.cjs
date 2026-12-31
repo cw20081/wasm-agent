@@ -45,7 +45,7 @@ const snapshot=page=>page.evaluate(async()=>{
  return {ls,opfs:opfs.sort(),dbs};
 });
 (async()=>{let browser;await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin='http://localhost:'+server.address().port;
- const fix=fixture(origin);
+ const fix=process.env.APP_DESIGN_E2E && process.env.APP_DESIGN_ACTIVITY_E2E ? null : fixture(origin);
  try{
   if(process.env.APP_DESIGN_E2E){
     await require('./app-design-e2e.cjs')({chromium,origin:origin+scope,ready,fix});
