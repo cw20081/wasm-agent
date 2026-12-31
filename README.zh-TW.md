@@ -34,13 +34,21 @@ extension 封包。完整清單見[限制](docs/wiki/limitations.md)。
 
 ## 開始使用
 
-**只想試用**：開啟 GitHub Pages 部署
-<https://cw20081.github.io/wasm-agent/>（由 `main` 發布）。
+建議使用 <https://wasm-agent.pages.dev/>。此部署提供專屬 origin，並
+設定 COOP/COEP/CORP 跨來源隔離標頭
+（`Cross-Origin-Opener-Policy: same-origin`、
+`Cross-Origin-Embedder-Policy: require-corp`、
+`Cross-Origin-Resource-Policy: same-origin`），WASM 多執行緒與
+`SharedArrayBuffer` 所需的 cross-origin isolation 才能啟用；
+companion 授權同樣綁定專屬 origin。
 
-> ⚠️ Pages 版是**共享 origin 試用**：`cw20081.github.io` 下所有 repo
-> 頁面同 origin，與[安全模型](docs/wiki/security.md)建議的「專屬
-> origin」不一致（同 origin 頁面程式碼能呼叫你授權給 companion 的
-> 橋樑）。試用可以；長期存放金鑰與對話請自架在專屬子網域。
+GitHub Pages（<https://cw20081.github.io/wasm-agent/>）為同一份建置的
+備援部署，有兩項限制：一、所有 `cw20081.github.io` 專案共用同一
+origin，同源頁面可呼叫已授權該 origin 的 companion 橋樑；二、GitHub
+Pages 不支援自訂回應標頭，無法設定 COOP/COEP，cross-origin
+isolation 不可用，部分 WASM 功能會降級或無法啟用。長期使用與存放
+金鑰請用 `pages.dev`，或自架專屬子網域並設定上述標頭，見
+[安全模型](docs/wiki/security.md)。
 
 第一次開啟的實際順序：
 
