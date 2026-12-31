@@ -1,6 +1,8 @@
 import React,{useEffect,useLayoutEffect,useState} from 'react';
 import {Button,FileButton,Group,Paper,Progress,Stack,Switch,Text,Textarea,TextInput} from '@mantine/core';
 import {InfoHeading} from './info-tip.jsx';
+import {workspaceFilePaths,pinWorkspaceFiles,grantWorkspaceFiles,revokeWorkspaceFiles} from './plugin-workspace-reader.mjs';
+import {workspaceRoot} from './plugin-inspect.js';
 import {PluginSchemeSettings} from './scheme-settings.jsx';
 import {bindPluginVault,changePackage,installPackage,installPackageSource,isSupportedPlugin,packages,pluginCapabilities,secretReferences,watchPackages,updateWorkspaceManifest,setPackageSandbox} from './tool-registry.js';
 import {clipboardGranted,networkGrants,revokeClipboardGrant,revokeNetworkGrant} from './plugin-network.js';
@@ -150,10 +152,20 @@ function LaunchSettings({pkg,client,tr,busy,perform,onSaved}) {
       value={draft} onChange={event=>setDraft(event.currentTarget.value)} autosize minRows={4} maxRows={16}
       spellCheck={false} styles={{input:{fontFamily:'monospace'}}}/>
     <Group gap="xs">
-      <Button disabled={busy} onClick={()=>perform(()=>{
+      <Button disabled={busy} onClick={()=>perform(async ()=>{
         const value=JSON.parse(draft);
         if(!value||Array.isArray(value)||typeof value!=='object')throw Error('ui.tools.invalid');
+        // Only this user gesture pins the listed exact files, not merged or resolved secrets.
+        const paths=pkg.workspaceReadOnlyFiles?workspaceFilePaths(value):[];
+        let pinned;
+        if(paths.length){
+          if(!confirm(tr('ui.tools.workspace_file_confirm',{plugin:pkg.name,paths:paths.join('\n')})))return;
+          pinned=await pinWorkspaceFiles(paths,await workspaceRoot(false,client.localWorkspaceFolder()));
+          if(packages().find(row=>row.id===pkg.id)?.revision!==pkg.revision)throw Error('ui.tools.busy');
+        }
         client.savePluginLaunch(pkg.id,JSON.stringify(value));
+        revokeWorkspaceFiles(client,pkg.id);
+        if(pinned)grantWorkspaceFiles(client,pkg,pinned);
         // Saving a config that references secrets is where the user grants
         // them; the broker resolves only granted names.
         const refs=[...secretReferences(value)];
@@ -163,6 +175,7 @@ function LaunchSettings({pkg,client,tr,busy,perform,onSaved}) {
         onSaved();
         setDraft(null);
       })}>{tr('ui.tools.launch_save')}</Button>
+      {pkg.workspaceReadOnlyFiles&&<Button variant="default" disabled={busy} onClick={()=>{revokeWorkspaceFiles(client,pkg.id);onSaved();setDraft(null);}}>{tr('ui.tools.workspace_file_revoke')}</Button>}
       <Button variant="default" onClick={()=>setDraft(JSON.stringify(pkg.workspaceLaunchDefaults,null,2))}>{tr('ui.tools.launch_defaults')}</Button>
     </Group>
   </Stack>;

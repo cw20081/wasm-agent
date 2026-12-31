@@ -90,6 +90,14 @@ pub trait UiTools: MaybeSend + MaybeSync {
     async fn background_revisions(&self,_specs:&[Value])->Result<Value,String>{
         Err("BG_PLUGIN_UNAVAILABLE: preflight unsupported".into())
     }
+    // These IDs originate in delegation, never model-controlled tool arguments.
+    // An older/background host must not silently use a shared mutable runtime.
+    async fn call_child(&self, _id: &str, _tool: &UiTool, _args: &JsonObject) -> Result<Value, String> {
+        Err("Isolated child plugin runtime unavailable on this host".into())
+    }
+    async fn end_child(&self, _id: &str) -> Result<(), String> { Ok(()) }
+    // The operation stream may be dropped without ever polling its async tail.
+    fn abandon_child(&self, _id: &str) {}
     async fn list(&self) -> Result<Vec<UiTool>, String>;
     async fn call(&self, tool: &UiTool, args: &JsonObject) -> Result<Value, String>;
 }
@@ -363,7 +371,12 @@ pub fn display_url(url: &url::Url) -> String {
 /// config). Writing them is never covered by a remembered "allow always"
 /// and the approval card shows a content preview.
 pub fn is_instruction_path(path: &str) -> bool {
-    let normalized = path.replace('\\', "/");
+    let normalized = crate::clean_path(path).unwrap_or_else(|_| path.replace('\\', "/"));
+    // OPFS is case-sensitive, but a user-selected host filesystem can
+    // alias differently cased names to the same loaded instruction file.
+    if crate::hints::WORKSPACE_HINT_FILES.iter().any(|name| normalized.eq_ignore_ascii_case(name)) {
+        return true;
+    }
     let segments: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
     let base = segments.last().copied().unwrap_or("");
     base == "SKILL.md"
@@ -2113,8 +2126,8 @@ impl FileTools {
             ),
             tool(
                 "knowledge_write",
-                "Write compiled knowledge (approval required). action=put with note {id,title,content,kind,aliases,tags,sources,verified,status,relations:[{kind,target}],effective_from,stale_after}: duplicate guard proposes merge instead of writing unless force=true. action=correct with id+content (+source/verified/effective_from, or status=retracted) runs three-state correction. action=merge with id+target. action=forget with id. Never store credentials. Knowledge writes never change preferences, recipes, or standing rules.",
-                json!({"action":{"type":"string","enum":["put","correct","merge","forget"]},"id":{"type":"string"},"target":{"type":"string"},"note":{"type":"object"},"force":{"type":"boolean"},"content":{"type":"string"},"source":{"type":"string"},"verified":{"type":"boolean"},"effective_from":{"type":"string"},"status":{"type":"string"}}),
+                "Write compiled knowledge (approval required). action=put with note {id,title,content,kind,aliases,tags,sources,status,relations:[{kind,target}],effective_from,stale_after}: duplicate guard proposes merge instead of writing unless force=true. action=correct with id+content (+source/effective_from, or status=retracted) runs three-state correction. action=merge with id+target. action=forget with id. Never store credentials. Knowledge writes never change preferences, recipes, or standing rules. Only the user can mark a note verified in Memory settings; sources are references, not verification.",
+                json!({"action":{"type":"string","enum":["put","correct","merge","forget"]},"id":{"type":"string"},"target":{"type":"string"},"note":{"type":"object"},"force":{"type":"boolean"},"content":{"type":"string"},"source":{"type":"string"},"effective_from":{"type":"string"},"status":{"type":"string"}}),
                 &["action"],
             ),
             tool(
@@ -2462,7 +2475,6 @@ impl FileTools {
                         let payload = json!({
                             "content": s("content").unwrap_or(""),
                             "source": s("source"),
-                            "verified": args.get("verified").and_then(Value::as_bool).unwrap_or(false),
                             "effective_from": s("effective_from"),
                             "status": s("status"),
                         });
@@ -4528,6 +4540,36 @@ mod tests {
                 .0
         );
         assert_eq!(a.asked.lock().unwrap().len(), 2);
+    }
+
+
+    #[tokio::test]
+    async fn workspace_hint_writes_require_individual_consent() {
+        for mode in [GooseMode::SmartApprove, GooseMode::Approve] {
+            let (t, fs) = tools();
+            t.set_mode(mode);
+            let a = scripted(vec![Decision::AllowAlways, Decision::Deny, Decision::Deny, Decision::Deny, Decision::Deny]);
+            t.set_approver(a.clone());
+            assert!(!run(&t, "write_file", json!({"path":"ordinary.txt","content":"sample"})).await.0);
+            for file in crate::hints::WORKSPACE_HINT_FILES {
+                for spelling in [file.to_owned(), if file == file.to_ascii_lowercase() {
+                    file.to_ascii_uppercase()
+                } else {
+                    file.to_ascii_lowercase()
+                }] {
+                    let path = format!("/workspace/./{spelling}");
+                    assert!(is_instruction_path(&path));
+                    assert!(run(&t, "write_file", json!({"path":path,"content":"sample hint"})).await.0);
+                    assert!(fs.read(&spelling).await.unwrap().is_none());
+                }
+            }
+            let asked = a.asked.lock().unwrap();
+            assert_eq!(asked.len(), 5);
+            for card in &asked[1..] {
+                assert!(!card.rememberable);
+                assert!(card.summary.contains("sample hint"));
+            }
+        }
     }
 
     #[tokio::test]

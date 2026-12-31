@@ -1203,6 +1203,7 @@ impl Drop for RuntimeClient {
 include!("remote_client.rs");
 include!("session_client.rs");
 include!("acp_settings.rs");
+include!("voice.rs");
 #[wasm_bindgen]
 pub struct AcpClient {
     inner: Rc<SessionClient>,
@@ -1457,6 +1458,18 @@ impl AcpClient {
     #[wasm_bindgen(js_name=modelCatalog)]
     pub async fn model_catalog(&self) -> Result<String, JsValue> {
         Ok(json!(self.ui_broker()?.model_catalog().await.map_err(js_error)?).to_string())
+    }
+    // Current local workspace, not a handle cached by a previous Vault/session.
+    // Host bootstrap only; the isolated plugin receives a read-only File, never this handle.
+    #[wasm_bindgen(js_name=localWorkspaceFolder)]
+    pub fn local_workspace_folder(&self) -> Result<JsValue, JsValue> {
+        if self.inner.closed.get() {
+            return Err(JsValue::from_str("ui.tools.unavailable"));
+        }
+        Ok(match &*self.inner.local.host.workspace.borrow() {
+            WorkspaceHandle::Sandbox => JsValue::NULL,
+            WorkspaceHandle::Folder(handle) => handle.as_js().clone(),
+        })
     }
     #[wasm_bindgen(js_name=pickWorkspace)]
     pub async fn pick_workspace(&self) -> Result<String, JsValue> {

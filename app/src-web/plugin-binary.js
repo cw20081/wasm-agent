@@ -183,7 +183,7 @@ export async function downloadBinary(pkg,file,signal) {
 
 const extismVariables=new Map();
 export function forgetBinaryState(revision) { if (revision) extismVariables.delete(revision); }
-export function runBinary(pkg,bytes,args,signal) {
+export function runBinary(pkg,bytes,args,signal,stateKey=pkg.revision) {
   for (const {name,type} of pkg.interface.params ?? []) {
     const ranges={s8:[-128,127],u8:[0,255],s16:[-32768,32767],u16:[0,65535]};
     if (args && ranges[type] && (args[name]<ranges[type][0] || args[name]>ranges[type][1])) throw Error('ui.tools.invalid');
@@ -214,11 +214,11 @@ export function runBinary(pkg,bytes,args,signal) {
     worker.onmessage = ({data})=>{
       if (!settled && data?.id===id) {
         if (!data.error && pkg.interface.profile==='extism' && pkg.revision && args!==null)
-          extismVariables.set(pkg.revision,data.variables);
+          extismVariables.set(stateKey,data.variables);
         finish(data.error?`ui.tools.call_failed: ${data.error}`:null,data.result);
       }
     };
-    try { worker.postMessage({id,bytes,mapping:pkg.interface,args,memoryMiB:pkg.limits.memoryMiB,variables:extismVariables.get(pkg.revision)},[bytes]); }
+    try { worker.postMessage({id,bytes,mapping:pkg.interface,args,memoryMiB:pkg.limits.memoryMiB,variables:extismVariables.get(stateKey)},[bytes]); }
     catch { finish('ui.tools.call_failed'); }
   });
 }
@@ -230,8 +230,8 @@ export async function binaryBytes(pkg) {
   return new Uint8Array(await verifyBinary(pkg,await file.arrayBuffer()));
 }
 
-export async function invokeBinary(pkg,args,signal) {
+export async function invokeBinary(pkg,args,signal,stateKey=pkg.revision) {
   const file = await (await (await directory()).getFileHandle(pkg.artifact)).getFile();
   if (file.size > maxBytes) throw Error('ui.tools.integrity');
-  return runBinary(pkg,await verifyBinary(pkg,await file.arrayBuffer()),args,signal);
+  return runBinary(pkg,await verifyBinary(pkg,await file.arrayBuffer()),args,signal,stateKey);
 }

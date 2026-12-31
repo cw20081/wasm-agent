@@ -23,7 +23,8 @@ numbers absent from the case invalidate a verdict. Hard gates beat votes.
 
 ## Run
 
-1. Install `examples/local-llm/manifest-qwen2.5-1.5b.json`, load the model,
+1. Install `examples/local-llm/manifest.json`, import a compatible Qwen2.5-1.5B GGUF
+   into the workspace, configure and grant its file to the `qwen2.5-1.5b` chat profile,
    set the provider base URL to `llm://local/v1` and model `qwen2.5-1.5b`.
    All inference in the simulation is local; do not fall back to a cloud
    provider silently.

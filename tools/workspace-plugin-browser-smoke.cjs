@@ -231,7 +231,8 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
       const settings=exitE2E ? {controlURL:process.env.TAILSCALE_TEST_CONTROL,authKey:process.env.TAILSCALE_TEST_AUTH_KEY,hostname:'exit-e2e',nativeNetworkOrigins:[allowedSocket]} : undefined;
       if(exitE2E) pkg=await page.evaluate(id=>{harness.setPackageSandbox(id,false);return harness.packages().find(row=>row.id===id);},pkg.id);
       await page.evaluate(({id,settings})=>harness.open(id,true,undefined,settings),{id:pkg.id,settings});
-      const frame=(await (await page.waitForSelector('iframe[title="Tailscale (DERP)"]')).contentFrame());
+      const wrapper=await (await page.waitForSelector('iframe[title="Tailscale (DERP)"]')).contentFrame();
+      const frame=exitE2E?wrapper:await (await wrapper.waitForSelector('iframe[data-plugin-guest]')).contentFrame();
       assert(frame);
       let logs='';
       for (const deadline=Date.now()+20000;Date.now()<deadline;) {
@@ -327,7 +328,7 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
       }
       assert.equal(status.state,'Running',JSON.stringify(status));
       if (process.env.TAILSCALE_TEST_MAGICDNS) {
-        const frame=page.frames().find(f=>f.url().includes('plugin-frame.html') && f!==page.mainFrame());
+        const frame=page.frameLocator('.workspace-editor-panel iframe').frameLocator('iframe[data-plugin-guest]');
         assert(frame, 'plugin frame is present');
         await frame.locator('#peers button').filter({hasText:'e2e-native'}).first().click({timeout:15000});
         assert.match(await frame.locator('#fetch-url').inputValue(), /^http:\/\/e2e-native\.example\.com\//);
@@ -427,7 +428,7 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
         console.log('Guest display devices and installed programs:',JSON.stringify(devices));
         assert.match(devices.stdout,/\/dev\/fb0/);
         await call('js_write',{text:(process.env.TAILSCALE_TEST_BASE?'':'sudo -n ')+"sh -c 'for f in /dev/input/event*; do timeout 25 cat $f >/tmp/${f##*/} & done; exec 3<>/dev/fb0; dd if=/dev/zero bs=3200 count=600 >&3; sleep 25'\r"});
-        const frame=page.frames().find(f=>f!==page.mainFrame());
+        const frame=await (await page.frameLocator('.workspace-editor-panel iframe').locator('iframe[data-plugin-guest]').elementHandle()).contentFrame();
         await page.addStyleTag({content:"iframe{width:600px;height:540px}"});
         await frame.waitForFunction(()=>document.querySelector('#guest-display')?.width===800,null,{timeout:18000});
         const image=await call('canvas_snapshot');
@@ -537,7 +538,7 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
           const linux=await tool('exec',{command:'uname -s',stdin:''});
           assert.equal(linux.stdout,'Linux\n');
           if(process.env.TAILSCALE_TEST_CLIPBOARD) {
-            const view=page.frames().find(f=>f.url().includes('plugin-frame.html'));
+            const view=page.frameLocator('.workspace-editor-panel iframe').frameLocator('iframe[data-plugin-guest]');
             await page.context().grantPermissions(['clipboard-read','clipboard-write'],{origin:new URL(page.url()).origin});
             await page.evaluate(()=>navigator.clipboard.writeText('echo CLIPBOARD_PASTE_OK\n'));
             await view.locator('#terminal-paste').click();
@@ -562,7 +563,7 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
           }
           if(process.env.TAILSCALE_EXIT_NODE) {
             if(process.env.TAILSCALE_TEST_SELECT_EXIT) {
-              const frame=page.frames().find(f=>f.url().includes('plugin-frame.html'));
+              const frame=page.frameLocator('.workspace-editor-panel iframe').frameLocator('iframe[data-plugin-guest]');
               await frame.locator('#exit-node-select').locator('option[value=\"'+process.env.TAILSCALE_EXIT_NODE+'\"]').waitFor({state:'attached',timeout:30000});
               await frame.locator('#exit-node-select').selectOption(process.env.TAILSCALE_EXIT_NODE);
               await frame.locator('#exit-node-status').getByText(/active|已連接/).waitFor({timeout:30000});
@@ -733,7 +734,7 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
       assert.equal(await page.locator('.workspace-editor-panel').count(),0);
     await call('exec',{command:'touch /tmp/same-machine',stdin:''});
     await page.evaluate(id=>harness.open(id,true),pkg.id);
-    const panel=page.frameLocator('.workspace-editor-panel iframe');
+    const panel=page.frameLocator('.workspace-editor-panel iframe').frameLocator('iframe[data-plugin-guest]');
     await panel.locator('#screen[data-ready="true"]').waitFor();
     await panel.locator('.xterm-helper-textarea').focus();
     await page.keyboard.type('test -f /tmp/same-machine && printf "%s%s\\n" MANUAL _OK');
@@ -876,7 +877,7 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
       return;
     }
     const vault=await install('vault',files,{...manifest,id:'vault_test',workspaceStorage:'vault'});
-    const editor=page.frameLocator('iframe').locator('textarea');
+    const editor=page.frameLocator('iframe').frameLocator('iframe[data-plugin-guest]').locator('textarea');
     await editor.evaluate(()=>localStorage.setItem('probe','saved'));
     await page.waitForFunction(()=>JSON.parse(harness.states.vault_test||'{}').probe==='saved',null,{timeout:5000});
     await page.evaluate(()=>harness.close());
@@ -892,15 +893,15 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
     const capabilities=await page.evaluate(id=>harness.call('wasm_ui_plugin__describe',{id},'builtin:plugin-management:1'),pkg.id);
     assert.equal(capabilities.operations[0].background.status,'available');
     assert.equal(capabilities.revision,pkg.revision);
-    const frame=page.frameLocator('iframe');
+    const trustedFrame=page.frameLocator('iframe'),frame=trustedFrame.frameLocator('iframe[data-plugin-guest]');
     await frame.locator('textarea').fill('SELECT 6 * 7 AS answer');
     await frame.locator('button').click();
     assert.match(await page.evaluate(pkg=>harness.call('wasm_ui_workspace_sql__js_read',{},pkg.revision),pkg),/42/);
     pkg=await page.evaluate(()=>{harness.close();harness.setPackageSandbox('workspace_sql',false);harness.open('workspace_sql');return harness.packages().find(row=>row.id==='workspace_sql');});
-    await frame.locator('textarea').fill('SELECT 42 AS answer');
-    await frame.locator('button').click();
+    await trustedFrame.locator('textarea').fill('SELECT 42 AS answer');
+    await trustedFrame.locator('button').click();
     assert.match(await page.evaluate(pkg=>harness.call('wasm_ui_workspace_sql__js_read',{},pkg.revision),pkg),/42/);
-    assert.equal(await frame.locator('body').evaluate(()=>self.origin===location.origin && self.origin!=='null'),true);
+    assert.equal(await trustedFrame.locator('body').evaluate(()=>self.origin===location.origin && self.origin!=='null'),true);
     pkg=await page.evaluate(()=>{harness.close();harness.setPackageSandbox('workspace_sql',true);harness.open('workspace_sql');return harness.packages().find(row=>row.id==='workspace_sql');});
     const slowManifest={manifestVersion:2,id:'slow_plugin',name:'Slow startup',version:'1.0.0',componentWorld:'wasm-agent:ui-plugin/plugin@1.0.0',bridge:'javascript',view:'index.html',workspaceMethods:{js_read:{path:['slowRead'],arguments:[]}},tools:[{name:'js_read',description:'Read',inputSchema:{type:'object'},outputSchema:{type:'string'}}]};
     const delay=process.env.FAST ? 1 : 11000;
@@ -958,7 +959,7 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
     if(artifacts)await page.evaluate(()=>{globalThis.wasmAgentCompanions={extension:true};});
     const archiveOrigin=artifacts ? `http://127.0.0.1:${artifacts.address().port}` : page.url();
     const archive=await page.evaluate(async url=>{const pkg=await harness.installPackageSource(url);harness.open(pkg.id);return pkg;},new URL('/download/archive-manifest.json',archiveOrigin).href);
-    const archiveFrame=page.frameLocator('iframe');
+    const archiveFrame=page.frameLocator('iframe').frameLocator('iframe[data-plugin-guest]');
     await archiveFrame.locator('textarea').fill('SELECT 6 * 7 AS answer');
     await archiveFrame.locator('button').click();
     assert.match(await page.evaluate(pkg=>harness.call('wasm_ui_archive_sql__js_read',{},pkg.revision),archive),/42/);
@@ -991,7 +992,7 @@ if(process.env.TAILSCALE_EXIT_E2E === '1') server.on('upgrade',(request,socket)=
       const installManifest=process.env.WORKSPACE_ONLY ? terminal : {...terminal,workspaceAssets:terminal.workspaceAssets.map(entry=>
         ({...entry,url:origin+'/official/'+entry.path}))};
       const pkg=await install('unkernel',localPackage,installManifest);
-      const terminalFrame=page.frameLocator('iframe');
+      const terminalFrame=page.frameLocator('iframe').frameLocator('iframe[data-plugin-guest]');
       await terminalFrame.locator('#term').waitFor();
       const distro=process.env.UNKERNEL_DISTRO || 'none';
       const settings=JSON.stringify({cpus:'2',distro,data:'0',wisp:'0'});

@@ -11,10 +11,9 @@
 </style>
 <h2>Local LLM（wllama）</h2>
 <p>承載 <code>llm://</code>：provider 填 <code>llm://local/v1</code>，
-System 1 填 <code>llm://local/systemone</code>。模型在安裝時下載並以
-SHA-256 驗證，快取在瀏覽器儲存（OPFS），重啟不重下載。</p>
+System 1 填 <code>llm://local/systemone</code>。將 GGUF 匯入工作區，在 plugin 啟動參數登記模型並授權讀取。</p>
 <h3>模型選擇</h3>
-<div id="model-list">讀取中…</div>
+<select id="model-list" aria-label="模型"></select>
 <p id="status">狀態：idle</p>
 <p id="error" role="alert"></p>
 <button id="load">載入模型</button>
@@ -24,6 +23,6 @@ SHA-256 驗證，快取在瀏覽器儲存（OPFS），重啟不重下載。</p>
 <button id="chat-cancel">取消生成</button>
 <div id="chat-output"></div>
 <h3>System 1 決策測試</h3>
-<button id="decision-test">跑決策測試（包裹顏色＋水果）</button>
+<button id="decision-test">跑決策測試（包裹顏色）</button>
 <div id="decision-output"></div>
 <script type="module" src="app.js"></script>

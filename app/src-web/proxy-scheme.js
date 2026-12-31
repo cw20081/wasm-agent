@@ -178,7 +178,12 @@ export function clearProxyGrants(pluginId) {
   dispatchEvent(new Event('wasm-agent-network-grants'));
 }
 
-const credentialHeaders = new Set(['authorization', 'x-api-key', 'x-goog-api-key', 'cookie', 'proxy-authorization']);
+const credentialHeaders = new Set([
+  'authorization', 'proxy-authorization', 'cookie',
+  'api-key', 'x-api-key', 'x-goog-api-key', 'x-auth-token',
+  'x-access-token', 'x-session-token', 'x-csrf-token', 'x-xsrf-token',
+  'ocp-apim-subscription-key', 'x-subscription-key',
+]);
 export const hasCredentialHeader = headers =>
   (headers || []).some(([name]) => credentialHeaders.has(String(name).toLowerCase()));
 
@@ -195,6 +200,8 @@ const credentialQueryNames = new Set([
   'auth', 'auth_token', 'auth-token', 'authtoken', 'authorization',
   'bearer_token', 'bearer-token', 'bearertoken',
   'client_secret', 'client-secret', 'clientsecret', 'password', 'passwd',
+  'secret', 'session_token', 'session-token', 'sessiontoken',
+  'private_key', 'private-key', 'privatekey',
   'signature', 'sig', 'x-amz-signature', 'x-goog-signature',
   'x-amz-security-token', 'x-amz-credential', 'x-goog-credential',
 ]);
@@ -202,6 +209,47 @@ function hasCredentialQuery(parsed) {
   for (const [name, value] of parsed.searchParams)
     if (value !== '' && credentialQueryNames.has(name.toLowerCase())) return true;
   return false;
+}
+
+// Inspect only declared structured request bodies. The existing 16 MiB
+// body cap bounds decoding/parsing. Limit JSON traversal as well; never
+// downgrade malformed or incompletely inspected structured input to ordinary
+// scope. Match field names, not values/prose, and never persist parsed data.
+const maxCredentialFields = 100_000;
+export function hasCredentialBody(headers, body) {
+  if (!body?.length) return false;
+  const contentTypes = (headers || [])
+    .filter(([name]) => String(name).toLowerCase() === 'content-type')
+    .map(([, value]) => String(value).split(';', 1)[0].trim().toLowerCase());
+  const json = contentTypes.some(type => type === 'application/json' || type.endsWith('+json'));
+  const form = contentTypes.includes('application/x-www-form-urlencoded');
+  if (!json && !form) return false;
+  if (body.length > maxBodyBytes) return true;
+  try {
+    const decoded = new TextDecoder('utf-8', {fatal: true}).decode(body);
+    if (form && hasCredentialQuery({searchParams: new URLSearchParams(decoded)})) return true;
+    if (json) {
+      const pending = [JSON.parse(decoded)];
+      let fields = 0;
+      while (pending.length) {
+        const item = pending.pop();
+        if (item === null || typeof item !== 'object') continue;
+        for (const name in item) {
+          if (!Object.hasOwn(item, name)) continue;
+          if (++fields > maxCredentialFields) return true;
+          const value = item[name];
+          if (credentialQueryNames.has(name.toLowerCase()) &&
+              ((typeof value === 'string' && value !== '') || typeof value === 'number'))
+            return true;
+          if (value !== null && typeof value === 'object') pending.push(value);
+        }
+      }
+    }
+    return false;
+  } catch {
+    // Do not expose the parser error or request contents to callers.
+    return true;
+  }
 }
 
 // Scope note: the user's risk-filter words apply only to browser
@@ -228,7 +276,7 @@ export async function authorizeProxyDestination({scheme, host, pkg, method, cred
          `This permission remains until revoked.`;
     if (credential)
       text += '\n' + (tr?.('ui.proxy.credential_warning')
-        || 'Warning: this request may carry credentials (a credential header or recognized URL authentication parameter). The carrying plugin can see them.');
+        || 'Warning: this request may carry credentials (a recognized header, URL authentication parameter, sensitive body field, or unverified structured body). The carrying plugin can see the full request.');
     if (!confirm(text)) {
       const denied = Error(`Proxy destination permission denied: ${destination}`);
       denied.code = 'NETWORK_PERMISSION_DENIED';
@@ -442,7 +490,7 @@ export async function proxyFetchWithMeta(request, {signal, callerPluginId, follo
       throw proxyError('Invalid proxy URL', 'proxy-error');
     await authorizeProxyDestination({
       scheme, host: parsed.host, pkg: claim.pkg, method,
-      credential: hasCredentialHeader(headers) || hasCredentialQuery(parsed), signal,
+      credential: hasCredentialHeader(headers) || hasCredentialQuery(parsed) || hasCredentialBody(headers, body), signal,
     });
     const targetUrl = claim.targetScheme + url.slice(scheme.length);
     const response = await proxyRequestOnce(claim, {method, targetUrl, headers, body}, signal);

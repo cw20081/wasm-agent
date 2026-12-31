@@ -149,7 +149,7 @@
         ? (globalThis.wasmAgentTranslate?.('ui.network.loopback_warning') || 'Note: this is a local/private address; the agent will be able to reach services on your machine or LAN.')
         : '';
       const text=globalThis.wasmAgentTranslate?.('ui.network.agent_request_detail',{origin:target,method,warning})
-        || `Allow agent connection to ${target} (${method})? This permission remains until revoked. ${warning}`;
+        || `Current agent request to ${target} uses ${method}. Allow all HTTP methods to this origin until revoked? ${warning}`;
       if(!confirm(text)){const denied=Error('Agent network permission denied');denied.code='NETWORK_PERMISSION_DENIED';throw denied;}
       // The grant itself is saved locally; a custodian sync failure must
       // not undo the user's approval (wake/provision retries the sync).

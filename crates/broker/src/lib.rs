@@ -22,6 +22,7 @@ mod remote;
 mod security;
 mod model_routes;
 mod system_one;
+mod voice;
 pub use remote::{
     AcpServer, AcpServers, RemoteGoose, RemoteMcp, RemoteWorkspaceOptions, RpcConnection,
 };
@@ -47,6 +48,8 @@ pub use fetch::is_proxy_scheme_url;
 #[cfg(target_arch = "wasm32")]
 pub use fetch::rpc_fetch;
 pub use fetch::{authorize_browser_origin, authorize_network, ByteStream};
+#[cfg(target_arch = "wasm32")]
+pub use fetch::authorize_network_method;
 pub use llm::{ChatMessage, ProviderConfig, ProviderKind, Role};
 
 pub const STORAGE_KEY: &str = "wasm-agent/vault/v1";

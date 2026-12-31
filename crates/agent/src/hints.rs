@@ -13,9 +13,11 @@ impl WorkspaceHints {
     }
 }
 
+pub const WORKSPACE_HINT_FILES: [&str; 2] = [".goosehints", "AGENTS.md"];
+
 pub async fn read_hints(fs: &dyn Fs) -> anyhow::Result<Vec<(String, String)>> {
     let mut parts = Vec::new();
-    for file in [".goosehints", "AGENTS.md"] {
+    for file in WORKSPACE_HINT_FILES {
         if let Some(mut text) = fs
             .read(file)
             .await

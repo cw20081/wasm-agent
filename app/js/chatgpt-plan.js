@@ -28,7 +28,7 @@ const bridgeRetryable = (operation, json, error) => {
   try { return ['capabilities', 'snapshot', 'inspect', 'inspect_open'].includes(JSON.parse(json).op); }
   catch { return false; }
 };
-window.wasmAgentPlan = (extensionId, operation, json, onDownloadProgress) => {
+window.wasmAgentPlan = (extensionId, operation, json, onDownloadProgress, beforeDispatch) => {
 let cancelAttempt, cancelled = false;
 const attempt = () => new Promise((resolve, reject) => {
   if (!['login', 'http', 'browser', 'probe', 'background-job'].includes(operation)) { reject(new Error(bridgeText('auth.bridge.invalid_operation'))); return; }
@@ -64,7 +64,10 @@ const attempt = () => new Promise((resolve, reject) => {
     if (message.type === 'progress') { show(message.messageId ? bridgeText(message.messageId, message.args || {}) : message.text); return; }
     if (message.error) { fail(message.error, message.status, message.retry_after_ms); return; }
     if (message.type === 'connected') {
-      if (connected) return;
+      if (connected || closed || cancelled) return;
+      // Optional foreground capability recheck after even a delayed handshake.
+      // The callback is local only, never serialized or sent to the companion.
+      try { beforeDispatch?.(); } catch { fail('auth.bridge.canceled'); return; }
       connected = true; clearTimeout(timer);
       const artifact = operation === 'http' && ['artifact','artifact-v2'].includes(JSON.parse(json).route);
       activityMs = operation === 'login' ? 960000 : artifact ? 900000 : 180000;
@@ -140,4 +143,50 @@ window.wasmAgentRpcFetch = async (companion, request, signal) => {
     pending.cancel();
     throw error;
   }
+};
+
+// Voice STT uses a real multipart boundary + binary WAV. Reuse the verified
+// guest-http POST route without changing companion permissions, retry policy,
+// redirect handling or endpoint grants. Never switch transport on failure.
+window.wasmAgentVoiceCompanionFetch = async (kind, request, signal, stillCurrent) => {
+  if (!['extension','userscript'].includes(kind) || request.method!=='POST')
+    throw Error('Invalid speech transport');
+  const check = () => { signal.throwIfAborted(); if (!stillCurrent()) throw Error('Speech route changed'); };
+  check();
+  // Force a fresh identity/capability check before sending any audio or key.
+  const state=await window.wasmAgentProbeCompanion?.(kind,true);
+  check();
+  if (!state?.[kind+'GuestHttp'] || state[kind+'Status']!=='native' ||
+      !window.wasmAgentCompanionAllows?.(kind,'guest-http')) throw Error('Speech companion unavailable');
+  const bytes = new Uint8Array(await request.arrayBuffer());
+  if (bytes.byteLength>1024*1024) throw Error('Speech companion request exceeds 1 MiB');
+  let binary='';
+  for(let i=0;i<bytes.length;i+=16384) binary+=String.fromCharCode(...bytes.subarray(i,i+16384));
+  check();
+  const call=window.wasmAgentPlan(kind==='extension'?'auto':kind,'http',JSON.stringify({
+    route:'guest-http',url:request.url,method:'POST',headers:[...request.headers],bodyB64:btoa(binary)
+  }),undefined,check);
+  const abort=()=>call.cancel?.();
+  const close=()=>{signal.removeEventListener('abort',abort);abort();};
+  signal.addEventListener('abort',abort,{once:true});
+  try {
+    const opened=await call; check();
+    if (opened.url!==request.url || !opened.reader || !Number.isInteger(opened.status) ||
+        opened.status<200 || opened.status>=600 || (opened.status>=300 && opened.status<400))
+      throw Error('Invalid speech companion response');
+    if (opened.status===204 || opened.status===205) {close();return new Response(null,{status:opened.status});}
+    const out=new ReadableStream({
+      async pull(c) {
+        try {
+          signal.throwIfAborted();
+          const {done,value}=await opened.reader.read();
+          signal.throwIfAborted();
+          if(value?.byteLength)c.enqueue(value);
+          if(done){close();c.close();}
+        }catch(e){close();c.error(e);}
+      },
+      cancel:close
+    });
+    return new Response(out,{status:opened.status,headers:opened.headers});
+  }catch(e){close();throw e;}
 };

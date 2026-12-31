@@ -369,6 +369,16 @@ pub fn path_in_prefixes(path: &str, prefixes: &[String]) -> bool {
     })
 }
 
+/// Directory traversal may visit authorized ancestors, not their unrelated
+/// children. The same normalized comparison applies at the gate and I/O boundary.
+pub fn directory_in_prefixes(dir: &str, prefixes: &[String]) -> bool {
+    let Ok(dir) = clean_path(dir) else { return false; };
+    path_in_prefixes(&dir, prefixes) || prefixes.iter().any(|prefix| {
+        let Ok(base) = clean_path(prefix) else { return false; };
+        dir.is_empty() || base.starts_with(&format!("{dir}/"))
+    })
+}
+
 /// Workspace view bounded by a background ticket: reads only under
 /// read_prefixes, writes/deletes only under write_prefixes. Writes are
 /// idempotent per (ticket_id, content hash): a resumed segment that
@@ -463,10 +473,21 @@ impl Fs for ScopedFs {
         Ok(())
     }
     async fn list(&self, dir: &str) -> Result<Vec<Entry>, String> {
-        if !dir.is_empty() && !path_in_prefixes(dir, &self.read_prefixes) {
+        let dir = clean_path(dir)?;
+        if path_in_prefixes(&dir, &self.read_prefixes) {
+            return self.inner.list(&dir).await;
+        }
+        if !directory_in_prefixes(&dir, &self.read_prefixes) {
             return Ok(Vec::new());
         }
-        self.inner.list(dir).await
+        let mut entries = self.inner.list(&dir).await?;
+        entries.retain(|entry| {
+            let child = if dir.is_empty() { entry.name.clone() }
+                else { format!("{dir}/{}", entry.name) };
+            path_in_prefixes(&child, &self.read_prefixes)
+                || (entry.is_dir && directory_in_prefixes(&child, &self.read_prefixes))
+        });
+        Ok(entries)
     }
     async fn delete(&self, path: &str) -> Result<(), String> {
         if !path_in_prefixes(path, &self.write_prefixes) {
@@ -497,6 +518,30 @@ mod scoped_tests {
         assert!(!path_in_prefixes("notes2/a.txt", &prefixes));
         assert!(!path_in_prefixes("notes\\a.txt", &prefixes));
         assert!(path_in_prefixes("anything", &["".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn scoped_listing_exposes_only_granted_paths_and_ancestors() {
+        let inner = std::sync::Arc::new(MemFs::default());
+        for path in ["docs/allowed/a.txt", "docs/other/b.txt", "docs/note.txt", "standalone.txt"] {
+            inner.write(path, "fixture").await.unwrap();
+        }
+        let scope = |prefixes: Vec<String>| ScopedFs::new(inner.clone(), prefixes, vec![], "test".into(), vec![]);
+        let scoped = scope(vec!["docs/allowed".into(), "standalone.txt".into()]);
+        for root in ["", "/workspace", ".", "/workspace/"] {
+            let mut names: Vec<_> = scoped.list(root).await.unwrap().into_iter().map(|entry| entry.name).collect();
+            names.sort();
+            assert_eq!(names, vec!["docs", "standalone.txt"]);
+        }
+        assert_eq!(scoped.list("docs").await.unwrap(), vec![Entry { name: "allowed".into(), is_dir: true }]);
+        assert_eq!(scoped.list("docs/allowed").await.unwrap(), vec![Entry { name: "a.txt".into(), is_dir: false }]);
+        assert!(scoped.list("docs/other").await.unwrap().is_empty());
+        assert!(scope(vec![]).list("").await.unwrap().is_empty());
+        assert!(scope(vec!["docs/../bad".into()]).list("").await.unwrap().is_empty());
+        assert_eq!(scope(vec!["".into()]).list("").await.unwrap().len(), inner.list("").await.unwrap().len());
+        assert!(scoped.read("docs/allowed/a.txt").await.unwrap().is_some());
+        assert!(scoped.read("docs/other/b.txt").await.unwrap().is_none());
+        assert!(scoped.write("standalone.txt", "new").await.is_err());
     }
 
     #[tokio::test]
