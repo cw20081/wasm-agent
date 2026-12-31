@@ -34,16 +34,11 @@ extension 封包。完整清單見[限制](docs/wiki/limitations.md)。
 
 ## 開始使用
 
-**推薦使用**：Cloudflare Pages 部署
-<https://wasm-agent.pages.dev/>，有自己的專屬 origin。GitHub Pages
-部署 <https://cw20081.github.io/wasm-agent/>（由 `main` 發布）僅供
-測試。
-
-> ⚠️ GitHub Pages 版是**共享 origin 試用**：`cw20081.github.io` 下所有
-> repo 頁面同 origin，與[安全模型](docs/wiki/security.md)建議的
-> 「專屬 origin」不一致（同 origin 頁面程式碼能呼叫你授權給
-> companion 的橋樑）。測試可以；長期存放金鑰與對話請用
-> <https://wasm-agent.pages.dev/> 或自架在專屬子網域。
+開啟 <https://wasm-agent.pages.dev/>。同一份靜態部署也發布在
+GitHub Pages <https://cw20081.github.io/wasm-agent/>；差別只在
+origin：`pages.dev` 是本 app 專屬，`cw20081.github.io` 與其他 repo
+頁面共享，長期存放金鑰與對話請優先用 `pages.dev`（或自架），見
+[安全模型](docs/wiki/security.md)。
 
 第一次開啟的實際順序：
 
