@@ -32,7 +32,8 @@ flowchart LR
   不是路徑：同 origin 的任何頁面都能呼叫 companion 橋樑。請部署在專屬
   origin（專屬子網域），不要放在共享 origin（如 `user.github.io` 下與其他
   repo 同 origin）；本機同理，8080 埠被其他服務占用時該頁面即持有 app 權限。
-- **官方 Pages 試用版**：<https://cw20081.github.io/wasm-agent/> 位於
+- **推薦部署**：<https://wasm-agent.pages.dev/> 位於專屬 origin。
+  GitHub Pages 版 <https://cw20081.github.io/wasm-agent/> 僅供測試，位於
   共享 origin `https://cw20081.github.io`，與上一條建議不一致。
   風險是同 origin 其他頁面若被攻破或惡意，能呼叫已授權該 origin 的
   companion 橋樑；Vault

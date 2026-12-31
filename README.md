@@ -38,15 +38,18 @@ complete list.
 
 ## Get started
 
-**Just try it:** open the GitHub Pages deployment at
-<https://cw20081.github.io/wasm-agent/> (published from `main`).
+**Recommended:** use the Cloudflare Pages deployment at
+<https://wasm-agent.pages.dev/> — it runs on its own dedicated origin.
+The GitHub Pages deployment at <https://cw20081.github.io/wasm-agent/>
+(published from `main`) is for testing only.
 
-> ⚠️ The Pages build is a **shared-origin trial**: every repo page under
-> `cw20081.github.io` shares one origin, which contradicts the
+> ⚠️ The GitHub Pages build is a **shared-origin trial**: every repo page
+> under `cw20081.github.io` shares one origin, which contradicts the
 > dedicated-origin advice in the [security model](docs/wiki/security.md)
 > (same-origin page code can call the bridge you authorized for the
-> companion). Fine for trying; self-host on a dedicated subdomain for
-> long-term keys and conversations.
+> companion). Fine for testing; use
+> <https://wasm-agent.pages.dev/> or self-host on a dedicated subdomain
+> for long-term keys and conversations.
 
 First-run order, as it actually happens:
 
