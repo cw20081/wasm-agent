@@ -1,3 +1,4 @@
+import {bindReadOnlyPort} from './plugin-workspace-port.mjs';
 import {fetchBytes,workspacePackageFiles,workspaceRoot} from './plugin-inspect.js';
 import {fetchPlugin,maxWorkspaceBytes} from './plugin-fetch.js';
 import {extractArchive} from './plugin-archive.js';
@@ -259,12 +260,14 @@ export async function mountWorkspacePlugin(frame,payload,signal,storage,launchCo
   return new Promise((resolve,reject)=>{
     signal.throwIfAborted();
     const channel=new MessageChannel();
+    const fileChannel=network?.readWorkspaceFile && !payload.validation && !payload.offscreen ? new MessageChannel():null;
+    const closeFile=fileChannel && bindReadOnlyPort(fileChannel.port1,network.readWorkspaceFile,network.signal);
     const stateChannel=storage ? new MessageChannel() : null;
     const networkChannel=network ? new MessageChannel() : null;
     const guestNetChannel=network?.pkg.workspaceGuestNetwork ? new MessageChannel() : null;
     // The scheme binding lives in the plugin settings; the broker matched
     // it and rewrites to http(s) before handing requests to this frame.
-    const proxyChannel=network?.pkg && pluginSchemeSettings(network.pkg).length ? new MessageChannel() : null;
+    const proxyChannel=!network?.isolated && network?.pkg && pluginSchemeSettings(network.pkg).length ? new MessageChannel() : null;
     let unregisterProxy=null;
     if(proxyChannel){
       unregisterProxy=registerProxyFrame(network.pkg,proxyChannel.port1);
@@ -301,12 +304,12 @@ export async function mountWorkspacePlugin(frame,payload,signal,storage,launchCo
     const finish=(error,result)=>{
       channel.port1.close();
       signal.removeEventListener('abort',abort);
-      if(error){closeGuestNet();reject(error);}
+      if(error){closeFile?.();closeGuestNet();reject(error);}
       else resolve(result);
     };
     signal.addEventListener('abort',abort,{once:true});
     channel.port1.onmessage=({data})=>finish(data?.ok ? null : Error(data?.error || 'Workspace plugin could not start'),data);
-    try {frame.contentWindow.postMessage({type:'wasm-agent-workspace-mount',...payload,launchConfig,...(storage?{storageState:storage.state}:{}),hasStorage:!!stateChannel,hasNetwork:!!networkChannel,hasGuestNet:!!guestNetChannel,hasProxy:!!proxyChannel,socketOrigins,allowRtc:!!network?.pkg.workspaceNativeNetwork},'*',[channel.port2,...(stateChannel?[stateChannel.port2]:[]),...(networkChannel?[networkChannel.port2]:[]),...(guestNetChannel?[guestNetChannel.port2]:[]),...(proxyChannel?[proxyChannel.port2]:[])]);}
-    catch(error){channel.port2.close();stateChannel?.port1.close();stateChannel?.port2.close();networkChannel?.port1.close();networkChannel?.port2.close();guestNetChannel?.port2.close();proxyChannel?.port2.close();unregisterProxy?.();finish(error);}
+    try {frame.contentWindow.postMessage({type:'wasm-agent-workspace-mount',...payload,launchConfig,...(storage?{storageState:storage.state}:{}),hasStorage:!!stateChannel,hasNetwork:!!networkChannel,hasGuestNet:!!guestNetChannel,hasProxy:!!proxyChannel,hasWorkspaceFiles:!!fileChannel,socketOrigins,allowRtc:!!network?.pkg.workspaceNativeNetwork},'*',[channel.port2,...(stateChannel?[stateChannel.port2]:[]),...(networkChannel?[networkChannel.port2]:[]),...(guestNetChannel?[guestNetChannel.port2]:[]),...(proxyChannel?[proxyChannel.port2]:[]),...(fileChannel?[fileChannel.port2]:[])]);}
+    catch(error){fileChannel?.port2.close();channel.port2.close();stateChannel?.port1.close();stateChannel?.port2.close();networkChannel?.port1.close();networkChannel?.port2.close();guestNetChannel?.port2.close();proxyChannel?.port2.close();unregisterProxy?.();finish(error);}
   });
 }

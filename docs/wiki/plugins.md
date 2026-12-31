@@ -44,8 +44,8 @@ release、npm registry、本 repo 釘選 commit 的 raw URL，含 A1-patched
 `jobs.js`、`workspace.js`、`guest-tls/` 原始碼；tailscale 目錄含
 `bridge/` 建置原始碼與面板檔案，archive 與面板以相對 URL +
 SHA-256 釘選；local-llm 目錄含 `app.js`／`index.html` 面板原始碼與
-三份 manifest 變體（選模型），wllama 與模型 GGUF 是 manifest 裡
-SHA-256 釘選的絕對 URL `workspaceAssets`、安裝時串流進 OPFS，
+一份 manifest，wllama 引擎是 SHA-256 釘選的 `workspaceAssets`，
+模型則由使用者透過啟動 JSON 配置並授權工作區唯讀檔案，
 沒有 archive。這些範例可安裝。最小 canvas 形狀參考不在
 `examples/`，已移至 `tools/canvas-tool-example/`，不可直接安裝。
 
@@ -130,7 +130,7 @@ plugin 的 `fetch('tail://...')` 與 guest 的 HTTP 請求——全部消費者�
 | [DeckCraft](../../examples/deckcraft/README.md) 0.20.0 | 簡報編輯器原介面 + agent 工具，同一文件 | 同上 |
 | [unkernel terminal](../../examples/unkernel-workspace/README.md) | 瀏覽器內 Linux VM（Alpine／Debian／base shell） | 五份清單支援長命令，Guest HTTP 與兩種 Tailscale 另有 GUI，見[安全模型](security.md#guest-httpsmitm) |
 | [Tailscale Bridge](../../examples/tailscale/README.md) | 瀏覽器內 Tailscale 節點（DERP 中繼） | HTTP／TCP／WebSocket 工具 + 內網網頁面板；插件 ID 保留 `tailscale_webrtc` 是相容性考量，不代表用 WebRTC |
-| [Local LLM](../../examples/local-llm/README.md) | wasm 本機 LLM（wllama）承載 `llm://`，provider/System 1/其他 plugin 全走代理 scheme | 前景限定；模型為釘選資產，安裝時串流下載 + SHA 驗證，OPFS 快取；三份 manifest 變體選模型 |
+| [Local LLM](../../examples/local-llm/README.md) | wasm 本機 LLM（wllama）承載 `llm://`，provider/System 1/其他 plugin 全走代理 scheme | 前景限定；單一 plugin、啟動 JSON 設定多模型，各 model ID 使用獨立 wllama instance |
 | [Canvas Math](../../tools/canvas-tool-example/README.md) | 最小 canvas 工具範例 | manifest + view 形狀參考（非標準可安裝形狀，見其 README） |
 
 PhotoCraft／DeckCraft 的共同模式是 **craft adapter**：上游 app 在 wasm 內

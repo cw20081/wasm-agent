@@ -90,6 +90,14 @@ pub trait UiTools: MaybeSend + MaybeSync {
     async fn background_revisions(&self,_specs:&[Value])->Result<Value,String>{
         Err("BG_PLUGIN_UNAVAILABLE: preflight unsupported".into())
     }
+    // These IDs originate in delegation, never model-controlled tool arguments.
+    // An older/background host must not silently use a shared mutable runtime.
+    async fn call_child(&self, _id: &str, _tool: &UiTool, _args: &JsonObject) -> Result<Value, String> {
+        Err("Isolated child plugin runtime unavailable on this host".into())
+    }
+    async fn end_child(&self, _id: &str) -> Result<(), String> { Ok(()) }
+    // The operation stream may be dropped without ever polling its async tail.
+    fn abandon_child(&self, _id: &str) {}
     async fn list(&self) -> Result<Vec<UiTool>, String>;
     async fn call(&self, tool: &UiTool, args: &JsonObject) -> Result<Value, String>;
 }

@@ -21,7 +21,7 @@ companion（extension 或 userscript）。
 | --- | --- | --- |
 | App（workspace） | 0.1.0 | `Cargo.toml` `[workspace.package]` |
 | Goose GDK | 0.1.0-alpha.13（crates.io 釘選，`goose-context-management` 本機 WASM patch） | `Cargo.toml` |
-| Extension companion | 0.7.21 | `extension/manifest.json` |
+| Extension companion | 0.7.23 | `extension/manifest.json` |
 | Userscript companion | 1.5.12 | `userscript/wasm-agent.user.js` `@version` |
 | PhotoCraft 範例插件 | 0.24.6 | `examples/photocraft/manifest.json` |
 | DeckCraft 範例插件 | 0.20.0 | `examples/deckcraft/manifest.json` |
@@ -72,3 +72,5 @@ release 的資產。
 | `gpui/README.md` | GPUI 獨立編輯器建置（選用，非主介面） | [架構](architecture.md) |
 | `AGENTS.md` | 工作區 agent 指令（給 agent 看，非使用者文件） | — |
 | `vendor/` 內文件 | 第三方原始碼文件，不在本 wiki 範圍 | — |
+
+- [Voice provider settings: browser, endpoint, or installed plugin](../voice-providers.md)

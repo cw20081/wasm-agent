@@ -1,137 +1,35 @@
-# Local LLM (wllama)
+# Local LLM：一份 plugin，多個工作區 GGUF
 
-## 形狀宣告（非標準形狀例外）
+安裝 `examples/local-llm/manifest.json`（2.0.0）。安裝器驗證同一份 wllama 4.1.0 JS/WASM 的 SHA-256，不下載權重。模型不需另寫 plugin 或 manifest。引擎是瀏覽器內的 llama.cpp/WASM。實測在無 GPU 的 Chromium 執行；實際支援哪些架構、量化型別或硬體加速，取決於此引擎版本與瀏覽器。載入不相容權重會回報錯誤，不會改用其他模型或雲端。
 
-本範例**不是**標準形狀（manifest + README + manifest 旁 SHA-256 釘選
-archive）：目錄裡是 `index.html`、`app.js` 與三份 manifest，沒有
-archive。manifest 以相對 URL 引用同目錄的 `index.html`／`app.js`，
-並以**絕對 URL** 引用外部資產——wllama 固定版本走 jsDelivr、GGUF
-模型走 Hugging Face——全部以 SHA-256 釘選，安裝時 host 下載並驗證，
-不符拒絕安裝。三份 manifest 共用同一插件 ID `local_llm`、版本
-**1.1.1**，差別只在內建模型資產；對外工具只有一個：`js_status`
-（查模型載入狀態）。聊天／決策不是工具，走下方 scheme handler。
+1. 將有權使用的單檔 GGUF 放入選定的本機工作區資料夾（例如資料夾內的 `models/chat.gguf` 對應 `/workspace/models/chat.gguf`），或使用已存於瀏覽器工作區的檔案。大型 GGUF 不要當作一般對話附件上傳。
+2. 設定 → 擴充功能 → local_llm 啟動參數，儲存模型清單並單獨授權讀取選取的工作區檔案。預設清單為空。此檔案授權限目前解鎖的工作區：鎖定 Vault、重開頁面或切換工作區後，需在這裡再次儲存並確認；既有設定不會自行授權。例：
+   ```json
+   {
+     "models": [
+       {"id":"chat-fast","modelPath":"/workspace/models/chat.gguf","mode":"chat","nCtx":4096,"nParallel":2},
+       {"id":"route","modelPath":"/workspace/models/decision.gguf","mode":"decision"}
+     ],
+     "maxResidentModels":2,
+     "idleSeconds":60
+   }
+   ```
+3. 在 plugin 設定綁定內部 scheme（例如 `llm` → `http`）。Provider 使用 `llm://local/v1` + 精確 model ID；System 1 使用 `llm://local/systemone` + 其 ID。面板的測試選單不影響其他呼叫者。設定中「私有推論伺服器」的模型探索按鈕目前不適用於內部 scheme，請直接填入設定的 ID。從舊版 1.x 升級：模型檔不會自動搬到工作區；匯入自己的權重，配置與舊 provider 同名的 ID，即可保留 provider 設定。
 
-## 安裝
+| mode | 支援端點 |
+| --- | --- |
+| chat（預設） | /v1/chat/completions；也可回答 System 1，採結構化生成，標明 simulated 非原生機率 |
+| decision | /systemone、/v1/systemone：原生 createSystemOne，需要相容 decision 權重 |
+| embedding | /v1/embeddings：實際 createEmbedding，需要相容 embedding 權重；支援文字與文字陣列；可依模型指定 pooling：unspecified（預設）、mean、cls 或 last |
 
-設定 → 擴充功能 → WASM Plugin，貼其中一份 manifest URL 安裝
-（換模型 = 用另一份 URL 更新，同 ID 取代目前套件）：
+`GET /v1/models` 回傳設定而不載入引擎。推論必須指定 `model`。模型名稱不決定用途，請求中不能指定路徑。首次使用時直接傳入唯讀 File 快照並驗證 GGUF 檔頭，**不走通用 16 MiB 二進位交換 API**。檔頭不是內容完整性證明；相容性最後仍以實際 llama.cpp 載入及推論為準。
 
-```text
-https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/local-llm/manifest.json
-https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/local-llm/manifest-qwen2.5-1.5b.json
-https://raw.githubusercontent.com/cw20081/wasm-agent/main/examples/local-llm/manifest-decision.json
-```
+**呼叫範圍**：直接的 sub-agent plugin 工具依工作範圍隔離；`llm://` 是另外選定的共用推論服務。兩個 sub-agent 呼叫同一個服務的同一個 model，同一份模型權重可被重用，不代表共用對話工作區。每個請求自帶完整 messages、獨立 request ID 和取消訊號，不把 agent 的可變狀態寫進共用 JS 全域。
 
-agent 呼叫 wasm 跑的 LLM，不需要新接口。
-安裝後先在設定 → 擴充功能 → Local LLM 區塊新增內部協定綁定
-`llm -> http`（獨立設定，不在啟動 JSON 裡，manifest 不建議）；
-broker 看到
-非 http 請求比對設定，把 `llm://local/v1/...` 換成 `http://local/v1/...`
-交給 plugin 的
-`wasmAgentProxy.onFetch` handler；handler 不連網路，直接用 frame 內的
-wllama（llama.cpp 編成的 WebAssembly，GGUF 模型）生成回應。全部 HTTP
-消費者都能走：
+**並行與記憶體**：同一執行範圍內，不同 model ID 各有 Wllama instance、Worker、context 與工作佇列。相同模型的 `nParallel` 表示同一組權重可同時處理的推論 slots，與模型數無關。參數也接受 wllama 原名 `n_parallel`、`n_ctx`、`n_threads`、`pooling_type`；若同時填寫互相矛盾的名稱會拒絕載入。聊天範圍 1–8，decision 和 embedding 限 1。預設 `nCtx:4096` 為總 context，聊天使用獨立的 sequence cache，並行時每個 slot 可用量較少；`nThreads:1`，可設定 1–8（多執行緒須瀏覽器環境支援）。不以 JS 保管共用的對話歷史。取消串流只影響該次請求；原生 decision 不支援即時中止，會等完成才釋放 slot、丟棄結果。
 
-- LLM provider Base URL 填 `llm://local/v1`：OpenAI chat 形狀，串流 SSE。
-- System 1 profile Base URL 填 `llm://local/systemone`：decision 形狀
-  `{state, questions}` → `{answers}`。
-- 其他 plugin / guest：`fetch('llm://local/v1/chat/completions')`。
-- `GET llm://local/v1/models`：回目前內建模型。
-- `POST llm://local/v1/embeddings`：目前以聊天/決策模式載入，回 501
-  白話說明未啟用（embeddings 需另外以 embeddings 模式載入）。
+`maxResidentModels`（1–8）包含載入及釋放中的引擎。全忙則排隊，不強制中斷，最多等待 64 次呼叫。閒置 `idleSeconds`（1–3600）釋放。這是**每個執行範圍**的上限，不是瀏覽器整體 RAM 配額；另一個獨立 plugin runtime 若自行載入同個模型，仍可能再占用一份記憶體。另需為權重、KV cache、WASM heap 保留空間。
 
-目的地授權以 `llm://local` + 承載 plugin + method 為單位，陌生目的地
-跳卡照舊（過濾詞只適用瀏覽器控制，不審此路徑）；provider 流量帶的 API key 會經過 plugin，授權卡
-會明講——本機模型不需 key，建議該 profile 不填 key。
+單元測試：`node --test tools/tests/local-llm*.test.mjs`。真實瀏覽器推論：參見 `tools/tests/local-llm-real-browser.py`（自行準備測試權重與釘選引擎；不自動抓外部模型）。完整發行版 UI、授權與 proxy 請求：`tools/tests/local-llm-host-e2e.py`。
 
-## 模型選擇
-
-模型是 manifest 裡 SHA-256 釘選的 `workspaceAssets`：安裝時 host 串流
-下載到 OPFS（就是快取，重啟不重下載）並驗證雜湊，不符拒絕安裝。
-不在 frame 內下載——plugin network broker 回應上限 16 MiB 且 redirect
-fail-closed，GGUF 根本抓不下來（舊版 handler 的實際缺口，已修）。
-換模型 = 安裝對應 manifest 變體（同 plugin id，取代目前套件）；
-plugin 頁面列出全部選項、體積與下載時間估計，選了非內建模型時請求會
-回 503 白話說明要裝哪份 manifest，不會靜默用錯模型。
-
-| manifest | 模型 | 體積 | 下載估計 | 用途 |
-| --- | --- | --- | --- | --- |
-| `manifest.json`（預設） | SmolLM2-135M-Instruct Q4_K_M | 101 MiB | 約 17 秒（50 Mbps）～85 秒（10 Mbps） | 一般聊天模型；System 1 模擬、非原生 |
-| `manifest-qwen2.5-1.5b.json` | Qwen2.5-1.5B-Instruct Q4_K_M | 940 MiB | 約 2.6～13.1 分鐘 | 一般聊天模型；System 1 模擬、非原生 |
-| `manifest-decision.json` | Laya Q8_0（decision） | 429 MiB | 約 72 秒～6.0 分鐘 | 原生 `createSystemOne`，不能聊天 |
-
-`n_ctx` 明寫（SmolLM2/Laya 4096、Qwen2.5-1.5B 16384；wllama 預設 1024，
-任何真 agent prompt 都會爆，agent 系統提示加工具定義即超過 4096）；
-`n_parallel=1` 讓 chat/decision 在同一 context 序列化；decision 模型
-另外 `n_batch=n_ubatch=n_ctx`，整段 prompt 一個 batch 讀完。
-儲存配額不足時安裝直接白話報錯（需要多少、清空間或換小模型），
-不靜默失敗；小配額環境（例如 tmpfs profile 約 50 MiB）裝不了任何
-模型，這是瀏覽器配額，不是 plugin 能繞的。
-
-## System 1 兩條路
-
-1. **Decision GGUF**（Laya 等）：wllama v4 原生
-   `createSystemOne({state, questions})`，回 choice/score/noul 與
-   probabilities/confidence。這是正路。
-2. **一般 instruct GGUF**：handler 每題一次
-   `response_format: json_schema` 約束生成（逐題問比一次多題準，
-   135M 實測兩題全對）；probabilities 是由選中標籤合成的名目值（1/0）、未校準；
-   回應明標 `simulated:true, native:false` 且 confidence 為 0，
-   只適合粗路由，信心門檻不可靠它。SmolLM2 與 Qwen2.5 都是這條，
-   不是原生 decision 模型；三顆裡只有 Laya 是原生 System 1。
-
-## 實測（2026-12-24，真 UI E2E，Firefox、CPU、無 WebGPU）
-
-- 安裝 `manifest.json`：claim 授權卡、模型資產串流下載 + SHA 驗證、
-  OPFS 快取；plugin 頁面載入模型 <10 秒，串流 chat 逐字輸出，
-  取消生成即時停止，決策測試 blue/banana 兩題全對。
-- 消費者全通：provider `llm://local/v1` 主 UI 聊天、System 1 設定
-  測試 `llm://local/systemone`、其他 plugin fetch、guest-net fetch、
-  MCP endpoint 走自訂 scheme、redirect 映射回 scheme 逐跳重授權、
-  未註冊 scheme fail-closed 白話錯誤。
-- 135M 解碼約 45 tok/s（2026-12-23 standalone 實測）；品質僅供介面
-  驗證，實用要 Qwen2.5-1.5B 或 decision 模型。
-- 另外兩個 manifest 也同日真 UI 驗證：`manifest-qwen2.5-1.5b.json`
-  安裝（940 MiB 資產串流 + SHA 驗證）、載入、串流 chat、取消、
-  決策兩題全對；`manifest-decision.json`（Laya Q8_0）安裝、載入、
-  原生 `createSystemOne` 兩題全對且機率為模型真值
-  （blue 0.969、banana 0.935）。
-- E2E 的模型/wllama 資產由本機 mirror 供應（與釘選 SHA 相同的
-  bytes），不證明 Hugging Face/jsDelivr 的下載速度或可用性。
-- WebGPU 未驗（headless Firefox Linux 無 `navigator.gpu`，wllama
-  明確 log 後走 CPU）；真 tailnet 未驗；背景（分頁關閉）proxy/LLM
-  不能跑，排程明確拒絕——本機模型定位是前景加速。
-
-## 來源與限制
-
-- 來源與授權逐項：
-  - `index.html`、`app.js`、三份 manifest：本 repo 撰寫，Apache-2.0
-    （repo 根目錄 `LICENSE`）；未改上游程式碼。
-  - wllama 4.1.0（ngxson/wllama，`wllama/index.js` +
-    `wllama/wllama.wasm`，jsDelivr 固定版本 URL）：MIT；其內含的
-    llama.cpp／ggml 亦為 MIT。資產不含授權檔，再散布時須保留其
-    MIT 通知。
-  - SmolLM2-135M-Instruct Q4_K_M（bartowski GGUF 轉檔，原模型
-    HuggingFaceTB/SmolLM2-135M-Instruct）：Apache-2.0。
-  - Qwen2.5-1.5B-Instruct Q4_K_M（bartowski GGUF 轉檔，原模型
-    Qwen/Qwen2.5-1.5B-Instruct）：Apache-2.0（此尺寸為 Apache-2.0，
-    非 Qwen 其他尺寸的限制授權）。
-  - Laya Q8_0（ggml-org/Laya-GGUF 轉檔，原模型
-    convaiinnovations/laya）：Apache-2.0。
-- 模型 URL 風險：三顆模型的 URL 都指向 Hugging Face 的
-  `resolve/main/`，**不是 commit 釘選**，上游隨時可換檔、改名、
-  設 gated 或下架。SHA-256 釘選保證完整性——內容被換掉時安裝會
-  因雜湊不符被拒絕，不會靜默裝到別的模型——但不保證可用性：
-  上游一變，安裝就失敗，要等本 repo 更新 manifest 的 URL／SHA
-  才能裝。wllama 資產是 jsDelivr 固定版本 URL（`@wllama/wllama@4.1.0`），
-  風險較低，但同樣依賴 jsDelivr 與 npm 套件持續存在。安裝需要
-  能連到 `huggingface.co` 與 `cdn.jsdelivr.net`；離線或被牆的環境
-  裝不了（已安裝的模型在 OPFS 快取，不受影響）。
-- 工作區套件上限 2 GiB（資產串流寫 OPFS，不整包進記憶體）；
-  companion artifact 路由仍有其上限，大模型請直連下載安裝。
-- 記憶體牆：單 tab 約 3–4 GB；長 prompt prefill 是死穴，
-  System 1 的 state 要短。
-- 串流取消經 host `signal` 傳到 wllama `abortSignal`；生成中途的
-  背壓由 host pull 逐塊讀取 SSE body。
-- 錯誤全部分類白話（配額、完整性、context 爆、記憶體、模型不符、
-  非 decision 模型等），回 OpenAI 形狀 `{error:{message,type,code}}`。
+引擎授權：`LICENSE-wllama.txt`（MIT，Xuan Son NGUYEN）。使用者選擇的模型各有獨立授權。

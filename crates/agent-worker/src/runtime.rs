@@ -81,6 +81,19 @@ impl agent::UiTools for Remote {
     async fn background_revisions(&self,specs:&[Value])->Result<Value,String>{
         self.call("_wasm_agent/ui_tools",json!({"action":"preflight","specs":specs})).await
     }
+    async fn call_child(&self, id: &str, tool: &agent::UiTool, args: &serde_json::Map<String, Value>) -> Result<Value, String> {
+        self.call("_wasm_agent/ui_tools", json!({"action":"call","childSession":id,"name":tool.name,"revision":tool.revision,"arguments":args})).await
+    }
+    fn abandon_child(&self, id: &str) {
+        let remote = self.clone();
+        let id = id.to_owned();
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = remote.call("_wasm_agent/ui_tools", json!({"action":"release","childSession":id})).await;
+        });
+    }
+    async fn end_child(&self, id: &str) -> Result<(), String> {
+        self.call("_wasm_agent/ui_tools", json!({"action":"release","childSession":id})).await.map(|_| ())
+    }
     async fn list(&self) -> Result<Vec<agent::UiTool>, String> {
         let value = self
             .call("_wasm_agent/ui_tools", json!({"action":"list"}))

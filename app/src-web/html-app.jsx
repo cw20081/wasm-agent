@@ -24,6 +24,9 @@ import {StorageUsage} from './storage-usage.jsx';
 import {ToolPanel} from './tool-panel.jsx';
 import {ToolPackages,usePackages} from './tool-packages.jsx';
 import {createPluginCalls} from './plugin-calls.mjs';
+import {createPluginInstances} from './plugin-instances.mjs';
+import {workspaceTransition,restoreWorkspaceBeforeExpose} from './workspace-transition.mjs';
+import {revokeWorkspaceFiles} from './plugin-workspace-reader.mjs';
 import {bindPluginVault,bindToolHost,editorPackage,isEnabledPlugin,packages,watchPackages} from './tool-registry.js';
 import {disconnectTool,awaitToolPort} from './tool-rpc.js';
 import {forgetBinaryState,invokeBinary} from './plugin-binary.js';
@@ -39,11 +42,12 @@ import {WorkspaceSettings} from './workspace-settings.jsx';
 import {ProviderDialog} from './provider-dialog.jsx';
 import {ReportDialog as TableReportDialog} from './table-report.jsx';
 import {Sessions, Transcript, Activity, Permission, TaskPlan} from './conversation.jsx';
-import {recognitionCtor, startRecognition, speak, stopSpeaking, synthesisSupported} from './voice.js';
+import {bindVoiceCatalog,createVoiceController,stripMarkdown} from './voice-controller.mjs';
+import {VoiceSettings} from './voice-settings.jsx';
 import {InfoHeading} from './info-tip.jsx';
 
 const defaults={openai:'https://api.openai.com/v1',anthropic:'https://api.anthropic.com',chatgptplan:'https://api.openai.com/v1',google:'https://generativelanguage.googleapis.com/v1beta',openrouter:'https://openrouter.ai/api/v1',responses:'https://api.openai.com/v1',cloudflaredecision:'https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1'};
-const initial={reportSource:null,client:null,busy:false,snapshot:null,prefs:{locale:'zh-Hant',light:false,idle_minutes:15},status:'ui.locked.4bd7d013',prompt:'',stream:'',sidebar:false,dialog:'',provider:{},providerAction:'setup',providerOriginal:{},acp:{servers:[],selected:''},model:'',appliedModel:'',effort:'',catalog:[],modelQuery:'',profiles:null,passkeys:[],backupPending:false,workspaceName:'ui.sandbox.05fdf304',recovery:'',recoveryDescription:'',pending:[],optimistic:{},forceLocal:false};
+const initial={reportSource:null,client:null,busy:false,snapshot:null,prefs:{locale:'zh-Hant',light:false,idle_minutes:15},status:'ui.locked.4bd7d013',prompt:'',stream:'',sidebar:false,dialog:'',provider:{},providerAction:'setup',providerOriginal:{},acp:{servers:[],selected:''},model:'',appliedModel:'',effort:'',catalog:[],modelQuery:'',profiles:null,passkeys:[],backupPending:false,workspaceName:'ui.sandbox.05fdf304',workspaceEpoch:0,recovery:'',recoveryDescription:'',pending:[],optimistic:{},forceLocal:false};
 
 function ReviewHistory({request,tr,busy}) {
   const [rows,setRows]=useState(null);
@@ -109,17 +113,18 @@ function OptimizePanel({request,tr,busy}) {
   </div>;
 }
 
+bindVoiceCatalog(packages);
+
 export function HtmlApp({AcpClient, i18n}) {
   const [data,setData]=useState(initial), ref=useRef(data), activity=useRef(Date.now()), history=useRef([]), historyIndex=useRef(-1), draft=useRef(''), scroll=useRef({follow:true,loading:false}), explicitLocale=useRef(false), dialogs=useRef({});
   const recoveryInput=useRef(null);
   const availableCompanions=useCompanions();
   const [editorOpen,setEditorOpen]=useState(false),editorDirty=useRef(false);
   const [sidebarCollapsed,setSidebarCollapsed]=useState(false);
-  const [listening,setListening]=useState(false),[speaking,setSpeaking]=useState(false),recognition=useRef(null);
-  useEffect(()=>{
-    recognition.current?.stop();recognition.current=null;setListening(false);
-    stopSpeaking();setSpeaking(false);
-  },[data.snapshot?.active,data.client]);
+  const [listening,setListening]=useState(false),[speaking,setSpeaking]=useState(false);
+  const voiceJob=useRef(null), [voiceEpoch,bumpVoice]=useState(0);
+  const voice=React.useMemo(()=>createVoiceController(data.client),[data.client]);
+  const cancelVoice=useCallback(()=>{const job=voiceJob.current;voiceJob.current=null;job?.cancel();setListening(false);setSpeaking(false);},[]);
   const [panelRatio,setPanelRatio]=useState(0.48);
   const [resizing,setResizing]=useState(false);
   const layoutRef=useRef(null);
@@ -133,6 +138,7 @@ export function HtmlApp({AcpClient, i18n}) {
   };
   const tools=usePackages(),enabledTools=tools.filter(row=>isEnabledPlugin(row)&&row.view);
   const [headlessRevisions,setHeadlessRevisions]=useState([]);
+  const [ownedInstances,setOwnedInstances]=useState([]), owners=useRef(null);
   // Connection-proxy plugins mount headless on first routed request.
   useEffect(()=>bindProxyMounter(pkg=>{
     setHeadlessRevisions(current=>current.includes(pkg.revision)?current:[...current,pkg.revision]);
@@ -149,6 +155,7 @@ export function HtmlApp({AcpClient, i18n}) {
   // cleanup); headless frames stay mounted by design until force-closed.
   const runningPluginIds=[...new Set([
     ...(editorOpen?[selectedTool.id]:[]),
+    ...ownedInstances.map(item=>item.id),
     ...enabledTools.filter(pkg=>headlessRevisions.includes(pkg.revision)).map(pkg=>pkg.id),
   ])];
   const forceClosePlugin=id=>{
@@ -156,6 +163,7 @@ export function HtmlApp({AcpClient, i18n}) {
     if(!pkg)return;
     if(id===editorPackage.id && !discardEditor())return;
     pluginCalls.current?.cancel(pkg.revision);
+    owners.current?.remove(item=>item.revision===pkg.revision);
     disconnectTool(pkg.revision);
     forgetBinaryState(pkg.revision);
     setHeadlessRevisions(current=>current.filter(revision=>revision!==pkg.revision));
@@ -170,6 +178,7 @@ export function HtmlApp({AcpClient, i18n}) {
     if(pkg?.headless)setHeadlessRevisions(current=>current.includes(pkg.revision)?current:[...current,pkg.revision]);
   };
   const tr=useCallback((x,args)=>i18n.t(x,args),[i18n]);
+  useLayoutEffect(()=>()=>{if(data.client)revokeWorkspaceFiles(data.client);},[data.client]);
   const discardEditor=useCallback(()=>!editorDirty.current||confirm(tr('ui.editor.discard')),[tr]);
   useEffect(()=>{
     setHeadlessRevisions([]);
@@ -179,32 +188,63 @@ export function HtmlApp({AcpClient, i18n}) {
     bindPluginVault(data.client);
     const calls=createPluginCalls();
     pluginCalls.current=calls;
-    const unbind=bindToolHost(async ({pkg,tool},args,signal)=>{
+    const instances=createPluginInstances({change:setOwnedInstances,dispose:item=>{
+      calls.cancel(item.revision,item.scope);
+      disconnectTool(item.key);
+      forgetBinaryState(item.key);
+    }});
+    owners.current=instances;
+    const unwatchInstances=watchPackages(rows=>instances.remove(item=>!rows.some(pkg=>
+      pkg.revision===item.revision&&isEnabledPlugin(pkg))));
+    const unbind=bindToolHost(async ({pkg,tool},args,signal,scope=null)=>{
       const enabled=rows=>rows.some(row=>row.id===pkg.id&&isEnabledPlugin(row)&&row.revision===pkg.revision);
       const unwatch=watchPackages(rows=>{if(!enabled(rows))calls.cancel(pkg.revision);});
-      const reveal=!!pkg.view && (!pkg.headless || (pkg.canvas && tool.name.startsWith('canvas_')));
+      const reveal=!scope && !!pkg.view && (!pkg.headless || (pkg.canvas && tool.name.startsWith('canvas_')));
       try {
         return await calls.run(pkg,reveal,signal,async (current,abort)=>{
           if(!enabled(packages()))throw Error('ui.tools.unavailable');
-          if(pkg.artifact)return invokeBinary(pkg,args,current);
+          const instance=scope?instances.get(pkg,scope):null;
+          if(pkg.artifact)return invokeBinary(pkg,args,current,instance?.key??pkg.revision);
           if(reveal && activeTool.current.id!==pkg.id && !discardEditor())throw Error('ui.tools.cancelled');
-          if(pkg.headless)setHeadlessRevisions(list=>list.includes(pkg.revision)?list:[...list,pkg.revision]);
+          if(!scope && pkg.headless)setHeadlessRevisions(list=>list.includes(pkg.revision)?list:[...list,pkg.revision]);
           if(reveal){
             cancelTool.current=abort;
             setSelectedTool(pkg.id);
             setEditorOpen(true);
           }
           try{
-            const call=await awaitToolPort(pkg,current);
+            const call=await awaitToolPort(pkg,current,instance?.key??pkg.revision);
             return await call(tool.name,args,current);
           }finally{
             if(cancelTool.current===abort)cancelTool.current=()=>{};
           }
-        });
+        },scope);
       }finally{unwatch();}
-    });
-    return()=>{unbind();calls.cancel();pluginCalls.current=null;};
-  },[data.client,discardEditor]);
+    },scope=>{calls.cancel(undefined,scope);instances.remove(item=>item.scope===scope);});
+    return()=>{unbind();unwatchInstances();calls.cancel();instances.remove(()=>true);owners.current=null;pluginCalls.current=null;};
+  },[data.client,data.workspaceEpoch,discardEditor]);
+  const pluginWorkspace=String(data.workspaceEpoch),changingWorkspace=useRef(false);
+  const changeWorkspace=async select=>{
+    if(changingWorkspace.current || !discardEditor())return;
+    const client=ref.current.client;
+    if(!client)return;
+    changingWorkspace.current=true;
+    try{await workspaceTransition(client,()=>select(client),()=>ref.current.client===client,name=>{
+      // The basename and persisted settings do not identify an execution
+      // context. Stop every old runtime before opening the next workspace.
+      revokeWorkspaceFiles(client);
+      pluginCalls.current?.cancel();
+      owners.current?.remove(()=>true);
+      for(const pkg of packages()){
+        disconnectTool(pkg.revision);
+        forgetBinaryState(pkg.revision);
+      }
+      setHeadlessRevisions([]);
+      closeToolPanel();
+      update(current=>({workspaceName:name,workspaceEpoch:current.workspaceEpoch+1}));
+    },name=>update({workspaceName:name}));}
+    finally{changingWorkspace.current=false;}
+  };
   const catalogLoading=useRef(false);
   const [attachments,setAttachments]=useState({});
   const [online,setOnline]=useState(navigator.onLine);
@@ -232,6 +272,46 @@ export function HtmlApp({AcpClient, i18n}) {
   // App chat is scoped to its own run. Never bring a draft from the source
   // conversation into an app session (or send it with a workflow action).
   const appDrafts=useRef(new Map()), draftOwner=useRef('');
+  useEffect(()=>{const onChange=()=>{
+    const job=voiceJob.current;
+    if(job){try{if(voice.route(job.lane).key!==job.key || !voice.available(job.lane))cancelVoice();}catch{cancelVoice();}}
+    bumpVoice(n=>n+1);
+  };
+    const visibility=()=>{if(document.hidden&&voiceJob.current?.lane==='stt')cancelVoice();};
+    document.addEventListener('visibilitychange',visibility);
+    const storage=e=>{if(!e.key||e.key==='wasm-agent/vault/v1'||e.key==='wasm-agent-ui-tools-v1')onChange();};
+    addEventListener('wasm-agent-voice-settings-changed',onChange);addEventListener('wasm-agent-tool-registry',onChange);
+    addEventListener('storage',storage);addEventListener('pagehide',cancelVoice);
+    return ()=>{document.removeEventListener('visibilitychange',visibility);removeEventListener('wasm-agent-voice-settings-changed',onChange);removeEventListener('wasm-agent-tool-registry',onChange);
+      removeEventListener('storage',storage);removeEventListener('pagehide',cancelVoice);};
+  },[voice,cancelVoice]);
+  const voiceCan=React.useMemo(()=>({stt:voice.available('stt'),tts:voice.available('tts')}),[voice,voiceEpoch,tools,availableCompanions]);
+  useLayoutEffect(()=>{cancelVoice();return cancelVoice;},[cancelVoice,data.client,data.snapshot?.active,apps.id,!!apps.show,!!apps.current?.design]);
+  const onVoice=(lane,raw)=>{
+    const activeJob=voiceJob.current;
+    if(activeJob){if(activeJob.lane===lane){if(lane==='stt'&&!activeJob.processing){activeJob.stop?.();activeJob.processing=true;setListening('processing');}else cancelVoice();}return;}
+    const client=data.client,id=state().active,owner=draftOwner.current,lang=data.prefs.locale==='en'?'en-US':'zh-TW';
+    const text=lane==='tts'?stripMarkdown(raw):'';
+    if(!client || lane==='tts'&&!text)return;
+    const ctl=new AbortController(),job={lane,cancel:()=>ctl.abort()};
+    const done=e=>{
+      if(voiceJob.current!==job)return;
+      voiceJob.current=null;setListening(false);setSpeaking(false);
+      if(!e||e.name==='AbortError'||ref.current.client!==client)return;
+      const key=String(e?.message||e);
+      update({error:key.startsWith('ui.voice.')&&/^ui\.voice\.[a-z_]+$/.test(key)?key:e.name==='NotAllowedError'?'ui.voice.mic_denied':'ui.voice.operation_failed'});
+    };
+    voiceJob.current=job;
+    try{
+      job.key=voice.route(lane).key;
+      const opts={fallbackLang:lang,signal:ctl.signal,expectedRouteKey:job.key};
+      if(lane==='stt'){
+        const rec=voice.listen({...opts,onProcessing:()=>{if(voiceJob.current===job){job.processing=true;setListening('processing');}}});job.stop=rec.stop;setListening(true);
+        rec.result.then(text=>{if(voiceJob.current===job&&ref.current.client===client&&state().active===id&&draftOwner.current===owner)
+          update(x=>({prompt:x.prompt?x.prompt+' '+text:text}));done();},done);
+      }else{setSpeaking(true);voice.speak({...opts,text}).then(()=>done(),done);}
+    }catch(e){done(e);}
+  };
   const designerSubmit=useRef(null);
   useLayoutEffect(()=>{
     if(!data.client){appDrafts.current.clear();draftOwner.current='';return}
@@ -295,7 +375,7 @@ export function HtmlApp({AcpClient, i18n}) {
   const security=()=>update({passkeys:JSON.parse(ref.current.client.passkeys()),backupPending:ref.current.client.backupPending()});
   const profiles=()=>update({profiles:JSON.parse(ref.current.client.profiles())});
   const stopForMaintenance=async()=>{const c=ref.current.client;closeToolPanel();if(c){update({...initial,prefs:ref.current.prefs});await c.close();c.free();}};
-  const lock=useCallback(async destination=>{if(!discardEditor())return;closeToolPanel();const c=ref.current.client;if(!c)return;update({...initial,prefs:ref.current.prefs,busy:true});history.current=[];setAttachments({});await c.close();c.free();if(destination)location.assign(destination);else location.reload();},[discardEditor,closeToolPanel,update]);
+  const lock=useCallback(async destination=>{if(!discardEditor())return;closeToolPanel();cancelVoice();const c=ref.current.client;if(!c)return;update({...initial,prefs:ref.current.prefs,busy:true});history.current=[];setAttachments({});await c.close();c.free();if(destination)location.assign(destination);else location.reload();},[discardEditor,closeToolPanel,cancelVoice,update]);
   // Background jobs hold signed tickets, not credential snapshots: tier-A
   // credentials stay sealed in the extension custodian and such jobs keep
   // running while locked by design; secret jobs on this site wait for the
@@ -353,7 +433,7 @@ export function HtmlApp({AcpClient, i18n}) {
     changeSession(client,cloudClosing).then(()=>location.reload()).catch(error=>
       update({cloudGate:{client,error:error.message}}));
   },[data.cloudClosing,data.busy,data.snapshot,data.pending,closeToolPanel,state,update]);
-  const unlock=(passkey)=>run(()=>scoped(async()=>{let key=recoveryInput.current?.value||'';if(recoveryInput.current)recoveryInput.current.value='';update({status:tr('ui.unlocking_and_starting_agent.85a19f7b')});const c=passkey?await(ref.current.forceLocal?AcpClient.unlockPasskeyLocal():AcpClient.unlockPasskey()):await(ref.current.forceLocal?AcpClient.unlockRecoveryLocal(key):AcpClient.unlockRecovery(key));key='';if(!await checkCloud(c))return;c.subscribe(onEvent);let prefs=JSON.parse(c.preferences());if(explicitLocale.current){prefs.locale=ref.current.prefs.locale;c.savePreferences(JSON.stringify(prefs));}explicitLocale.current=false;i18n.setLocale(prefs.locale);const acp=JSON.parse(await c.request(acpSettings,'{}')),config=JSON.parse(c.publicConfig());update({client:c,prefs,acp,prompt:'',error:'',model:config.model,appliedModel:config.model,effort:config.reasoning_effort||''});refresh();security();update({workspaceName:await c.restoreWorkspace(false)});activity.current=Date.now();requestAnimationFrame(()=>document.getElementById('prompt')?.focus());}));
+  const unlock=(passkey)=>run(()=>scoped(async()=>{let key=recoveryInput.current?.value||'';if(recoveryInput.current)recoveryInput.current.value='';update({status:tr('ui.unlocking_and_starting_agent.85a19f7b')});const c=passkey?await(ref.current.forceLocal?AcpClient.unlockPasskeyLocal():AcpClient.unlockPasskey()):await(ref.current.forceLocal?AcpClient.unlockRecoveryLocal(key):AcpClient.unlockRecovery(key));key='';if(!await checkCloud(c))return;c.subscribe(onEvent);let prefs=JSON.parse(c.preferences());if(explicitLocale.current){prefs.locale=ref.current.prefs.locale;c.savePreferences(JSON.stringify(prefs));}explicitLocale.current=false;i18n.setLocale(prefs.locale);const acp=JSON.parse(await c.request(acpSettings,'{}')),config=JSON.parse(c.publicConfig()),workspaceState=await restoreWorkspaceBeforeExpose(c);update({client:c,prefs,acp,prompt:'',model:config.model,appliedModel:config.model,effort:config.reasoning_effort||'',...workspaceState});refresh();security();activity.current=Date.now();requestAnimationFrame(()=>document.getElementById('prompt')?.focus());}));
   // Single user-facing mini-app dispatcher shared by composer, capability
   // catalog, My Apps creation/revision, and the Designer's internal stage.
   function invokeMiniApp(command){
@@ -813,7 +893,7 @@ export function HtmlApp({AcpClient, i18n}) {
     'settings-notice':{children:notice},'provider-error':{children:notice},
 
     'theme':{value:data.prefs.light?'light':'dark',onChange:e=>savePreferences({light:e.target.value==='light'})},'idle':{value:String(data.prefs.idle_minutes),onChange:e=>savePreferences({idle_minutes:Number(e.target.value)})},
-    'workspace-name':{children:tr(data.workspaceName)},'pick-workspace':{onClick:()=>run(async()=>{if(!discardEditor())return;const name=await data.client.pickWorkspace();if(name){closeToolPanel();update({workspaceName:name});}})},'reauthorize-workspace':{onClick:()=>run(async()=>{if(!discardEditor())return;const name=await data.client.restoreWorkspace(true);closeToolPanel();update({workspaceName:name});})},'sandbox-workspace':{onClick:()=>run(async()=>{if(!discardEditor())return;await data.client.useSandbox();closeToolPanel();update({workspaceName:tr('ui.sandbox.05fdf304')});})},
+    'workspace-name':{children:tr(data.workspaceName)},'pick-workspace':{onClick:()=>run(()=>changeWorkspace(client=>client.pickWorkspace()))},'reauthorize-workspace':{onClick:()=>run(()=>changeWorkspace(client=>client.restoreWorkspace(true)))},'sandbox-workspace':{onClick:()=>run(()=>changeWorkspace(async client=>{await client.useSandbox();return tr('ui.sandbox.05fdf304');}))},
     'read-only':{checked:!!s.local_read_only,disabled:busy,onChange:e=>doSession('_wasm_agent/settings/local-read-only',{readOnly:e.target.checked})},
     'add-provider':{onClick:()=>providerOpen('create')},
     'forget-plan':{onClick:()=>run(async()=>{if(confirm(tr('ui.clear_chatgpt_sign_in_authorize_on.382ce59d')))await data.client.forgetPlanLogin();update({status:'ui.local_chatgpt_sign_in_cleared_save.f0829de2'});})},
@@ -900,7 +980,11 @@ export function HtmlApp({AcpClient, i18n}) {
         <Backup tr={tr} AcpClient={AcpClient} locked/><Maintenance tr={tr} stop={stopForMaintenance} compact/>
       </div></>;
     }
-    if(node.props.id==='workspace'){props.className=(node.props.className||'layout')+(editorOpen?' editor-open':'')+(sidebarCollapsed?' sidebar-collapsed':'')+(resizing?' panel-resizing':'');props.ref=layoutRef;props.style={...props.style,'--editor-ratio':panelRatio};children=<><button id="sidebar-toggle" aria-controls="session-sidebar" aria-expanded={data.sidebar} aria-label={tr('ui.open_conversations.9b5a774f')} onClick={()=>update({sidebar:!data.sidebar})}><Icon name="menu"/></button><ActionIcon id="editor-toggle" className="editor-toggle" aria-label={tr('ui.editor.expand')} title={tr('ui.editor.expand')} aria-expanded={editorOpen} variant="subtle" onClick={()=>setEditorOpen(true)}><Icon name="panel"/></ActionIcon>{children}{editorOpen&&data.client&&<div className="panel-resize" role="separator" tabIndex={0} aria-orientation="vertical" aria-label={tr('ui.editor.resize')} aria-valuemin={20} aria-valuemax={80} aria-valuenow={Math.round(panelRatio*100)} onPointerDown={e=>{if(e.button!==0)return;e.currentTarget.setPointerCapture(e.pointerId);setResizing(true);updatePanelWidth(e.clientX);}} onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))updatePanelWidth(e.clientX);}} onPointerUp={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);setResizing(false);}} onLostPointerCapture={()=>setResizing(false)} onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();setPanelRatio(value=>Math.max(.2,Math.min(.8,value+(e.key==='ArrowLeft'?.02:-.02))));}}}/ >}{editorOpen&&data.client&&!selectedTool.headless&&<ToolPanel key={selectedTool.revision} client={data.client} tr={tr} locale={data.prefs.locale} workspace={data.workspaceName} selected={selectedTool} generation={launchGenerations[selectedTool.id]} packages={enabledTools} onSelect={selectTool} onDirty={value=>{editorDirty.current=value;}} onClose={closeToolPanel}/>}{data.client&&enabledTools.filter(pkg=>pkg.headless&&(headlessRevisions.includes(pkg.revision)||(editorOpen&&selectedTool.id===pkg.id))).map(pkg=><ToolPanel key={pkg.revision} client={data.client} tr={tr} locale={data.prefs.locale} workspace={data.workspaceName} selected={pkg} generation={launchGenerations[pkg.id]} visible={editorOpen&&selectedTool.id===pkg.id} packages={enabledTools} onSelect={selectTool} onClose={closeToolPanel}/>)}</>;}
+    if(node.props.id==='workspace'){props.className=(node.props.className||'layout')+(editorOpen?' editor-open':'')+(sidebarCollapsed?' sidebar-collapsed':'')+(resizing?' panel-resizing':'');props.ref=layoutRef;props.style={...props.style,'--editor-ratio':panelRatio};children=<><button id="sidebar-toggle" aria-controls="session-sidebar" aria-expanded={data.sidebar} aria-label={tr('ui.open_conversations.9b5a774f')} onClick={()=>update({sidebar:!data.sidebar})}><Icon name="menu"/></button><ActionIcon id="editor-toggle" className="editor-toggle" aria-label={tr('ui.editor.expand')} title={tr('ui.editor.expand')} aria-expanded={editorOpen} variant="subtle" onClick={()=>setEditorOpen(true)}><Icon name="panel"/></ActionIcon>{children}{editorOpen&&data.client&&<div className="panel-resize" role="separator" tabIndex={0} aria-orientation="vertical" aria-label={tr('ui.editor.resize')} aria-valuemin={20} aria-valuemax={80} aria-valuenow={Math.round(panelRatio*100)} onPointerDown={e=>{if(e.button!==0)return;e.currentTarget.setPointerCapture(e.pointerId);setResizing(true);updatePanelWidth(e.clientX);}} onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))updatePanelWidth(e.clientX);}} onPointerUp={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);setResizing(false);}} onLostPointerCapture={()=>setResizing(false)} onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();setPanelRatio(value=>Math.max(.2,Math.min(.8,value+(e.key==='ArrowLeft'?.02:-.02))));}}}/ >}{editorOpen&&data.client&&!selectedTool.headless&&<ToolPanel key={selectedTool.revision} client={data.client} tr={tr} locale={data.prefs.locale} workspace={pluginWorkspace} selected={selectedTool} generation={launchGenerations[selectedTool.id]} packages={enabledTools} onSelect={selectTool} onDirty={value=>{editorDirty.current=value;}} onClose={closeToolPanel}/>}{data.client&&enabledTools.filter(pkg=>pkg.headless&&(headlessRevisions.includes(pkg.revision)||(editorOpen&&selectedTool.id===pkg.id))).map(pkg=><ToolPanel key={pkg.revision} client={data.client} tr={tr} locale={data.prefs.locale} workspace={pluginWorkspace} selected={pkg} generation={launchGenerations[pkg.id]} visible={editorOpen&&selectedTool.id===pkg.id} packages={enabledTools} onSelect={selectTool} onClose={closeToolPanel}/>)}{data.client&&ownedInstances.map(instance=>{
+        const pkg=enabledTools.find(row=>row.revision===instance.revision);
+        return pkg?<ToolPanel key={instance.key} instance={instance} client={data.client} tr={tr} locale={data.prefs.locale}
+          workspace={pluginWorkspace} selected={pkg} generation={launchGenerations[pkg.id]} visible={false}/>:null;
+      })}</>;}
     if(node.props.className==='settings-content'){
       const fields=React.Children.toArray(children);
       const field=id=>fields.find(child=>child.props?.id===id);
@@ -913,7 +997,8 @@ export function HtmlApp({AcpClient, i18n}) {
       ];
       children=<Tabs defaultValue="models" keepMounted={false}>
         <Tabs.List>{tabs.map(([value,label])=><Tabs.Tab key={value} value={value}>{tr(label)}</Tabs.Tab>)}</Tabs.List>
-        <Tabs.Panel value="models"><h3>{tr('ui.system_one.system2_title')}</h3>{field('settings-models')}{data.client&&<ProviderBudget client={data.client} locale={data.prefs.locale}/>}{data.client&&<SystemOneRoutingSettings key={data.providerRevision||0} request={settingsRequest} tr={tr}/>}</Tabs.Panel>
+        <Tabs.Panel value="models"><h3>{tr('ui.system_one.system2_title')}</h3>{field('settings-models')}{data.client&&<ProviderBudget client={data.client} locale={data.prefs.locale}/>}{data.client&&<SystemOneRoutingSettings key={data.providerRevision||0} request={settingsRequest} tr={tr}/>}
+          {data.client&&<VoiceSettings client={data.client} plugins={tools} companions={availableCompanions} tr={tr}/>}</Tabs.Panel>
         <Tabs.Panel value="chat"><section className="settings-block">
           <Select label={tr('ui.permissions.2133803e')} value={s.mode||'smart'} comboboxProps={{withinPortal:false}}
             data={snapshotMode.map(mode=>({value:mode.id,label:tr(mode.name)}))}
@@ -1035,7 +1120,7 @@ export function HtmlApp({AcpClient, i18n}) {
           <input type="file" hidden multiple webkitdirectory={kind==='directory'?'':undefined}
             onChange={e=>{remoteFiles([...e.currentTarget.files],kind);e.currentTarget.value='';}}/>
         </label>)}
-      </>:<>{actionButton(capabilitiesButton)}{actionButton(reportButton)}{pick(['upload','upload-directory'])}</>}</Popover.Dropdown></Popover><Popover position="top-start" withArrow shadow="md" onChange={opened=>{if(opened){update({modelQuery:''});loadModels();}else modelCombo.closeDropdown();}}><Popover.Target><Button variant="subtle" disabled={blocked} className="model-menu-trigger" size="xs" rightSection={<Icon name="chevron"/>}>{data.model||tr('ui.model.c98e118e')}</Button></Popover.Target><Popover.Dropdown className="composer-framework-popover"><Combobox store={modelCombo} withinPortal={false} onDropdownOpen={()=>{if(!ref.current.catalog.length)loadModels();}} onOptionSubmit={value=>{modelCombo.closeDropdown();update({model:value});applyModel(value,ref.current.effort);}}><Combobox.Target><TextInput id="model" label={tr('ui.model.c98e118e')} value={data.model} disabled={locked||busy||blocked} autoComplete="off" rightSection={data.catalogLoading?<Loader size="xs"/>:<Combobox.Chevron/>} onFocus={()=>modelCombo.openDropdown()} onClick={()=>modelCombo.openDropdown()} onChange={e=>{update({model:e.currentTarget.value,modelQuery:e.currentTarget.value});modelCombo.openDropdown();}} onKeyDown={e=>{if(e.key==='Enter'&&(!modelCombo.dropdownOpened||modelCombo.getSelectedOptionIndex()<0)){e.preventDefault();modelCombo.closeDropdown();applyModel(ref.current.model,ref.current.effort);}}}/></Combobox.Target><Combobox.Dropdown><Combobox.Options>{data.catalog.filter(m=>!data.modelQuery||m.name.toLowerCase().includes(data.modelQuery.toLowerCase())||m.id.toLowerCase().includes(data.modelQuery.toLowerCase())).map(m=><Combobox.Option value={m.id} key={m.id}>{m.name}</Combobox.Option>)}{!data.catalog.length&&<Combobox.Empty>{data.catalogLoading?tr('ui.loading.1145661d'):data.catalogError||tr('ui.no_models_available.354792fa')}</Combobox.Empty>}</Combobox.Options></Combobox.Dropdown></Combobox>{pick(['effort'])}</Popover.Dropdown></Popover><div className="composer-spacer"/><VoiceButtons tr={tr} locale={data.prefs.locale} disabled={locked||blocked} listening={listening} speaking={speaking} onToggleListen={()=>{if(listening){recognition.current?.stop();setListening(false);return;}const client=data.client,id=s.active;const handle=startRecognition({lang:data.prefs.locale==='en'?'en-US':'zh-TW',onText:text=>{if(ref.current.client===client&&state().active===id)update(x=>({prompt:x.prompt?x.prompt+' '+text:text}));},onError:()=>setListening(false),onEnd:()=>setListening(false)});if(handle){recognition.current=handle;setListening(true);}}} onToggleSpeak={()=>{if(speaking){stopSpeaking();setSpeaking(false);return;}const last=[...(s.transcript||[])].reverse().find(([user])=>!user)?.[1]||data.stream;if(speak(last,{lang:data.prefs.locale==='en'?'en-US':'zh-TW',onEnd:()=>setSpeaking(false)}))setSpeaking(true);}}/>{pick(['mode','cancel','send'])}</>;
+      </>:<>{actionButton(capabilitiesButton)}{actionButton(reportButton)}{pick(['upload','upload-directory'])}</>}</Popover.Dropdown></Popover><Popover position="top-start" withArrow shadow="md" onChange={opened=>{if(opened){update({modelQuery:''});loadModels();}else modelCombo.closeDropdown();}}><Popover.Target><Button variant="subtle" disabled={blocked} className="model-menu-trigger" size="xs" rightSection={<Icon name="chevron"/>}>{data.model||tr('ui.model.c98e118e')}</Button></Popover.Target><Popover.Dropdown className="composer-framework-popover"><Combobox store={modelCombo} withinPortal={false} onDropdownOpen={()=>{if(!ref.current.catalog.length)loadModels();}} onOptionSubmit={value=>{modelCombo.closeDropdown();update({model:value});applyModel(value,ref.current.effort);}}><Combobox.Target><TextInput id="model" label={tr('ui.model.c98e118e')} value={data.model} disabled={locked||busy||blocked} autoComplete="off" rightSection={data.catalogLoading?<Loader size="xs"/>:<Combobox.Chevron/>} onFocus={()=>modelCombo.openDropdown()} onClick={()=>modelCombo.openDropdown()} onChange={e=>{update({model:e.currentTarget.value,modelQuery:e.currentTarget.value});modelCombo.openDropdown();}} onKeyDown={e=>{if(e.key==='Enter'&&(!modelCombo.dropdownOpened||modelCombo.getSelectedOptionIndex()<0)){e.preventDefault();modelCombo.closeDropdown();applyModel(ref.current.model,ref.current.effort);}}}/></Combobox.Target><Combobox.Dropdown><Combobox.Options>{data.catalog.filter(m=>!data.modelQuery||m.name.toLowerCase().includes(data.modelQuery.toLowerCase())||m.id.toLowerCase().includes(data.modelQuery.toLowerCase())).map(m=><Combobox.Option value={m.id} key={m.id}>{m.name}</Combobox.Option>)}{!data.catalog.length&&<Combobox.Empty>{data.catalogLoading?tr('ui.loading.1145661d'):data.catalogError||tr('ui.no_models_available.354792fa')}</Combobox.Empty>}</Combobox.Options></Combobox.Dropdown></Combobox>{pick(['effort'])}</Popover.Dropdown></Popover><div className="composer-spacer"/><VoiceButtons tr={tr} canListen={voiceCan.stt&&!speaking} canSpeak={voiceCan.tts&&!listening} disabled={locked||blocked} listening={listening} speaking={speaking} onToggleListen={()=>onVoice('stt')} onToggleSpeak={()=>onVoice('tts',composerOptions?.designer?[...(apps.current?.design?.history||[])].reverse().find(row=>!row.user)?.text:([...(s.transcript||[])].reverse().find(([user])=>!user)?.[1]||data.stream))}/>{pick(['mode','cancel','send'])}</>;
     }
     if(node.props.className==='composer'){
       const queued=attachments[s.active]||[];
@@ -1122,13 +1207,12 @@ export function HtmlApp({AcpClient, i18n}) {
   </MantineProvider></ProjectContext.Provider>;
 }
 
-function VoiceButtons({tr,disabled,listening,speaking,onToggleListen,onToggleSpeak}) {
-  const canListen=!!recognitionCtor(), canSpeak=synthesisSupported();
+function VoiceButtons({tr,disabled,listening,speaking,canListen,canSpeak,onToggleListen,onToggleSpeak}) {
   if(!canListen&&!canSpeak)return null;
   return <>
     <ActionIcon className="voice-button" variant={listening?'filled':'subtle'} radius="xl" size="lg" disabled={disabled||!canListen}
-      aria-label={tr(listening?'ui.voice.listening':'ui.voice.input')}
-      title={tr(canListen?(listening?'ui.voice.listening':'ui.voice.input'):'ui.voice.unsupported')}
+      aria-label={tr(listening==='processing'?'ui.voice.processing':listening?'ui.voice.listening':'ui.voice.input')}
+      title={tr(canListen?(listening==='processing'?'ui.voice.processing':listening?'ui.voice.listening':'ui.voice.input'):'ui.voice.unavailable')}
       onClick={onToggleListen}><Icon name="mic"/></ActionIcon>
     <ActionIcon className="voice-button" variant={speaking?'filled':'subtle'} radius="xl" size="lg" disabled={disabled||!canSpeak}
       aria-label={tr(speaking?'ui.voice.stop':'ui.voice.speak')}

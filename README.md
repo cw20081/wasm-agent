@@ -21,6 +21,7 @@ The composer shows the estimated conversation size and automatic compaction thre
 | Area | What it means |
 | --- | --- |
 | Chat with models | OpenAI-compatible APIs, Anthropic, Gemini, Goose provider profiles, or ChatGPT plan sign-in (OAuth callback / device code via a companion). Streaming, attachments, slash commands, history search. |
+| Speech | Independent speech recognition (STT) and synthesis (TTS) routes in Settings → LLM Provider. Browser APIs remain the default; select a compatible remote audio endpoint or an installed speech plugin such as [TinyASR](examples/tinyasr/README.md) for local transcription. Chat and running Apps use the same settings. |
 | Give it tools | Skills, recipes, sub-agents, Streamable HTTP MCP tools, a `run_javascript` sandbox, long-term memory you approve. |
 | Workspace | Files in OPFS or an authorized folder, edited in the built-in CodeMirror panel. |
 | Install WASM plugins | Core WASM, WASI Preview 1, WIT Component, Extism, and Web UI packages — including a Linux VM ([unkernel](examples/unkernel-workspace/README.md)), a Tailscale node, and the PhotoCraft / DeckCraft editors with their original interfaces plus agent tools on the same document. |
@@ -202,7 +203,7 @@ flowchart TB
   Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose loop (GDK 0.1.0-alpha.13)"]
   Client --> Vault[("Vault: encrypted<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI plugins<br/>Worker / sandbox iframe"]
-  Client <-->|"origin allowlist"| Ext["Extension 0.7.21<br/>proxy / page control / tier-A background"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.23<br/>proxy / page control / tier-A background"]
   Client <-->|"GM mailbox"| US["Userscript 1.5.12<br/>proxy / page control / guest-http"]
   Client --> Provider["Model providers / MCP / ACP<br/>direct, CORS-bound"]
   Ext --> Provider

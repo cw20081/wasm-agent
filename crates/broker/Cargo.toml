@@ -29,7 +29,7 @@ version = "0.3"
 features = [
   "Window", "Navigator", "Storage", "Location", "Document", "Element",
   "Headers", "Request", "RequestInit", "RequestMode", "RequestCredentials", "RequestRedirect",
-  "RequestCache", "Response", "AbortController", "AbortSignal", "Event", "EventTarget",
+  "Blob", "FormData", "ReferrerPolicy", "RequestCache", "Response", "AbortController", "AbortSignal", "Event", "EventTarget",
 ]
 
 [target.'cfg(target_family = "wasm")'.dependencies]

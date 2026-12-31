@@ -6,9 +6,17 @@ import {awaitToolPort,connectToolFrame} from './tool-rpc.js';
 import {mountWorkspacePlugin,pluginFrameBlobUrl,readWorkspacePlugin,workspaceFrameUrl} from './workspace-plugin.js';
 import {receivePluginFile,sendPluginFile} from './plugin-file-exchange.js';
 import {authorizeClipboardRead} from './plugin-network.js';
-import {bindPluginVault,packages as installedPackages} from './tool-registry.js';
+import {bindPluginVault,workspaceModelReader,packages as installedPackages} from './tool-registry.js';
 
-export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,selected,packages,visible=!selected.headless,generation=0}){
+// Key the entire mount (state and effects), not only its iframe. A replacement
+// iframe must never start with the preceding mount's object URL.
+export function ToolPanel(props){
+  const {client,generation,workspace,locale,selected,instance}=props;
+  const mountKey=React.useMemo(()=>crypto.randomUUID(),
+    [client,generation,workspace,locale,selected.id,selected.revision,selected.sandbox,instance]);
+  return <ToolPanelMount key={mountKey} {...props}/>;
+}
+function ToolPanelMount({client,tr,locale,workspace,onClose,onDirty,onSelect,selected,packages,visible=!selected.headless,generation=0,instance=null}){
   const frame=useRef(),dirty=useRef(false),navigation=useRef();
   const [status,setStatus]=useState('ui.tools.connecting');
   // Layout effect, declared before the mount effect below: binding flushes
@@ -17,6 +25,7 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
   // previous incarnation's settings.
   useLayoutEffect(()=>{bindPluginVault(client);},[client]);
   useEffect(()=>{
+    if(instance)return; // A hidden child has no interactive clipboard UI.
     const onClipboard=async event=>{
       if(event.source!==frame.current?.contentWindow || event.data?.type!=='wasm-agent-clipboard' || event.ports.length!==1)return;
       const port=event.ports[0];
@@ -31,7 +40,7 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
       finally{port.close();}
     };
     window.addEventListener('message',onClipboard);return()=>window.removeEventListener('message',onClipboard);
-  },[selected.id,selected.name]);
+  },[selected.id,selected.name,instance]);
   const [frameSrc,setFrameSrc]=useState(null);
   // Registry reads create fresh objects. Only a new revision or launch context should restart the frame.
   const inputs=useRef();
@@ -41,7 +50,7 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
     setStatus('ui.tools.connecting');
     const timer=setTimeout(()=>setStatus('ui.tools.timeout'),selected.workspaceManifest?120000:10000);
     const abort=new AbortController();
-    const connection=connectToolFrame({frame,pkg:selected,locale,
+    const connection=connectToolFrame({frame,pkg:selected,key:instance?.key??selected.revision,locale,
       onDirty:value=>{dirty.current=value;onDirty?.(value);},
       onReady:ready=>{clearTimeout(timer);setStatus(ready?'':'ui.tools.disconnected');},
       onError:message=>{clearTimeout(timer);setStatus(message);},
@@ -82,10 +91,15 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
           const launchConfig=selected.workspaceLaunchDefaults && JSON.parse(client.resolvePluginLaunch(selected.id,JSON.stringify({
             ...selected.workspaceLaunchDefaults,...JSON.parse(client.pluginLaunch(selected.id,false)),
           })));
-          const storage=selected.workspaceStorage==='vault' ? frameStorage(client,selected,abort.signal,
+          // The child iframe's in-memory localStorage is kept inside its owner;
+          // never read from or write back to the foreground Vault snapshot.
+          const storage=selected.workspaceStorage!=='vault' ? undefined : instance ? {
+            signal:abort.signal,state:instance.storage??selected.workspaceStorageDefaults??{},
+            save(value){if(!abort.signal.aborted&&value.length<=262144)instance.storage=JSON.parse(value);},
+          } : frameStorage(client,selected,abort.signal,
             ()=>installedPackages().some(row=>row.id===selected.id&&row.revision===selected.revision),
-            ()=>{setStatus(tr('ui.tools.storageConflict'));abort.abort();}) : undefined;
-          return mountWorkspacePlugin(target,payload,signal,storage,launchConfig,{pkg:selected,signal:abort.signal});
+            ()=>{setStatus(tr('ui.tools.storageConflict'));abort.abort();});
+          return mountWorkspacePlugin(target,payload,signal,storage,launchConfig,{pkg:selected,isolated:!!instance,signal:abort.signal,readWorkspaceFile:workspaceModelReader(client,selected,abort.signal)});
         })
         .catch(error=>{if(!abort.signal.aborted){clearTimeout(timer);
           const secret=/ui\.secrets\.(unauthorized|missing): ([A-Za-z0-9_-]+)/.exec(error.message||'');
@@ -113,22 +127,27 @@ export function ToolPanel({client,tr,locale,workspace,onClose,onDirty,onSelect,s
       dirty.current=false;
       onDirty?.(false);
     };
-  },[client,generation,workspace,locale,selected.id,selected.revision,selected.sandbox]);
+  },[client,generation,workspace,locale,selected.id,selected.revision,selected.sandbox,instance]);
   useEffect(()=>{
+    if(instance)return; // An ephemeral child cannot block closing the parent UI.
     const warn=event=>{if(dirty.current){event.preventDefault();event.returnValue='';}};
     addEventListener('beforeunload',warn);
     return()=>removeEventListener('beforeunload',warn);
-  },[]);
+  },[instance]);
   const discard=()=>!dirty.current||confirm(tr('ui.editor.discard'));
   const title=selected.builtin?tr(selected.name):selected.name;
   const url=new URL(selected.workspaceManifest?workspaceFrameUrl(selected):selected.view);
   if(selected.builtin)url.searchParams.set('locale',locale);
   else url.searchParams.set('wasm-agent-revision',selected.revision);
-  const src=selected.workspaceManifest && selected.sandbox!==false ? (frameSrc || 'about:blank') : url.href;
-  const pluginFrame=<iframe key={`${generation}:${workspace}:${locale}:${selected.revision}`} ref={frame} src={src} title={title}
+  // A strict plugin creates its iframe only after this mount's verified blob
+  // is ready. No initial about:blank or old blob load can be mistaken for
+  // the first document. Every later actual load is still treated as navigation.
+  const strict=selected.workspaceManifest && selected.sandbox!==false;
+  const src=strict ? frameSrc : url.href;
+  const pluginFrame=src&&<iframe ref={frame} src={src} title={title}
     referrerPolicy="no-referrer" sandbox={selected.builtin?undefined:selected.workspaceManifest&&selected.sandbox===false?'allow-scripts allow-same-origin':'allow-scripts'}
-    allow={selected.builtin?undefined:"cross-origin-isolated; clipboard-read; clipboard-write; camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'"}
-    onLoad={()=>navigation.current?.()}/>;
+    allow={selected.builtin?undefined:instance?"cross-origin-isolated; clipboard-read 'none'; clipboard-write 'none'; camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'":"cross-origin-isolated; clipboard-read; clipboard-write; camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'"}
+    onLoad={event=>{if(event.currentTarget===frame.current)navigation.current?.();}}/>;
   return <section className={visible?'workspace-editor-panel':undefined} hidden={!visible} aria-label={title}>
     <div className="workspace-editor-toolbar">
       {(!packages||packages.length===1)?<Text size="sm" fw={600}>{title}</Text>:
