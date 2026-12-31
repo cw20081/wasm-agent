@@ -8,9 +8,11 @@ WASM 在瀏覽器內執行，資料加密存在本機，瀏覽器直接連模型
 遠端服務。需要跨來源代理、網頁控制或關閉分頁後繼續工作時，再加裝
 companion（extension 或 userscript）。
 
-部署：<https://wasm-agent.pages.dev/>（主要入口）；同一份靜態部署也
-在 GitHub Pages <https://cw20081.github.io/wasm-agent/>，差別只在
-origin 是否專屬，見[安全模型](security.md)。
+部署：建議使用 <https://wasm-agent.pages.dev/>（專屬 origin，含
+COOP/COEP/CORP 跨來源隔離標頭）；GitHub Pages
+<https://cw20081.github.io/wasm-agent/> 為備援部署，共用 origin 且
+無法自訂回應標頭，cross-origin isolation 不可用，見
+[安全模型](security.md)。
 
 本 wiki 為文件總覽與入口；詳細規格見下方對照的原文件。文件與 code
 不一致時，以 code 為準。

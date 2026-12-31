@@ -13,11 +13,19 @@
 | `wasm-agent-companion-chrome-<version>.zip` | Chrome extension 封包（manifest 在 zip 根目錄） | Chrome 使用者：解壓後開發者模式 Load unpacked，或上傳 Chrome Web Store |
 | `wasm-agent-<version>.user.js` | Userscript bundle | Safari／iPad 或不能裝 extension 的環境：在 userscript 管理器安裝 |
 
-不自架：用 <https://wasm-agent.pages.dev/>，再依需要加裝 companion。
-同一份靜態部署也發布在 GitHub Pages
-<https://cw20081.github.io/wasm-agent/>（push `main` 自動部署），差別
-只在 origin：前者專屬、後者與其他 repo 頁面共享，見
-[安全模型](security.md)。Companion 預設
+不自架：建議使用 <https://wasm-agent.pages.dev/>，再依需要加裝
+companion。此部署提供專屬 origin，並設定 COOP/COEP/CORP 跨來源隔離
+標頭（`Cross-Origin-Opener-Policy: same-origin`、
+`Cross-Origin-Embedder-Policy: require-corp`、
+`Cross-Origin-Resource-Policy: same-origin`），WASM 多執行緒與
+`SharedArrayBuffer` 所需的 cross-origin isolation 才能啟用。
+GitHub Pages <https://cw20081.github.io/wasm-agent/>（push `main`
+自動部署）為同一份建置的備援部署，有兩項限制：一、所有
+`cw20081.github.io` 專案共用同一 origin，同源頁面可呼叫已授權該
+origin 的 companion 橋樑；二、GitHub Pages 不支援自訂回應標頭，
+無法設定 COOP/COEP，cross-origin isolation 不可用，部分 WASM 功能
+會降級或無法啟用。長期使用與存放金鑰請用 `pages.dev`，或自架專屬
+子網域並設定上述標頭，見[安全模型](security.md)。Companion 預設
 兩者不同：extension 只允許本機開發 origin，使用 Pages 版需先把
 `https://cw20081.github.io` 加入其允許清單；userscript 另預授權該
 Pages origin，開箱可用（代價見[Companion 對照](companions.md)）。

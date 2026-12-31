@@ -32,13 +32,16 @@ flowchart LR
   不是路徑：同 origin 的任何頁面都能呼叫 companion 橋樑。請部署在專屬
   origin（專屬子網域），不要放在共享 origin（如 `user.github.io` 下與其他
   repo 同 origin）；本機同理，8080 埠被其他服務占用時該頁面即持有 app 權限。
-- **兩個官方部署是同一份靜態建置**，差別只在 origin：
-  <https://wasm-agent.pages.dev/> 為專屬 origin（主要入口）；
-  GitHub Pages <https://cw20081.github.io/wasm-agent/> 位於共享 origin
-  `https://cw20081.github.io`，同 origin 其他頁面若被攻破或惡意，能
-  呼叫已授權該 origin 的 companion 橋樑（Vault 本身仍加密，解鎖仍需
-  Passkey／復原金鑰）。長期使用請用專屬 origin，且不要把無法控制的
-  origin 加入 companion allowlist。
+- **官方部署建議使用 <https://wasm-agent.pages.dev/>**：專屬 origin，
+  並設定 COOP/COEP/CORP 跨來源隔離標頭，cross-origin isolation 可用，
+  companion 授權綁定專屬 origin。GitHub Pages
+  <https://cw20081.github.io/wasm-agent/> 為同一份建置的備援部署：
+  位於共享 origin `https://cw20081.github.io`，同 origin 其他頁面若被
+  攻破或惡意，能呼叫已授權該 origin 的 companion 橋樑（Vault 本身仍
+  加密，解鎖仍需 Passkey／復原金鑰）；且 GitHub Pages 不支援自訂回應
+  標頭，無法設定 COOP/COEP，cross-origin isolation 不可用，部分 WASM
+  功能降級或無法啟用。長期使用與存放金鑰請用專屬 origin，且不要把
+  無法控制的 origin 加入 companion allowlist。
 - **插件 default-deny**：能力由 host 明確授權，不信任插件自報權限；見
   [Plugin 標準](plugins.md)。
 - **網頁內容是不可信資料**：browser snapshot 與工具輸出以 untrusted fence

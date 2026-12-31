@@ -38,12 +38,23 @@ complete list.
 
 ## Get started
 
-Open <https://wasm-agent.pages.dev/>. The same static build is also
-published to GitHub Pages at <https://cw20081.github.io/wasm-agent/>;
-the only difference is the origin — `pages.dev` is dedicated to this
-app, while `cw20081.github.io` is shared with other repo pages, so
-prefer `pages.dev` (or self-host) for long-term keys and conversations
-(see the [security model](docs/wiki/security.md)).
+Use <https://wasm-agent.pages.dev/>. This deployment runs on a
+dedicated origin and serves the COOP/COEP/CORP cross-origin isolation
+headers (`Cross-Origin-Opener-Policy: same-origin`,
+`Cross-Origin-Embedder-Policy: require-corp`,
+`Cross-Origin-Resource-Policy: same-origin`), which WASM multithreading
+and `SharedArrayBuffer` require; companion authorization is likewise
+bound to the dedicated origin.
+
+GitHub Pages (<https://cw20081.github.io/wasm-agent/>) is a fallback
+deployment of the same build, with two limitations: every
+`cw20081.github.io` project shares one origin, so same-origin pages can
+call the companion bridge authorized for that origin; and GitHub Pages
+does not support custom response headers, so COOP/COEP cannot be set,
+cross-origin isolation is unavailable, and some WASM functionality is
+degraded or disabled. For long-term use and stored keys, use
+`pages.dev` or self-host on a dedicated subdomain with the headers
+above (see the [security model](docs/wiki/security.md)).
 
 First-run order, as it actually happens:
 
