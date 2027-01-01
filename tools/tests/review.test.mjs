@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { commandInfo, chatTitle, localAction, resultGrid, workflowReply } from '../../app/src-web/review.mjs';
+import { approvalChild, commandInfo, chatTitle, localAction, resultGrid, workflowReply } from '../../app/src-web/review.mjs';
 
 const en = JSON.parse(readFileSync(new URL('../../crates/ui-i18n/locales/en.json', import.meta.url)));
 const tr = (key, args) => en[key].replace(/{(\w+)}/g, (_, name) => args[name]);
@@ -92,4 +92,29 @@ test('pinned commands compact raw inputs and technical previews without hiding t
   summary=approvalSummary('manage_schedule','Create scheduled recipe\nEffective scope — tools: [write_file]; write paths: [test]',tr);
   assert.equal(summary.notice.length,1);
   assert.match(summary.notice[0],/write_file/);
+});
+
+test('only a local structured approval can identify its child job', () => {
+  const id = 's-' + 'a'.repeat(32);
+  const presentation = {childSession: id};
+  assert.equal(approvalChild({presentation}), undefined);
+  assert.equal(approvalChild({backend:'local',presentation}), id);
+  assert.equal(approvalChild({backend:'goose',presentation}), undefined);
+  assert.equal(approvalChild({backend:'local',toolCall:{title:id,rawInput:{childSession:id}}}), undefined);
+  for (const childSession of [null, [id], id+'0', 's-123', 'ROLE_ads']) {
+    assert.equal(approvalChild({backend:'local',presentation:{childSession}}), undefined);
+  }
+});
+
+test('direct and nested recipe denials are localized without rewriting other errors', () => {
+  const denied = 'The user denied this action. Do not retry it; ask what they would like instead.';
+  const zh = JSON.parse(readFileSync(new URL('../../crates/ui-i18n/locales/zh-Hant.json', import.meta.url)));
+  const reply = reason => 'Recipe failed and did not finish: a.yaml\n\nReason: '+reason+'\n\nCompleted actions are not rolled back.';
+  for (const text of [denied, 'JsValue(Error: '+denied, 'JsValue(Error: '+denied+')']) {
+    assert.equal(workflowReply(reply(text), tr).error, 'You denied this step. It did not run.');
+    assert.equal(workflowReply(reply(text), key=>zh[key]).error, '你已拒絕這個步驟，該步驟未執行。');
+  }
+  for (const text of ['JsValue(Error: file unavailable', denied+' More details', 'Example: '+denied]) {
+    assert.equal(workflowReply(reply(text), tr).error, text);
+  }
 });

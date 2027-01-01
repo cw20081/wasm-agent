@@ -8,7 +8,7 @@ import {Icon} from './icon.jsx';
 import {ProjectContext} from './project-runtime.jsx';
 
 import {appStream} from './preview.mjs';
-import {commandInfo} from './review.mjs';
+import {approvalChild,commandInfo} from './review.mjs';
 import {miniAppRequest,dispatchMiniApp,completedDesignReply} from './app-entry.mjs';
 import {CapabilityDialog} from './capability-dialog.jsx';
 
@@ -50,7 +50,7 @@ import {VoiceSettings} from './voice-settings.jsx';
 import {InfoHeading} from './info-tip.jsx';
 
 const defaults={openai:'https://api.openai.com/v1',anthropic:'https://api.anthropic.com',chatgptplan:'https://api.openai.com/v1',google:'https://generativelanguage.googleapis.com/v1beta',openrouter:'https://openrouter.ai/api/v1',responses:'https://api.openai.com/v1',cloudflaredecision:'https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1'};
-const initial={reportSource:null,client:null,busy:false,snapshot:null,prefs:{locale:'zh-Hant',light:false,idle_minutes:15},status:'ui.locked.4bd7d013',prompt:'',stream:'',sidebar:false,dialog:'',provider:{},providerAction:'setup',providerOriginal:{},acp:{servers:[],selected:''},model:'',appliedModel:'',effort:'',catalog:[],modelQuery:'',profiles:null,passkeys:[],backupPending:false,workspaceName:'ui.sandbox.05fdf304',workspaceEpoch:0,recovery:'',recoveryDescription:'',pending:[],optimistic:{},forceLocal:false};
+const initial={reportSource:null,client:null,busy:false,snapshot:null,prefs:{light:false,idle_minutes:15},status:'ui.locked.4bd7d013',prompt:'',stream:'',sidebar:false,dialog:'',provider:{},providerAction:'setup',providerOriginal:{},acp:{servers:[],selected:''},model:'',appliedModel:'',effort:'',catalog:[],modelQuery:'',profiles:null,passkeys:[],backupPending:false,workspaceName:'ui.sandbox.05fdf304',workspaceEpoch:0,recovery:'',recoveryDescription:'',pending:[],optimistic:{},forceLocal:false};
 
 function ReviewHistory({request,tr,busy}) {
   const [rows,setRows]=useState(null);
@@ -128,7 +128,7 @@ function OptimizePanel({request,tr,busy}) {
 bindVoiceCatalog(packages);
 
 export function HtmlApp({AcpClient, i18n}) {
-  const [data,setData]=useState(initial), ref=useRef(data), activity=useRef(Date.now()), history=useRef([]), historyIndex=useRef(-1), draft=useRef(''), scroll=useRef({follow:true,loading:false}), explicitLocale=useRef(false), dialogs=useRef({});
+  const [data,setData]=useState(()=>({...initial,prefs:{...initial.prefs,locale:i18n.currentLocale()}})), ref=useRef(data), activity=useRef(Date.now()), history=useRef([]), historyIndex=useRef(-1), draft=useRef(''), scroll=useRef({follow:true,loading:false}), explicitLocale=useRef(false), dialogs=useRef({});
   const recoveryInput=useRef(null);
   const availableCompanions=useCompanions();
   const [editorOpen,setEditorOpen]=useState(false),editorDirty=useRef(false);
@@ -286,7 +286,14 @@ export function HtmlApp({AcpClient, i18n}) {
       return workspaceRoot(true,folder);
     },setDebugFailed,data.prefs.debug_level);
     globalThis.wasmAgentDebugBridge=debugLog.bridge;
-    return ()=>{delete globalThis.wasmAgentDebugBridge;detach();};
+    globalThis.wasmAgentTraceCapture=debugLog.capture;
+    globalThis.wasmAgentTraceRpc=debugLog.rpc;
+    return ()=>{
+      delete globalThis.wasmAgentDebugBridge;
+      delete globalThis.wasmAgentTraceCapture;
+      delete globalThis.wasmAgentTraceRpc;
+      detach();
+    };
   },[data.client,data.workspaceEpoch,data.prefs.debug_enabled]);
   useLayoutEffect(()=>{debugLog.setLevel(data.prefs.debug_level);},[data.prefs.debug_level]);
   useEffect(()=>{
@@ -312,7 +319,12 @@ export function HtmlApp({AcpClient, i18n}) {
   },[data.client]);
   const modelCombo=useCombobox();
   const update=useCallback(change=>{const next={...ref.current,...(typeof change==='function'?change(ref.current):change)};ref.current=next;setData(next);},[]);
-  const report=useCallback(e=>{const raw=String(e?.message||e);const mapped=isModelOutputLimit(e)?'ui.provider.output_limit':{'API key is empty or contains characters not allowed in an HTTP header':'ui.provider.error_empty_key','model name is empty':'ui.provider.error_empty_model','profile name is empty':'ui.provider.error_empty_name','invalid recovery key':'ui.error.invalid_recovery_key'}[raw]||raw;update({status:mapped,error:mapped});},[update]);
+  const report=useCallback((e,interrupted=false)=>{
+    const raw=String(e?.message||e);
+    const mapped=isModelOutputLimit(e)?'ui.provider.output_limit':{'API key is empty or contains characters not allowed in an HTTP header':'ui.provider.error_empty_key','model name is empty':'ui.provider.error_empty_model','profile name is empty':'ui.provider.error_empty_name','invalid recovery key':'ui.error.invalid_recovery_key'}[raw]||raw;
+    const error=interrupted?tr('ui.provider.stream_interrupted',{reason:tr(mapped)}):mapped;
+    update({status:mapped,error});
+  },[tr,update]);
   const run=useCallback(fn=>Promise.resolve().then(fn).catch(report),[report]);
   const state=useCallback(()=>JSON.parse(ref.current.client.state()),[]);
   const refresh=useCallback(()=>{if(!ref.current.client)return;const snapshot=state();update({snapshot,status:snapshot.warning||tr('ui.unlocked_state.368ce5a9',{state:tr(snapshot.running?'ui.running.60850418':'ui.ready.68ddad7f')})});},[state,update,tr]);
@@ -505,12 +517,12 @@ export function HtmlApp({AcpClient, i18n}) {
         update({dialog:''});
         return apps.design(source,{draft,autoStart,mode:current.backend==='local'?current.mode||'smart':undefined});
       },
-      build:async({prompt,sessionId,files=[]})=>{
+      build:async({prompt,sessionId,files=[],designRequest})=>{
         const current=state();
         if(current.backend!=='local'||current.active!==sessionId||apps.id!==sessionId||
           current.mode==='chat'||apps.page!=='design'||!apps.current?.design||!prompt)
           throw Error('ui.project.changeFailed');
-        const answer=await sendTurn({client:ref.current.client,id:sessionId,text:prompt,files,designer:true});
+        const answer=await sendTurn({client:ref.current.client,id:sessionId,text:prompt,files,designer:true,designRequest});
         if(!answer)throw Error('ui.project.changeFailed');
         return answer;
       },
@@ -611,7 +623,7 @@ export function HtmlApp({AcpClient, i18n}) {
           JSON.stringify({
             sessionId: id,
             prompt: [...(text ? [{ type: 'text', text }] : []), ...blocks],
-            _meta: { wasm_agent: { attachments: files.length > 0 } },
+            _meta: { wasm_agent: { attachments: files.length > 0, design: task?.designer ? task.designRequest : undefined } },
           }),
         ),
       ),true);
@@ -650,8 +662,10 @@ export function HtmlApp({AcpClient, i18n}) {
     } catch (e) {
       if (task) throw e;
       if (ref.current.client === c) {
-        if (state().active === id) update({ prompt: text });
-        report(e);
+        const active = state().active === id;
+        const interrupted = active && !!ref.current.stream;
+        if (active) update({ prompt: text, stream: '' });
+        report(e, interrupted);
       }
     } finally {
       if (ref.current.client === c)
@@ -943,7 +957,7 @@ export function HtmlApp({AcpClient, i18n}) {
     'remote-session-items':{children:<Sessions {...sessionProps} sessions={(s.sessions||[]).filter(x=>x.backend==='goose')}/>,onScroll:e=>{const el=e.currentTarget;if(!ref.current.client||scroll.current.loading||!state().sessions_has_more||state().sessions_loading||el.scrollHeight-el.scrollTop-el.clientHeight>80)return;scroll.current.loading=true;run(async()=>{try{await request('_wasm_agent/sessions/more',{});refresh();}finally{scroll.current.loading=false;}});}},
     'history':{children:<Transcript openReport={openReport} key={s.active} client={s.backend==='local'?data.client:null} revise={active?appDraft:null} messages={showPending?[...transcript,[true,pendingMessage.text]]:transcript} activity={activityByMessage} routes={s.backend==='local'?s.transcript_systems:undefined} pendingActivity={pendingActivity} activityLabels={activityLabels} tr={tr} labels={{user:tr('ui.you.a0c77166'),assistant:tr('ui.agent.650a8d0f'),copy:tr('ui.copy_message.22a6fd0f'),copyCode:tr('ui.copy_code.7fd7e098')}} eventsFor={text=>JSON.parse(AcpClient.markdownEvents(text))} onCopy={copy}/>},
     'activity-items':{children:<Activity tr={tr} details={s.details||[]} labels={activityLabels}/>},
-    'permissions':{tabIndex:-1,hidden:!data.pending.length,children:<Permission tr={tr} frame={data.pending[0]} labels={{local:tr('ui.local.f64d1762'),plainExplain:tr('auth.plain_explain'),detailToggle:tr('auth.detail_toggle'),allow_once:tr('ui.allow_once.14c936b6'),allow_always:tr('ui.always_allow_in_this_chat.34712163'),allow_always_plugin:tr('ui.always_allow_plugin_in_this_chat'),allow_once_only:tr('ui.allow_once_only'),allow_and_remember_domain:tr('ui.allow_and_remember_domain'),reject_always:tr('ui.review.reject'),reject_once:tr('ui.deny.0f7e826a')}} onSelect={option=>run(()=>{const frame=ref.current.pending[0];ref.current.client.respond(JSON.stringify(frame.id),JSON.stringify({outcome:{outcome:'selected',optionId:option.optionId}}));const denied=String(option.kind||option.optionId).startsWith('reject');debugLog.event('permission',denied?'cancelled':'completed',denied?'warn':'info',frame.params.sessionId,null,denied?'deny':'allow',denied?'denied':undefined);update(x=>({pending:x.pending.slice(1)}));})}/>},
+    'permissions':{tabIndex:-1,hidden:!data.pending.length,children:<Permission tr={tr} frame={data.pending[0]} labels={{local:tr('ui.local.f64d1762'),plainExplain:tr('auth.plain_explain'),detailToggle:tr('auth.detail_toggle'),allow_once:tr('ui.allow_once.14c936b6'),allow_always:tr('ui.always_allow_in_this_chat.34712163'),allow_always_plugin:tr('ui.always_allow_plugin_in_this_chat'),allow_once_only:tr('ui.allow_once_only'),allow_and_remember_domain:tr('ui.allow_and_remember_domain'),reject_always:tr('ui.review.reject'),reject_once:tr('ui.deny.0f7e826a')}} onSelect={option=>run(()=>{const frame=ref.current.pending[0];ref.current.client.respond(JSON.stringify(frame.id),JSON.stringify({outcome:{outcome:'selected',optionId:option.optionId}}));const denied=String(option.kind||option.optionId).startsWith('reject');debugLog.event('permission',denied?'cancelled':'completed',denied?'warn':'info',frame.params.sessionId,approvalChild(frame.params),denied?'deny':'allow',denied?'denied':undefined);update(x=>({pending:x.pending.slice(1)}));})}/>},
     'stream':{children:appStream(data.stream)?tr('ui.app.building'):data.stream},'status':{children:tr(data.status)},'backend-status':{children:(s.backend==='goose'?(acpServer?.name||'ACP'):tr('Local'))+' · '+tr(s.backend==='goose'?'ui.history_is_stored_on_the_goose.ae946985':'ui.encrypted_local_storage.8efb3f85')},'storage-status':{hidden:true},
     'key':{ref:recoveryInput},'force-local':{checked:data.forceLocal,onChange:e=>setField('forceLocal',e.target.checked)},'recovery':{disabled:busy,onClick:()=>unlock(false)},'passkey':{disabled:busy,onClick:()=>unlock(true)},'create-vault':{disabled:busy,onClick:()=>providerOpen('setup')},
     'prompt':{

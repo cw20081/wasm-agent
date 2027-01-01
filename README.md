@@ -28,7 +28,7 @@ The composer shows the estimated conversation size and automatic compaction thre
 | Connect remote agents | Named ACP v1 endpoints (including a native Goose server); dispatch explicitly with `@server task` in local chat. |
 | Control web pages | Open / snapshot / act on pages through the extension or userscript, see the [tool execution architecture](docs/wiki/architecture.md) (Chinese). |
 | Background work | Scheduled recipes, reminders, and resumed turns that run with the tab closed (browser still open), bounded by signed tickets. |
-| Own your data | Encrypted vault unlocked by a WebAuthn PRF passkey or a recovery key; encrypted backup export / restore. English and Traditional Chinese UI. |
+| Own your data | Encrypted vault unlocked by a WebAuthn PRF passkey or a recovery key; encrypted backup export / restore. English and Traditional Chinese UI: Taiwan browser locale (zh-TW) defaults to Traditional Chinese; all other locales default to English. Saved UI language takes precedence. |
 
 Honest limits up front: nothing runs while the browser is fully closed;
 the userscript has no background environment, notifications, or automatic

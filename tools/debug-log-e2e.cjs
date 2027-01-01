@@ -1,5 +1,6 @@
 // Release UI + WASM + OPFS. Loopback provider and companion ports are scripted.
 // No browser extension or userscript installation is claimed by this test.
+// DEBUG_WORKSPACE_SWITCH=1 uses Settings with a second OPFS root as the picker result.
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const http=require('node:http');
@@ -31,11 +32,12 @@ async function workspace(pad=false) {
   let dir=await navigator.storage.getDirectory();
   const files=[];
   try {
-    for(const name of ['wasm-agent','workspace','.wasm-agent-debug']) dir=await dir.getDirectoryHandle(name);
+    const root=pad==='alternate'?['alternate']:['wasm-agent','workspace'];
+    for(const name of [...root,'.wasm-agent-debug']) dir=await dir.getDirectoryHandle(name);
   } catch(e) { if(e.name==='NotFoundError')return files; throw e; }
   for await(const [name,handle] of dir.entries()) {
     const file=await handle.getFile(),text=await file.text();
-    if(pad) {
+    if(pad===true) {
       // Advance to rotation with real records in this disposable test vault.
       const row=text.split('\n')[0]+'\n';
       const stream=await handle.createWritable();
@@ -89,7 +91,11 @@ async function workspace(pad=false) {
       const port=e.ports[0];
       port.onmessage=({data})=>{
         if(data.type==='probe')port.postMessage({type:'result',value:{http:true,token:'PRIVATE_TOKEN'}});
-        if(data.type==='http')port.postMessage({error:'PRIVATE_ERROR'});
+        if(data.type==='http'){
+          const reply=()=>port.postMessage({error:'PRIVATE_ERROR'});
+          if(window.delayBridge)window.releaseBridge=reply;
+          else reply();
+        }
       };
       port.postMessage({type:'connected'});
     });
@@ -113,6 +119,40 @@ async function workspace(pad=false) {
     assert(!await page.isChecked('#debug-enabled'));
     await shot('01-off');
     await toggle(true);await level('Trace');await shot('02-trace');await close();
+    if(process.env.DEBUG_WORKSPACE_SWITCH){
+      // Substitute only the native picker, using a second real OPFS handle.
+      // Both transitions still go through Settings, WASM and IndexedDB.
+      await page.evaluate(()=>{
+        window.showDirectoryPicker=async()=> (await navigator.storage.getDirectory()).getDirectoryHandle('alternate',{create:true});
+        window.delayBridge=true;
+        window.oldRequest=window.wasmAgentPlan('userscript','http','{}').catch(()=>null);
+      });
+      await page.waitForFunction(()=>!!window.releaseBridge);
+      const change=async pick=>{
+        await page.click('#settings-toggle');
+        await page.getByRole('tab',{name:'代理',exact:true}).click();
+        await page.click(pick?'#pick-workspace':'#sandbox-workspace');
+        await page.waitForFunction(v=>(document.querySelector('#workspace-name')?.textContent==='alternate')===v,pick);
+        await shot(pick?'03-folder':'04-sandbox');
+        await close();
+      };
+      await change(true);
+      const original=await page.evaluate(workspace);
+      await page.evaluate(async()=>{window.releaseBridge();await window.oldRequest});
+      await send();
+      await page.waitForTimeout(600);
+      const alternate=await page.evaluate(workspace,'alternate');
+      const entries=alternate.flatMap(f=>f.text.trim().split('\n').map(JSON.parse));
+      assert(entries.some(r=>r.operation==='turn'&&r.status==='completed'));
+      assert(!entries.some(r=>r.operation==='bridge-http'));
+      assert.deepEqual(await page.evaluate(workspace),original);
+      await change(false);
+      await send();await page.waitForTimeout(600);
+      assert.deepEqual(await page.evaluate(workspace,'alternate'),alternate);
+      assert.notDeepEqual(await page.evaluate(workspace),original);
+      console.log('PASS Settings switches OPFS roots both ways, late mock reply discarded, inactive files unchanged');
+      return;
+    }
     await send();
     await page.click('#new-session');await page.click('.session-ordinary');
     await page.waitForSelector('#mode:enabled');

@@ -87,3 +87,48 @@ test('wire telemetry never dispatches before local grant, on old ports, or retro
   notifications.length=0;await scope.wasmAgentPlan('auto','probe','{}');
   assert.equal(dataSent[1].diagnostics,1);assert.deepEqual(notifications,['connected','identity-check','completed']);
 });
+
+test('HTTP uses the host turn handle, never a payload ID, stale workspace or ambient turn',async t=>{
+  lock(t);
+  const a=workspace(),b=workspace(),log=createDebugLog();
+  log.attach(()=>a.root,()=>{},'trace');
+  const finishA=log.start('session','private-a',null,true);
+  const finishB=log.start('session','private-b',null,true);
+  const x=log.capture?.('private-a'),y=log.capture?.('private-b');
+  const one=log.bridge('extension','http',x),two=log.bridge('userscript','http',y);
+  one.bindIds?.('private-b',null);
+  two('cancelled','cancelled');one.step?.('http-response');one('completed');
+  log.bridge('extension','http')('failed','error');
+  log.bridge('extension','http','forged')('completed');
+  log.bridge('extension','http','')('completed');
+  finishB();finishA();
+  await pause();
+  const rows=a.rows(),turns=rows.filter(r=>r.operation==='turn'&&r.status==='started');
+  for(const [index,kind] of ['extension','userscript'].entries()){
+    const assigned=rows.filter(r=>r.component===kind&&r.session);
+    assert(assigned.length>=2);
+    assert(assigned.every(r=>r.correlation===turns[index].correlation&&r.session===turns[index].session));
+  }
+  assert.equal(rows.filter(r=>r.component==='extension'&&!r.session).length,2);
+  assert(!JSON.stringify(rows).match(/private|forged/));
+  log.attach(()=>b.root,()=>{},'trace');
+  log.bridge('extension','http',x)('completed');one('failed');await pause();
+  assert(!b.rows().some(r=>r.component==='extension'));
+});
+
+test('the companion capability gate forwards host context locally without adding it to the wire',async()=>{
+  const proxy=await fs.readFile(new URL('../../app/js/proxy-client.js',import.meta.url),'utf8');
+  const ids=[],wire=[];
+  const scope={MessageChannel,clearTimeout,setTimeout,clearInterval,setInterval(){},addEventListener(){},
+    location:new URL('http://localhost:8080/'),wasmAgentDebugBridge:(_kind,_op,id)=>{ids.push(id);},
+    postMessage:(_,__,[port])=>{
+      port.once('message',d=>{wire.push(d);port.postMessage({type:'result',value:true});port.close()});
+      port.postMessage({type:'connected'});
+    }};
+  scope.window=scope;
+  vm.runInNewContext(host,scope);vm.runInNewContext(proxy,scope);
+  await scope.wasmAgentPlan('auto','http','{"route":"models"}',undefined,undefined,'opaque-test-id');
+  assert.deepEqual(ids,['opaque-test-id']);
+  assert.equal(wire.length,1);
+  assert(!JSON.stringify(wire).includes('opaque-test-id'));
+});

@@ -26,7 +26,7 @@ userscript）補上跨來源代理、網頁控制，以及關閉分頁後繼續�
 | 連遠端 agent | 具名 ACP v1 端點（含原生 Goose server）；在本機對話以 `@伺服器 任務` 明確派工。 |
 | 操作網頁 | 經 extension 或 userscript 開啟／快照／操作頁面，核准卡依模式而定；擴充套件支援全域暫停及恢復。詳見[工具執行架構](docs/wiki/architecture.md)。 |
 | 背景工作 | 排程 recipe、提醒、未完成回合接續，分頁關閉（瀏覽器還開著）時執行，受簽章 ticket 約束。 |
-| 資料自己管 | 加密 Vault 以 WebAuthn PRF passkey 或復原金鑰解鎖；加密備份匯出／還原。介面英文／正體中文。 |
+| 資料自己管 | 加密 Vault 以 WebAuthn PRF passkey 或復原金鑰解鎖；加密備份匯出／還原。介面英文／正體中文：瀏覽器語系為 zh-TW 時預設正體中文，其他預設英文；已儲存的介面語言優先。 |
 
 主要限制：瀏覽器完全關閉時什麼都不跑；userscript 沒有背景環境、系統
 通知與 OAuth callback 自動攔截；Firefox 正式版需安裝 AMO 簽章的

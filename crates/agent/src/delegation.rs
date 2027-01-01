@@ -485,6 +485,12 @@ struct ChildApprover {
 #[cfg_attr(target_arch="wasm32",async_trait(?Send))]
 impl Approver for ChildApprover {
     async fn approve(&self, mut request: ApprovalRequest) -> Decision {
+        // Structured approval cards do not display the audit summary.
+        // Keep the closest child when nested approvers forward a request.
+        if let Some(view) = request.presentation.as_object_mut() {
+            view.entry("childSession")
+                .or_insert_with(|| serde_json::Value::String(self.id.clone()));
+        }
         request.summary = format!("{}{}", ui_i18n::f("auth.subagent_prefix", &[("model", self.id.clone())]), request.summary);
         self.inner.approve(request).await
     }
@@ -1308,6 +1314,9 @@ mod tests {
         assert_eq!(asked[0].tool, "delegate");
         assert_eq!(asked[1].tool, "write_file");
         assert!(asked[1].summary.contains("子代理"));
+        assert!(asked[0].presentation.get("childSession").is_none());
+        let owner = asked[1].presentation["childSession"].as_str().unwrap();
+        assert!(owner.starts_with("s-") && asked[1].summary.contains(owner));
         assert!(fs.files.lock().unwrap().is_empty());
     }
     struct SwitchOnChild {

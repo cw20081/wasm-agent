@@ -15,7 +15,7 @@ pub enum DebugLevel {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UiPreferences {
-    #[serde(default)]
+    #[serde(default = "default_ui_locale")]
     pub locale: ui_i18n::Locale,
     pub light: bool,
     pub idle_minutes: u32,
@@ -24,10 +24,19 @@ pub struct UiPreferences {
     #[serde(default)]
     pub debug_level: DebugLevel,
 }
+// Called only when a preference has no saved locale (new or legacy vault).
+// Existing locale values, including legacy zh-TW, are deserialized unchanged.
+fn default_ui_locale() -> ui_i18n::Locale {
+    #[cfg(target_family = "wasm")]
+    let language = web_sys::window().and_then(|w| w.navigator().language());
+    #[cfg(not(target_family = "wasm"))]
+    let language: Option<String> = None;
+    ui_i18n::Locale::from_browser_language(language.as_deref())
+}
 impl Default for UiPreferences {
     fn default() -> Self {
         Self {
-            locale: Default::default(),
+            locale: default_ui_locale(),
             light: false,
             idle_minutes: 15,
             debug_enabled: false,
@@ -256,14 +265,14 @@ mod tests {
     use super::*;
     use vault::{RecoveryKey, Vault};
     #[test]
-    fn old_preferences_default_to_traditional_chinese_and_locale_round_trips() {
+    fn missing_locale_uses_browser_default_and_saved_locale_round_trips() {
         let mut prefs: UiPreferences =
             serde_json::from_str(r#"{"light":true,"idle_minutes":30}"#).unwrap();
-        assert_eq!(prefs.locale, ui_i18n::Locale::TraditionalChinese);
-        prefs.locale = ui_i18n::Locale::English;
+        assert_eq!(prefs.locale, ui_i18n::Locale::English);
+        prefs.locale = ui_i18n::Locale::TraditionalChinese;
         let restored: UiPreferences =
             serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
-        assert_eq!(restored.locale, ui_i18n::Locale::English);
+        assert_eq!(restored.locale, ui_i18n::Locale::TraditionalChinese);
         assert!(restored.light);
         assert_eq!(restored.idle_minutes, 30);
     }

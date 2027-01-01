@@ -2,7 +2,9 @@
 import {connectComponentView,loadComponent} from './wasm-tool-view.js';
 
 const status=document.getElementById('editor-status');
-const locale=new URL(location.href).searchParams.get('locale')==='en'?'en':'zh-Hant';
+const requestedLocale=new URL(location.href).searchParams.get('locale');
+const locale=['en','zh-Hant'].includes(requestedLocale)?requestedLocale:
+  (navigator.language || '').toLowerCase()==='zh-tw'?'zh-Hant':'en';
 document.documentElement.lang=locale;
 const catalog=await fetch(`runtime/locales/${locale}.json`).then(r=>r.json());
 const tr=id=>catalog[id]||id;

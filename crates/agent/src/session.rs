@@ -1175,11 +1175,11 @@ impl Agent {
     /// Like [`send`](Self::send), but hands every GDK event (streamed message chunks, usage…) to
     /// `on_event` while the turn is running, so a UI can render the reply as it arrives.
     pub async fn send_with(&self, text: &str, on_event: &mut EventCallback<'_>) -> Result<Turn> {
-        self.send_inner(text, on_event, false, None,None).await
+        self.send_inner(text, on_event, false, None,None, None).await
     }
 
     pub async fn plan_with(&self, text: &str, on_event: &mut EventCallback<'_>) -> Result<Turn> {
-        self.send_inner(text, on_event, true, None,None).await
+        self.send_inner(text, on_event, true, None,None, None).await
     }
 
     pub async fn send_with_handoff(
@@ -1188,7 +1188,7 @@ impl Agent {
         on_event: &mut EventCallback<'_>,
         job: &str,
     ) -> Result<Turn> {
-        self.send_inner(text, on_event, false, Some(job),None).await
+        self.send_inner(text, on_event, false, Some(job),None, None).await
     }
 
     pub async fn integrate_background_reply(&self, job: &str, text: &str) -> Result<bool> {
@@ -1228,7 +1228,19 @@ impl Agent {
 
     /// Local foreground only. Do not propagate this capability to children.
     pub async fn send_personal(&self,text:&str,on_event:&mut EventCallback<'_>,handoff:Option<&str>,scope:&str)->Result<Turn>{
-        self.send_inner(text,on_event,false,handoff,Some(scope)).await
+        self.send_inner(text,on_event,false,handoff,Some(scope), None).await
+    }
+
+    /// Use the ordinary agent loop and persist only host-supplied revision metadata.
+    pub async fn send_design_with(
+        &self, text: &str, on_event: &mut EventCallback<'_>, design_plan: &str,
+    ) -> Result<Turn> {
+        self.send_inner(text, on_event, false, None, None, Some(design_plan)).await
+    }
+
+    pub fn design_plan(message: &Message) -> Option<&str> {
+        if message.role != GooseRole::User { return None; }
+        message.metadata.operation_note("wasm-agent.designer", "plan")?.as_str()
     }
 
     async fn send_inner(
@@ -1238,6 +1250,7 @@ impl Agent {
         plan: bool,
         handoff: Option<&str>,
         preference_scope:Option<&str>,
+        design_plan: Option<&str>,
     ) -> Result<Turn> {
         let _control = self
             .control
@@ -1290,6 +1303,9 @@ impl Agent {
         let before = self.conversation.lock().unwrap().messages().clone();
 
         let mut message = Message::user().with_text(text);
+        if let Some(path) = design_plan {
+            message.metadata.set_operation_note("wasm-agent.designer", "plan", serde_json::json!(path));
+        }
         if let Some(job) = handoff {
             message = message.with_id(format!("background-{job}"));
         }
@@ -2145,6 +2161,20 @@ mod tests {
             "system1_then_system2","system1_then_system2","system1_then_system2",
             "system1_then_system2","system1_then_system2","system2","system2","system1",
         ]);
+    }
+
+    #[tokio::test]
+    async fn designer_note_survives_reload_without_attributing_identical_chat() {
+        let (mock, store) = (Mock::new(), Arc::new(MemoryStore::default()));
+        let (agent, _) = open(&mock, &store).await;
+        let plan = "DESIGN-revision.md";
+        agent.send_design_with(plan, &mut |_| {}, plan).await.unwrap();
+        agent.send(plan).await.unwrap();
+        let (agent, _) = open(&mock, &store).await;
+        let messages = agent.display_messages();
+        let plans: Vec<_> = messages.iter().filter(|m| Agent::starts_display_turn(m))
+            .map(Agent::design_plan).collect();
+        assert_eq!(plans, [Some(plan), None]);
     }
 
     #[tokio::test]

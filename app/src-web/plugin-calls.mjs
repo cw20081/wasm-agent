@@ -24,7 +24,7 @@ export function createPluginCalls(locks = navigator.locks) {
     const start = async () => {
       clearTimeout(deadline);
       signal.throwIfAborted();
-      const result = await debugLog.run('plugin',null,null,()=>invoke(signal, abort));
+      const result = await invoke(signal, abort);
       signal.throwIfAborted();
       return result;
     };
@@ -42,4 +42,12 @@ export function createPluginCalls(locks = navigator.locks) {
     }
   }
   return { cancel, run };
+}
+
+
+// The registry owns the final verdict, including schema, revision, size
+// and cancellation checks. A guest returning does not imply success.
+// Child session and delegated job use separate anonymous namespaces.
+export function runPluginRequest(scope, request) {
+  return debugLog.run('plugin', scope, scope, request);
 }

@@ -8,7 +8,7 @@ module.exports = async ({ browser, origin, fixture }) => {
     'https://inference.test/v1',
   ]) {
     const fix = fixture(base.slice(0, -3));
-    const p = await browser.newPage({ serviceWorkers: 'block' });
+    const p = await browser.newPage({locale:'zh-TW', serviceWorkers: 'block' });
     const calls = [];
     p.on('console', (m) => {
       if (m.type() === 'error') console.log(m.text().slice(0, 180));

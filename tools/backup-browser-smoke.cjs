@@ -116,7 +116,7 @@ const snapshot=page=>page.evaluate(async()=>{
   // Explicit key-only setup must never start WebAuthn, even on capable devices.
   let previous;
   for(let i=0;i<2;i++){
-    const context=await browser.newContext(), tab=await context.newPage();
+    const context=await browser.newContext({locale:'zh-TW'}), tab=await context.newPage();
     await tab.addInitScript(()=>{
       window.webAuthnCalls=0;
       for(const method of ['create','get'])navigator.credentials[method]=async()=>{window.webAuthnCalls++;throw Error('unexpected WebAuthn');};
@@ -154,7 +154,7 @@ const snapshot=page=>page.evaluate(async()=>{
   console.log('PASS key-only registration, independent salts, wrong key, reload and unlock');
   if(process.env.KEY_ONLY_FIREFOX)return;
   // A: export a settings-including backup
-  const ctx=await browser.newContext({acceptDownloads:true});
+  const ctx=await browser.newContext({locale:'zh-TW',acceptDownloads:true});
   await ctx.addInitScript(v=>{if(!sessionStorage.seeded){localStorage.setItem('wasm-agent/vault/v1',v);sessionStorage.seeded='1';}},fix.vault);
   const page=await ctx.newPage();page.on('pageerror',e=>console.error('pageerror A',e.message));
   await page.goto(origin+scope);await ready(page);
@@ -192,7 +192,7 @@ const snapshot=page=>page.evaluate(async()=>{
   await ctx.close();console.log('A export ok, backup code len',key.length);
 
   // On an authenticator-free destination, the archive code is replaced too.
-  const pure=await browser.newPage();
+  const pure=await browser.newPage({locale:'zh-TW'});
   await pure.goto(origin+scope);await ready(pure);
   await pure.evaluate(()=>{navigator.credentials.create=()=>{throw Error('unexpected WebAuthn');};});
   await pure.getByRole('button',{name:'匯入備份',exact:true}).click();
@@ -213,7 +213,7 @@ const snapshot=page=>page.evaluate(async()=>{
   await pure.close();
   console.log('PASS key-only archive import replaces all original keys');
   // B: fresh import; binding failure must abort with zero writes
-  const fresh=await browser.newContext();const p=await fresh.newPage();p.on('pageerror',e=>console.error('pageerror B',e.message));
+  const fresh=await browser.newContext({locale:'zh-TW'});const p=await fresh.newPage();p.on('pageerror',e=>console.error('pageerror B',e.message));
   await p.goto(origin+scope);await ready(p);
   await p.getByRole('button',{name:'匯入備份',exact:true}).click();
   await p.locator('input[type=file]').setInputFiles(target);
@@ -285,7 +285,7 @@ const snapshot=page=>page.evaluate(async()=>{
 
   // C: coupled copy (backup slot retained) -> settings one-click decoupling
   const fix2=fixture(origin,['--backup-slot']);assert(fix2.backupCode);
-  const ctx2=await browser.newContext();const q=await ctx2.newPage();q.on('pageerror',e=>console.error('pageerror C',e.message));
+  const ctx2=await browser.newContext({locale:'zh-TW'});const q=await ctx2.newPage();q.on('pageerror',e=>console.error('pageerror C',e.message));
   q.on('dialog',d=>d.accept());
   await ctx2.addInitScript(v=>{if(!sessionStorage.seeded){localStorage.setItem('wasm-agent/vault/v1',v);sessionStorage.seeded='1';}},fix2.vault);
   await q.goto(origin+scope);await ready(q);

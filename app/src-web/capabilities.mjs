@@ -44,3 +44,18 @@ export function matchRows(rows, query, kind) {
 export function recipeCommand(path, values) {
   return '/recipe ' + JSON.stringify(path) + ' ' + JSON.stringify(values);
 }
+
+// Convenience format for new files only. Rust validates workspace paths,
+// the frontmatter and the expected previous content on every write.
+export function skillFile(name, description, instructions) {
+  name = name.trim();
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(name) || !description.trim() || !instructions.trim())
+    throw Error('ui.cap.skillInvalid');
+  // Quoted YAML scalars keep names like "true" and descriptions with
+  // punctuation from being interpreted as booleans or extra metadata.
+  const content = [
+    '---', 'name: ' + JSON.stringify(name), 'description: ' + JSON.stringify(description.trim()),
+    '---', instructions, '',
+  ].join('\n');
+  return { action: 'write', path: '.agents/skills/' + name + '/SKILL.md', previous: null, content };
+}

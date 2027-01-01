@@ -4,6 +4,7 @@ import {
   matchRows,
   parameterNames,
   recipeFile,
+  skillFile,
   recipeCommand,
 } from '../../app/src-web/capabilities.mjs';
 
@@ -48,4 +49,18 @@ test('capability search uses localized names, source paths and plugin identifier
   assert.deepEqual(matchRows(rows, 'ＡＣＭＥ 金額', 'tool'), [rows[1]]);
   assert.deepEqual(matchRows(rows, '月報', 'recipe'), [rows[2]]);
   assert.deepEqual(matchRows(rows, '會議', 'tool'), []);
+});
+
+test('new skill drafts use a single safe directory and preserve literal YAML and Markdown', () => {
+  const file = skillFile(' true ', 'Ops: "day" #4\n---\nname: other', '  Keep indent\n---\n* Next');
+  assert.equal(file.previous, null);
+  assert.equal(file.path, '.agents/skills/true/SKILL.md');
+  const lines = file.content.split('\n');
+  assert.equal(lines[1], 'name: "true"');
+  assert.equal(JSON.parse(lines[2].slice(13)), 'Ops: "day" #4\n---\nname: other');
+  assert.equal(lines.slice(3).join('\n'), '---\n  Keep indent\n---\n* Next\n');
+  for (const name of ['.', '../test', 'test/extra', 'x\\y', 'x y', 'a'.repeat(65), ''])
+    assert.throws(() => skillFile(name, 'desc', 'body'), /skillInvalid/);
+  assert.throws(() => skillFile('ok', ' ', 'body'), /skillInvalid/);
+  assert.throws(() => skillFile('ok', 'desc', ' '), /skillInvalid/);
 });

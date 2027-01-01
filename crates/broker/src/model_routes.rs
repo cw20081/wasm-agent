@@ -377,7 +377,7 @@ impl Broker {
     /// System 1 decides requirements, never supplies arbitrary model IDs.
     /// Broker eligibility and sorting are deterministic and repeatable.
     #[cfg(target_arch="wasm32")]
-    pub async fn resolve_model_route(&self,params:&Value)->Result<Value,BrokerError>{
+    pub async fn resolve_model_route(&self,params:&Value,trace:&crate::RequestTrace)->Result<Value,BrokerError>{
         if params["provider"].as_str().is_some_and(|s|!s.trim().is_empty())
             || params["model"].as_str().is_some_and(|s|!s.trim().is_empty()){
             return self.resolve_recipe(params);
@@ -437,7 +437,7 @@ impl Broker {
                 }}
             }
         });
-        let answer=match crate::network::timed(self.decide_system_one(&request),std::time::Duration::from_millis(3500),"System 1 model routing").await{Ok(Ok(Some(a)))=>a,_=>return Ok(Value::Null)};
+        let answer=match crate::network::timed(self.decide_system_one(&request, trace),std::time::Duration::from_millis(3500),"System 1 model routing").await{Ok(Ok(Some(a)))=>a,_=>return Ok(Value::Null)};
         let Some(demand)=demand_from_answer(&answer,context_tokens)else{return Ok(Value::Null)};
         if self.route_settings()?.as_ref()!=Some(&settings)||self.decision_identity()?.as_ref()!=Some(&decision){return Ok(Value::Null);}
         let rows=self.ranked_candidates(&settings,&demand);
@@ -453,9 +453,10 @@ impl Broker {
         body: &Value,
         profile_id: Option<&str>,
         model: Option<&str>,
+        trace: &crate::RequestTrace,
     ) -> Result<crate::ByteStream, BrokerError> {
         let Some(profile_id) = profile_id.filter(|id| *id != self.profile_id) else {
-            return self.open_stream_for_model(body, model).await;
+            return self.open_stream_traced(body, model, Some(trace)).await;
         };
         let (file, catalog) = self.profile_file()?;
         if !catalog.entries.iter().any(|p| p.id == profile_id) {
@@ -487,7 +488,7 @@ impl Broker {
         let secret = std::str::from_utf8(&secret)
             .map_err(|_| BrokerError::Corrupt("profile key encoding"))?;
         crate::network::retry_before_headers(
-            || self.open_stream_with_config(body, &cfg, secret),
+            || self.open_stream_with_config(body, &cfg, secret, Some(trace)),
             |_| {},
             crate::network::sleep,
         )

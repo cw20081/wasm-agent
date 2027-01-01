@@ -7,8 +7,12 @@ console.log("Evidence directory:", out);
 const bytes = [0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127, 3, 2, 1, 0, 6, 6, 1, 127, 1, 65, 0, 11, 7, 7, 1, 3, 105, 110, 99, 0, 0, 10, 13, 1, 11, 0, 35, 0, 65, 1, 106, 36, 0, 35, 0, 11];
 const wasm = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(bytes)));
 assert.deepEqual([wasm.exports.inc(), wasm.exports.inc()], [1, 2]);
-const html = '<!doctype html><html><meta charset="utf-8"><body style="font:18px system-ui;padding:18px"><h2>WASM 測試計數器</h2><p>每次按鈕與工具呼叫都增加同一個 WASM global。</p><button id="add">手動計數一次</button>　<output id="value"></output><script>const inst=new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(' + JSON.stringify(bytes) + ')));window.countOne=()=>{const tally=inst.exports.inc();document.getElementById("value").textContent=String(tally);return {tally}};document.getElementById("add").onclick=window.countOne;<\/script></html>';
+const diagnostics=process.env.PLUGIN_DIAGNOSTICS==='1';
+const html = ('<!doctype html><html><meta charset="utf-8"><body style="font:18px system-ui;padding:18px"><h2>WASM 測試計數器</h2><p>每次按鈕與工具呼叫都增加同一個 WASM global。</p><button id="add">手動計數一次</button>　<output id="value"></output><script>const inst=new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(' + JSON.stringify(bytes) + ')));window.countOne=()=>{const tally=inst.exports.inc();document.getElementById("value").textContent=String(tally);return {tally}};document.getElementById("add").onclick=window.countOne;<\/script></html>').replace('return {tally}',diagnostics
+  ? 'if(tally===1)return {tally,stopReason:"user_closed_dialog"};if(tally===2)return {tally:"invalid"};return new Promise(resolve=>setTimeout(()=>resolve({tally}),2000))'
+  : 'return {tally}');
 const manifest = { manifestVersion: 2, id: "task_counter", name: "WASM 任務計數器", version: "1.0.0", headless: true, componentWorld: "wasm-agent:ui-plugin/plugin@1.0.0", bridge: "javascript", view: "index.html", tools: [{ name: "js_increment", description: "Increase the WASM mutable global once; return actual count.", inputSchema: { type: "object", properties: {} }, outputSchema: { type: "object", properties: { tally: { type: "integer" } }, required: ["tally"] } }], workspaceMethods: { js_increment: { path: ["countOne"], arguments: [] } }, workspaceAssets: [{ path: "index.html", url: "index.html", sha256: crypto.createHash("sha256").update(html).digest("hex") }] };
+if(diagnostics)manifest.tools[0].outputSchema.properties.stopReason={type:"string"};
 let origin, port, server, browser, page, plugin, phase = 0, rec, done = false;
 const seq = { A: [], B: [], P: [], M: [], S: [], N: [], G: [] }, logs = [], errors = [], start = Date.now();
 const log = (k, o) => {
@@ -21,7 +25,11 @@ function tally(m) {
   assert(v, "Missing tally: " + JSON.stringify(m.content).slice(0, 220));
   return +v[1];
 }
+const campaign = process.env.CAMPAIGN_RECOVERY === "1"
+  ? require("./plugin-campaign-recovery.cjs")({tc, tally, log, out})
+  : null;
 async function reply(b) {
+  if (campaign) return campaign.reply(b,plugin.name);
   const l = b.messages.at(-1), prompt = JSON.stringify(b.messages.filter((m) => m.role === "user").at(-1)), tag = ["A", "B", "S"].find((t) => prompt.includes("QA_TASK_" + t));
   log("dispatch", [tag || "P", l.role, l.tool_call_id]);
   if (l.role === "user" && seq.N.length === 2 && seq.G.length === 2) {
@@ -184,6 +192,43 @@ async function allowUntil(text, time = 9e4) {
           busy = false;
         }
       }, 320);
+    }
+    if (diagnostics) {
+      await page.click('#settings-toggle');
+      await page.getByRole('tab',{name:'應用程式',exact:true}).click();
+      await page.locator('label[for=debug-enabled]').click();
+      await page.click('#debug-level');
+      await page.getByRole('option',{name:/Trace/}).click();
+      await page.screenshot({path:out+'/trace.png'});
+      await page.click('#settings-close');
+      const result=await page.evaluate(async ({name,revision})=>{
+        const call=signal=>wasmAgentUiTools(JSON.stringify({action:'call',name,revision,arguments:{}}),signal);
+        const result=[];
+        for(let i=0;i<3;i++){
+          const c=new AbortController();
+          if(i===2)setTimeout(()=>c.abort(),500);
+          try{result.push(JSON.parse(await call(c.signal)).tally)}
+          catch(e){result.push(c.signal.aborted?'aborted':e.message)}
+        }
+        await new Promise(resolve=>setTimeout(resolve,700));
+        let dir=await navigator.storage.getDirectory();
+        for(const part of ['wasm-agent','workspace','.wasm-agent-debug'])dir=await dir.getDirectoryHandle(part);
+        const rows=[];
+        for await(const file of dir.values())rows.push(...(await(await file.getFile()).text()).trim().split('\n').map(JSON.parse));
+        return {result,rows:rows.filter(r=>r.component==='plugin')};
+      },plugin);
+      fs.writeFileSync(out+'/host.json',JSON.stringify(result,null,2));
+      log('diagnostics',[result.result,result.rows.map(r=>r.status)]);
+      assert.deepEqual(result.result,[1,'ui.tools.invalid_result','aborted']);
+      assert.deepEqual(result.rows.map(r=>r.status),['started','completed','started','failed','started','cancelled']);
+      assert(!JSON.stringify(result.rows).includes('user_closed_dialog'));
+      done=true;
+      return;
+    }
+    if (campaign) {
+      await campaign.test(page, errors);
+      done = true;
+      return;
     }
     await page.fill("#prompt", "委派兩個獨立子任務，各自呼叫同一個 WASM 計數器兩次；主對話在委派前、後也各呼叫一次。只回報實際讀到的數字。");
     if (rec) await sleep(4300);

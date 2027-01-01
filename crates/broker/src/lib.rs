@@ -6,6 +6,20 @@
 //! Broker and UI currently share one WASM; a separate credential-owning worker/origin is future
 //! hardening. Dropping the last Broker drops its Vault and wipes the Rust-side DEK.
 
+/// An opaque, per-prompt handle. Empty means diagnostics were disabled.
+/// Never part of a model body, provider config, or companion payload.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct RequestTrace(String);
+
+impl RequestTrace {
+    pub fn from_host(handle: String) -> Self {
+        if handle.len() == 36 && handle.bytes().enumerate().all(|(i,b)|
+            if matches!(i,8|13|18|23) { b == b'-' } else { b.is_ascii_hexdigit() })
+        { Self(handle) } else { Self::default() }
+    }
+    pub fn handle(&self) -> &str { &self.0 }
+}
+
 mod background;
 mod budget;
 mod documents;
@@ -460,8 +474,13 @@ impl Broker {
         body: &serde_json::Value,
         model: Option<&str>,
     ) -> Result<ByteStream, BrokerError> {
+        self.open_stream_traced(body, model, None).await
+    }
+    async fn open_stream_traced(
+        &self, body: &serde_json::Value, model: Option<&str>, trace: Option<&RequestTrace>,
+    ) -> Result<ByteStream, BrokerError> {
         network::retry_before_headers(
-            || self.open_stream_once(body, model),
+            || self.open_stream_once(body, model, trace),
             |state| {
                 let message = state
                     .map(|(attempt, delay)| {
@@ -495,15 +514,16 @@ impl Broker {
         &self,
         body: &serde_json::Value,
         model: Option<&str>,
+        trace: Option<&RequestTrace>,
     ) -> Result<ByteStream, BrokerError> {
         if self.cfg.kind == ProviderKind::ChatGptPlan {
-            return self.open_plan_stream(body).await;
+            return self.open_plan_stream(body, trace).await;
         }
         let cfg = self.request_config(model)?;
         let key = self.vault.open(BLOB_API_KEY, &self.api_key_blob)?;
         let key = std::str::from_utf8(&key)
             .map_err(|_| BrokerError::Corrupt("api key is not valid UTF-8"))?;
-        self.open_stream_with_config(body, &cfg, key).await
+        self.open_stream_with_config(body, &cfg, key, trace).await
     }
 
     pub(crate) async fn open_stream_with_config(
@@ -511,11 +531,12 @@ impl Broker {
         body: &serde_json::Value,
         cfg: &ProviderConfig,
         key: &str,
+        _trace: Option<&RequestTrace>,
     ) -> Result<ByteStream, BrokerError> {
         #[cfg(target_arch = "wasm32")]
         if cfg.extension_proxy {
             let req = llm::build_raw_request(cfg, body, key)?;
-            let result = plan::bridge(
+            let result = plan::bridge_traced(
                 if cfg.userscript_proxy {
                     "userscript"
                 } else {
@@ -523,6 +544,7 @@ impl Broker {
                 },
                 "http",
                 &proxy_request(&req, "POST", true),
+                _trace,
             )
             .await?;
             return ByteStream::from_bridge(result).map(|s| {

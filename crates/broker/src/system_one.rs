@@ -202,7 +202,7 @@ impl Broker {
     #[cfg(target_arch = "wasm32")]
     pub async fn test_system_one(&self, profile: &str, model: &str) -> Result<Value, BrokerError> {
         let body = compatibility_test_body();
-        let response = self.request_system_one(profile, model, &body).await?;
+        let response = self.request_system_one(profile, model, &body, None).await?;
         if !valid_choice(&response, "color", &["blue", "red"])
             || !valid_choice(&response, "fruit", &["apple", "banana"]) {
             return Err(BrokerError::Agent("ui.system_one.test_format".into()));
@@ -215,16 +215,16 @@ impl Broker {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub async fn decide_system_one(&self, body: &Value) -> Result<Option<Value>, BrokerError> {
+    pub async fn decide_system_one(&self, body: &Value, trace: &crate::RequestTrace) -> Result<Option<Value>, BrokerError> {
         let Some(settings) = self.system_one_settings()?.filter(|s| s.enabled) else { return Ok(None) };
         if body.get("_wasm_agent_check_enabled") == Some(&json!(true)) {
             return Ok(Some(json!({"enabled":true})));
         }
-        self.request_system_one(&settings.profile, &settings.model, body).await.map(Some)
+        self.request_system_one(&settings.profile, &settings.model, body, Some(trace)).await.map(Some)
     }
 
     #[cfg(target_arch = "wasm32")]
-    async fn request_system_one(&self, profile: &str, model: &str, body: &Value) -> Result<Value, BrokerError> {
+    async fn request_system_one(&self, profile: &str, model: &str, body: &Value, trace: Option<&crate::RequestTrace>) -> Result<Value, BrokerError> {
         let (file, catalog) = self.profile_file()?;
         if !catalog.entries.iter().any(|entry| entry.id == profile) { return Err(BrokerError::Agent("ui.system_one.invalid".into())); }
         let secret_key = profiles::secret_key(profile);
@@ -256,7 +256,7 @@ impl Broker {
                 Ok(serde_json::from_slice(&bytes)?)
             } else {
                 let companion = if cfg.userscript_proxy { "userscript" } else { cfg.extension_id.as_str() };
-                let reply = crate::plan::bridge(companion, "http", &crate::proxy_request(&request, "POST", false)).await
+                let reply = crate::plan::bridge_traced(companion, "http", &crate::proxy_request(&request, "POST", false), trace).await
                     .map_err(|error| match provider_error_key(None, &error.to_string()) {
                         Some(key) => BrokerError::Agent(key.into()),
                         None => error,

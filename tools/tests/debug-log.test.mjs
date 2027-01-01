@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {createDebugLog,appendBatch} from '../../app/src-web/debug-log.mjs';
+import {createDebugLog,appendBatch,debugLog} from '../../app/src-web/debug-log.mjs';
+import {createPluginCalls,runPluginRequest} from '../../app/src-web/plugin-calls.mjs';
 
 function files() {
   const slots=new Map();
@@ -26,11 +27,11 @@ function files() {
   return {dir,slots,rows:()=>[...slots.values()].flatMap(f=>f.text.trim().split('\n').map(JSON.parse))};
 }
 const wait=()=>new Promise(resolve=>setTimeout(resolve,90));
-function setup(t) {
+function setup(t,log=createDebugLog()) {
   const original=Object.getOwnPropertyDescriptor(navigator,'locks');
   Object.defineProperty(navigator,'locks',{configurable:true,value:{request:(_,fn)=>fn()}});
   t.after(()=>{if(original)Object.defineProperty(navigator,'locks',original);else delete navigator.locks;});
-  return createDebugLog();
+  return log;
 }
 test('default off, strict fields, isolated concurrent scopes, levels and disable',async t=>{
   const log=setup(t),{dir,rows}=files();
@@ -133,4 +134,75 @@ test('bounded queue favors important errors and reports dropped trace records',a
   assert(r.some(x=>x.component==='provider'&&x.level==='error'));
   assert(r.some(x=>x.component==='diagnostics'&&x.reason==='dropped'&&x.count>0));
   assert(r.length<=257);
+});
+
+test('plugin diagnostics distinguish concurrent child jobs, retries and unscoped calls',async t=>{
+  const {dir,rows}=files();
+  const locks={request:(_name,...args)=>args.at(-1)()};
+  setup(t,debugLog);
+  t.after(()=>debugLog.detach());
+  const a='s-'+'a'.repeat(32), b='s-'+'b'.repeat(32);
+  const calls=createPluginCalls(locks);
+  const run=(scope,invoke)=>runPluginRequest(scope,()=>calls.run({id:'counter',revision:'private-revision'},false,
+    new AbortController().signal,invoke,scope));
+  debugLog.attach(()=>dir,()=>{},'trace');
+  const results=await Promise.allSettled([
+    run(a,()=>{throw Error('private-error');}),
+    run(b,()=>42),
+  ]);
+  assert.deepEqual(results.map(r=>r.status),['rejected','fulfilled']);
+  await run(a,()=>1);
+  await run(null,()=>2);
+  await wait();
+  const events=rows().filter(r=>r.component==='plugin');
+  assert.equal(events.length,8);
+  const [first,second,retry,manual]=events.filter(r=>r.status!=='started');
+  const failed=events.find(r=>r.status==='failed');
+  assert(failed.job && failed.session);
+  const sibling=first===failed?second:first;
+  for (const key of ['session','job']) {
+    assert.equal(failed[key],retry[key]);
+    assert.notEqual(failed[key],sibling[key]);
+    assert(sibling[key]);
+    assert.equal(manual[key],undefined);
+  }
+  assert.notEqual(failed.correlation,retry.correlation);
+  const serialized=JSON.stringify(events);
+  for (const sensitive of [a,b,'private-error','private-revision'])
+    assert(!serialized.includes(sensitive));
+});
+
+test('only ACP turn outcomes supply stopReason, disabled diagnostics never inspect results',async t=>{
+  const log=setup(t),{dir,rows}=files();
+  const value='{"stopReason":"user_closed_dialog"}';
+  let parses=0,reads=0;
+  const parse=JSON.parse;
+  JSON.parse=(source,...rest)=>{if(source===value)parses++;return parse(source,...rest)};
+  const custom={get stopReason(){reads++;return 'cancelled'}};
+  try {
+    await log.run('plugin',null,null,async()=>value);
+    await log.run('plugin',null,null,async()=>custom);
+    log.attach(()=>dir,()=>{},'trace');
+    await log.run('plugin',null,null,async()=>value);
+    await log.run('plugin',null,null,async()=>custom);
+    await log.run('session','a',null,async()=>({stopReason:'cancelled'}),true);
+  } finally {JSON.parse=parse}
+  await wait();
+  assert.deepEqual({parses,reads},{parses:0,reads:0});
+  assert.deepEqual(rows().filter(r=>r.component==='plugin').map(r=>r.status),['started','completed','started','completed']);
+  assert(rows().some(r=>r.component==='session'&&r.status==='cancelled'));
+});
+
+test('plugin abort wins over a late successful guest result',async t=>{
+  setup(t,debugLog); t.after(()=>debugLog.detach());
+  const {dir,rows}=files();
+  debugLog.attach(()=>dir,()=>{},'trace');
+  const calls=createPluginCalls({request:(_name,_options,invoke)=>invoke()});
+  const ctrl=new AbortController();
+  await assert.rejects(runPluginRequest(null,()=>calls.run({id:'test',revision:'v1'},false,ctrl.signal,()=>{
+    ctrl.abort();
+    return {ok:true};
+  })),/cancelled/);
+  await wait();
+  assert.deepEqual(rows().filter(r=>r.component==='plugin').map(r=>r.status),['started','cancelled']);
 });

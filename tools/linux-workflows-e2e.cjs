@@ -149,7 +149,7 @@ const server = http.createServer(async (req, res) => {
     const worker =
       browser.serviceWorkers()[0] ??
       (await browser.waitForEvent('serviceworker'));
-    const page = await browser.newPage();
+    const page = await browser.newPage({locale:'zh-TW'});
     await page.goto(new URL('/options.html', worker.url()).href);
     await page.evaluate(
       (origin) => chrome.storage.local.set({ appOrigins: [origin] }),

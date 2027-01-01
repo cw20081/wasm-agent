@@ -828,6 +828,12 @@ impl SessionClient {
                 return Ok(json!({"stopReason":"cancelled"}));
             }
         }
+        if backend == "local" && method == "session/prompt" {
+            // Always overwrite caller metadata. Only a live host turn can
+            // supply the opaque handle. Do not send it to remote ACP.
+            let handle = trace_capture(&key).ok().and_then(|v| v.as_string()).unwrap_or_default();
+            params["hostTrace"] = json!(broker::RequestTrace::from_host(handle));
+        }
         let rename = params["title"].as_str().map(str::to_owned);
         let mut result = runtime.request(method, params).await;
         if method == "session/prompt" {

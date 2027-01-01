@@ -28,12 +28,12 @@ const bridgeRetryable = (operation, json, error) => {
   try { return ['capabilities', 'snapshot', 'inspect', 'inspect_open'].includes(JSON.parse(json).op); }
   catch { return false; }
 };
-window.wasmAgentPlan = (extensionId, operation, json, onDownloadProgress, beforeDispatch) => {
+window.wasmAgentPlan = (extensionId, operation, json, onDownloadProgress, beforeDispatch, traceHandle) => {
 let cancelAttempt, cancelled = false;
 // Capture the originating workspace just once; retries must not inherit a
 // different tab/workspace selection or a debug switch enabled mid-request.
 let diagnostic;
-try { diagnostic = globalThis.wasmAgentDebugBridge?.(extensionId==='userscript'?'userscript':'extension',operation); } catch {}
+try { diagnostic = globalThis.wasmAgentDebugBridge?.(extensionId==='userscript'?'userscript':'extension',operation,traceHandle); } catch {}
 const log = (status, reason) => { try { diagnostic?.(status, reason); } catch {} };
 const attempt = () => new Promise((resolve, reject) => {
   if (!['login', 'http', 'browser', 'probe', 'background-job'].includes(operation)) { reject(new Error(bridgeText('auth.bridge.invalid_operation'))); return; }
@@ -119,7 +119,7 @@ const attempt = () => new Promise((resolve, reject) => {
     }
   };
   port.start();
-  window.postMessage({type: extensionId === 'userscript' ? 'wasm-agent-userscript-connect-v1' : 'wasm-agent-plan-connect-v1', extensionId, locale: globalThis.document?.documentElement?.lang?.startsWith('en') ? 'en' : 'zh-Hant'}, location.origin, [channel.port2]);
+  window.postMessage({type: extensionId === 'userscript' ? 'wasm-agent-userscript-connect-v1' : 'wasm-agent-plan-connect-v1', extensionId, locale: globalThis.document?.documentElement?.lang === 'zh-Hant' ? 'zh-Hant' : 'en'}, location.origin, [channel.port2]);
 });
 const promise = (async () => {
   for (let tries = 1; ; tries++) {

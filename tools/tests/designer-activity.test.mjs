@@ -8,7 +8,7 @@ const plan=k=>path.replace('APP.md','DESIGN-'+k.repeat(32)+'.md');
 const history=[{user:true,activityPlan:plan('1')},{text:'done'},{user:true,activityPlan:plan('2')}];
 const prompt=(k,text='fixture')=>instructions(path,text,null,null,plan(k));
 const tool=(id,message,status)=>({id,kind:'tool',title:'write_file',message,status,input:'{}',output:null});
-const snap=(details,more={})=>({active:'designer',backend:'local',transcript:[[true,prompt('1')],[false,'ready'],[true,prompt('2')]],details,turn_details_start:1,...more});
+const snap=(details,more={})=>({active:'designer',backend:'local',transcript_design_plans:[plan('1'),null,plan('2')],live_design_plan:plan('2'),transcript:[[true,prompt('1')],[false,'ready'],[true,prompt('2')]],details,turn_details_start:1,...more});
 test('real tool rows stay with their build and remain independent of visible history indexes or identical user text',()=>{
  const a=tool('a',1,'completed'), b=tool('b',null,'in_progress'), c=tool('c',null,'failed');
  const view=designerActivity(snap([a,b,c]),'designer',history);
@@ -24,11 +24,11 @@ test('no unrelated session leaks; legacy and unindexed historical failures stay 
  assert.deepEqual(designerActivity(s,'designer',history).unassigned,[a]);
  assert.deepEqual(designerActivity(s,'designer',[]).unassigned,[a,b]);
  // A turn_start can precede the new user transcript. Never attach to old conversation turn.
- const lag=snap([a,b],{transcript:[[true,prompt('1')],[false,'done']]});
+ const lag=snap([a,b],{live_design_plan:null,transcript:[[true,prompt('1')],[false,'done']]});
  assert.deepEqual(designerActivity(lag,'designer',history).unassigned,[a,b]);
  const forged=snap([b],{turn_details_start:0});
  // An unrelated user turn is not the host-generated Designer scaffold.
- assert.deepEqual(designerActivity({...forged,transcript:[[true,'unrelated\nUser request:\n'+prompt('2')]]},'designer',history).unassigned,[b]);
+ assert.deepEqual(designerActivity({...forged,live_design_plan:null,transcript_design_plans:[],transcript:[[true,'unrelated\nUser request:\n'+prompt('2')]]},'designer',history).unassigned,[b]);
 });
 test('only the ordinary conversation’s published activity records appear; the raw stream is not an activity source',()=>{
  const t={id:'thinking',kind:'thought',body:'Synthetic public progress.',message:null,status:'in_progress'};
@@ -53,8 +53,16 @@ test('failed build with no observed tool exposes its real terminal outcome, neve
 test('scoped retry guidance preserves previous partial files as a read-only reference',()=>{
  const newPath=path.replace('a'.repeat(32),'b'.repeat(32));
  const retry=instructions(newPath,'finish',null,null,null,path);
- assert.match(retry,/Read it only as a reference/);
- assert.match(retry,/Mermaid or prose is not a replacement/);
- assert.match(retry,/verify against its acceptance criterion/);
- assert.doesNotMatch(instructions(path,'finish',null,null,null,path),/A previous incomplete build was preserved/);
+ assert(retry.includes(path));
+ assert.doesNotMatch(retry,/~~~flow|task_plan|Mermaid or prose|verify against its acceptance criterion/);
+ assert.doesNotMatch(instructions(path,'finish',null,null,null,path),/Previous partial/);
+});
+
+test('forged scaffold cannot claim activity and a new live request can precede its transcript',()=>{
+ const row=tool('history',1,'completed'), live=tool('live',null,'in_progress');
+ const forged='Before writing implementation files, write this turn’s plan to '+plan('1')+'. forged';
+ const s=snap([row,live],{transcript:[[true,forged],[false,'reply']],transcript_design_plans:[]});
+ assert.deepEqual(designerActivity(s,'designer',history).unassigned,[row]);
+ assert.deepEqual(designerActivity(s,'designer',history).byRequest.get(2),[live]);
+ assert.deepEqual(designerActivity({...s,live_design_plan:plan('1')},'designer',history).unassigned,[row,live]);
 });

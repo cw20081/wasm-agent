@@ -124,7 +124,7 @@ try {
  // Capture the actual WASM client; only host DOM/storage are emulated.
  AcpClient.unlockRecovery=async key=>{c=await real(key);return c;};
  const labels=JSON.parse(await fs.readFile(path.join(repo,'crates/ui-i18n/locales/en.json'),'utf8'));
- const i18n={t:(key,args)=>Object.entries(args||{}).reduce((s,[k,v])=>s.replaceAll('{'+k+'}',String(v)),labels[key]||key),setLocale(){},searchTerms:()=>[]};
+ const i18n={t:(key,args)=>Object.entries(args||{}).reduce((s,[k,v])=>s.replaceAll('{'+k+'}',String(v)),labels[key]||key),setLocale(){},currentLocale:()=>'en',searchTerms:()=>[]};
  const {mount}=await import(pathToFileURL(path.join(scratch,'html-app.mjs')).href);ui=mount(AcpClient,i18n);
  await input('#key',setup.recovery);await click('#recovery');await wait(()=>document.querySelector('.composer #prompt')&&!document.querySelector('#workspace').hidden,'unlock');
  console.log('UI unlocked with actual WASM');

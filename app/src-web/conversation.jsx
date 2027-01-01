@@ -1,7 +1,7 @@
 import {Icon} from './icon.jsx';
 import {AppCard} from './app-preview.jsx';
 import {htmlDocument,appPaths} from './preview.mjs';
-import {chatTitle, commandInfo, approvalSummary, resultGrid, workflowReply} from './review.mjs';
+import {chatTitle, commandInfo, approvalChild, approvalSummary, resultGrid, workflowReply} from './review.mjs';
 import React from 'react';
 import {isTableCandidate} from './table-report.mjs';
 
@@ -78,7 +78,7 @@ function MessageBody({user, text, tr, markdown}) {
     <div className="command-name">{command.name.replace(/\.(json|ya?ml)$/, '')}</div>
     <details><summary>{tr(command.values ? 'ui.review.raw' : 'ui.review.source')}</summary><pre>{text}</pre></details>
   </div>;
-  const workflow = !user && workflowReply(text);
+  const workflow = !user && workflowReply(text, tr);
   if (workflow?.code) return <WorkflowResult path={workflow.path} code={workflow.code} markdown={markdown} tr={tr}/>;
   if (workflow?.error) return <div role="alert" className="workflow-error">
     <strong>{tr('ui.review.failure')}</strong> · {workflow.path}<p>{workflow.error}</p>{tr('ui.review.retry')}
@@ -169,6 +169,7 @@ function Permission({tr, frame, labels, onSelect}) {
     : labels[option.kind] || option.name;
   const {backend, toolCall, options, rememberPluginTools} = frame.params;
   const remote = backend === 'goose';
+  const child = approvalChild(frame.params);
   const view = !remote && frame.params.presentation;
   const action = view?.action;
   const tool = toolCall.rawInput?.tool;
@@ -187,7 +188,9 @@ function Permission({tr, frame, labels, onSelect}) {
     try { input = JSON.stringify(JSON.parse(input), null, 2); } catch { /* bounded preview */ }
   }
   return <div className="approval-card" key={String(frame.id)}>
-    <div className="approval-tag"><span aria-hidden="true">◇</span>{t('request')} · {remote ? 'ACP' : tr('Local')}</div>
+    <div className="approval-tag"><span aria-hidden="true">◇</span>{t('request')} · {remote ? 'ACP' : tr('Local')}
+      {child && <span className="approval-child"> · {tr('ui.project.kind.subAgent')} <bdi>{child.slice(0,10)}</bdi></span>}
+    </div>
     {input && <small>{t(tool === 'mcp_call_tool' ? 'mcp' : 'plugin')}</small>}
     {pluginTool ? <>
       <h2><bdi>{pluginTool.plugin}</bdi> · <bdi>{pluginTool.operation}</bdi></h2>

@@ -147,7 +147,7 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
       savedRequest=pending;
       setFocus(null);
       setPlanPath(plan);
-      const answer = await runtime.miniApp({stage:'build',sessionId,files,prompt:instructions(path,text,project,focus,plan,design.history.at(-1)?.failure ? design.path : undefined)});
+      const answer = await runtime.miniApp({stage:'build',sessionId,files,designRequest:{destination:path,plan},prompt:instructions(path,text,project,focus,plan,design.history.at(-1)?.failure ? design.path : undefined)});
       let latest;
       const { files:builtFiles, plan:manifest } = await readProject(client,path,true);
       debugLog.event('designer','completed','debug',sessionId,null,'validate');

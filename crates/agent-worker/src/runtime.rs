@@ -30,6 +30,11 @@ struct Remote {
 }
 impl Remote {
     async fn call(&self, method: &str, p: Value) -> Result<Value, String> {
+        // Separate transport metadata from every provider-controlled field.
+        let p = if matches!(method, "_wasm_agent/model/open" | "_wasm_agent/model/route" | "_wasm_agent/model/system-one") {
+            let turns = self.browser_turn.borrow();
+            json!({"trace": turns.as_ref().map(|t| &t.trace), "params": p})
+        } else { p };
         self.peer
             .request(method, p)
             .await
@@ -141,6 +146,7 @@ impl agent::BrowserOriginGrants for Remote {
     }
 }
 struct BrowserTurnState {
+    trace: broker::RequestTrace,
     id: String,
     session: String,
     extension_used: bool,
@@ -543,11 +549,17 @@ impl Runtime {
             .unwrap_or_default();
         let mut details: Vec<agent_wire::Detail> = Vec::new();
         let mut turn_details_start = 0;
+        let mut transcript_design_plans = Vec::new();
+        let mut live_design_plan = None;
         if let Some(agent) = &agent {
             let messages = agent.display_messages();
             let targets = Agent::detail_targets(&messages);
             for (i, message) in messages.iter().enumerate() {
+                if !message.as_concat_text().is_empty() {
+                    transcript_design_plans.push(Agent::design_plan(message).map(str::to_owned));
+                }
                 if Agent::starts_display_turn(message) {
+                    live_design_plan = Agent::design_plan(message).map(str::to_owned);
                     turn_details_start = details.len();
                 }
                 details.extend(Agent::routing_steps(message).iter().filter_map(|step| {
@@ -629,6 +641,8 @@ impl Runtime {
             models: Value::Null,
             details,
             turn_details_start,
+            transcript_design_plans,
+            live_design_plan,
             task_plan: json!(agent.as_ref().and_then(|agent| agent.task_plan())),
             context_usage: agent.as_ref().map(|agent| {
                 let (estimate, threshold, limit, percent) = agent.context_budget();
@@ -1301,6 +1315,7 @@ impl Runtime {
             .map_err(|_| err("browser turn random generator unavailable"))?;
         let browser_turn = BrowserTurn(self.remote.clone());
         *self.remote.browser_turn.borrow_mut() = Some(BrowserTurnState {
+            trace: serde_json::from_value(p["hostTrace"].clone()).unwrap_or_default(),
             id: random.iter().map(|value| format!("{value:02x}")).collect(),
             session: agent.id().to_owned(),
             extension_used: false,
@@ -1308,7 +1323,8 @@ impl Runtime {
             selected_transport: None,
         });
         let result = self
-            .run_input(&agent, &input, p["_meta"]["wasm_agent"]["handoff"].as_str(),p["preferenceScope"].as_str(), p["_meta"]["wasm_agent"]["attachments"].as_bool().unwrap_or(false))
+            .run_input(&agent, &input, p["_meta"]["wasm_agent"]["handoff"].as_str(),p["preferenceScope"].as_str(), p["_meta"]["wasm_agent"]["attachments"].as_bool().unwrap_or(false),
+                serde_json::from_value(p["_meta"]["wasm_agent"]["design"].clone()).ok())
             .await;
         if result.is_ok() && !input.trim_start().starts_with('/') {
             // Cheap auto-optimise mark; never blocks or fails the reply.
@@ -1340,7 +1356,9 @@ impl Runtime {
         handoff: Option<&str>,
         scope:Option<&str>,
         attachments: bool,
+        design: Option<agent_wire::DesignRequest>,
     ) -> Result<String, RpcError> {
+        let mut design_plan = None;
         use agent::command::{Command, parse};
         let prepared;
         let mut recipe_settings = agent::recipes::RecipeSettings::default();
@@ -1597,6 +1615,9 @@ impl Runtime {
                     (prepared.as_str(), false)
                 }
                 Command::Skill(rest) => {
+                    if rest.split_whitespace().next() == Some("mini-app") && handoff.is_none() {
+                        design_plan = design.as_ref().and_then(agent_wire::DesignRequest::plan);
+                    }
                     prepared = agent::skills::prepare_command(self.fs().as_ref(), rest)
                         .await
                         .map_err(err)?;
@@ -1716,7 +1737,7 @@ impl Runtime {
         agent.set_turn_call_cap(recipe_settings.max_turns);
         let peer = self.peer.clone();
         let id = agent.id().to_owned();
-        peer.notify("session/update", json!({"sessionId":id,"update":{"sessionUpdate":"_wasm_agent_turn_start"}}));
+        peer.notify("session/update", json!({"sessionId":id,"update":{"sessionUpdate":"_wasm_agent_turn_start","designPlan":design_plan}}));
         let mut attempt = 0;
         let result = loop {
             let output_seen = Rc::new(Cell::new(false));
@@ -1768,6 +1789,8 @@ impl Runtime {
                     .await
             } else if let Some(job) = handoff {
                 agent.send_with_handoff(text, &mut event, job).await
+            } else if let Some(path) = design_plan {
+                agent.send_design_with(text, &mut event, path).await
             } else {
                 agent.send_with(text, &mut event).await
             };
@@ -1933,8 +1956,8 @@ fn mode_state(m: &str) -> Value {
 }
 fn set_locale(code: Option<&str>) {
     ui_i18n::set(match code {
-        Some("en") => ui_i18n::Locale::English,
-        _ => ui_i18n::Locale::TraditionalChinese,
+        Some("zh-Hant" | "zh-TW") => ui_i18n::Locale::TraditionalChinese,
+        _ => ui_i18n::Locale::English,
     });
 }
 

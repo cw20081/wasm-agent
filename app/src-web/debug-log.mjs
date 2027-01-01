@@ -1,13 +1,15 @@
+import {approvalChild} from './review.mjs';
+
 // Only constants and locally generated IDs reach disk. No general-purpose
 // message, fields, exception, path, payload or caller-supplied ID parameter.
 export const levels = ['trace', 'debug', 'info', 'warn', 'error'];
-const components = new Set(['diagnostics','agent','session','provider','route','system1','fallback',
+const components = new Set(['diagnostics','agent','session','broker','provider','route','system1','fallback',
   'tool','permission','subagent','recipe','skill','file','mcp','acp','plugin','background',
   'designer','runtime','stt','tts','extension','userscript']);
 const statuses = new Set(['started','connected','ready','completed','cancelled','failed','timeout','syntax','runtime']);
 // Only enumerated operation/reason names are persisted. They make the log
 // useful without exporting model names, tool arguments, URLs or user text.
-const operations = new Set(['turn','entry_server','entry_tool','loop_decision','local_answer','llm','tool',
+const operations = new Set(['turn','model-open','model-route','model-decision','entry_server','entry_tool','loop_decision','local_answer','llm','tool',
   'permission','file','subagent','plugin','mcp','acp','session','provider','route','fallback','background',
   'recipe','skill','designer','runtime','stt','tts','settings','workspace','thought','message',
   'identity-check','browser-dispatch','oauth-dispatch','job-dispatch','http-dispatch','http-response',
@@ -147,7 +149,7 @@ export function createDebugLog() {
   function start(component,session,job,turn=false) {
     if (!owner) return noop;
     const ctx=context(session,job);
-    if (turn && ctx.session) { recentTurns.delete(session); turns.set(session,ctx); }
+    if (turn && ctx.session) { ctx.handle=uid(); recentTurns.delete(session); turns.set(session,ctx); }
     else if (turns.has(session)) ctx.correlation=turns.get(session).correlation;
     record(ctx,component,'started','debug',turn?'turn':component);
     let done=false;
@@ -164,15 +166,13 @@ export function createDebugLog() {
     };
   }
   async function run(component,session,job,fn,turn=false) {
+    if (!owner) return fn();
     const end=start(component,session,job,turn);
     try {
       const result=await fn();
-      let stop=result?.stopReason;
-      // Most request wrappers return JSON text. Parse only to classify the
-      // fixed stop reason; nothing else in a result reaches the log.
-      if(typeof result==='string' && result.length<=1024*1024) {
-        try { stop=JSON.parse(result)?.stopReason; } catch {}
-      }
+      // Only session/prompt returns a decoded ACP turn outcome. Tool
+      // results are opaque, including strings that happen to contain JSON.
+      const stop=turn===true ? result?.stopReason : undefined;
       if(stop==='cancelled') end('cancelled','cancelled');
       else if(stop && stop!=='end_turn' && stop!=='stop') {
         end('failed',reasons.has(stop)?stop:'unknown');
@@ -181,7 +181,8 @@ export function createDebugLog() {
     } catch(e) {
       const message=typeof e==='string'?e:typeof e?.message==='string'?e.message:'';
       const reason=message.includes('WASM_AGENT_MODEL_OUTPUT_LIMIT')?'length':
-        e?.name==='AbortError'?'cancelled':e?.name==='TimeoutError'?'timeout':
+        e?.name==='AbortError'||(component==='plugin'&&message==='ui.tools.cancelled')?'cancelled':
+        e?.name==='TimeoutError'||(component==='plugin'&&message==='ui.tools.timeout')?'timeout':
         e?.name==='QuotaExceededError'?'quota':'error';
       end(reason==='cancelled'?'cancelled':'failed',reason);
       throw e;
@@ -193,7 +194,7 @@ export function createDebugLog() {
     if (method==='_wasm_agent/model_route') {
       const source=params?.source;
       event(source==='fallback'?'fallback':'route','ready',source==='fallback'?'warn':'info',id,null,source==='fallback'?'fallback':'route');
-    } else if (method==='session/request_permission') event('permission','started','debug',id);
+    } else if (method==='session/request_permission') event('permission','started','debug',id,approvalChild(params));
     else if (method==='session/update') {
       switch (u?.sessionUpdate) {
         case '_wasm_agent_turn_start': event('provider','started','debug',id,null,'turn'); break;
@@ -247,11 +248,33 @@ export function createDebugLog() {
   }
   // The bridge supplies only transport lifecycle enums from its private
   // MessagePort. Never accept window messages as diagnostic events.
-  function bridge(kind,operation) {
+  // The handle never goes on the companion wire. Only active turns of
+  // this attached workspace can resolve it. Never guess the visible tab.
+  function capture(session) { return turns.get(session)?.handle || ''; }
+  function resolve(handle) {
+    if(owner && handle) for(const turn of turns.values()) if(turn.handle===handle)return turn;
+  }
+  function rpc(handle,operation) {
+    const turn=resolve(handle);
+    if(!turn || !['model-open','model-route','model-decision'].includes(operation))return noop;
+    const ctx={...turn,start:performance.now(),span:uid()};
+    record(ctx,'broker','started','debug',operation);
+    let done=false;
+    return status=>{
+      if(done || !['completed','failed','cancelled'].includes(status))return;
+      done=true;
+      record(ctx,'broker',status,status==='completed'?'info':status==='cancelled'?'warn':'error',operation);
+    };
+  }
+  function bridge(kind,operation,handle) {
     const stages={probe:['identity-check'],http:['http-dispatch','http-response'],
       browser:['browser-dispatch','browser-target-opened','browser-target-ready','browser-target-timeout'],login:['oauth-dispatch'],'background-job':['job-dispatch']};
     if (!owner || !['extension','userscript'].includes(kind) || !Object.hasOwn(stages,operation)) return noop;
-    const ctx=context(), seen=new Set();
+    const turn=resolve(handle);
+    // undefined is a standalone call. Explicit empty or expired means
+    // collection was off at dispatch, or the originating scope is gone.
+    if(handle!==undefined && !turn)return noop;
+    const ctx=turn?{...turn,start:performance.now()}:context(), seen=new Set();
     ctx.span=uid();
     const op='bridge-'+operation;
     const emit=(status,reason)=>{
@@ -276,6 +299,6 @@ export function createDebugLog() {
     record(ctx,kind,'started','trace',op);
     return emit;
   }
-  return {attach,detach,setLevel,event,start,run,frame,bridge};
+  return {attach,detach,setLevel,event,start,run,frame,bridge,capture,rpc};
 }
 export const debugLog = createDebugLog();

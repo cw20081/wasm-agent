@@ -24,7 +24,7 @@ const providers = [
 module.exports = async ({browser, origin, ready, fixture}) => {
   for (const [kind, suffix] of providers) {
     if(process.env.AGENT_SKILLS_E2E === "responses" && kind !== "responses")continue;
-    const page = await browser.newPage();
+    const page = await browser.newPage({locale:'zh-TW'});
     page.on('dialog', dialog => dialog.accept());
     const base = 'https://fixture-inference.example/' + kind;
     const payloads = [];
@@ -113,7 +113,7 @@ module.exports = async ({browser, origin, ready, fixture}) => {
     }
   }
   for (const carrier of ['extension','userscript']) {
-    const page = await browser.newPage();
+    const page = await browser.newPage({locale:'zh-TW'});
     const fix = fixture(['fixture-model', '--isolated-proxy=' + carrier]);
     const sends = [];
     page.on('dialog', dialog => dialog.accept());
@@ -155,7 +155,7 @@ module.exports = async ({browser, origin, ready, fixture}) => {
       await page.close();
     }
   }
-  const page = await browser.newPage();
+  const page = await browser.newPage({locale:'zh-TW'});
   const plan = fixture(['fixture-model', '--isolated-plan']);
   page.on('dialog', dialog => dialog.accept());
   const sent = [];

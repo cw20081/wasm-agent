@@ -16,9 +16,9 @@ const exercise=async ({lanes,fixture})=>{
         for await(const [,h] of d.entries())for(const line of (await(await h.getFile()).text()).trim().split('\n').filter(Boolean))rows.push(JSON.parse(line));
         return rows;
       };
-      const call=async kind=>{
+      const call=async (kind,handle)=>{
         const r=await window.wasmAgentPlan(kind==='extension'?'auto':'userscript','http',JSON.stringify({route:'guest-http',
-          url:location.origin+fixture,method:'GET',headers:[]}));
+          url:location.origin+fixture,method:'GET',headers:[]}),undefined,undefined,handle);
         if(r.status!==200)throw Error('unexpected status');
         let text='';while(true){const c=await r.reader.read();text+=new TextDecoder().decode(c.value);if(c.done)break;}
         if(text!=='private-fixture-response')throw Error('response mismatch');
@@ -32,7 +32,11 @@ const exercise=async ({lanes,fixture})=>{
       }
       const disabled=await absent();
       log.attach(()=>workspace,()=>{},'trace');window.wasmAgentDebugBridge=log.bridge;
-      for(const k of lanes)await call(k);
+      // The host issues the trace handle. Neither the raw session ID nor
+      // the handle are fields in the request sent to the companion.
+      const end=log.start('session','private-fixture-session',null,true);
+      await Promise.all(lanes.map(k=>call(k,log.capture('private-fixture-session'))));
+      end();
       const until=Date.now()+4000;let rows=[];
       do{await new Promise(r=>setTimeout(r,75));try{rows=await read();}catch{}}while(Date.now()<until&&!lanes.every(k=>rows.some(r=>r.component===k&&r.status==='completed')));
       delete window.wasmAgentDebugBridge;log.detach();return {disabled,rows};
@@ -40,7 +44,7 @@ const exercise=async ({lanes,fixture})=>{
 (async()=>{
   const root=p.resolve(__dirname,'..'),ext=p.join(root,'extension'),mode=process.env.COMPANION_TEST_MODE||'both';
   const realExt=mode!=='userscript',realUS=mode!=='extension',fixture='/sample',hits=[];
-  const serveFiles={'/manifest.js':'app/js/companion-manifest.js','/plan.js':'app/js/chatgpt-plan.js','/logger.mjs':'app/src-web/debug-log.mjs'};
+  const serveFiles={'/manifest.js':'app/js/companion-manifest.js','/plan.js':'app/js/chatgpt-plan.js','/logger.mjs':'app/src-web/debug-log.mjs','/review.mjs':'app/src-web/review.mjs'};
   const firefox=process.env.COMPANION_TEST_ENGINE==='firefox';
   let accept;
   const result=new Promise(resolve=>{accept=resolve;});
@@ -89,7 +93,15 @@ const exercise=async ({lanes,fixture})=>{
     summary=await tab.evaluate(exercise,{lanes,fixture});
     }
     assert(summary.disabled);assert.equal(hits.length,2*lanes.length);
-    for(const k of lanes){const rows=summary.rows.filter(r=>r.component===k);assert(rows.some(r=>r.status==='completed'));assert.deepEqual(rows.flatMap(r=>r.operation?.startsWith('http-')?[r.operation]:[]),['http-dispatch','http-response']);assert.equal(new Set(rows.map(r=>r.span)).size,1);}
+    const turn=summary.rows.find(row=>row.operation==='turn'&&row.status==='started');
+    assert(turn?.session && turn.correlation);
+    for(const k of lanes){
+      const rows=summary.rows.filter(r=>r.component===k);
+      assert(rows.some(r=>r.status==='completed'));
+      assert(rows.every(row=>row.session===turn.session && row.correlation===turn.correlation));
+      assert.deepEqual(rows.flatMap(r=>r.operation?.startsWith('http-')?[r.operation]:[]),['http-dispatch','http-response']);
+      assert.equal(new Set(rows.map(r=>r.span)).size,1);
+    }
     assert(!/private-fixture|127\.0\.0\.1|\/sample/.test(JSON.stringify(summary.rows)));
     console.log('PASS real '+(firefox?'Firefox':'Chromium')+' OPFS + loopback: '+lanes.map(k=>k==='extension'?(firefox?'installed candidate XPI':'loaded unpacked extension'):'bundled userscript with GM-XHR shim').join(', '));
   }finally{clearTimeout(timer);if(ff&&ff.exitCode===null){ff.kill();await new Promise(r=>{const t=setTimeout(r,3000);ff.once('exit',()=>{clearTimeout(t);r();});});}await ctx?.close();server.close();fs.rmSync(profile,{recursive:true,force:true});}

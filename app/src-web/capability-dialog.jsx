@@ -2,11 +2,94 @@ import { miniAppCapability } from './app-entry.mjs';
 import {Icon} from './icon.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { Button, Group, Modal, TextInput, Textarea, NativeSelect } from '@mantine/core';
-import { matchRows, parameterNames, recipeCommand, recipeFile } from './capabilities.mjs';
+import { matchRows, parameterNames, recipeCommand, recipeFile, skillFile } from './capabilities.mjs';
 
+import { translateError } from './workspace-settings.jsx';
 import { pluginOperations } from './tool-registry.js';
 
 const workspace = '_wasm_agent/settings/workspace';
+
+function SkillEditor({ row, rows, request, saved, removed, tr, guard }) {
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [text, setText] = useState('');
+  const [previous, setPrevious] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const ready = !row || previous !== null;
+  const dirty = row ? ready && text !== previous : !!(name || description || text);
+  useEffect(() => {
+    guard.current = () => !busy && (!dirty || confirm(tr('ui.cap.discardSkill')));
+    return () => { guard.current = null; };
+  }, [guard, busy, dirty, tr]);
+  useEffect(() => {
+    if (!row) return;
+    let active = true;
+    request(workspace, { action: 'read', path: row.path }).then(file => {
+      if (!active) return;
+      if (file.content == null || file.readOnly) throw Error('ui.cap.none');
+      setPrevious(file.content);
+      setText(file.content);
+    }).catch(e => { if (active) setError(tr(translateError(tr, e))); });
+    return () => { active = false; };
+  }, [request, row, tr]);
+
+  async function commit(remove) {
+    if (busy || !ready || (remove && !confirm(tr('ui.delete_this_workspace_file.da292d05')))) return;
+    setBusy(true);
+    setError('');
+    try {
+      let file;
+      if (row) {
+        file = { path: row.path, previous, ...(remove ? { action: 'delete' } : { action: 'write', content: text }) };
+      } else {
+        file = skillFile(name, description, text);
+        const catalog = await request(workspace, { action: 'list' });
+        if (rows.some(item => item.kind === 'skill' && item.name === name.trim()) ||
+            catalog.skills.some(item => item.name === name.trim()) ||
+            (await request(workspace, { action: 'read', path: file.path })).content != null)
+          throw Error('ui.cap.skillDuplicate');
+      }
+      await request(workspace, file);
+      if (remove) removed();
+      else saved(file.path);
+    } catch (e) {
+      setError(tr(translateError(tr, e)));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="cap-flow" onChange={() => setError('')}
+      onSubmit={e => { e.preventDefault(); commit(false); }}>
+      <h2>{row ? row.name : tr('ui.cap.createSkill')}</h2>
+      <fieldset disabled={busy || !ready}>
+        {!row && <>
+          <TextInput id="cap-skill-name" required data-autofocus maxLength={64} autoComplete="off"
+            label={tr('ui.cap.skillName')} description={tr('ui.cap.skillHint')}
+            placeholder="shift-brief" value={name} onChange={e => setName(e.target.value)} />
+          <TextInput id="cap-skill-description" required label={tr('ui.cap.skillDescription')}
+            maxLength={512} value={description} onChange={e => setDescription(e.target.value)} />
+        </>}
+        <Textarea id="cap-skill-body" required autosize minRows={row ? 10 : 5} maxRows={14}
+          label={row ? 'SKILL.md' : tr('ui.cap.skillBody')}
+          placeholder={row ? undefined : tr('ui.cap.skillExample')}
+          value={text} onChange={e => setText(e.target.value)} />
+      </fieldset>
+      <small>{tr('ui.cap.skillStorage')}<br/>
+        <code>{row?.path || '.agents/skills/' + (name.trim() || '…') + '/SKILL.md'}</code>
+      </small>
+      {error && <p role="alert">{error}</p>}
+      <Group justify="space-between">
+        {row && <Button type="button" id="cap-skill-delete" color="red" variant="subtle"
+          disabled={busy || !ready} onClick={() => commit(true)}>{tr('ui.delete.3c8f5b36')}</Button>}
+        <Button id="cap-skill-save" type="submit" disabled={busy || !ready || !dirty}>
+          {tr('ui.cap.save')}
+        </Button>
+      </Group>
+    </form>
+  );
+}
 
 function CreateRecipe({ draft, request, saved, tr }) {
   const [title, setTitle] = useState('');
@@ -337,6 +420,8 @@ export function CapabilityDialog({ tr, searchTerms, request, plugins, draft, clo
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
   const [selected, select] = useState(null);
+  const guard = useRef(null);
+  const [deleted, setDeleted] = useState(false);
   const [savedPath, setSaved] = useState('');
   const [error, setError] = useState('');
   useEffect(() => {
@@ -357,7 +442,7 @@ export function CapabilityDialog({ tr, searchTerms, request, plugins, draft, clo
     return () => {
       active = false;
     };
-  }, [request, savedPath, tr]);
+  }, [request, savedPath, deleted, tr]);
   const rows = (data?.rows || []).map((row) => ({
     ...row,
     title: row.builtin ? tr('ui.cap.skill.' + row.name.replaceAll('-', '_')) : row.name,
@@ -389,6 +474,8 @@ export function CapabilityDialog({ tr, searchTerms, request, plugins, draft, clo
     );
   const create = selected?.kind === 'create';
   function choose(row) {
+    if (guard.current && !guard.current()) return;
+    setDeleted(false);
     if(openDesigner&&miniAppCapability(row)){openDesigner();return;}
     setError('');
     select(row);
@@ -401,7 +488,7 @@ export function CapabilityDialog({ tr, searchTerms, request, plugins, draft, clo
   return (
     <Modal
       opened
-      onClose={close}
+      onClose={() => { if (!guard.current || guard.current()) close(); }}
       size="lg"
       title={tr('ui.cap.title')}
       closeButtonProps={{ 'aria-label': tr('ui.off.c7fdddf7') }}
@@ -416,14 +503,23 @@ export function CapabilityDialog({ tr, searchTerms, request, plugins, draft, clo
                 <Button size="compact-sm" variant="subtle" id="cap-back" onClick={() => choose(null)}>
                   ← {tr('ui.cap.back')}
                 </Button>
-                {savedPath && <span role="status">{tr('ui.cap.saved')}</span>}
+                {savedPath && current && <span role="status">{tr(current.kind === 'skill' ? 'ui.cap.skillSaved' : 'ui.cap.saved')}</span>}
               </Group>
-              {create ? (
+              {selected.kind === 'skillEditor' ? (
+                <SkillEditor {...{ request, tr, rows, guard }} row={selected.row}
+                  saved={path => { select(null); setSaved(path); }}
+                  removed={() => { select(null); setSaved(''); setDeleted(true); setQuery(''); }} />
+              ) : create ? (
                 <CreateRecipe {...{ draft, request, tr }} saved={setSaved} />
               ) : current ? (
                 <>
                   <h2>{current.title}</h2>
                   <small>{current.path || current.name}</small>
+                  {current.kind === 'skill' && !current.builtin && !data.readOnly &&
+                    ['.agents/skills/', '.goose/skills/'].some(root => current.path === root + current.name + '/SKILL.md') &&
+                    <Group><Button variant="light" id="cap-edit-skill" onClick={() => choose({ kind: 'skillEditor', row: current })}>
+                      {tr('ui.cap.editSkill')}
+                    </Button></Group>}
                   {current.description !== current.title && <div>{current.description}</div>}
                   {current.kind === 'tool' ? (
                     <Plugin row={current} {...{ tr, launch, draft, chat }} insert={fill} />
@@ -442,6 +538,7 @@ export function CapabilityDialog({ tr, searchTerms, request, plugins, draft, clo
             </>
           ) : (
             <>
+              {deleted && <small role="status">{tr('ui.cap.skillDeleted')}</small>}
               <Catalog
                 {...{ rows, query, filter, tr, choose }}
                 search={(value, kind) => {
@@ -453,9 +550,14 @@ export function CapabilityDialog({ tr, searchTerms, request, plugins, draft, clo
               <Group justify="space-between">
                 <small>{tr('ui.cap.keys')}</small>
                 {!data.readOnly && (
-                  <Button variant="light" id="cap-create" onClick={() => choose({ kind: 'create' })}>
-                    <Icon name="plus"/> {tr('ui.cap.create')}
-                  </Button>
+                  <Group gap="xs">
+                    <Button variant="light" id="cap-create-skill" onClick={() => choose({ kind: 'skillEditor' })}>
+                      <Icon name="plus"/> {tr('ui.cap.createSkill')}
+                    </Button>
+                    <Button variant="light" id="cap-create" onClick={() => choose({ kind: 'create' })}>
+                      <Icon name="plus"/> {tr('ui.cap.create')}
+                    </Button>
+                  </Group>
                 )}
               </Group>
             </>

@@ -1,3 +1,11 @@
+// Use the local host's structured attribution only. Never infer ownership
+// from a tool title, argument, plugin response or remote ACP message.
+export function approvalChild(params) {
+  const id = params?.presentation?.childSession;
+  if (params?.backend !== 'local') return undefined;
+  return typeof id === 'string' && /^s-[a-f0-9]{32}$/.test(id) ? id : undefined;
+}
+
 // Only recognize generated command envelopes. Never treat arbitrary JSON or
 // assistant code blocks as commands, or parse a remote ACP server's title.
 export function commandInfo(text, tr) {
@@ -162,9 +170,16 @@ export function resultGrid(json) {
 
 // Persisted transcript replies may predate localization or use the other
 // language after the user switches locales.
-export function workflowReply(text) {
+export function workflowReply(text, tr) {
   const success = /^(?:Recipe 執行完成：|流程配方執行完成：|Recipe finished: )([^\n]+)\n\n(?:結果[：:]|Result:)\n(```json\n[\s\S]+\n```)$/.exec(text);
   if (success) return { path: success[1], code: success[2] };
   const failure = /^(?:Recipe 執行失敗，沒有完成：|流程配方執行失敗，沒有完成：|Recipe failed and did not finish: )([^\n]+)\n\n(?:原因：|Reason: )([\s\S]+?)\n\n[^\n]+$/.exec(text);
-  return failure ? { path: failure[1], error: failure[2] } : null;
+  if (!failure) return null;
+  // Direct calls return TOOL_DENIED. A nested JS call can persist the
+  // same reason with a wasm-bindgen wrapper truncated before the stack.
+  // Only translate those exact messages, never arbitrary recipe text.
+  const denied = 'The user denied this action. Do not retry it; ask what they would like instead.';
+  const reason = failure[2];
+  const refused = reason === denied || reason === 'JsValue(Error: '+denied || reason === 'JsValue(Error: '+denied+')';
+  return { path: failure[1], error: refused && tr ? tr('ui.review.denied') : reason };
 }

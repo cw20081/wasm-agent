@@ -139,7 +139,7 @@ const server = http.createServer(async (req,res) => {
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const origin = 'http://127.0.0.1:'+server.address().port;
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox']});
-  const context = await browser.newContext();
+  const context = await browser.newContext({locale:'zh-TW'});
   context.on('console', message => { if (message.type() === 'error' || process.env.P9_TRACE) console.error(message.text()); });
   context.on('requestfailed', request => { if (process.env.P9_TRACE) console.error(request.url(),request.failure()); });
   let page = await context.newPage();

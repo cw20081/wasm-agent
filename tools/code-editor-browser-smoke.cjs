@@ -51,7 +51,7 @@ const server = http.createServer((req, res) => {
       executablePath: process.env.CHROMIUM_EXECUTABLE,
       args: ['--no-sandbox'],
     });
-    const context = await browser.newContext();
+    const context = await browser.newContext({locale:'zh-TW'});
     await context.addInitScript((v) => {
       localStorage.setItem('wasm-agent/vault/v1', v);
       localStorage.setItem('wasm-agent-editor-kind', 'code');

@@ -89,7 +89,7 @@ void (async () => {
   });
   const allowedOrigins = await storedOrigins('wasm-agent:allowedOrigins', defaultAllowedOrigins);
   const targetOrigins = await storedOrigins('wasm-agent:targetOrigins', defaultTargetOrigins);
-  const zh = (navigator.language || '').toLowerCase().startsWith('zh');
+  const zh = (navigator.language || '').toLowerCase() === 'zh-tw';
   const L = (en, tw) => zh ? tw : en;
   const configureOrigins = async (key, current, label) => {
     const input = prompt(label + L(' (exact origins, comma separated; empty = defaults)', '（完整來源，逗號分隔；留空 = 預設值）'), current.join(', '));
@@ -164,7 +164,7 @@ void (async () => {
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = '8731dfd8413cd04af7258fea483c0127864ea75d7cfb287bed96fb80be122429';
+  const companionBuildHash = '1519c83611b4778ab5a7a8466ff7a3339e63d5842d0e8f5cac0970c77c234525';
   const companionIdentity = () => ({kind: 'userscript',
     version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.14',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
@@ -413,7 +413,7 @@ void (async () => {
       onerror:()=>send({error:'auth.proxy.network_error'}),ontimeout:()=>send({error:'auth.proxy.timeout'}), timeout:180000});
   }
   connectHandler = event => {
-    const port=event.ports[0], state={closed:false}, locale=event.data.locale === 'en' ? 'en' : 'zh-Hant';
+    const port=event.ports[0], state={closed:false}, locale=['en','zh-Hant'].includes(event.data.locale) ? event.data.locale : zh ? 'zh-Hant' : 'en';
     const send=message=>{if(!state.closed)port.postMessage(message);};
     let started=false;
     port.onmessage=({data})=>{

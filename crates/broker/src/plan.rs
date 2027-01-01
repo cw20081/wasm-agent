@@ -502,6 +502,13 @@ pub(crate) async fn bridge(
     operation: &str,
     payload: &serde_json::Value,
 ) -> Result<wasm_bindgen::JsValue, BrokerError> {
+    bridge_traced(id, operation, payload, None).await
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn bridge_traced(
+    id: &str, operation: &str, payload: &serde_json::Value, trace: Option<&crate::RequestTrace>,
+) -> Result<wasm_bindgen::JsValue, BrokerError> {
     use wasm_bindgen::{JsCast, JsValue};
     if operation == "http" {
         let url = match payload.get("route").and_then(|v| v.as_str()) {
@@ -519,12 +526,12 @@ pub(crate) async fn bridge(
         .map_err(|_| BrokerError::Web("ChatGPT extension bridge 尚未載入".into()))?;
     let json = zeroize::Zeroizing::new(payload.to_string());
     let promise: js_sys::Promise = function
-        .call3(
-            &JsValue::NULL,
-            &id.into(),
-            &operation.into(),
-            &JsValue::from_str(&json),
-        )?
+        .apply(&JsValue::NULL, &js_sys::Array::of3(
+            &id.into(), &operation.into(), &JsValue::from_str(&json),
+        ).concat(&js_sys::Array::of3(
+            &JsValue::UNDEFINED, &JsValue::UNDEFINED,
+            &trace.map(|t| JsValue::from_str(t.handle())).unwrap_or(JsValue::UNDEFINED),
+        )))?
         .dyn_into()?;
     struct PendingBridge(Option<js_sys::Function>);
     impl Drop for PendingBridge {
@@ -672,6 +679,7 @@ impl Broker {
     pub(crate) async fn open_plan_stream(
         &self,
         _: &serde_json::Value,
+        _: Option<&crate::RequestTrace>,
     ) -> Result<ByteStream, BrokerError> {
         Err(BrokerError::Web(
             "ChatGPT plan requires the browser extension".into(),
@@ -800,6 +808,7 @@ impl Broker {
     pub(crate) async fn open_plan_stream(
         &self,
         body: &serde_json::Value,
+        trace: Option<&crate::RequestTrace>,
     ) -> Result<ByteStream, BrokerError> {
         let _guard = self.plan_lock.lock().await;
         let _origin = origin_lock().await?;
@@ -813,7 +822,7 @@ impl Broker {
             request["model"] = model.into();
         }
         if self.cfg.extension_proxy || credential["auth_kind"] == "device" {
-            let result = bridge(
+            let result = bridge_traced(
                 if self.cfg.userscript_proxy {
                     "userscript"
                 } else {
@@ -821,6 +830,7 @@ impl Broker {
                 },
                 "http",
                 &responses_proxy_payload(&credential, &request),
+                trace,
             )
             .await?;
             return ByteStream::from_bridge(result).map(ByteStream::require_plan_completion);
