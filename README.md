@@ -36,6 +36,17 @@ OAuth callback capture; release Firefox requires the AMO-signed extension
 package. See the [limitations page](docs/wiki/limitations.md) for the
 complete list.
 
+## Continuous integration
+
+Pull requests targeting `main` run native Rust, JS/Python, i18n and actual
+WASM/PWA browser regression tests in GitHub Actions. Browser tests use local
+scripted providers, fake media and companion API fixtures; no paid LLM key
+or subscription is required. Per-scenario logs and screenshots are retained
+as an Actions artifact for seven days. A failed test blocks the workflow's
+release and deployment jobs; PR runs never publish releases or deploy Pages.
+Live model quality, physical microphone, signed-store installation and external
+service integration remain separate opt-in tests.
+
 ## Get started
 
 Use <https://wasm-agent.pages.dev/>. This deployment runs on a

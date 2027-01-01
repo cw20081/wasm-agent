@@ -32,6 +32,10 @@ userscript）補上跨來源代理、網頁控制，以及關閉分頁後繼續�
 通知與 OAuth callback 自動攔截；Firefox 正式版需安裝 AMO 簽章的
 extension 封包。完整清單見[限制](docs/wiki/limitations.md)。
 
+## 自動化測試（CI）
+
+目標為 `main` 的 PR 會由 GitHub Actions 執行 Rust 原生測試、JS/Python 測試、語系檢查與實際 WASM/PWA 瀏覽器回歸測試。瀏覽器測試使用本機模擬供應商、虛擬音訊與 companion 測試環境，不會耗用 LLM 訂閱或付費 API 額度。各情境的記錄與截圖保留七天；測試失敗將阻止工作流程的發版及部署工作。PR 本身不會發版或部署 Pages。真實模型品質、實體麥克風、商店簽章安裝、外部服務整合仍需另外測試。
+
 ## 開始使用
 
 建議使用 <https://wasm-agent.pages.dev/>。此部署提供專屬 origin，並
