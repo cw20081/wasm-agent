@@ -10,6 +10,14 @@ pub enum Locale {
     English,
 }
 impl Locale {
+    /// UI auto-detection is deliberately Taiwan-only, not a generic Chinese match.
+    pub fn from_browser_language(language: Option<&str>) -> Self {
+        match language {
+            Some(code) if code.eq_ignore_ascii_case("zh-TW") => Self::TraditionalChinese,
+            _ => Self::English,
+        }
+    }
+
     pub fn code(self) -> &'static str {
         match self {
             Self::TraditionalChinese => "zh-Hant",
@@ -155,6 +163,16 @@ mod tests {
             ),
             "Copy code 2"
         );
+    }
+    #[test]
+    fn browser_locale_is_taiwan_only() {
+        for code in ["zh-TW", "ZH-tw"] {
+            assert_eq!(Locale::from_browser_language(Some(code)), Locale::TraditionalChinese);
+        }
+        for code in [None, Some(""), Some("zh"), Some("zh-Hant"), Some("zh-HK"),
+                     Some("zh-CN"), Some("en-US"), Some("ja-JP"), Some("zh-TW-x-custom")] {
+            assert_eq!(Locale::from_browser_language(code), Locale::English);
+        }
     }
     #[test]
     fn locales_reject_unknown_codes_and_default_for_legacy_preferences() {

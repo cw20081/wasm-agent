@@ -16,3 +16,12 @@ test('entry and internal build stages cannot call one another',()=>{
  assert.deepEqual(calls,[['entry','request'],['build','/skill mini-app\nDesign conversation.']]);
  assert.throws(()=>dispatchMiniApp({stage:'unknown'},handlers));
 });
+
+test('Designer accepts request-bound final reply after intermediate progress, not an old or cancelled reply',async()=>{
+ const {completedDesignReply}=await import('../../app/src-web/app-entry.mjs');
+ const transcript=[[true,'older'],[false,'old answer'],[true,'build'],[false,'writing files'],[false,'ready']];
+ const result=(reply,stopReason='end_turn')=>({stopReason,_meta:{wasm_agent:{reply}}});
+ assert.equal(completedDesignReply(result('ready'),transcript),'ready');
+ for(const r of [result('old answer'),result(''),result('ready','cancelled'),{stopReason:'end_turn'}])
+   assert.throws(()=>completedDesignReply(r,transcript));
+});

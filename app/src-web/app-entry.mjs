@@ -19,3 +19,12 @@ export function dispatchMiniApp(command, {entry,build}) {
   if(command?.stage==='build')return build(command);
   throw Error('invalid mini-app invocation stage');
 }
+
+// ACP supplies the actual reply belonging to this completed request; earlier
+// assistant progress in the same turn does not invalidate its final answer.
+export function completedDesignReply(result, transcript) {
+  const reply=result?._meta?.wasm_agent?.reply, last=transcript?.at(-1);
+  if (result?.stopReason !== 'end_turn' || typeof reply !== 'string' || !reply.trim() ||
+      last?.[0] !== false || last[1] !== reply) throw Error('ui.project.changeFailed');
+  return reply;
+}

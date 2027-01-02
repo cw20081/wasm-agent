@@ -250,7 +250,7 @@ const source=http.createServer(async(req,res)=>{
     browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
     const viewport={width:1440,height:1000};
     const video=require('./e2e-video.cjs').recording('tools',viewport);
-    const context=await browser.newContext({viewport,...video.options});
+    const context=await browser.newContext({locale:'zh-TW',viewport,...video.options});
     await context.addInitScript(value=>{
       if(!sessionStorage.getItem('seeded')){
         localStorage.setItem('wasm-agent/vault/v1',value);

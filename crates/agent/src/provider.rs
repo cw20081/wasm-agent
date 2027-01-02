@@ -20,6 +20,11 @@ use serde_json::Value;
 
 use crate::ModelBackend;
 
+/// Safe identifier shared with the ACP worker and localized Designer UI. Never include
+/// model reasoning, raw tool arguments, or credentials in this diagnostic.
+pub const MODEL_OUTPUT_LIMIT: &str =
+    "WASM_AGENT_MODEL_OUTPUT_LIMIT: Model output limit reached before completion.";
+
 /// goose `Provider` that talks to the model through a [`ModelBackend`].
 ///
 /// Request bodies and stream parsing are goose's own `formats` code, so tool definitions, tool
@@ -193,13 +198,37 @@ impl Provider for BrokerProvider {
                 openai_responses::responses_api_to_streaming_message(lines).boxed_local_or_send()
             }
         };
-        Ok(Box::pin(parsed.map(move |item| {
-            item.map_err(|e| {
-                // Mid-stream failures arrive as stream items, not as `Err` from `stream()`.
-                *last_error.lock().unwrap() = Some(e.to_string());
-                ProviderError::from_stream_error(e)
-            })
-        })))
+        // Goose's parsers annotate a final message (sometimes an empty marker) when output
+        // was cut off. GDK otherwise accepts a reasoning-only marker as a successful turn,
+        // or asks the model to repair an incomplete tool call. Neither completed the request.
+        // Drain any final usage frame before failing, without dispatching truncated tools.
+        let mut limited = false;
+        let checked = parsed
+            .map(Some)
+            .chain(futures::stream::iter([None]))
+            .filter_map(move |item| {
+                let next = match item {
+                    Some(Ok((message, usage))) => {
+                        limited |= message.as_ref().is_some_and(|m| m.metadata.output_token_limit_reached);
+                        if limited {
+                            usage.map(|u| Ok((None, Some(u))))
+                        } else {
+                            Some(Ok((message, usage)))
+                        }
+                    }
+                    None if limited => {
+                        *last_error.lock().unwrap() = Some(MODEL_OUTPUT_LIMIT.into());
+                        Some(Err(ProviderError::ExecutionError(MODEL_OUTPUT_LIMIT.into())))
+                    }
+                    Some(Err(e)) if !limited => {
+                        *last_error.lock().unwrap() = Some(e.to_string());
+                        Some(Err(ProviderError::from_stream_error(e)))
+                    }
+                    _ => None,
+                };
+                futures::future::ready(next)
+            });
+        Ok(Box::pin(checked))
     }
 }
 

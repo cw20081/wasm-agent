@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 
 module.exports = async function tableReport({ browser, origin, ready }) {
-  const page = await browser.newPage();
+  const page = await browser.newPage({locale:'zh-TW'});
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(origin);

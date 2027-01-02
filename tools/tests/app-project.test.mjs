@@ -373,3 +373,25 @@ test('workspace skill identity is resolved from catalog and pinned, unknown/ACP 
   assert.equal(await resolveActionPin(app,runtime,{kind:'skill',value:'unknown'}),null);
   assert.equal(await resolveActionPin(app,runtime,{kind:'acp',value:'review'}),null);
 });
+
+test('Designer diagnoses actual missing files, invalid manifest, and unreadability without writes or leaking errors',async()=>{
+ const base='app/'+'a'.repeat(32)+'/', project=base+'APP.md';
+ const good='# Demo\n~~~flow\n[{"kind":"ui","label":"Learn"},{"kind":"result","label":"Done"}]\n~~~\n{{include index.html}}\n{{include main.js}}';
+ const expected=async(data,key,file,opts={})=>{
+   const writes=[];
+   const client={editorRequest:async raw=>{
+     const {action,path}=JSON.parse(raw);
+     if(action==='list' && !opts.noList) return JSON.stringify({context:opts.other?'other':'context',entries:Object.keys(data).map(n=>[n,false])});
+     if(action==='read' && Object.hasOwn(data,path.slice(base.length))) return JSON.stringify({context:'context',content:data[path.slice(base.length)]});
+     if(!['list','read'].includes(action))writes.push(action);
+     throw Error('SECRET_RAW_FILESYSTEM_ERROR');
+   }};
+   await assert.rejects(readProject(client,project,true),e=>e.key===key && (!file||e.file===file) && !e.message.includes('SECRET'));
+   assert.deepEqual(writes,[]);
+ };
+ await expected({'index.html':'partial','design.md':'plan'},'manifestMissing','APP.md');
+ await expected({'APP.md':good,'index.html':'<html><body>hi</body></html>'},'includeMissing','main.js');
+ await expected({'APP.md':'# Demo\n~~~mermaid\nflowchart LR\n~~~','index.html':'partial'},'manifestInvalid');
+ await expected({'index.html':'partial'},'outputUnreadable',null,{noList:true});
+ await expected({'APP.md':good,'index.html':'<html><body>hi</body></html>'},'outputUnreadable',null,{other:true});
+});

@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <title>Warehouse Reorder Calculator</title>
+</head>
+<body>
+    <h2>Warehouse Reorder Calculator</h2>
+    <p>Current stock: <span id="currentStock">18</span></p>
+    <button onclick="updateReorder()">Calculate</button>
+    <p>Reorder needed: <span id="reorderNeeded">0</span></p>
+    <script>
+        function updateReorder() {
+            const currentStock = document.getElementById("currentStock").value;
+            const reorderNeeded = (50 - parseInt(currentStock, 10)) > 0 ? parseInt(currentStock, 10) : 0;
+            document.getElementById("reorderNeeded").textContent = reorderNeeded;
+        }
+    </script>
+</body>
+</html>

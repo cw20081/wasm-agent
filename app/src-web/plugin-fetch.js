@@ -1,3 +1,4 @@
+import {traceSignal} from './debug-log.mjs';
 // Keep artifact limits consistent across inspection, installation and companion downloads.
 // 512 MiB: the unkernel workspace package is ~133 MiB (two distro images plus the
 // kernel archives), so the old 128 MiB cap rejected it. The cap stays bounded:
@@ -94,7 +95,7 @@ async function fetchPluginHop(target,signal,onProgress) {
 async function fetchThroughCompanion(transport,url,signal,onProgress) {
   // New route name is essential: older installed companions might ignore a
   // new flag on the legacy artifact route and send unauthorized requests.
-  const request=globalThis.wasmAgentPlan(transport,'http',JSON.stringify({route:'artifact-v2',url}),onProgress);
+  const request=globalThis.wasmAgentPlan(transport,'http',JSON.stringify({route:'artifact-v2',url}),onProgress,undefined,traceSignal(signal));
   const cancel=()=>request.cancel?.();
   signal?.addEventListener('abort',cancel,{once:true});
   try {

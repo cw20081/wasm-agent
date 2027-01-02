@@ -23,7 +23,7 @@ const server=http.createServer((req,res)=>{
  try{
   browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
   for(const viewport of [{width:1440,height:1000},{width:390,height:844}]){
-   const context=await browser.newContext({viewport,permissions:['clipboard-read','clipboard-write']});
+   const context=await browser.newContext({locale:'zh-TW',viewport,permissions:['clipboard-read','clipboard-write']});
    await context.addInitScript(v=>{
     if(!sessionStorage.getItem('test-fixture-seeded')){localStorage.setItem('wasm-agent/vault/v1',v);localStorage.setItem('wasm-agent-renderer','webgl');sessionStorage.setItem('test-fixture-seeded','1');}
     Object.defineProperty(Navigator.prototype,'gpu',{get:()=>undefined,configurable:true});

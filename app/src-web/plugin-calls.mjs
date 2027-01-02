@@ -1,3 +1,4 @@
+import {debugLog,inheritTraceSignal,traceSignal} from './debug-log.mjs';
 import {instanceKey} from './plugin-instances.mjs';
 // One serialized writer per mutable runtime, one visible panel
 // per window. Always acquire the plugin before the panel, never in reverse.
@@ -14,6 +15,7 @@ export function createPluginCalls(locks = navigator.locks) {
     if (pending.size >= 32) throw Error('ui.tools.busy');
     const controller = new AbortController();
     const { signal } = controller;
+    inheritTraceSignal(signal,caller);
     const abort = () => controller.abort(Error('ui.tools.cancelled'));
     const entry = { revision: pkg.revision, scope, abort };
     pending.add(entry);
@@ -41,4 +43,12 @@ export function createPluginCalls(locks = navigator.locks) {
     }
   }
   return { cancel, run };
+}
+
+
+// The registry owns the final verdict, including schema, revision, size
+// and cancellation checks. A guest returning does not imply success.
+// Child session and delegated job use separate anonymous namespaces.
+export function runPluginRequest(scope, request,signal) {
+  return debugLog.hostRun('plugin',traceSignal(signal),scope,signal,request);
 }

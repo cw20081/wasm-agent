@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Order Total App</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      padding: 20px;
+    }
+    #orders {
+      width: 100px;
+      padding: 10px;
+      margin: 10px;
+    }
+    #run {
+      margin-top: 20px;
+    }
+    #result {
+      margin-top: 20px;
+    }
+  </style>
+</head>
+<body>
+  <input id="orders" type="text" value="12,7,4" />
+  <button id="run">Run</button>
+  <div id="result"></div>
+
+  <script>
+document.getElementById("run").onclick = async function () {
+  const result = document.getElementById("result");
+  result.textContent = "Pending";
+  try {
+    result.textContent = await  window.wasmAgentApp.run("total", { orders: document.getElementById("orders").value });
+  } catch (error) {
+    result.textContent = "Cancelled";
+  }
+};
+  </script>
+</body>
+</html>

@@ -25,11 +25,18 @@ struct Remote {
     mcp_names: Rc<RefCell<Vec<String>>>,
     /// Live `run_javascript` runs whose sandbox may call back into
     /// tool dispatch (`_wasm_agent/js_tool`), keyed by run id.
-    js_runs: Rc<RefCell<std::collections::HashMap<String, Arc<dyn agent::JsToolCaller>>>>,
+    js_runs: Rc<RefCell<std::collections::HashMap<String, JsRun>>>,
     js_seq: Rc<Cell<u64>>,
 }
+#[derive(Clone)]
+struct JsRun { caller: Arc<dyn agent::JsToolCaller>, stopped: agent::CancellationToken }
 impl Remote {
     async fn call(&self, method: &str, p: Value) -> Result<Value, String> {
+        // Separate transport metadata from every provider-controlled field.
+        let p = if matches!(method, "_wasm_agent/model/open" | "_wasm_agent/model/route" | "_wasm_agent/model/system-one" | "_wasm_agent/ui_tools" | "_wasm_agent/browser") {
+            let turns = self.browser_turn.borrow();
+            json!({"trace": turns.as_ref().map(|t| &t.trace), "params": p})
+        } else { p };
         self.peer
             .request(method, p)
             .await
@@ -61,15 +68,23 @@ impl agent::JavaScript for Remote {
         self.js_seq.set(seq);
         let run_id = format!("js-run-{seq}");
         if let Some(tools) = tools {
-            self.js_runs.borrow_mut().insert(run_id.clone(), tools);
+            self.js_runs.borrow_mut().insert(run_id.clone(), JsRun {
+                caller: tools, stopped: agent::CancellationToken::new()
+            });
         }
+        struct RunGuard<'a>(&'a Remote, String);
+        impl Drop for RunGuard<'_> {
+            fn drop(&mut self) {
+                if let Some(run) = self.0.js_runs.borrow_mut().remove(&self.1) { run.stopped.cancel(); }
+            }
+        }
+        let _run = RunGuard(self, run_id.clone());
         let result = self
             .call(
                 "_wasm_agent/javascript",
                 json!({"code":code,"input":input,"runId":run_id}),
             )
             .await;
-        self.js_runs.borrow_mut().remove(&run_id);
         result?
             .as_str()
             .map(str::to_owned)
@@ -141,6 +156,7 @@ impl agent::BrowserOriginGrants for Remote {
     }
 }
 struct BrowserTurnState {
+    trace: broker::RequestTrace,
     id: String,
     session: String,
     extension_used: bool,
@@ -498,6 +514,34 @@ impl agent::Approver for Approval {
         }
     }
 }
+// This covers preparation and routing before Agent::send creates its own
+// active-turn token. It is intentionally sticky for the entire prompt.
+struct PromptCancellation<'a> {
+    slot: &'a RefCell<Option<agent::CancellationToken>>,
+    token: agent::CancellationToken,
+}
+impl<'a> PromptCancellation<'a> {
+    fn new(slot: &'a RefCell<Option<agent::CancellationToken>>) -> Self {
+        let token = agent::CancellationToken::new();
+        *slot.borrow_mut() = Some(token.clone());
+        Self { slot, token }
+    }
+    fn check(&self) -> Result<(), RpcError> {
+        if self.token.is_cancelled() { Err(RpcError::cancelled()) } else { Ok(()) }
+    }
+    async fn wait<F: std::future::Future>(&self, work: F) -> Result<F::Output, RpcError> {
+        self.check()?;
+        let stop = std::pin::pin!(self.token.cancelled());
+        let work = std::pin::pin!(work);
+        match futures::future::select(stop, work).await {
+            futures::future::Either::Left(_) => Err(RpcError::cancelled()),
+            futures::future::Either::Right((result, _)) => { self.check()?; Ok(result) }
+        }
+    }
+}
+impl Drop for PromptCancellation<'_> {
+    fn drop(&mut self) { self.slot.borrow_mut().take(); }
+}
 struct Runtime {
     peer: Rc<Peer>,
     remote: Remote,
@@ -510,6 +554,7 @@ struct Runtime {
     generation: Cell<u64>,
     initialized: Cell<bool>,
     busy: Cell<bool>,
+    prompt_cancel: RefCell<Option<agent::CancellationToken>>,
     closing: Cell<bool>,
     gate: futures::lock::Mutex<()>,
 }
@@ -543,11 +588,17 @@ impl Runtime {
             .unwrap_or_default();
         let mut details: Vec<agent_wire::Detail> = Vec::new();
         let mut turn_details_start = 0;
+        let mut transcript_design_plans = Vec::new();
+        let mut live_design_plan = None;
         if let Some(agent) = &agent {
             let messages = agent.display_messages();
             let targets = Agent::detail_targets(&messages);
             for (i, message) in messages.iter().enumerate() {
+                if !message.as_concat_text().is_empty() {
+                    transcript_design_plans.push(Agent::design_plan(message).map(str::to_owned));
+                }
                 if Agent::starts_display_turn(message) {
+                    live_design_plan = Agent::design_plan(message).map(str::to_owned);
                     turn_details_start = details.len();
                 }
                 details.extend(Agent::routing_steps(message).iter().filter_map(|step| {
@@ -629,6 +680,8 @@ impl Runtime {
             models: Value::Null,
             details,
             turn_details_start,
+            transcript_design_plans,
+            live_design_plan,
             task_plan: json!(agent.as_ref().and_then(|agent| agent.task_plan())),
             context_usage: agent.as_ref().map(|agent| {
                 let (estimate, threshold, limit, percent) = agent.context_budget();
@@ -766,6 +819,7 @@ impl Runtime {
         match v["method"].as_str() {
             Some("session/cancel") => {
                 if let Ok(a) = self.verify_session(&v["params"]) {
+                    if let Some(token) = self.prompt_cancel.borrow().as_ref() { token.cancel(); }
                     a.cancel();
                 }
             }
@@ -795,6 +849,7 @@ impl Runtime {
     async fn handle(self: Rc<Self>, method: String, p: Value) -> Result<Value, RpcError> {
         if method == "_wasm_agent/shutdown" {
             self.closing.set(true);
+            if let Some(token) = self.prompt_cancel.borrow().as_ref() { token.cancel(); }
             if let Ok(agent) = self.current() {
                 agent.cancel();
             }
@@ -868,10 +923,12 @@ impl Runtime {
                 .get(&run_id)
                 .cloned()
                 .ok_or_else(|| err("JavaScript run is no longer active"))?;
-            let value = caller
-                .call_tool(&name, p["arguments"].clone())
-                .await
-                .map_err(err)?;
+            let stop = std::pin::pin!(caller.stopped.cancelled());
+            let work = std::pin::pin!(caller.caller.call_tool(&name, p["arguments"].clone()));
+            let value = match futures::future::select(stop, work).await {
+                futures::future::Either::Left(_) => return Err(RpcError::cancelled()),
+                futures::future::Either::Right((result, _)) => result.map_err(err)?,
+            };
             return Ok(json!({"result": value}));
         }
         if self.busy.get() && !settings_read {
@@ -1272,6 +1329,7 @@ impl Runtime {
             return Err(err("session is busy"));
         }
         let _busy = Busy(&self.busy);
+        let cancellation = PromptCancellation::new(&self.prompt_cancel);
         if p["javascriptEnabled"] == true {
             agent.set_javascript(Arc::new(self.remote.clone()));
         } else {
@@ -1301,6 +1359,7 @@ impl Runtime {
             .map_err(|_| err("browser turn random generator unavailable"))?;
         let browser_turn = BrowserTurn(self.remote.clone());
         *self.remote.browser_turn.borrow_mut() = Some(BrowserTurnState {
+            trace: serde_json::from_value(p["hostTrace"].clone()).unwrap_or_default(),
             id: random.iter().map(|value| format!("{value:02x}")).collect(),
             session: agent.id().to_owned(),
             extension_used: false,
@@ -1308,11 +1367,13 @@ impl Runtime {
             selected_transport: None,
         });
         let result = self
-            .run_input(&agent, &input, p["_meta"]["wasm_agent"]["handoff"].as_str(),p["preferenceScope"].as_str(), p["_meta"]["wasm_agent"]["attachments"].as_bool().unwrap_or(false))
+            .run_input(&agent, &input, p["_meta"]["wasm_agent"]["handoff"].as_str(),p["preferenceScope"].as_str(), p["_meta"]["wasm_agent"]["attachments"].as_bool().unwrap_or(false),
+                serde_json::from_value(p["_meta"]["wasm_agent"]["design"].clone()).ok(), &cancellation)
             .await;
+        let mut result = cancellation.check().and(result);
         if result.is_ok() && !input.trim_start().starts_with('/') {
             // Cheap auto-optimise mark; never blocks or fails the reply.
-            self.observe_turn(&agent).await;
+            if let Err(stop) = cancellation.wait(self.observe_turn(&agent)).await { result = Err(stop); }
         }
         drop(browser_turn);
         self.load_index().await;
@@ -1340,7 +1401,11 @@ impl Runtime {
         handoff: Option<&str>,
         scope:Option<&str>,
         attachments: bool,
+        design: Option<agent_wire::DesignRequest>,
+        cancellation: &PromptCancellation<'_>,
     ) -> Result<String, RpcError> {
+        cancellation.check()?;
+        let mut design_plan = None;
         use agent::command::{Command, parse};
         let prepared;
         let mut recipe_settings = agent::recipes::RecipeSettings::default();
@@ -1352,22 +1417,18 @@ impl Runtime {
                     .split_once(char::is_whitespace)
                     .unwrap_or((input.trim(), ""));
                 let name = name.trim_start_matches('/');
-                let shortcut = agent::command::workspace_shortcuts(self.fs().as_ref())
-                    .await
-                    .map_err(err)?
+                let shortcut = cancellation.wait(agent::command::workspace_shortcuts(self.fs().as_ref())).await?.map_err(err)?
                     .into_iter()
                     .find(|entry| entry.command.eq_ignore_ascii_case(name))
                     .ok_or_else(|| err(parse_error))?;
-                let full = agent::recipes::prepare_full_shortcut(
+                let full = cancellation.wait(agent::recipes::prepare_full_shortcut(
                     self.fs().as_ref(),
                     &shortcut.recipe_path,
                     value.trim(),
-                )
-                .await
-                .map_err(err)?;
+                )).await?.map_err(err)?;
                 recipe_settings = full.settings.clone();
                 if let Some(script) = &full.script {
-                    return Ok(run_recipe_script(agent, self.fs().as_ref(), input, &shortcut.recipe_path, script).await);
+                    return cancellation.wait(run_recipe_script(agent, self.fs().as_ref(), input, &shortcut.recipe_path, script)).await;
                 }
                 prepared = full.text;
                 (prepared.as_str(), false)
@@ -1486,18 +1547,14 @@ impl Runtime {
                     ]));
                 }
                 Command::Skills("") => {
-                    return agent::skills::catalog(self.fs().as_ref())
-                        .await
-                        .map_err(err);
+                    return cancellation.wait(agent::skills::catalog(self.fs().as_ref())).await?.map_err(err);
                 }
                 Command::Skills(names) => {
                     let fs = self.fs();
                     let mut contexts = Vec::new();
                     for name in names.split_whitespace() {
                         contexts.push(
-                            agent::skills::load(fs.as_ref(), name, None)
-                                .await
-                                .map_err(err)?,
+                            cancellation.wait(agent::skills::load(fs.as_ref(), name, None)).await?.map_err(err)?,
                         );
                     }
                     prepared = contexts.join("\n\n");
@@ -1512,11 +1569,7 @@ impl Runtime {
                         ));
                     }
                     let server = server.strip_prefix("--extension ").unwrap_or(server).trim();
-                    let result = self
-                        .remote
-                        .request(server, "prompts/list", json!({}))
-                        .await
-                        .map_err(err)?;
+                    let result = cancellation.wait(self.remote.request(server, "prompts/list", json!({}))).await?.map_err(err)?;
                     return Ok(result.to_string());
                 }
                 Command::Prompt(rest) => {
@@ -1528,18 +1581,14 @@ impl Runtime {
                     if args.trim() == "--info" {
                         let mut cursor = None;
                         for _ in 0..10 {
-                            let result = self
-                                .remote
-                                .request(
+                            let result = cancellation.wait(self.remote.request(
                                     server,
                                     "prompts/list",
                                     cursor.map_or_else(
                                         || json!({}),
                                         |cursor| json!({"cursor":cursor}),
                                     ),
-                                )
-                                .await
-                                .map_err(err)?;
+                                )).await?.map_err(err)?;
                             if let Some(prompt) = result["prompts"].as_array().and_then(|values| {
                                 values.iter().find(|prompt| prompt["name"] == name)
                             }) {
@@ -1567,15 +1616,11 @@ impl Runtime {
                                 })
                                 .collect::<Result<_, _>>()?
                         };
-                    let result = self
-                        .remote
-                        .request(
+                    let result = cancellation.wait(self.remote.request(
                             server,
                             "prompts/get",
                             json!({"name":name,"arguments":values}),
-                        )
-                        .await
-                        .map_err(err)?;
+                        )).await?.map_err(err)?;
                     let messages = result["messages"]
                         .as_array()
                         .ok_or_else(|| err("Invalid MCP prompt response"))?;
@@ -1597,18 +1642,17 @@ impl Runtime {
                     (prepared.as_str(), false)
                 }
                 Command::Skill(rest) => {
-                    prepared = agent::skills::prepare_command(self.fs().as_ref(), rest)
-                        .await
-                        .map_err(err)?;
+                    if rest.split_whitespace().next() == Some("mini-app") && handoff.is_none() {
+                        design_plan = design.as_ref().and_then(agent_wire::DesignRequest::plan);
+                    }
+                    prepared = cancellation.wait(agent::skills::prepare_command(self.fs().as_ref(), rest)).await?.map_err(err)?;
                     (prepared.as_str(), false)
                 }
                 Command::Recipe(rest) => {
-                    let (path, full) = agent::recipes::prepare_command(self.fs().as_ref(), rest)
-                        .await
-                        .map_err(err)?;
+                    let (path, full) = cancellation.wait(agent::recipes::prepare_command(self.fs().as_ref(), rest)).await?.map_err(err)?;
                     recipe_settings = full.settings.clone();
                     if let Some(script) = &full.script {
-                        return Ok(run_recipe_script(agent, self.fs().as_ref(), input, &path, script).await);
+                        return cancellation.wait(run_recipe_script(agent, self.fs().as_ref(), input, &path, script)).await;
                     }
                     prepared = full.text;
                     (prepared.as_str(), false)
@@ -1673,6 +1717,7 @@ impl Runtime {
             runtime.peer.notify(
                 "_wasm_agent/model_route",
                 json!({
+                    "sessionId": agent.id(),
                     "profileName": resolved["profileName"],
                     "model": resolved["config"]["model"],
                     "category": resolved["category"],
@@ -1687,9 +1732,7 @@ impl Runtime {
         // tool overhead reserve. Exact tokenizer use remains provider-specific.
         let required_context = agent.estimated_input_tokens(used_context).unwrap_or(used_context)
             .saturating_add(text.len()/3).saturating_add(4096);
-        let resolved = self
-            .remote
-            .call(
+        let resolved = cancellation.wait(self.remote.call(
                 "_wasm_agent/model/route",
                 json!({
                     "task": text,
@@ -1699,9 +1742,7 @@ impl Runtime {
                     "provider": recipe_settings.provider,
                     "model": recipe_settings.model,
                 }),
-            )
-            .await
-            .map_err(|e| err(localize_route_error(&e)))?;
+            )).await?.map_err(|e| err(localize_route_error(&e)))?;
         let auto_route_category = (resolved["source"] == "route")
             .then(|| resolved["category"].as_str().map(str::to_owned))
             .flatten();
@@ -1715,7 +1756,7 @@ impl Runtime {
         agent.set_turn_call_cap(recipe_settings.max_turns);
         let peer = self.peer.clone();
         let id = agent.id().to_owned();
-        peer.notify("session/update", json!({"sessionId":id,"update":{"sessionUpdate":"_wasm_agent_turn_start"}}));
+        peer.notify("session/update", json!({"sessionId":id,"update":{"sessionUpdate":"_wasm_agent_turn_start","designPlan":design_plan}}));
         let mut attempt = 0;
         let result = loop {
             let output_seen = Rc::new(Cell::new(false));
@@ -1767,6 +1808,8 @@ impl Runtime {
                     .await
             } else if let Some(job) = handoff {
                 agent.send_with_handoff(text, &mut event, job).await
+            } else if let Some(path) = design_plan {
+                agent.send_design_with(text, &mut event, path).await
             } else {
                 agent.send_with(text, &mut event).await
             };
@@ -1776,21 +1819,22 @@ impl Runtime {
                 .as_ref()
                 .err()
                 .is_some_and(|e| e.downcast_ref::<agent::TurnCancelled>().is_some());
-            if outcome.is_err() && attempt == 0 && !output_seen.get() && !cancelled
-                && auto_route_category.is_some() {
+            // A confirmed output cap is not a failed delivery. Retrying another paid model
+            // would silently spend more and cannot make this response complete.
+            let limited = outcome.as_ref().err()
+                .is_some_and(|e| e.to_string() == agent::MODEL_OUTPUT_LIMIT);
+            if outcome.is_err() && attempt == 0 && !output_seen.get() && !cancelled && !limited
+                && auto_route_category.is_some() && !cancellation.token.is_cancelled() {
                 let failed_profile = self.profile.borrow().clone();
                 let failed_model = self.config.borrow().model.clone();
-                if let Ok(fallback) = self
-                    .remote
-                    .call("_wasm_agent/model/route", json!({
+                if let Ok(Ok(fallback)) = cancellation.wait(self.remote.call("_wasm_agent/model/route", json!({
                         "fallback": true,
                         "category": auto_route_category.as_deref(),
                         "routeRevision": route_revision.as_deref(),
                         "demand": route_demand,
                         "failedProfile": failed_profile,
                         "failedModel": failed_model,
-                    }))
-                    .await
+                    }))).await
                 {
                     if !fallback.is_null() {
                         attempt += 1;
@@ -1804,6 +1848,7 @@ impl Runtime {
         agent.set_turn_call_cap(None);
         *self.config.borrow_mut() = saved_config;
         *self.profile.borrow_mut() = saved_profile;
+        cancellation.check()?;
         result.map(|t| t.assistant).map_err(|e| {
             if e.downcast_ref::<agent::TurnCancelled>().is_some() {
                 RpcError {
@@ -1928,8 +1973,8 @@ fn mode_state(m: &str) -> Value {
 }
 fn set_locale(code: Option<&str>) {
     ui_i18n::set(match code {
-        Some("en") => ui_i18n::Locale::English,
-        _ => ui_i18n::Locale::TraditionalChinese,
+        Some("zh-Hant" | "zh-TW") => ui_i18n::Locale::TraditionalChinese,
+        _ => ui_i18n::Locale::English,
     });
 }
 
@@ -1968,6 +2013,7 @@ pub fn start() -> Result<(), JsValue> {
         generation: Cell::new(0),
         initialized: Cell::new(false),
         busy: Cell::new(false),
+        prompt_cancel: RefCell::new(None),
         closing: Cell::new(false),
         gate: futures::lock::Mutex::new(()),
     });

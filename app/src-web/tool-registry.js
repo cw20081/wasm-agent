@@ -1,3 +1,5 @@
+import {bindTraceSignal,inheritTraceSignal,traceSignal} from './debug-log.mjs';
+import {runPluginRequest} from './plugin-calls.mjs';
 import {pluginScope} from './plugin-instances.mjs';
 import {applyPluginState} from './plugin-storage.mjs';
 import {connectorBroker} from './connections.mjs';
@@ -495,7 +497,7 @@ async function validateView(entry,revision,signal,payload) {
   // (network/proxy ports) must unregister with it, or a stale proxy frame
   // registration would swallow later routed requests.
   const mountAbort=new AbortController();
-  const mountSignal=AbortSignal.any([signal,mountAbort.signal]);
+  const mountSignal=inheritTraceSignal(AbortSignal.any([signal,mountAbort.signal]),signal);
   try {
     await new Promise((resolve,reject)=>{
       let settled=false;
@@ -549,7 +551,7 @@ async function validateView(entry,revision,signal,payload) {
 }
 
 export async function installPackage({url,file,binary,resolveBinary,workspaceManifest,update,signal,onProgress}) {
-  signal = signal ? AbortSignal.any([signal,AbortSignal.timeout(1200000)]) : AbortSignal.timeout(1200000);
+  signal = signal ? inheritTraceSignal(AbortSignal.any([signal,AbortSignal.timeout(1200000)]),signal) : AbortSignal.timeout(1200000);
   onProgress?.({phase:'manifest'});
   let value, source = null;
   if (file) {
@@ -690,7 +692,7 @@ export function setPackageSandbox(id, sandbox) {
 // Validate both the current package snapshot and every asset pinned by the new
 // manifest before publishing a new registry revision.
 export async function updateWorkspaceManifest(id,value,signal) {
-  signal=signal ? AbortSignal.any([signal,AbortSignal.timeout(1200000)]) : AbortSignal.timeout(1200000);
+  signal=signal ? inheritTraceSignal(AbortSignal.any([signal,AbortSignal.timeout(1200000)]),signal) : AbortSignal.timeout(1200000);
   const current=packages().find(row=>row.id===id && !row.builtin);
   if(!current?.workspaceManifest || current.runtime || value?.id!==id) throw invalid();
   if(Array.isArray(value.workspaceArchives) && value.workspaceArchives.length)
@@ -870,7 +872,8 @@ export function bindToolHost(dispatch,release) {
   }};
 }
 
-globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
+globalThis.wasmAgentUiTools = async (source,signal,activeFolder,hostTrace) => {
+  if(hostTrace!==undefined)bindTraceSignal(signal,hostTrace);
   const request = JSON.parse(source);
   const scope=pluginScope(request.childSession);
   if(request.action==='release'){
@@ -887,7 +890,7 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
       childLifetimes.set(scope,new AbortController());
     }
     // Bind queued and active calls to the host-issued lifetime.
-    signal=AbortSignal.any([signal,childLifetimes.get(scope).signal]);
+    signal=inheritTraceSignal(AbortSignal.any([signal,childLifetimes.get(scope).signal]),signal);
   }
   if(request.action==='preflight')return JSON.stringify(globalThis.wasmAgentPluginPreflight(request.specs));
   if (request.action === 'list') {
@@ -1117,28 +1120,30 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
     const entry = await installPackageSource(source,{signal});
     return JSON.stringify({installed:true,id:entry.id,version:entry.version,runtime:entry.runtime?.type,view:entry.view,canvas:entry.canvas});
   }
-  const entry = pluginOperations().find(({name,pkg})=>name===request.name && pkg.revision===request.revision);
-  if (request.action !== 'call' || !entry || !handler) throw Error('ui.tools.unavailable');
-  if (!checkValue(entry.tool.inputSchema,request.arguments)) throw invalid();
-  if (signal.aborted) throw Error('ui.tools.cancelled');
-  // Multi-chunk imports and exports already own this outer lock. Ordinary
-  // calls must wait for a complete transfer before inspecting guest files.
-  const execute=()=>dispatch(entry,request.arguments);
-  // Children cannot invoke transfer/management tools or interact with the
-  // manual panel. Their per-instance dispatcher is already serialized.
-  const result = !scope && entry.pkg.workspaceFileExchange
-    ? await navigator.locks.request('wasm-agent-file-exchange:'+entry.pkg.id,{signal},execute)
-    : await execute();
-  signal.throwIfAborted();
-  if(!pluginOperations().some(item=>item.name===request.name && item.pkg.revision===request.revision))throw Error('ui.tools.unavailable');
-  if (entry.tool.name === 'canvas_snapshot' && (
-    !/^\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(result?.base64) ||
-    ![result?.width,result?.height].every(size=>Number.isInteger(size)&&size>0&&size<=640)
-  )) throw Error('ui.tools.invalid_result');
-  if (!checkValue(entry.tool.outputSchema,result)) throw Error('ui.tools.invalid_result');
-  const json = JSON.stringify(result);
-  if (new TextEncoder().encode(json).length > resultLimit) throw Error('ui.tools.invalid_result');
-  return json;
+  return runPluginRequest(scope, async()=>{
+    const entry = pluginOperations().find(({name,pkg})=>name===request.name && pkg.revision===request.revision);
+    if (request.action !== 'call' || !entry || !handler) throw Error('ui.tools.unavailable');
+    if (!checkValue(entry.tool.inputSchema,request.arguments)) throw invalid();
+    if (signal.aborted) throw Error('ui.tools.cancelled');
+    // Multi-chunk imports and exports already own this outer lock. Ordinary
+    // calls must wait for a complete transfer before inspecting guest files.
+    const execute=()=>dispatch(entry,request.arguments);
+    // Children cannot invoke transfer/management tools or interact with the
+    // manual panel. Their per-instance dispatcher is already serialized.
+    const result = !scope && entry.pkg.workspaceFileExchange
+      ? await navigator.locks.request('wasm-agent-file-exchange:'+entry.pkg.id,{signal},execute)
+      : await execute();
+    signal.throwIfAborted();
+    if(!pluginOperations().some(item=>item.name===request.name && item.pkg.revision===request.revision))throw Error('ui.tools.unavailable');
+    if (entry.tool.name === 'canvas_snapshot' && (
+      !/^\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(result?.base64) ||
+      ![result?.width,result?.height].every(size=>Number.isInteger(size)&&size>0&&size<=640)
+    )) throw Error('ui.tools.invalid_result');
+    if (!checkValue(entry.tool.outputSchema,result)) throw Error('ui.tools.invalid_result');
+    const json = JSON.stringify(result);
+    if (new TextEncoder().encode(json).length > resultLimit) throw Error('ui.tools.invalid_result');
+    return json;
+  },signal);
 };
 
 // Background-ticket plugin provision: collect bundles for exactly the

@@ -1,3 +1,4 @@
+import {debugLog} from './debug-log.mjs';
 // Shared, trusted foreground host only. Guests get operations, never this
 // controller, the BrowserClient, a URL, or a general-purpose plugin call.
 import {recognitionCtor,synthesisSupported,stripMarkdown} from './voice.js';
@@ -130,6 +131,7 @@ export function createVoiceController(client,scope=globalThis) {
       const cfg=checkRoute(client,'stt',expectedRouteKey);lang=checkLang(lang || cfg.language || fallbackLang);
       const slot=reserve(client,signal);
       let session;
+      const finish=debugLog.hostScope('stt',undefined,null,slot.signal);
       const result=slot.run(async()=>{
         session=cfg.kind==='browser'?nativeListen(scope,lang,slot.signal):recordWav(scope,slot.signal);
         const value=await session.result;slot.signal.throwIfAborted();
@@ -147,13 +149,14 @@ export function createVoiceController(client,scope=globalThis) {
         slot.signal.throwIfAborted();checkRoute(client,'stt',cfg.key);
         if(typeof output?.text!=='string'||!output.text.trim()||output.text.length>32768)throw fail('invalid_result');
         return output.text.trim();
-      });
+      }).then(value=>{finish();return value;},error=>{finish(error?.name==='AbortError'?'cancelled':'failed');throw error;});
       return {result,stop:()=>session?.stop(),cancel:slot.abort};
     },
     async speak({text,lang,fallbackLang=defaultLang,signal,expectedRouteKey}={}){
       const cfg=checkRoute(client,'tts',expectedRouteKey);lang=checkLang(lang || cfg.language || fallbackLang);
       if(typeof text!=='string'||!text.trim()||text.length>(cfg.kind==='browser'?32768:4096))throw fail('text_limit');
       const slot=reserve(client,signal);
+      const finish=debugLog.hostScope('tts',undefined,null,slot.signal);
       await slot.run(()=>cfg.kind==='browser'?nativeSpeak(scope,text,lang,slot.signal):
         playCustom(scope,slot.signal,async()=>{
           checkRoute(client,'tts',cfg.key);
@@ -164,7 +167,7 @@ export function createVoiceController(client,scope=globalThis) {
             mime=res.headers.get('Content-Type');bytes=await boundedBytes(res,8*1024*1024,slot.signal);
           }else{const output=await pluginCall(scope,cfg,'tts',{text,language:lang},slot.signal);bytes=fromAudioResult(output);mime=output.mimeType;}
           slot.signal.throwIfAborted();checkRoute(client,'tts',cfg.key);return new Blob([bytes],{type:mime});
-        }));
+        })).then(()=>finish(),error=>{finish(error?.name==='AbortError'?'cancelled':'failed');throw error;});
     },
   };
 }

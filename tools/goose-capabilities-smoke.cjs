@@ -165,7 +165,7 @@ const mock = http.createServer(async (req, res) => {
   const fixture=JSON.parse(execFileSync('cargo',['run','--quiet','--offline','-p','broker','--example','ui_fixture','--',origin+'/v1'],{cwd:path.resolve(__dirname,'..'),encoding:'utf8'}));
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox']});
   try {
-    const ctx=await browser.newContext({viewport:{width:1280,height:900}});
+    const ctx=await browser.newContext({locale:'zh-TW',viewport:{width:1280,height:900}});
     await ctx.addInitScript(v=>{
       if (window !== window.top) return;
       const key='wasm-agent/vault/v1';

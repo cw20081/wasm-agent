@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         wasm-agent provider bridge
 // @namespace    wasm-agent
-// @version      1.5.13
+// @version      1.5.14
 // @downloadURL  https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @updateURL    https://raw.githubusercontent.com/cw20081/wasm-agent/main/userscript/wasm-agent.user.js
 // @description  OAuth and HTTP bridge for the wasm-agent application
@@ -89,7 +89,7 @@ void (async () => {
   });
   const allowedOrigins = await storedOrigins('wasm-agent:allowedOrigins', defaultAllowedOrigins);
   const targetOrigins = await storedOrigins('wasm-agent:targetOrigins', defaultTargetOrigins);
-  const zh = (navigator.language || '').toLowerCase().startsWith('zh');
+  const zh = (navigator.language || '').toLowerCase() === 'zh-tw';
   const L = (en, tw) => zh ? tw : en;
   const configureOrigins = async (key, current, label) => {
     const input = prompt(label + L(' (exact origins, comma separated; empty = defaults)', '（完整來源，逗號分隔；留空 = 預設值）'), current.join(', '));
@@ -125,7 +125,7 @@ void (async () => {
   // the same host (or its www. variant) as before.
   const allowCrossHostRedirects = true;
   // Console diagnostics: host names and failure reasons only, never tickets, keys, URLs paths or page content.
-  const debug = true;
+  const debug = false;
   // Also log one line on every https page this script runs on (host name only), so a popup that "never
   // pairs" can be told apart from "the script did not run there". Turn off after debugging.
   const verbose = false;
@@ -164,9 +164,9 @@ void (async () => {
   // self-report: it lets the app tell native/outdated/unknown apart, but a forged script can
   // copy these strings, so it does not prove authenticity. Real verification is the app's
   // file verifier (SHA-256 + size against the manifest built into the app) before install.
-  const companionBuildHash = 'cce75e8e05043cb55bea628831faac183bd0ef446f8100784babe345bdce688a';
+  const companionBuildHash = '1519c83611b4778ab5a7a8466ff7a3339e63d5842d0e8f5cac0970c77c234525';
   const companionIdentity = () => ({kind: 'userscript',
-    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.13',
+    version: (typeof GM_info === 'object' ? GM_info : gmApi?.info)?.script?.version ?? '1.5.14',
     buildHash: companionBuildHash, protocol: 1, integrity: null});
 // Shared by the extension content script and the bundled userscript.
 (() => {
@@ -1102,7 +1102,7 @@ function createUserscriptBrowser(isApp, isTarget) {
     }
   }
 
-  return async ({op, request, turn, session, window_options}, isClosed) => {
+  return async ({op, request, turn, session, window_options}, isClosed, step) => {
     if (!validId(turn) || typeof session !== 'string' || !session || session.length > 128)
       throw Error('INVALID_BROWSER_REQUEST');
     const existing = sessions.get(session);
@@ -1129,9 +1129,9 @@ function createUserscriptBrowser(isApp, isTarget) {
           if (!existing.paired) {
             try {
               await contact(existing, 'capabilities', null, turn, () => isClosed() || sessions.get(session) !== existing);
-              existing.paired = true;
+              existing.paired = true;step?.('browser-target-ready');
             } catch (error) {
-              if (error.message === 'USERSCRIPT_TARGET_TIMEOUT') throw Error('USERSCRIPT_TARGET_NOT_PAIRED_REUSE_BLOCKED');
+              if (error.message === 'USERSCRIPT_TARGET_TIMEOUT') {step?.('browser-target-timeout');throw Error('USERSCRIPT_TARGET_NOT_PAIRED_REUSE_BLOCKED');}
               throw error;
             }
           }
@@ -1190,8 +1190,9 @@ function createUserscriptBrowser(isApp, isTarget) {
           if (!safariUserscripts && !window_options?.foreground) { try { window.focus(); } catch {} }
         }
         if (isClosed() || openedAt !== epoch) throw Error('BROWSER_CANCELLED');
+        step?.('browser-target-opened');
         await contact(target, 'capabilities', null, turn, () => isClosed() || sessions.get(session) !== target);
-        target.paired = true;
+        target.paired = true;step?.('browser-target-ready');
         if (existing) void remove(existing).catch(() => {});
         return {version:1, tab_id:index(target.id), url:url.origin + url.pathname};
       } catch (error) {
@@ -1199,7 +1200,7 @@ function createUserscriptBrowser(isApp, isTarget) {
         // Otherwise an agent retry can repeatedly create orphan windows, especially
         // when COOP has severed the browser's handle to the original popup.
         if (error.message === 'USERSCRIPT_TARGET_TIMEOUT' && target.handle != null) {
-          throw Error('USERSCRIPT_TARGET_PAIRING_TIMEOUT');
+          step?.('browser-target-timeout');throw Error('USERSCRIPT_TARGET_PAIRING_TIMEOUT');
         }
         if (sessions.get(session) === target) sessions.delete(session);
         await dispose(target);
@@ -1487,7 +1488,7 @@ function createUserscriptBrowser(isApp, isTarget) {
       onerror:()=>send({error:'auth.proxy.network_error'}),ontimeout:()=>send({error:'auth.proxy.timeout'}), timeout:180000});
   }
   connectHandler = event => {
-    const port=event.ports[0], state={closed:false}, locale=event.data.locale === 'en' ? 'en' : 'zh-Hant';
+    const port=event.ports[0], state={closed:false}, locale=['en','zh-Hant'].includes(event.data.locale) ? event.data.locale : zh ? 'zh-Hant' : 'en';
     const send=message=>{if(!state.closed)port.postMessage(message);};
     let started=false;
     port.onmessage=({data})=>{
@@ -1495,7 +1496,24 @@ function createUserscriptBrowser(isApp, isTarget) {
       if(data.type==='cancel'){state.closed=true;state.abort?.abort?.();port.close();return;}
       if(data.type==='pull'){state.pull?.();return;}
       if(started){send({error:'auth.bridge.duplicate_request'});return;} started=true;
-      Promise.resolve().then(async()=>{if(data.type==='probe')send({type:'result',value:{http:typeof xhrApi==='function',rpcHttp:typeof xhrApi==='function',artifact:typeof xhrApi==='function',guestHttp:typeof xhrApi==='function' && guestRedirectSafe,browser:(await browser({op:'capabilities',turn:'00000000000000000000000000000000',session:'companion-probe'},()=>false)).available===true,background:'host-page',identity:companionIdentity()}});else if(data.type==='login')send({type:'result',value:await login(data.payload,send,()=>state.closed,locale)});else if(data.type==='http')openHttp(data.payload,send,state);else if(data.type==='browser')send({type:'result',value:await browser(data.payload,()=>state.closed)});else throw Error('auth.bridge.unknown_operation');}).catch(e=>send({error:e.message}));
+      const step=stage=>{if(data.diagnostics===1 && !state.closed)try{port.postMessage({type:'diagnostic-v1',stage});}catch{}};
+      Promise.resolve().then(async()=>{
+        if(data.type==='probe'){
+          step('identity-check');
+          send({type:'result',value:{http:typeof xhrApi==='function',rpcHttp:typeof xhrApi==='function',artifact:typeof xhrApi==='function',guestHttp:typeof xhrApi==='function' && guestRedirectSafe,browser:(await browser({op:'capabilities',turn:'00000000000000000000000000000000',session:'companion-probe'},()=>false)).available===true,background:'host-page',identity:companionIdentity()}});
+        }else if(data.type==='login'){
+          step('oauth-dispatch');send({type:'result',value:await login(data.payload,send,()=>state.closed,locale)});
+        }else if(data.type==='http'){
+          step('http-dispatch');
+          let received=false;
+          openHttp(data.payload,message=>{
+            if(!received && (message.type==='ready'||message.type==='result')){received=true;step('http-response');}
+            send(message);
+          },state);
+        }else if(data.type==='browser'){
+          step('browser-dispatch');send({type:'result',value:await browser(data.payload,()=>state.closed,data.diagnostics===1?step:undefined)});
+        }else throw Error('auth.bridge.unknown_operation');
+      }).catch(e=>send({error:e.message}));
     };
     port.start();send({type:'connected'});
   };

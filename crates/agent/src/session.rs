@@ -94,7 +94,8 @@ Reply in the user's language. \
 For substantial work with multiple objectives, use task_plan before acting. Give each objective a \
 clear acceptance condition and order its dependencies. Dispatch independent read-only workspace research \
 together. Handle changes, browser work, and dependent tasks as lead objectives. Review evidence and mark \
-each objective verified, failed, or still outstanding before the final reply. Use a single operation for \
+each objective verified, failed, or still outstanding before the final reply. \
+For an existing plan call task_plan(action=inspect) first. For each lead objective call task_plan(action=start,id=...) before its work, then task_plan(action=verify,id=...,evidence=...) after checking the actual acceptance condition. Start and verify the prerequisites before beginning dependent work. File creation or a successful tool call alone does not verify an objective. If retrying an interrupted task, inspect existing artifacts first, retain verified work, and use task_plan(action=retry,id=...) to retry cancelled or failed objectives. Do not mark unverified objectives complete. Use a single operation for \
 simple tasks. When the choice is unclear during a turn, optionally ask system_one_choose_tool to select from the \
 available tools for the original request. Narrow to exact tool names or an MCP server, and supply \
 resolved arguments when useful. Recommendations or abstentions leave the decision to you. \
@@ -1174,11 +1175,11 @@ impl Agent {
     /// Like [`send`](Self::send), but hands every GDK event (streamed message chunks, usage…) to
     /// `on_event` while the turn is running, so a UI can render the reply as it arrives.
     pub async fn send_with(&self, text: &str, on_event: &mut EventCallback<'_>) -> Result<Turn> {
-        self.send_inner(text, on_event, false, None,None).await
+        self.send_inner(text, on_event, false, None,None, None).await
     }
 
     pub async fn plan_with(&self, text: &str, on_event: &mut EventCallback<'_>) -> Result<Turn> {
-        self.send_inner(text, on_event, true, None,None).await
+        self.send_inner(text, on_event, true, None,None, None).await
     }
 
     pub async fn send_with_handoff(
@@ -1187,7 +1188,7 @@ impl Agent {
         on_event: &mut EventCallback<'_>,
         job: &str,
     ) -> Result<Turn> {
-        self.send_inner(text, on_event, false, Some(job),None).await
+        self.send_inner(text, on_event, false, Some(job),None, None).await
     }
 
     pub async fn integrate_background_reply(&self, job: &str, text: &str) -> Result<bool> {
@@ -1227,7 +1228,19 @@ impl Agent {
 
     /// Local foreground only. Do not propagate this capability to children.
     pub async fn send_personal(&self,text:&str,on_event:&mut EventCallback<'_>,handoff:Option<&str>,scope:&str)->Result<Turn>{
-        self.send_inner(text,on_event,false,handoff,Some(scope)).await
+        self.send_inner(text,on_event,false,handoff,Some(scope), None).await
+    }
+
+    /// Use the ordinary agent loop and persist only host-supplied revision metadata.
+    pub async fn send_design_with(
+        &self, text: &str, on_event: &mut EventCallback<'_>, design_plan: &str,
+    ) -> Result<Turn> {
+        self.send_inner(text, on_event, false, None, None, Some(design_plan)).await
+    }
+
+    pub fn design_plan(message: &Message) -> Option<&str> {
+        if message.role != GooseRole::User { return None; }
+        message.metadata.operation_note("wasm-agent.designer", "plan")?.as_str()
     }
 
     async fn send_inner(
@@ -1237,6 +1250,7 @@ impl Agent {
         plan: bool,
         handoff: Option<&str>,
         preference_scope:Option<&str>,
+        design_plan: Option<&str>,
     ) -> Result<Turn> {
         let _control = self
             .control
@@ -1289,6 +1303,9 @@ impl Agent {
         let before = self.conversation.lock().unwrap().messages().clone();
 
         let mut message = Message::user().with_text(text);
+        if let Some(path) = design_plan {
+            message.metadata.set_operation_note("wasm-agent.designer", "plan", serde_json::json!(path));
+        }
         if let Some(job) = handoff {
             message = message.with_id(format!("background-{job}"));
         }
@@ -1332,6 +1349,7 @@ impl Agent {
                     )));
                 }
                 Ok(rules) => {
+                if cancel.is_cancelled() { return Err(TurnCancelled.into()); }
                 // Dispatch constraints cover more rules than the context
                 // summary cap, so a 4th relevant rule still protects inputs.
                 let relevant = crate::optimize::constraint_rules(&rules, text, 20);
@@ -1358,7 +1376,14 @@ impl Agent {
                     } else if rule.has_script && self.tools.has_javascript() {
                         match crate::recipes::prepare_script(fs.as_ref(), &rule.path, "").await {
                             Ok(Some(script)) => {
-                                let outcome = self.run_javascript(&script.code, &script.input).await;
+                                let stop = std::pin::pin!(cancel.cancelled());
+                                let work = std::pin::pin!(self.run_javascript(&script.code, &script.input));
+                                let outcome = match futures::future::select(stop, work).await {
+                                    // No task-plan operation has started yet; drop the
+                                    // pending script immediately instead of awaiting cleanup.
+                                    futures::future::Either::Left(_) => return Err(TurnCancelled.into()),
+                                    futures::future::Either::Right((result, _)) => result,
+                                };
                                 note = Some(match outcome {
                                     Ok(result) => format!(
                                         "已定義規則 {} 高度符合本次請求（相關性 {score}），系統已自動執行其程式化步驟（每次工具呼叫仍走一般授權派發）。結果：{result}\n請依此結果回覆使用者，不要重做相同步驟。",
@@ -1387,6 +1412,7 @@ impl Agent {
             }
         }
 
+        if cancel.is_cancelled() { return Err(TurnCancelled.into()); }
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut router = crate::system_one::TurnProvider::new(
             self.provider.clone(), self.provider.backend(), text, &turn_id, !plan, self.tools.clone(), tx.clone(),
@@ -1394,6 +1420,7 @@ impl Agent {
         if let Some(scope)=preference_scope{
             router.preferences=self.services.preferences(text,scope).await.unwrap_or_default();
         }
+        if cancel.is_cancelled() { return Err(TurnCancelled.into()); }
         let router=Arc::new(router);
         if self.reviews_for_user() && preference_scope.is_some() && !plan {
             self.tools.set_reviewer(Some(Arc::new(crate::reviewer::Reviewer{
@@ -1412,9 +1439,16 @@ impl Agent {
         }
         self.delegations.plan.plan_events(Some(tx.clone()));
         let _plan_scope = PlanScope(&self.delegations.plan);
-        if !plan && router.decision.enabled().await {
-            self.tools.set_decision_run(Some(router.decision.clone()));
+        if !plan {
+            let stop = std::pin::pin!(cancel.cancelled());
+            let work = std::pin::pin!(router.decision.enabled());
+            match futures::future::select(stop, work).await {
+                futures::future::Either::Left(_) => return Err(TurnCancelled.into()),
+                futures::future::Either::Right((true, _)) => self.tools.set_decision_run(Some(router.decision.clone())),
+                futures::future::Either::Right((false, _)) => {}
+            }
         }
+        if cancel.is_cancelled() { return Err(TurnCancelled.into()); }
         let inference = InferenceRunner::<Session, Effect>::new(
             router.clone() as Arc<dyn Provider>,
             self.provider.effective_model_config(&self.model),
@@ -1473,7 +1507,12 @@ impl Agent {
                 }
             }
         };
-        if stop.is_cancelled() || outcome.is_err() {
+        // GDK reports provider failures as a trailing error in an otherwise successful
+        // state-machine result. Treat those as an interrupted plan too; otherwise
+        // the user sees a running objective long after the failed turn has ended.
+        if stop.is_cancelled() || outcome.is_err()
+            || outcome.as_ref().is_ok_and(|session| trailing_error(&session.conversation).is_some())
+        {
             self.delegations.plan.interrupt_plan().await.map_err(|error| anyhow!(error))?;
         }
         let proposals = self.tools.finish_memory_review();
@@ -1646,6 +1685,60 @@ mod tests {
         });
         assert!(next.unwrap_err().downcast_ref::<TurnCancelled>().is_some());
     }
+    #[tokio::test]
+    async fn cancellation_drops_standing_rule_script_before_model_dispatch() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct WaitingJs {
+            started: Arc<tokio::sync::Notify>,
+            dropped: Arc<AtomicBool>,
+        }
+        struct Dropped(Arc<AtomicBool>);
+        impl Drop for Dropped {
+            fn drop(&mut self) { self.0.store(true, Ordering::SeqCst); }
+        }
+        #[async_trait]
+        impl crate::JavaScript for WaitingJs {
+            async fn run(&self, _: &str, _: &Value, _: Option<Arc<dyn crate::JsToolCaller>>) -> Result<String, String> {
+                let _dropped = Dropped(self.dropped.clone());
+                self.started.notify_one();
+                futures::future::pending().await
+            }
+        }
+        let mock = Mock::new();
+        let fs = Arc::new(crate::MemFs::default());
+        let phrase = "compare monthly prices calculate summary";
+        let yaml = "title: Price comparison\ndescription: compare\nprompt: |-\n  ```javascript\n  return {ok: true};\n  ```\n";
+        fs.write(".goose/recipes/auto-prices.yaml", yaml).await.unwrap();
+        fs.write(crate::optimize::ENABLED_PATH, &json!({
+            "auto-prices": {"sha256":crate::optimize::sha256_hex(yaml),"intents":[phrase]}
+        }).to_string()).await.unwrap();
+        let rules = crate::optimize::load_enabled_rules(fs.as_ref()).await.unwrap();
+        assert_eq!(rules.len(), 1);
+        assert!(rules[0].relevance(phrase) >= crate::optimize::STRONG_SCORE);
+        assert!(rules[0].auto_run_block(phrase).is_none());
+        let (agent, _) = Agent::open(mock.clone(), Arc::new(FakeCipher),
+            Arc::new(MemoryStore::default()), fs, "m", "cancel-rule").await;
+        agent.set_mode(crate::GooseMode::Auto);
+        let started = Arc::new(tokio::sync::Notify::new());
+        let dropped = Arc::new(AtomicBool::new(false));
+        agent.set_javascript(Arc::new(WaitingJs { started: started.clone(), dropped: dropped.clone() }));
+        let send = std::pin::pin!(agent.send(phrase));
+        let pending = std::pin::pin!(started.notified());
+        let result = match futures::future::select(send, pending).await {
+            futures::future::Either::Left((result, _)) => panic!("standing rule did not enter its script (success={})", result.is_ok()),
+            futures::future::Either::Right(((), remaining)) => {
+                assert!(agent.cancel());
+                remaining.await
+            }
+        };
+        assert!(result.unwrap_err().downcast_ref::<TurnCancelled>().is_some());
+        assert!(dropped.load(Ordering::SeqCst));
+        assert!(mock.seen.lock().unwrap().is_empty());
+        assert!(!agent.cancel());
+        agent.clear_javascript();
+        assert!(agent.send("hello").await.is_ok());
+    }
+
     use crate::LineStream;
     use crate::MemoryStore;
     use crate::log::test_support::FakeCipher;
@@ -2142,6 +2235,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn designer_note_survives_reload_without_attributing_identical_chat() {
+        let (mock, store) = (Mock::new(), Arc::new(MemoryStore::default()));
+        let (agent, _) = open(&mock, &store).await;
+        let plan = "DESIGN-revision.md";
+        agent.send_design_with(plan, &mut |_| {}, plan).await.unwrap();
+        agent.send(plan).await.unwrap();
+        let (agent, _) = open(&mock, &store).await;
+        let messages = agent.display_messages();
+        let plans: Vec<_> = messages.iter().filter(|m| Agent::starts_display_turn(m))
+            .map(Agent::design_plan).collect();
+        assert_eq!(plans, [Some(plan), None]);
+    }
+
+    #[tokio::test]
     async fn single_turn_round_trip() {
         let (mock, store) = (Mock::new(), Arc::new(MemoryStore::default()));
         let (agent, warn) = open(&mock, &store).await;
@@ -2223,6 +2330,102 @@ mod tests {
             map.iter().all(|(k, v)| v.starts_with(&format!("{k}|"))),
             "sealed under its own label"
         );
+    }
+
+    #[tokio::test]
+    async fn provider_failure_interrupts_running_plan_but_preserves_verified_progress_and_files() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct PlannedFailure(AtomicUsize);
+        #[async_trait]
+        impl ModelBackend for PlannedFailure {
+            fn kind(&self) -> llm::ProviderKind { llm::ProviderKind::Anthropic }
+            async fn open(&self, _: &Value) -> Result<LineStream, String> {
+                let step = self.0.fetch_add(1, Ordering::SeqCst);
+                let (name, args) = match step {
+                    0 => ("task_plan", json!({"action":"create","title":"Build app","items":[
+                        {"id":"inventory","goal":"Inspect","accept":"List folder","execution":"lead"},
+                        {"id":"implement","goal":"Implement","accept":"Finish files","execution":"lead","depends_on":["inventory"]},
+                        {"id":"validate","goal":"Validate","accept":"Read files","execution":"lead","depends_on":["implement"]}
+                    ]})),
+                    1 => ("task_plan", json!({"action":"start","id":"inventory"})),
+                    2 => ("task_plan", json!({"action":"verify","id":"inventory","evidence":"Folder inspected."})),
+                    3 => ("task_plan", json!({"action":"start","id":"implement"})),
+                    4 => ("write_file", json!({"path":"index.html","content":"partial implementation"})),
+                    5 => return Err("fixture provider interrupted".into()),
+                    _ => panic!("failed provider was retried"),
+                };
+                let id = format!("plan-{step}");
+                Ok(sse(&[
+                    json!({"type":"message_start","message":{"id":id,"type":"message","role":"assistant","model":"m","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}),
+                    json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":format!("tool-{id}"),"name":name,"input":{}}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":args.to_string()}}),
+                    json!({"type":"content_block_stop","index":0}),
+                    json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":2}}),
+                    json!({"type":"message_stop"}),
+                ]))
+            }
+        }
+        let backend = Arc::new(PlannedFailure(AtomicUsize::new(0)));
+        let fs = Arc::new(crate::MemFs::default());
+        let store = Arc::new(MemoryStore::default());
+        let (agent, _) = Agent::open(backend.clone(), Arc::new(FakeCipher), store.clone(), fs.clone(), "m", "interrupted-build").await;
+        agent.set_mode(crate::GooseMode::Auto);
+        let mut snapshots = Vec::new();
+        let result = agent.send_with("Build the app", &mut |event| {
+            if let AgentEvent::Message(message)=event {
+                if let Some(plan)=Agent::live_task_plan(&message) { snapshots.push(plan.clone()); }
+            }
+        }).await;
+        assert_eq!(result.unwrap_err().to_string(), "fixture provider interrupted");
+        assert_eq!(backend.0.load(Ordering::SeqCst), 6);
+        assert_eq!(fs.read("index.html").await.unwrap().as_deref(), Some("partial implementation"));
+        let plan = serde_json::to_value(agent.task_plan()).unwrap();
+        assert_eq!(plan["items"][0]["status"], "completed");
+        assert_eq!(plan["items"][1]["status"], "cancelled");
+        assert_eq!(plan["items"][2]["status"], "pending");
+        assert_eq!(snapshots.last().unwrap(), &plan);
+        // Reopening restores exactly these truthful statuses.
+        let (reloaded, warning) = Agent::open(backend, Arc::new(FakeCipher), store, fs, "m", "interrupted-build").await;
+        assert!(warning.is_none());
+        assert_eq!(serde_json::to_value(reloaded.task_plan()).unwrap(), plan);
+    }
+
+    #[tokio::test]
+    async fn output_limit_is_actionable_without_retrying_or_executing_partial_tools() {
+        struct Limited {
+            calls: std::sync::atomic::AtomicUsize,
+            fixture: &'static str,
+        }
+        #[async_trait]
+        impl ModelBackend for Limited {
+            fn kind(&self) -> llm::ProviderKind { llm::ProviderKind::OpenAi }
+            async fn open(&self, _: &Value) -> Result<LineStream, String> {
+                let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if n != 0 { return Err("unexpected second provider request".into()); }
+                // Replay the observed shape: 330 synthetic reasoning deltas, then one
+                // terminal JSON event and [DONE]. Do not store the user's model output.
+                let frames = self.fixture.split("\n\n").flat_map(|frame| {
+                    let count = if frame.contains("\"reasoning_content\"") { 330 } else { 1 };
+                    std::iter::repeat_n(frame, count)
+                }).flat_map(|frame| [Ok(frame.trim().to_owned()), Ok(String::new())]).collect::<Vec<_>>();
+                Ok(Box::pin(futures::stream::iter(frames)))
+            }
+        }
+        for fixture in [
+            include_str!("../tests/fixtures/openai-reasoning-length.sse"),
+            include_str!("../tests/fixtures/openai-tool-length.sse"),
+        ] {
+            let backend = Arc::new(Limited { calls: Default::default(), fixture });
+            let fs = Arc::new(crate::MemFs::default());
+            fs.write("index.html", "previous revision").await.unwrap();
+            let (agent, _) = Agent::open(backend.clone(), Arc::new(FakeCipher),
+                Arc::new(MemoryStore::default()), fs.clone(), "fixture", "length").await;
+            let result = agent.send("Build an English study app").await;
+            assert!(result.unwrap_err().to_string().contains("WASM_AGENT_MODEL_OUTPUT_LIMIT"));
+            assert_eq!(backend.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            assert_eq!(fs.read("index.html").await.unwrap().as_deref(), Some("previous revision"));
+            assert!(agent.transcript().is_empty(), "failed turn must not be reported as a completed edit");
+        }
     }
 
     #[tokio::test]

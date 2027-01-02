@@ -155,7 +155,7 @@ async function main() {
   const browser = await chromium.launch({headless:true,
     executablePath:process.env.CHROMIUM_EXECUTABLE, args:['--no-sandbox']});
   try {
-    const context = await browser.newContext({serviceWorkers:'block'});
+    const context = await browser.newContext({locale:'zh-TW',serviceWorkers:'block'});
     await context.route(nvidia ? 'https://integrate.api.nvidia.com/**' : 'https://decisions.example/**', async route => {
       const headers = {'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'POST, OPTIONS',
         'Access-Control-Allow-Headers':'authorization, content-type'};

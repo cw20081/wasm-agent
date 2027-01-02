@@ -395,7 +395,7 @@ function createUserscriptBrowser(isApp, isTarget) {
     }
   }
 
-  return async ({op, request, turn, session, window_options}, isClosed) => {
+  return async ({op, request, turn, session, window_options}, isClosed, step) => {
     if (!validId(turn) || typeof session !== 'string' || !session || session.length > 128)
       throw Error('INVALID_BROWSER_REQUEST');
     const existing = sessions.get(session);
@@ -422,9 +422,9 @@ function createUserscriptBrowser(isApp, isTarget) {
           if (!existing.paired) {
             try {
               await contact(existing, 'capabilities', null, turn, () => isClosed() || sessions.get(session) !== existing);
-              existing.paired = true;
+              existing.paired = true;step?.('browser-target-ready');
             } catch (error) {
-              if (error.message === 'USERSCRIPT_TARGET_TIMEOUT') throw Error('USERSCRIPT_TARGET_NOT_PAIRED_REUSE_BLOCKED');
+              if (error.message === 'USERSCRIPT_TARGET_TIMEOUT') {step?.('browser-target-timeout');throw Error('USERSCRIPT_TARGET_NOT_PAIRED_REUSE_BLOCKED');}
               throw error;
             }
           }
@@ -483,8 +483,9 @@ function createUserscriptBrowser(isApp, isTarget) {
           if (!safariUserscripts && !window_options?.foreground) { try { window.focus(); } catch {} }
         }
         if (isClosed() || openedAt !== epoch) throw Error('BROWSER_CANCELLED');
+        step?.('browser-target-opened');
         await contact(target, 'capabilities', null, turn, () => isClosed() || sessions.get(session) !== target);
-        target.paired = true;
+        target.paired = true;step?.('browser-target-ready');
         if (existing) void remove(existing).catch(() => {});
         return {version:1, tab_id:index(target.id), url:url.origin + url.pathname};
       } catch (error) {
@@ -492,7 +493,7 @@ function createUserscriptBrowser(isApp, isTarget) {
         // Otherwise an agent retry can repeatedly create orphan windows, especially
         // when COOP has severed the browser's handle to the original popup.
         if (error.message === 'USERSCRIPT_TARGET_TIMEOUT' && target.handle != null) {
-          throw Error('USERSCRIPT_TARGET_PAIRING_TIMEOUT');
+          step?.('browser-target-timeout');throw Error('USERSCRIPT_TARGET_PAIRING_TIMEOUT');
         }
         if (sessions.get(session) === target) sessions.delete(session);
         await dispose(target);

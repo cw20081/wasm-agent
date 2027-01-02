@@ -1,3 +1,4 @@
+import {traceSignal,inheritTraceSignal} from './debug-log.mjs';
 import {authorizePluginOrigin,isPrivateOrigin} from './plugin-network.js';
 import {isProxySchemeUrl,proxyFetchWithMeta} from './proxy-scheme.js';
 
@@ -24,7 +25,7 @@ function validateRequestBody(data, method) {
   if (decoded.length > maxBodyBytes) throw Error('Guest request body exceeds 1 MiB');
 }
 
-export function guestNetHandler(pkg, post) {
+export function guestNetHandler(pkg, post, hostSignal) {
   const pending = new Map();
   let closed = false;
   let companionProbe;
@@ -55,7 +56,7 @@ export function guestNetHandler(pkg, post) {
     companionProbe ??= (async () => {
       for (const [id, kind] of [['auto','extension'], ['userscript','userscript']]) {
         try {
-          const result = JSON.parse(await bridge(id,'probe','{}'));
+          const result = JSON.parse(await bridge(id,'probe','{}',undefined,undefined,traceSignal(hostSignal)));
           // Guest HTTP is sensitive: a non-native (outdated/unknown/unverified)
           // companion must not provide it, even on this direct-probe path.
           // Loopback development is the one exception, matching the shared
@@ -84,7 +85,7 @@ export function guestNetHandler(pkg, post) {
     signal.throwIfAborted();
     const call = bridge(companionId,'http',JSON.stringify({
       route:'guest-http',url:url.href,method:'GET',headers:[],
-    }));
+    }),undefined,undefined,traceSignal(signal));
     const cancel = () => call.cancel?.();
     signal.addEventListener('abort',cancel,{once:true});
     let reader;
@@ -183,7 +184,7 @@ export function guestNetHandler(pkg, post) {
 
     const registryRead=companionId==='auto'&&url.protocol==='https:'&&['GET','HEAD'].includes(method)&&
       (hops>0||/^\/v2\/.+\/blobs\/sha256:[a-f0-9]{64}$/.test(url.pathname));
-    const call = bridge(companionId,'http',JSON.stringify({route:'guest-http',url:url.href,method,headers:[...headers],bodyB64:data.bodyB64,...(registryRead?{registryRead}: {})}));
+    const call = bridge(companionId,'http',JSON.stringify({route:'guest-http',url:url.href,method,headers:[...headers],bodyB64:data.bodyB64,...(registryRead?{registryRead}: {})}),undefined,undefined,traceSignal(signal));
     const cancel = () => call.cancel?.();
     signal.addEventListener('abort',cancel,{once:true});
     let reader;
@@ -249,6 +250,7 @@ export function guestNetHandler(pkg, post) {
       if (data.op !== 'fetch' && data.op !== 'doh') { fail(id,'Unknown guest network operation'); return; }
       if (pending.size >= maxRequests) { fail(id,'Too many guest network requests'); return; }
       const controller = new AbortController();
+      inheritTraceSignal(controller.signal,hostSignal);
       let credit = false, resume;
       const request = {
         controller,

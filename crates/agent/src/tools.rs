@@ -772,8 +772,17 @@ pub fn annotation_needs_approval(mode: GooseMode, tool: &Tool) -> bool {
 }
 
 // Never forward raw tool arguments (they can contain credentials or form values).
-// Only separate the exact bounded payload already included in the audit text.
+// Show only the grant target for skills. For plugins and MCP, separate
+// only the bounded payload already included in the audit text.
 fn approval_action(tool: &str, args: &JsonObject, summary: &str) -> Value {
+    if tool == "load_skill" {
+        if let Some(name) = args.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            // Quoting escapes newlines and direction overrides. The grant
+            // still uses the exact original name, including any file suffix.
+            let title = ui_i18n::f("auth.load_skill", &[("name", format!("{name:?}"))]);
+            return json!({"title": title});
+        }
+    }
     if tool == "mcp_call_tool" || tool.starts_with("wasm_ui_") {
         let mut input = if tool == "mcp_call_tool" {
             args.get("arguments").map(Value::to_string).unwrap_or_default()
@@ -3783,6 +3792,19 @@ mod tests {
             "{}",
             asked[1].summary
         );
+    }
+
+    #[test]
+    fn skill_approval_shows_the_grant_target_without_arguments() {
+        let args = json!({"name": "returns-review/rates.md", "arguments": "PRIVATE_ARGUMENT"});
+        let view = approval_action("load_skill", args.as_object().unwrap(), "load_skill");
+        assert!(view["title"].as_str().unwrap().contains("returns-review/rates.md"));
+        assert!(!view.to_string().contains("PRIVATE_ARGUMENT"));
+        let unusual = json!({"name": "rates\nother\u{202e}"});
+        let title = approval_action("load_skill", unusual.as_object().unwrap(), "load_skill");
+        let text = title["title"].as_str().unwrap();
+        assert!(!text.contains(['\n', '\u{202e}']));
+        assert!(text.contains("other"));
     }
 
     #[test]

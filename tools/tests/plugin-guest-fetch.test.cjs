@@ -2,19 +2,22 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const traceImport = require('node:url').pathToFileURL(path.join(__dirname,'../../app/src-web/debug-log.mjs')).href;
 
 const source = fs.readFileSync(path.join(__dirname,'../../app/src-web/plugin-guest-fetch.js'));
 const modulePromise = import('data:text/javascript;base64,' + source.toString('base64'));
 
 test('plugin HEAD probes use the authorized socket host and preserve upstream status', async t => {
   const networkSource = fs.readFileSync(path.join(__dirname,'../../app/src-web/plugin-network.js'),'utf8')
+    .replace("'./debug-log.mjs'",JSON.stringify(traceImport))
     .replace("import {isProxySchemeUrl,proxyFetch} from './proxy-scheme.js';",
       'const isProxySchemeUrl = () => false; const proxyFetch = async () => { throw Error("no proxy in this test"); };');
+  const {bindTraceSignal}=await import(traceImport);
   const {pluginNetworkFetch} = await import('data:text/javascript;base64,' + Buffer.from(networkSource).toString('base64'));
   const pkg = {id:'test',name:'Test plugin'};
   const url = 'https://relay.example/derp/probe';
   const sockets = ['wss://relay.example'];
-  const signal = new AbortController().signal;
+  const signal = bindTraceSignal(new AbortController().signal,'private-head-trace');
   const bridge = t.mock.method(globalThis,'fetch',async (target,options) => {
     assert.equal(target,url);
     assert.equal(options.method,'HEAD');
@@ -31,7 +34,8 @@ test('plugin HEAD probes use the authorized socket host and preserve upstream st
 
   let cancelled = false;
   globalThis.wasmAgentCompanions = {extension:true,extensionGuestHttp:true};
-  globalThis.wasmAgentPlan = (transport,operation,input) => {
+  globalThis.wasmAgentPlan = (transport,operation,input,_progress,_guard,trace) => {
+    assert.equal(trace,'private-head-trace');assert(!input.includes(trace));
     assert.equal(transport,'auto');
     assert.equal(operation,'http');
     assert.deepEqual(JSON.parse(input),{route:'guest-http',method:'HEAD',url,headers:[]});
@@ -109,18 +113,22 @@ test('extension guest HTTP validates methods and retains their bodies', async ()
 
 test('guest network retries a negative probe and never uses page fetch when the broker is denied', async () => {
   const source = fs.readFileSync(path.join(__dirname,'../../app/src-web/plugin-guest-net.js'),'utf8')
+    .replace("'./debug-log.mjs'",JSON.stringify(traceImport))
     .replace("import {isProxySchemeUrl,proxyFetchWithMeta} from './proxy-scheme.js';",
       'const isProxySchemeUrl = () => false; const proxyFetchWithMeta = async () => { throw Error("no proxy in this test"); };')
     .replace("import {authorizePluginOrigin,isPrivateOrigin} from './plugin-network.js';",
       'const authorizePluginOrigin = async () => {}; const isPrivateOrigin = () => false;');
   const {guestNetHandler} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+  const {bindTraceSignal}=await import(traceImport);
+  const hostSignal=bindTraceSignal(new AbortController().signal,'private-guest-trace');
   const previousFetch = globalThis.fetch;
   const calls = [];
   let denied = true;
   globalThis.fetch = async () => { throw Error('Unexpected page fetch'); };
   globalThis.wasmAgentCompanions = {extensionGuestHttp:false};
   globalThis.wasmAgentClassifyCompanion = () => 'native';
-  globalThis.wasmAgentPlan = async (_transport, operation, raw) => {
+  globalThis.wasmAgentPlan = async (_transport, operation, raw,_progress,_guard,trace) => {
+    assert.equal(trace,'private-guest-trace');assert(!raw.includes(trace));
     const payload = JSON.parse(raw);
     calls.push([operation,payload]);
     if (operation === 'probe') {
@@ -133,7 +141,7 @@ test('guest network retries a negative probe and never uses page fetch when the 
     const message = data => new Promise(resolve => {
       const handler = guestNetHandler({id:'test',name:'test'}, reply => {
         if (reply.error || reply.done) { handler.close(); resolve(reply); }
-      });
+      },hostSignal);
       handler.message({id:1,...data});
     });
     const request = {op:'fetch',url:'https://no-cors-policy.example/',method:'POST',bodyB64:'aGVsbG8='};
@@ -154,6 +162,7 @@ test('guest network retries a negative probe and never uses page fetch when the 
 test('guest network authorizes the actual method and refuses private writes', async () => {
   const authorized = [];
   const source = fs.readFileSync(path.join(__dirname,'../../app/src-web/plugin-guest-net.js'),'utf8')
+    .replace("'./debug-log.mjs'",JSON.stringify(traceImport))
     .replace("import {isProxySchemeUrl,proxyFetchWithMeta} from './proxy-scheme.js';",
       'const isProxySchemeUrl = () => false; const proxyFetchWithMeta = async () => { throw Error("no proxy in this test"); };')
     .replace("import {authorizePluginOrigin,isPrivateOrigin} from './plugin-network.js';",
@@ -195,6 +204,7 @@ test('guest network authorizes the actual method and refuses private writes', as
 
 test('guest network falls back to a native userscript companion', async () => {
   const source = fs.readFileSync(path.join(__dirname,'../../app/src-web/plugin-guest-net.js'),'utf8')
+    .replace("'./debug-log.mjs'",JSON.stringify(traceImport))
     .replace("import {isProxySchemeUrl,proxyFetchWithMeta} from './proxy-scheme.js';",
       'const isProxySchemeUrl = () => false; const proxyFetchWithMeta = async () => { throw Error("no proxy in this test"); };')
     .replace("import {authorizePluginOrigin,isPrivateOrigin} from './plugin-network.js';",
@@ -245,7 +255,8 @@ test('registry authentication and digests reach the guest without cookies or red
 
 test('registry redirects reauthorize each origin and never forward the original bearer',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../../app/src-web/plugin-guest-net.js'),'utf8')
-  .replace("import {isProxySchemeUrl,proxyFetchWithMeta} from './proxy-scheme.js';",
+  .replace("'./debug-log.mjs'",JSON.stringify(traceImport))
+    .replace("import {isProxySchemeUrl,proxyFetchWithMeta} from './proxy-scheme.js';",
    'const isProxySchemeUrl = () => false; const proxyFetchWithMeta = async () => { throw Error("no proxy in this test"); };')
   .replace("import {authorizePluginOrigin,isPrivateOrigin} from './plugin-network.js';",
    "const authorizePluginOrigin=async (id,name,origin)=>globalThis.approved.push(origin);const isPrivateOrigin=o=>o.includes('localhost');");

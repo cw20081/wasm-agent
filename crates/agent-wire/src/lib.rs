@@ -25,6 +25,7 @@ pub struct RpcError {
     pub message: String,
 }
 impl RpcError {
+    pub fn cancelled() -> Self { Self { code: -32800, message: "cancelled".into() } }
     pub fn invalid(message: impl Into<String>) -> Self {
         Self {
             code: -32602,
@@ -114,6 +115,22 @@ pub struct ContextUsage {
     pub last_output: Option<i64>,
 }
 
+/// Optional metadata from the local Designer, never an access grant.
+/// The unique plan filename also identifies this particular revision.
+#[derive(Deserialize)]
+pub struct DesignRequest {
+    destination: String,
+    plan: String,
+}
+impl DesignRequest {
+    pub fn plan(&self) -> Option<&str> {
+        let id = |s: &str| s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        let folder = self.destination.strip_prefix("app/")?.strip_suffix("/APP.md")?;
+        let revision = self.plan.strip_prefix(&format!("app/{folder}/DESIGN-"))?.strip_suffix(".md")?;
+        (id(folder) && id(revision)).then_some(&self.plan)
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Snapshot {
     #[serde(default)]
@@ -145,6 +162,10 @@ pub struct Snapshot {
     pub transcript: Vec<(bool, String)>,
     #[serde(default)]
     pub transcript_systems: Vec<Option<String>>,
+    #[serde(default)]
+    pub transcript_design_plans: Vec<Option<String>>,
+    #[serde(default)]
+    pub live_design_plan: Option<String>,
     #[serde(default)]
     pub details: Vec<Detail>,
     #[serde(default)]
@@ -239,6 +260,22 @@ pub fn mode(mode: &str) -> Result<(), RpcError> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn design_revision_must_belong_to_this_destination() {
+        let folder = "a".repeat(32);
+        let revision = "b".repeat(32);
+        let plan = format!("app/{folder}/DESIGN-{revision}.md");
+        let mut request = super::DesignRequest {
+            destination: format!("app/{folder}/APP.md"), plan: plan.clone(),
+        };
+        assert_eq!(request.plan(), Some(plan.as_str()));
+        for bad in [plan.replace(&folder, &revision), plan.replace(&revision, "../x"),
+            plan.replace(&folder, "other"), format!("{plan}.old")] {
+            request.plan = bad;
+            assert!(request.plan().is_none());
+        }
+    }
+
     use super::*;
     #[test]
     fn handoff_marker_is_presentation_only() {

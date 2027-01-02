@@ -7,10 +7,14 @@ export const ProjectContext = createContext(null);
 
 function sandboxAPI(config, wrapped) {
   const host = wrapped ? parent.parent : parent;
+  const markUnavailable = config.preview && window.__wasmAgentPreviewUnavailable;
+  delete window.__wasmAgentPreviewUnavailable;
   const run = (name, input) =>
     new Promise((resolve, reject) => {
       if (config.preview) {
-        reject(Error(config.labels['ui.project.testHint']));
+        const error = Error(config.labels['ui.project.testHint']);
+        if (typeof markUnavailable === 'function') markUnavailable(error);
+        reject(error);
         return;
       }
       const { port1, port2 } = new MessageChannel();

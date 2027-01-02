@@ -4,7 +4,7 @@ Companion 是瀏覽器端的選用放大器：跨來源 HTTP 代理（繞 CORS�
 OAuth 登入、artifact 下載、guest-http（unkernel／插件網路橋）、ACP／MCP HTTP 代理、網頁控制。
 不用 companion 也能用：直連 provider（受 CORS 約束）+ PWA 背景 tier。
 
-現行版本：**Extension 0.7.24**、**Userscript 1.5.13**。Userscript 的
+現行版本：**Extension 0.7.25**、**Userscript 1.5.14**。Userscript 的
 **主要前景功能**與 extension 對齊，但不是全部：網頁控制 https-only、
 OAuth callback 手動貼、無既有分頁列舉；安全保證亦不對齊（轉址只能
 事後偵測、無自我完整性檢查，見下表）。其餘落差為平台限制。
@@ -18,7 +18,7 @@ iPad Safari 實機尚未驗證，該路徑屬實驗性。
 
 ## 對照表
 
-| 能力 | Extension 0.7.24 | Userscript 1.5.13 |
+| 能力 | Extension 0.7.25 | Userscript 1.5.14 |
 | --- | --- | --- |
 | Provider／OAuth HTTP 代理 | fetch，轉址事前拒絕（`redirect: error`） | GM XHR；Safari 忽略 redirect／anonymous，只能事後以 final URL 偵測拒絕（轉址請求已送出） |
 | ChatGPT OAuth 登入 | webRequest 攔 loopback callback 自動完成；裝置碼 | 手動貼 callback；裝置碼 |
@@ -83,3 +83,16 @@ iPad Safari 實機尚未驗證，該路徑屬實驗性。
 
 安裝步驟：[extension README](../../extension/README.md)、
 [userscript README](../../userscript/README.md)。
+
+
+### 同一份工作區除錯記錄
+
+開啟應用設定中的除錯模式後，前景 bridge 的失敗或連線狀態依層級寫入目前工作區。
+只有選 **Trace** 才在原有已授權請求的專用埠上要求 companion 回報內部步驟，例如
+`http-dispatch` / `http-response`、`browser-dispatch` 或 `identity-check`。`http-dispatch` 表示已進入傳輸處理，不代表遠端一定收到請求；
+`http-response` 表示傳輸層已交回可用的回應。瀏覽器操作另可記錄
+`browser-target-opened`、`browser-target-ready` 與 `browser-target-timeout`，
+分辨視窗已開啟、目標有回應，或等不到目標。
+這些事件共用該次請求的匿名識別碼；不收集網頁內容、URL、參數、金鑰、音訊或錯誤原文。
+關閉除錯或切換工作區不會讓舊請求寫入新工作區。頁面不在時獨立觸發的 alarm、
+其他分頁的操作與斷線前未送出的事件不回填：沒有可驗證的工作區綁定就不記錄。

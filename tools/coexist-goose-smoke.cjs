@@ -78,7 +78,7 @@ c.commit();c.close()
  const sitePort=await listen(site),origin=`http://127.0.0.1:${sitePort}`;
  const fixture=JSON.parse(cp.execFileSync('cargo',['run','--offline','--quiet','-p','broker','--example','ui_fixture','--',`http://127.0.0.1:${modelPort}/v1`],{cwd:root,encoding:'utf8'}));
  browser=await chromium.launch({headless:true,args:['--no-sandbox','--disable-dev-shm-usage','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
- const context=await browser.newContext({viewport:{width:1280,height:1000}});
+ const context=await browser.newContext({locale:'zh-TW',viewport:{width:1280,height:1000}});
  await context.addInitScript(v=>{Object.defineProperty(Navigator.prototype,'gpu',{get:()=>undefined,configurable:true});if(!localStorage.getItem('wasm-agent/vault/v1'))localStorage.setItem('wasm-agent/vault/v1',v);},fixture.vault);
  page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.text().startsWith('[ACP]'))traces.push(m.text());if(m.text().includes('[DEBUG] cosmic_text::font::fallback'))noisyFonts.push(m.text());});page.on('request',r=>{if(r.url().includes('goose-http.js'))protocolJs.push(r.url());});page.setDefaultTimeout(30000);
  await page.goto(origin+'/?ui=html');await page.waitForSelector('html[data-client-ready=true]');await page.fill('#key',fixture.recovery);await page.click('#recovery');await page.waitForFunction(()=>!document.querySelector('#send').disabled);

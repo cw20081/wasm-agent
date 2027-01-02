@@ -26,11 +26,15 @@ userscript）補上跨來源代理、網頁控制，以及關閉分頁後繼續�
 | 連遠端 agent | 具名 ACP v1 端點（含原生 Goose server）；在本機對話以 `@伺服器 任務` 明確派工。 |
 | 操作網頁 | 經 extension 或 userscript 開啟／快照／操作頁面，核准卡依模式而定；擴充套件支援全域暫停及恢復。詳見[工具執行架構](docs/wiki/architecture.md)。 |
 | 背景工作 | 排程 recipe、提醒、未完成回合接續，分頁關閉（瀏覽器還開著）時執行，受簽章 ticket 約束。 |
-| 資料自己管 | 加密 Vault 以 WebAuthn PRF passkey 或復原金鑰解鎖；加密備份匯出／還原。介面英文／正體中文。 |
+| 資料自己管 | 加密 Vault 以 WebAuthn PRF passkey 或復原金鑰解鎖；加密備份匯出／還原。介面英文／正體中文：瀏覽器語系為 zh-TW 時預設正體中文，其他預設英文；已儲存的介面語言優先。 |
 
 主要限制：瀏覽器完全關閉時什麼都不跑；userscript 沒有背景環境、系統
 通知與 OAuth callback 自動攔截；Firefox 正式版需安裝 AMO 簽章的
 extension 封包。完整清單見[限制](docs/wiki/limitations.md)。
+
+## 自動化測試（CI）
+
+目標為 `main` 的 PR 會由 GitHub Actions 執行 Rust 原生測試、JS/Python 測試、語系檢查與實際 WASM/PWA 瀏覽器回歸測試。瀏覽器測試使用本機模擬供應商、虛擬音訊與 companion 測試環境，不會耗用 LLM 訂閱或付費 API 額度。各情境的記錄與截圖保留七天；測試失敗將阻止工作流程的發版及部署工作。PR 本身不會發版或部署 Pages。真實模型品質、實體麥克風、商店簽章安裝、外部服務整合仍需另外測試。CI 也安裝實際 Firefox ESR 候選擴充套件；Userscript 測試則使用 GM-XHR 模擬介面。若要禁止合併測試失敗的 PR，應在 main 的 ruleset 將 `Rust native regression tests` 和 `WASM build and browser regression tests` 設為必要檢查；工作流程的部署門檻不會自動阻止合併。
 
 ## 開始使用
 
@@ -183,8 +187,8 @@ flowchart TB
   Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose 迴圈 (GDK 0.1.0-alpha.13)"]
   Client --> Vault[("Vault：加密<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI 插件<br/>Worker / sandbox iframe"]
-  Client <-->|"origin allowlist"| Ext["Extension 0.7.24<br/>代理 / 網頁控制 / tier A 背景"]
-  Client <-->|"GM 信箱"| US["Userscript 1.5.13<br/>代理 / 網頁控制 / guest-http"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.25<br/>代理 / 網頁控制 / tier A 背景"]
+  Client <-->|"GM 信箱"| US["Userscript 1.5.14<br/>代理 / 網頁控制 / guest-http"]
   Client --> Provider["模型 / MCP / ACP<br/>直連，受 CORS 約束"]
   Ext --> Provider
   US --> Provider

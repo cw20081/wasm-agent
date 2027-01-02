@@ -28,13 +28,28 @@ The composer shows the estimated conversation size and automatic compaction thre
 | Connect remote agents | Named ACP v1 endpoints (including a native Goose server); dispatch explicitly with `@server task` in local chat. |
 | Control web pages | Open / snapshot / act on pages through the extension or userscript, see the [tool execution architecture](docs/wiki/architecture.md) (Chinese). |
 | Background work | Scheduled recipes, reminders, and resumed turns that run with the tab closed (browser still open), bounded by signed tickets. |
-| Own your data | Encrypted vault unlocked by a WebAuthn PRF passkey or a recovery key; encrypted backup export / restore. English and Traditional Chinese UI. |
+| Own your data | Encrypted vault unlocked by a WebAuthn PRF passkey or a recovery key; encrypted backup export / restore. English and Traditional Chinese UI: Taiwan browser locale (zh-TW) defaults to Traditional Chinese; all other locales default to English. Saved UI language takes precedence. |
 
 Honest limits up front: nothing runs while the browser is fully closed;
 the userscript has no background environment, notifications, or automatic
 OAuth callback capture; release Firefox requires the AMO-signed extension
 package. See the [limitations page](docs/wiki/limitations.md) for the
 complete list.
+
+## Continuous integration
+
+Pull requests targeting `main` run native Rust, JS/Python, i18n and actual
+WASM/PWA browser regression tests in GitHub Actions. Browser tests use local
+scripted providers, fake media and companion API fixtures; no paid LLM key
+or subscription is required. Per-scenario logs and screenshots are retained
+as an Actions artifact for seven days. A failed test blocks the workflow's
+release and deployment jobs; PR runs never publish releases or deploy Pages.
+Live model quality, physical microphone, signed-store installation and external
+service integration remain separate opt-in tests. CI also installs the actual
+candidate Firefox ESR extension; the userscript lane uses a GM-XHR shim.
+To prevent merging a failing PR, configure the repository's main branch ruleset
+with required checks `Rust native regression tests` and `WASM build and browser regression tests`;
+workflow deployment gating alone does not enforce a merge requirement.
 
 ## Get started
 
@@ -211,8 +226,8 @@ flowchart TB
   Client <-->|"ACP v1 + host RPC"| Worker["agent-worker WASM<br/>Goose loop (GDK 0.1.0-alpha.13)"]
   Client --> Vault[("Vault: encrypted<br/>localStorage + OPFS")]
   Client --> Plugin["WASM / Web UI plugins<br/>Worker / sandbox iframe"]
-  Client <-->|"origin allowlist"| Ext["Extension 0.7.24<br/>proxy / page control / tier-A background"]
-  Client <-->|"GM mailbox"| US["Userscript 1.5.13<br/>proxy / page control / guest-http"]
+  Client <-->|"origin allowlist"| Ext["Extension 0.7.25<br/>proxy / page control / tier-A background"]
+  Client <-->|"GM mailbox"| US["Userscript 1.5.14<br/>proxy / page control / guest-http"]
   Client --> Provider["Model providers / MCP / ACP<br/>direct, CORS-bound"]
   Ext --> Provider
   US --> Provider

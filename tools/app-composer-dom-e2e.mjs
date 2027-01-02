@@ -124,7 +124,7 @@ try {
  // Capture the actual WASM client; only host DOM/storage are emulated.
  AcpClient.unlockRecovery=async key=>{c=await real(key);return c;};
  const labels=JSON.parse(await fs.readFile(path.join(repo,'crates/ui-i18n/locales/en.json'),'utf8'));
- const i18n={t:(key,args)=>Object.entries(args||{}).reduce((s,[k,v])=>s.replaceAll('{'+k+'}',String(v)),labels[key]||key),setLocale(){},searchTerms:()=>[]};
+ const i18n={t:(key,args)=>Object.entries(args||{}).reduce((s,[k,v])=>s.replaceAll('{'+k+'}',String(v)),labels[key]||key),setLocale(){},currentLocale:()=>'en',searchTerms:()=>[]};
  const {mount}=await import(pathToFileURL(path.join(scratch,'html-app.mjs')).href);ui=mount(AcpClient,i18n);
  await input('#key',setup.recovery);await click('#recovery');await wait(()=>document.querySelector('.composer #prompt')&&!document.querySelector('#workspace').hidden,'unlock');
  console.log('UI unlocked with actual WASM');
@@ -179,7 +179,48 @@ try {
  const p=new win.Event('paste',{bubbles:true,cancelable:true});Object.defineProperty(p,'clipboardData',{value:{items:[],getData:()=> 'X'.repeat(10001)}});
  document.querySelector('#prompt').dispatchEvent(p);
  await wait(()=>document.querySelector('.queued-attachments .attachment-card'),'attachment');
- await click('.design-send');await wait(()=>document.querySelector('.design-launch')&&!document.querySelector('.design-launch').disabled,'build finished');
+ await click('.design-send');
+ // jsdom does not navigate or execute iframe srcdoc. Verify the real build
+ // produced its preview, then model only the opaque guest startup event at
+ // the existing browser-host boundary. Real Chromium E2E covers execution.
+ const frame=await wait(()=>{
+  const frame=document.querySelector('.design-canvas iframe');
+  const test=document.querySelector('.design-test');
+  return frame?.srcdoc.includes('UI verified')&&test&&!test.disabled?frame:null;
+ },'built preview');
+ const launch=document.querySelector('.design-launch');
+ assert.equal(launch.disabled,true,'no guest startup report: Launch stays disabled');
+ const wrapper=new DOMParser().parseFromString(frame.srcdoc,'text/html');
+ const guestMarkup=wrapper.querySelector('iframe[data-preview-guest]');
+ assert.ok(guestMarkup,'real preview must contain the guarded guest');
+ const guestSource=guestMarkup.getAttribute('srcdoc');
+ const probeScript=new DOMParser().parseFromString(guestSource,'text/html').querySelector('script')?.textContent;
+ const probeId=probeScript?.match(/\}\)\("([0-9a-f-]{36})",true\)$/i)?.[1];
+ assert.ok(probeId,'current preview startup probe');
+ // jsdom's outer document is empty (srcdoc unsupported). Provide the
+ // child browsing context, without executing or changing the app.
+ let guest=frame.contentDocument.querySelector('iframe[data-preview-guest]');
+ if(!guest){
+  guest=frame.contentDocument.createElement('iframe');
+  guest.setAttribute('data-preview-guest','');
+  frame.contentDocument.body.append(guest);
+ }
+ assert.ok(guest.contentWindow);
+ const report=(id,source,origin='null')=>{
+  const event=new Event('message');
+  Object.defineProperties(event,{
+   data:{value:{type:'design-startup',id,kind:'ready',line:0}},
+   source:{value:source},origin:{value:origin},
+  });
+  globalThis.dispatchEvent(event);
+ };
+ report('wrong-probe',guest.contentWindow);
+ report(probeId,frame.contentWindow);
+ report(probeId,guest.contentWindow,location.origin);
+ await new Promise(resolve=>setTimeout(resolve,40));
+ assert.equal(launch.disabled,true,'wrong probe, frame or origin must not enable Launch');
+ report(probeId,guest.contentWindow);
+ await wait(()=>!document.querySelector('.design-launch').disabled,'build finished with matching guest report');
  console.log('Built',builds[0]);assert.match(JSON.stringify(builds[0]),/Build a real shared composer test/);assert.match(JSON.stringify(builds[0]),/workspace\/uploads\/pasted-/);assert.equal(builds.length,1);
  assert.equal(document.querySelectorAll('.queued-attachments .attachment-card').length,0);
  await input('#prompt','Designer pending draft');await click('.design-back');await wait(()=>!document.querySelector('.app-designer')&&document.querySelector('#prompt'),'return');

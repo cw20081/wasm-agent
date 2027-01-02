@@ -54,7 +54,7 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
   }
   async function device() {
     const fix = fixture(),
-      page = await browser.newPage();
+      page = await browser.newPage({locale:'zh-TW'});
     await page.route('https://www.googleapis.com/**', api);
     page.on('dialog', (d) => d.accept());
     await page.goto(origin);

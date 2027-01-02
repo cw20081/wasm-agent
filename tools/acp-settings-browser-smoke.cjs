@@ -173,7 +173,7 @@ const server = http.createServer(async (req,res) => {
     browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox']});
     const viewport={width:1280,height:900};
     const video=require('./e2e-video.cjs').recording('campaign',viewport);
-    page=await browser.newPage({viewport,...video.options});
+    page=await browser.newPage({locale:'zh-TW',viewport,...video.options});
     const mark=(label,hold)=>video.mark(page,label,hold);
     await mark('start');
     page.setDefaultTimeout(process.env.E2E_VIDEO_DIR ? 90000 : 20000);

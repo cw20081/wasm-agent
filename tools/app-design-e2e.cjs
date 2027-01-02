@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const {waitForDebugSnapshot,debugRows}=require('./debug-opfs-snapshot.cjs');
 
 // Only the model stream is simulated. The Agent, file tools, approval UI,
 // sandbox, run snapshots and session navigation use the production build.
@@ -82,17 +83,34 @@ module.exports = async ({ chromium, origin, ready, fix }) => {
   };
   const errors = [],
     destinations = [];
+  let injectOutputLimit=false, limitedRequests=0, mixedRevision=false, mixedObserved=false, mixedSent=0;
+  const progress='我會先更新畫面，再檢查電源規劃。';
   let version = 0,
     cursor = 0;
   page.setDefaultTimeout(process.env.E2E_VIDEO_DIR ? 75000 : 32000);
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('dialog', (d) => d.accept());
-  await page.addInitScript((v) => {
+  let recovery=fix?.recovery;
+  if (!fix) await page.addInitScript(()=>{
+    addEventListener('DOMContentLoaded',()=>{
+      const style=document.createElement('style');
+      style.textContent='#new-recovery{visibility:hidden!important}#key{-webkit-text-security:disc!important}';
+      document.head.append(style);
+    },{once:true});
+  });
+  if (fix) await page.addInitScript((v) => {
     if (top === window && !localStorage.getItem('wasm-agent/vault/v1'))
       localStorage.setItem('wasm-agent/vault/v1', v);
   }, fix.vault);
   await page.route('**/v1/chat/completions', async (route) => {
     const body = route.request().postDataJSON();
+    if (injectOutputLimit) {
+      limitedRequests++;
+      assert.match(JSON.stringify(body.messages.at(-1)),/TOEIC.*IELTS/);
+      return route.fulfill({contentType:'text/event-stream',body:fs.readFileSync(
+        path.join(__dirname,'../crates/agent/tests/fixtures/openai-reasoning-length.sse'),'utf8')});
+    }
+    if (mixedRevision && cursor>0 && body.messages.some(m=>m.role==='assistant' && JSON.stringify(m.content??'').includes(progress))) mixedObserved=true;
     if (!cursor) {
       const text = JSON.stringify(body.messages);
       const dest = [...text.matchAll(/Destination: (app\/[a-f0-9-]+\/APP\.md)/g)].at(-1)?.[1];
@@ -146,17 +164,32 @@ module.exports = async ({ chromium, origin, ready, fix }) => {
             '已改回單路負載。',
           ][version - 1],
         };
+    if (mixedRevision && file && cursor===1) mixedSent++;
+    const progressChunk=mixedRevision && file && cursor===1
+      ? 'data: '+JSON.stringify({choices:[{index:0,delta:{role:'assistant',content:progress},finish_reason:null}]})+'\n\n' : '';
     if (!file) cursor = 0;
     const chunk = { choices: [{ index: 0, delta, finish_reason: file ? 'tool_calls' : 'stop' }] };
     return route.fulfill({
       contentType: 'text/event-stream',
-      body: 'data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n',
+      body: progressChunk + 'data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n',
     });
   });
   const unlock = async (page) => {
     await ready(page);
-    await page.fill('#key', fix.recovery);
-    await page.click('#recovery');
+    if (!recovery) {
+      await page.click('#create-vault'); await page.click('#private-inference');
+      await page.fill('#provider-url',new URL('/v1',origin).href);
+      await page.fill('#provider-model','designer-replay');
+      await page.fill('#provider-max','4096'); await page.fill('#provider-context-limit','24576');
+      await page.check('#vault-key-only'); await page.click('#provider-form button[type=submit]');
+      await page.waitForFunction(()=>Boolean(document.querySelector('#new-recovery')?.textContent.trim()));
+      recovery=(await page.locator('#new-recovery').textContent()).trim();
+      assert(recovery);
+      await page.click('#close-recovery');
+    } else {
+      await page.fill('#key',recovery);
+      await page.click('#recovery');
+    }
     await page.waitForSelector('#workspace:visible');
   };
   const preview = page.frameLocator('.design-canvas iframe').frameLocator('iframe[data-preview-guest]');
@@ -180,11 +213,33 @@ module.exports = async ({ chromium, origin, ready, fix }) => {
     await reply.waitFor();
     await page.waitForSelector('.design-launch:enabled');
     assert.doesNotMatch(await page.innerText('.app-designer'), /\.html|\.js|\.css|APP\.md|工作台/);
+    // Real write_file notifications from the WASM agent, attached to the
+    // current build (not a plan declaration). Detail and arguments are folded.
+    const panel=page.locator('.design-request').last().locator('xpath=following-sibling::*[1]');
+    assert.match(await panel.locator(':scope > summary').innerText(),/工具與思考紀錄/);
+    assert.equal(await panel.evaluate(el=>el.open),false);
+    await panel.locator(':scope > summary').click();
+    const write=panel.locator('details[data-id="design'+version+'1"]');
+    await write.waitFor(); assert.equal(await write.evaluate(el=>el.open),false);
+    assert.match(await write.locator('summary').innerText(),/完成/);
+    await write.locator('summary').click();
+    assert.match(await write.locator('pre').innerText(),/write_file|read_file/);
+    await write.locator('summary').click(); await panel.locator(':scope > summary').click();
   }
   try {
     await page.goto(origin);
     await unlock(page);
     await page.locator('#prompt').waitFor();
+    if (dir) fs.writeFileSync(path.join(dir,'video-safe-start.json'),JSON.stringify({seconds:(Date.now()-start)/1000+1}));
+    if (process.env.APP_DESIGN_TRACE_TEST) {
+      await page.click('#settings-toggle');
+      await page.getByRole('tab',{name:'應用程式',exact:true}).click();
+      await page.locator('label[for=debug-enabled]').click();
+      await page.waitForFunction(()=>document.querySelector('#debug-enabled').checked);
+      await page.click('#debug-level'); await page.getByRole('option',{name:/Trace/}).click();
+      await page.waitForFunction(()=>document.querySelector('#debug-level').value.includes('Trace'));
+      await page.click('#settings-close');
+    }
     assert.equal(await page.locator('.project-create,.app-start').count(), 0);
     await page.click('#new-session');
     await mark('01-choices');
@@ -199,6 +254,84 @@ module.exports = async ({ chromium, origin, ready, fix }) => {
     assert.equal(await page.locator('.pwa-update-notice').count(), 0);
     assert((await page.locator('.app-designer header').boundingBox()).y >= 0);
     await mark('04-preview');
+    if (process.env.APP_DESIGN_ACTIVITY_E2E) {
+      // Same real Designer and already validated preview; only the provider
+      // HTTP body is a synthetic, sanitized replay of a reasoning-only limit.
+      injectOutputLimit=true;
+      const failedRequest='建立 TOEIC 與 IELTS 互動英語教學平台，依章節安排跟讀與發音評分。';
+      await message.fill(failedRequest);
+      await page.click('.design-send');
+      const alert=page.locator('.design-log [role=alert]');
+      await alert.filter({hasText:'模型已達輸出長度上限'}).waitFor();
+      assert.doesNotMatch(await alert.innerText(),/WASM_AGENT_MODEL_OUTPUT_LIMIT/);
+      await page.waitForSelector('.design-launch:enabled'); // persisted safe failure status, previous preview ready
+      assert.equal(await message.inputValue(),failedRequest);
+      await preview.getByText('40 W',{exact:true}).waitFor();
+      assert.equal(limitedRequests,1); assert.equal(version,1);
+      if (process.env.APP_DESIGN_TRACE_TEST) {
+        await waitForDebugSnapshot(page,snapshot=>{
+          for(const {text} of snapshot){
+            if (/TOEIC|IELTS|designer-replay|WASM_AGENT_MODEL_OUTPUT_LIMIT|reasoning_content|DESIGN-/.test(text))
+              throw Error('debug log exposed provider or prompt content');
+          }
+          return debugRows(snapshot).some(r=>r.component==='designer'&&r.operation==='turn'&&r.status==='failed'&&r.reason==='length'&&r.level==='error');
+        },{allowMissing:true});
+        console.log('PASS exact Designer failed turn, reason=length, on-disk trace without model content');
+      }
+      assert.equal(await page.locator('.design-reply').count(),1,'no fabricated success after a failed request');
+      const failedPanel=page.locator('.design-request').last().locator('xpath=following-sibling::*[1]');
+      assert.equal(await failedPanel.evaluate(el=>el.open),false);
+      await failedPanel.locator(':scope > summary').click();
+      await failedPanel.getByText('建置狀態 · 失敗',{exact:true}).waitFor();
+      assert.equal(await failedPanel.locator('summary').filter({hasText:'寫入檔案'}).count(),0);
+      await alert.scrollIntoViewIfNeeded();
+      await mark('05-reasoning-only-limit');
+      await page.reload(); await unlock(page);
+      await page.locator('.design-muted').filter({hasText:'模型已達輸出長度上限'}).waitFor();
+      await preview.getByText('40 W',{exact:true}).waitFor();
+      assert.equal(await message.inputValue(),failedRequest);
+      const first=page.locator('.design-request').first().locator('xpath=following-sibling::*[1]');
+      assert.match(await first.locator(':scope > summary').innerText(),/工具與思考紀錄/);
+      assert.equal(await first.evaluate(el=>el.open),false);
+      await first.locator(':scope > summary').click();
+      const expanded=first.locator('details[data-id="design11"] summary');
+      await expanded.click(); await expanded.evaluate(el=>el.scrollIntoView({block:'start'}));
+      await mark('06-reopened-tool-record');
+      assert.equal(limitedRequests,1,'reload must not dispatch another provider call');
+      assert.deepEqual(errors,[]);
+      if (process.env.APP_DESIGN_MIXED_OUTPUT_TEST) {
+        await first.locator(':scope > summary').click();
+        injectOutputLimit=false; mixedRevision=true;
+        await revise('更新電源規劃，負載過高時顯示警告。','07');
+        assert.equal(mixedSent,1); assert(mixedObserved);
+        console.log('Intermediate text forwarded in next provider request:',mixedObserved);
+        assert.equal(await page.locator('.design-reply').count(),2,'failed build remains distinct from successful revision');
+        await page.locator('.design-launch:enabled').waitFor();
+        console.log('PASS successful design revision after intermediate assistant progress + tool + final answer');
+      }
+      await page.locator('.design-back:enabled').click();
+      await page.locator('.app-designer').waitFor({state:'detached'});
+      await page.click('#new-session'); await page.click('.session-ordinary');
+      await page.click('#local-sessions .shelf-open'); await page.click('.project-create');
+      injectOutputLimit=true;
+      await message.fill(failedRequest); await page.click('.design-send');
+      await page.locator('.design-log [role=alert]').filter({hasText:'尚未產生可用的預覽'}).waitFor();
+      await page.locator('.design-back:enabled').waitFor();
+      assert.equal(limitedRequests,2);
+      assert.equal(await message.inputValue(),failedRequest);
+      assert.equal(await page.locator('.design-launch').isDisabled(),true);
+      assert.equal(await page.locator('.design-canvas iframe').count(),0);
+      await page.locator('.design-empty').getByText('成功建置後，可以在這裡預覽應用。',{exact:true}).waitFor();
+      assert.equal(await page.locator('.design-log [data-id="design11"]').count(),0);
+      const newFailure=page.locator('.design-log .turn-activity').filter({has:page.locator('details[data-id^="designer-failure-"]')});
+      assert.equal(await newFailure.evaluate(el=>el.open),false);
+      await newFailure.locator(':scope > summary').click();
+      await newFailure.getByText('建置狀態 · 失敗',{exact:true}).click();
+      await newFailure.locator('details[data-id^="designer-failure-"] pre').scrollIntoViewIfNeeded();
+      await mark('08-new-english-app-no-preview');
+      console.log('PASS actual PWA Designer: real write_file grouped and folded; synthetic reasoning-only length through WASM; localized actionable error; retained draft, preview and session history after reload.');
+      return;
+    }
     await revise('超過 80 W 時顯示警告，並提供按鈕委派子代理檢查風險。', '05');
     if (dir) {
       for (let i = 0; i < 4; i++) {

@@ -13,6 +13,10 @@ use wasm_bindgen::{JsCast, prelude::*};
 use zeroize::Zeroize;
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(catch, js_name = wasmAgentTraceCapture)]
+    fn trace_capture(session: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = wasmAgentTraceRpc)]
+    fn trace_model_rpc(handle: &str, operation: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = wasmAgentBackgroundRequest)]
     fn background_request(source: &str) -> Result<js_sys::Promise, JsValue>;
     #[wasm_bindgen(catch, js_name = wasmAgentUiTools)]
@@ -20,6 +24,7 @@ extern "C" {
         source: &str,
         signal: &web_sys::AbortSignal,
         workspace_folder: &JsValue,
+        trace_handle: &str,
     ) -> Result<js_sys::Promise, JsValue>;
     #[wasm_bindgen(catch, js_name = wasmAgentBrowserOrigins)]
     fn browser_origins(source: &str) -> Result<String, JsValue>;
@@ -46,6 +51,21 @@ pub enum WorkspaceHandle {
     Folder(broker::fsa::DirHandle),
 }
 type EventListener = Rc<dyn Fn(Value)>;
+// Only constant operation/outcome codes cross this adapter. Dropping an
+// unfinished host future is cancellation, never successful completion.
+struct ModelSpan(Option<js_sys::Function>);
+struct HostAbort(Option<web_sys::AbortController>);
+impl Drop for HostAbort { fn drop(&mut self) { if let Some(controller) = self.0.take() { controller.abort(); } } }
+impl ModelSpan {
+    fn finish(&mut self, status: &'static str) {
+        if let Some(end) = self.0.take() {
+            let _ = end.call1(&JsValue::NULL, &status.into());
+        }
+    }
+}
+impl Drop for ModelSpan {
+    fn drop(&mut self) { self.finish("cancelled"); }
+}
 struct Host {
     /// Back-channel to the agent worker, for JS sandbox tool calls.
     peer: RefCell<Option<Rc<Peer>>>,
@@ -137,6 +157,28 @@ impl Host {
         }
     }
     async fn handle(self: Rc<Self>, id: Id, method: String, p: Value) -> Result<Value, RpcError> {
+        let operation = match method.as_str() {
+            "_wasm_agent/model/open" => "model-open",
+            "_wasm_agent/model/route" => "model-route",
+            "_wasm_agent/model/system-one" => "model-decision",
+            "_wasm_agent/ui_tools" => "ui-tools",
+            "_wasm_agent/browser" => "browser",
+            _ => return self.dispatch(id, method, p, &broker::RequestTrace::default()).await,
+        };
+        let mut envelope = p;
+        let trace: broker::RequestTrace = serde_json::from_value(envelope["trace"].take()).unwrap_or_default();
+        let mut span = ModelSpan(if trace.handle().is_empty() || matches!(operation,"ui-tools" | "browser") { None } else {
+            trace_model_rpc(trace.handle(), operation).ok().and_then(|v| v.dyn_into().ok())
+        });
+        let result = self.dispatch(id, method, envelope["params"].take(), &trace).await;
+        span.finish(match &result {
+            Ok(_) => "completed",
+            Err(error) if error.code == RpcError::cancelled().code => "cancelled",
+            Err(_) => "failed",
+        });
+        result
+    }
+    async fn dispatch(self: Rc<Self>, id: Id, method: String, p: Value, trace: &broker::RequestTrace) -> Result<Value, RpcError> {
         let broker = self.broker()?;
         match method.as_str() {
             "_wasm_agent/config" => {
@@ -147,7 +189,7 @@ impl Host {
                     .map(|s| s.name)
                     .collect::<Vec<_>>();
                 Ok(
-                    json!({"config":broker.current_config(),"generation":self.generation.get(),"mcpNames":names,"locale":broker.ui_preferences().map(|p| p.locale.code()).unwrap_or("zh-Hant")}),
+                    json!({"config":broker.current_config(),"generation":self.generation.get(),"mcpNames":names,"locale":broker.ui_preferences().map(|p| p.locale.code()).unwrap_or("en")}),
                 )
             }
             "_wasm_agent/remote/settings" => {
@@ -320,6 +362,8 @@ impl Host {
                     },
                 )
                     as Box<dyn FnMut(String, String) -> js_sys::Promise>);
+                // Abort before releasing the callback on unfinished host futures.
+                let mut abort_on_drop = HostAbort(Some(controller.clone()));
                 let promise = if javascript {
                     run_javascript(&p.to_string(), &controller.signal(), on_tool.as_ref())
                 } else {
@@ -327,7 +371,7 @@ impl Host {
                         WorkspaceHandle::Sandbox => JsValue::NULL,
                         WorkspaceHandle::Folder(handle) => handle.as_js().clone(),
                     };
-                    ui_tools(&p.to_string(), &controller.signal(), &workspace_folder)
+                    ui_tools(&p.to_string(), &controller.signal(), &workspace_folder, trace.handle())
                 }
                 .map_err(|e| error(format!("{e:?}")))?;
                 let (abort, registration) = futures::future::AbortHandle::new_pair();
@@ -339,7 +383,7 @@ impl Host {
                 )
                 .await;
                 self.reads.borrow_mut().remove(&key);
-                drop(on_tool);
+                if result.is_ok() { abort_on_drop.0.take(); }
                 match result {
                     Ok(Ok(value)) => {
                         let text = value
@@ -352,10 +396,7 @@ impl Host {
                         }
                     }
                     Ok(Err(e)) => Err(error(format!("{e:?}"))),
-                    Err(_) => {
-                        controller.abort();
-                        Err(error("Browser tool cancelled"))
-                    }
+                    Err(_) => Err(RpcError::cancelled()),
                 }
             }
             "_wasm_agent/mcp/settings" => {
@@ -374,7 +415,7 @@ impl Host {
                 let result =
                     futures::future::Abortable::new(local_mcp(&broker, p), registration).await;
                 self.reads.borrow_mut().remove(&key);
-                result.unwrap_or_else(|_| Err(error("MCP operation cancelled")))
+                result.unwrap_or_else(|_| Err(RpcError::cancelled()))
             }
             "_wasm_agent/browser/settings" => {
                 if self.closing.get() {
@@ -407,7 +448,7 @@ impl Host {
                 let key = id.key();
                 self.reads.borrow_mut().insert(key.clone(), abort);
                 let result =
-                    futures::future::Abortable::new(broker::browser_bridge(&transport, &p), reg)
+                    futures::future::Abortable::new(broker::browser_bridge_traced(&transport, &p, Some(trace)), reg)
                         .await;
                 self.reads.borrow_mut().remove(&key);
                 match result {
@@ -436,9 +477,9 @@ impl Host {
                 let (abort, registration) = futures::future::AbortHandle::new_pair();
                 let key = id.key();
                 self.reads.borrow_mut().insert(key.clone(), abort);
-                let result = futures::future::Abortable::new(broker.decide_system_one(&p), registration).await;
+                let result = futures::future::Abortable::new(broker.decide_system_one(&p, trace), registration).await;
                 self.reads.borrow_mut().remove(&key);
-                result.unwrap_or(Err(BrokerError::Cancelled)).map(|answer| answer.unwrap_or(Value::Null)).map_err(error)
+                match result { Ok(result) => result.map(|answer| answer.unwrap_or(Value::Null)).map_err(error), Err(_) => Err(RpcError::cancelled()) }
             }
             "_wasm_agent/model/route" => {
                 if self.closing.get() {
@@ -447,16 +488,16 @@ impl Host {
                 let (abort, registration) = futures::future::AbortHandle::new_pair();
                 let key = id.key();
                 self.reads.borrow_mut().insert(key.clone(), abort);
-                let result = futures::future::Abortable::new(broker.resolve_model_route(&p), registration).await;
+                let result = futures::future::Abortable::new(broker.resolve_model_route(&p, trace), registration).await;
                 self.reads.borrow_mut().remove(&key);
-                result.unwrap_or(Err(BrokerError::Cancelled)).map_err(error)
+                match result { Ok(result) => result.map_err(error), Err(_) => Err(RpcError::cancelled()) }
             }
             "_wasm_agent/model/open" => {
                 if self.closing.get() {
                     return Err(error("host locked"));
                 }
                 let stream = broker
-                    .open_stream_for_profile(&p["body"], p["profileId"].as_str(), p["model"].as_str())
+                    .open_stream_for_profile(&p["body"], p["profileId"].as_str(), p["model"].as_str(), trace)
                     .await
                     .map_err(error)?;
                 let n = self.next.get() + 1;
@@ -857,6 +898,7 @@ impl RuntimeClient {
                         match u["sessionUpdate"].as_str() {
                             Some("_wasm_agent_turn_start") if !c.is_remote() => {
                                 snapshot.turn_details_start = snapshot.details.len();
+                                snapshot.live_design_plan = u["designPlan"].as_str().map(str::to_owned);
                             }
                             Some("_wasm_agent_route") if !c.is_remote() => {
                                 if let Some(detail) = agent_wire::Detail::route(&u["step"]) {
@@ -1072,6 +1114,8 @@ impl RuntimeClient {
             sessions: Vec::new(),
             transcript: s.transcript.clone(),
             transcript_systems: s.transcript_systems.clone(),
+            transcript_design_plans: s.transcript_design_plans.clone(),
+            live_design_plan: s.live_design_plan.clone(),
             details: s.details.clone(),
             turn_details_start: s.turn_details_start,
             task_plan: s.task_plan.clone(),

@@ -1,12 +1,15 @@
+import {isModelOutputLimit} from './designer-activity.mjs';
 import {AppWorkspace,SessionChoice,useAppWorkspace} from './app-workspace.jsx';
+import {debugLog, levels,traceSignal} from './debug-log.mjs';
+import {workspaceRoot} from './plugin-inspect.js';
 import {removeRun} from './app-session.mjs';
 import {taskPrompt} from './task-skills.js';
 import {Icon} from './icon.jsx';
 import {ProjectContext} from './project-runtime.jsx';
 
 import {appStream} from './preview.mjs';
-import {commandInfo} from './review.mjs';
-import {miniAppRequest,dispatchMiniApp} from './app-entry.mjs';
+import {approvalChild,commandInfo} from './review.mjs';
+import {miniAppRequest,dispatchMiniApp,completedDesignReply} from './app-entry.mjs';
 import {CapabilityDialog} from './capability-dialog.jsx';
 
 import {DocumentDialog} from './document-dialog.jsx';
@@ -47,7 +50,7 @@ import {VoiceSettings} from './voice-settings.jsx';
 import {InfoHeading} from './info-tip.jsx';
 
 const defaults={openai:'https://api.openai.com/v1',anthropic:'https://api.anthropic.com',chatgptplan:'https://api.openai.com/v1',google:'https://generativelanguage.googleapis.com/v1beta',openrouter:'https://openrouter.ai/api/v1',responses:'https://api.openai.com/v1',cloudflaredecision:'https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1'};
-const initial={reportSource:null,client:null,busy:false,snapshot:null,prefs:{locale:'zh-Hant',light:false,idle_minutes:15},status:'ui.locked.4bd7d013',prompt:'',stream:'',sidebar:false,dialog:'',provider:{},providerAction:'setup',providerOriginal:{},acp:{servers:[],selected:''},model:'',appliedModel:'',effort:'',catalog:[],modelQuery:'',profiles:null,passkeys:[],backupPending:false,workspaceName:'ui.sandbox.05fdf304',workspaceEpoch:0,recovery:'',recoveryDescription:'',pending:[],optimistic:{},forceLocal:false};
+const initial={reportSource:null,client:null,busy:false,snapshot:null,prefs:{light:false,idle_minutes:15},status:'ui.locked.4bd7d013',prompt:'',stream:'',sidebar:false,dialog:'',provider:{},providerAction:'setup',providerOriginal:{},acp:{servers:[],selected:''},model:'',appliedModel:'',effort:'',catalog:[],modelQuery:'',profiles:null,passkeys:[],backupPending:false,workspaceName:'ui.sandbox.05fdf304',workspaceEpoch:0,recovery:'',recoveryDescription:'',pending:[],optimistic:{},forceLocal:false};
 
 function ReviewHistory({request,tr,busy}) {
   const [rows,setRows]=useState(null);
@@ -125,7 +128,7 @@ function OptimizePanel({request,tr,busy}) {
 bindVoiceCatalog(packages);
 
 export function HtmlApp({AcpClient, i18n}) {
-  const [data,setData]=useState(initial), ref=useRef(data), activity=useRef(Date.now()), history=useRef([]), historyIndex=useRef(-1), draft=useRef(''), scroll=useRef({follow:true,loading:false}), explicitLocale=useRef(false), dialogs=useRef({});
+  const [data,setData]=useState(()=>({...initial,prefs:{...initial.prefs,locale:i18n.currentLocale()}})), ref=useRef(data), activity=useRef(Date.now()), history=useRef([]), historyIndex=useRef(-1), draft=useRef(''), scroll=useRef({follow:true,loading:false}), explicitLocale=useRef(false), dialogs=useRef({});
   const recoveryInput=useRef(null);
   const availableCompanions=useCompanions();
   const [editorOpen,setEditorOpen]=useState(false),editorDirty=useRef(false);
@@ -268,13 +271,75 @@ export function HtmlApp({AcpClient, i18n}) {
   const saveBrowserOption=(key,value)=>setBrowserOptions(current=>{const next={...current,[key]:value};localStorage.setItem('wasm-agent-browser-controller',JSON.stringify(next));return next;});
   const [commandReply,setCommandReply]=useState('');
   const [search,setSearch]=useState({open:false,query:'',results:[],searched:false,busy:false,error:''});
+  const [debugFailed,setDebugFailed]=useState(false);
+  useLayoutEffect(()=>{
+    setDebugFailed(false);
+    const client=data.client;
+    if (!client || !data.prefs.debug_enabled) return;
+    const folder=client.localWorkspaceFolder();
+    const detach=debugLog.attach(async()=>{
+      if (ref.current.client!==client || client.localWorkspaceFolder()!==folder) return null;
+      // A different unlocked tab may have disabled diagnostics while this tab
+      // was suspended. Read the encrypted preference again before disk I/O.
+      const prefs=JSON.parse(client.preferences());
+      if (!prefs.debug_enabled || prefs.debug_level!==ref.current.prefs.debug_level) return null;
+      return workspaceRoot(true,folder);
+    },setDebugFailed,data.prefs.debug_level);
+    globalThis.wasmAgentDebugBridge=debugLog.bridge;
+    globalThis.wasmAgentTraceCapture=debugLog.capture;
+    globalThis.wasmAgentTraceRpc=debugLog.rpc;
+    globalThis.wasmAgentTraceSignal=traceSignal;
+    return ()=>{
+      delete globalThis.wasmAgentDebugBridge;
+      delete globalThis.wasmAgentTraceCapture;
+      delete globalThis.wasmAgentTraceRpc;
+      delete globalThis.wasmAgentTraceSignal;
+      detach();
+    };
+  },[data.client,data.workspaceEpoch,data.prefs.debug_enabled]);
+  useLayoutEffect(()=>{debugLog.setLevel(data.prefs.debug_level);},[data.prefs.debug_level]);
+  useEffect(()=>{
+    const client=data.client;
+    if(!client)return;
+    const syncDebug=e=>{
+      if(e.key && e.key!=='wasm-agent/vault/v1')return;
+      if(ref.current.client!==client)return;
+      try{
+        const latest=JSON.parse(client.preferences());
+        const prefs=ref.current.prefs;
+        if(!latest.debug_enabled)debugLog.detach();
+        else if(latest.debug_level!==prefs.debug_level)debugLog.setLevel(latest.debug_level);
+        if(latest.debug_enabled!==prefs.debug_enabled || latest.debug_level!==prefs.debug_level)
+          update({prefs:{...prefs,debug_enabled:latest.debug_enabled,debug_level:latest.debug_level}});
+      }catch{
+        debugLog.detach();
+        update({prefs:{...ref.current.prefs,debug_enabled:false}});
+      }
+    };
+    addEventListener('storage',syncDebug);
+    return()=>removeEventListener('storage',syncDebug);
+  },[data.client]);
   const modelCombo=useCombobox();
   const update=useCallback(change=>{const next={...ref.current,...(typeof change==='function'?change(ref.current):change)};ref.current=next;setData(next);},[]);
-  const report=useCallback(e=>{const raw=String(e?.message||e);const mapped={'API key is empty or contains characters not allowed in an HTTP header':'ui.provider.error_empty_key','model name is empty':'ui.provider.error_empty_model','profile name is empty':'ui.provider.error_empty_name','invalid recovery key':'ui.error.invalid_recovery_key'}[raw]||raw;update({status:mapped,error:mapped});},[update]);
+  const report=useCallback((e,interrupted=false)=>{
+    const raw=String(e?.message||e);
+    const mapped=isModelOutputLimit(e)?'ui.provider.output_limit':{'API key is empty or contains characters not allowed in an HTTP header':'ui.provider.error_empty_key','model name is empty':'ui.provider.error_empty_model','profile name is empty':'ui.provider.error_empty_name','invalid recovery key':'ui.error.invalid_recovery_key'}[raw]||raw;
+    const error=interrupted?tr('ui.provider.stream_interrupted',{reason:tr(mapped)}):mapped;
+    update({status:mapped,error});
+  },[tr,update]);
   const run=useCallback(fn=>Promise.resolve().then(fn).catch(report),[report]);
   const state=useCallback(()=>JSON.parse(ref.current.client.state()),[]);
   const refresh=useCallback(()=>{if(!ref.current.client)return;const snapshot=state();update({snapshot,status:snapshot.warning||tr('ui.unlocked_state.368ce5a9',{state:tr(snapshot.running?'ui.running.60850418':'ui.ready.68ddad7f')})});},[state,update,tr]);
-  const request=useCallback((method,params={})=>ref.current.client.request(method,JSON.stringify(params)),[]);
+  const request=useCallback((method,params={})=>{
+    const invoke=()=>ref.current.client.request(method,JSON.stringify(params));
+    const component=method.includes('/background')?'background':method.includes('/mcp')?'mcp':
+      method.includes('/acp')?'acp':method.includes('remote-recipes')?'recipe':
+      method.includes('remote-skills')?'skill':method.includes('remote-upload')?'file':
+      method.includes('remote-extensions')?'plugin':method.includes('model-routes')?'route':
+      method.startsWith('session/')||method.includes('/session/')?'session':
+      method.startsWith('_wasm_agent/settings/')?'diagnostics':null;
+    return component?debugLog.run(component,params.sessionId,params.id,invoke):invoke();
+  },[]);
   const scoped=async fn=>{if(ref.current.busy||ref.current.cloudClosing)return;update({busy:true});try{await fn();}finally{if(ref.current.client)update({busy:!!state().running});else update({busy:false});}};
   const [newBackend,setNewBackend]=useState(null);
   const apps=useAppWorkspace({tr,client:data.client,id:data.snapshot?.active,remote:data.snapshot?.backend==='goose',request,refresh,scoped,state,update,report});
@@ -380,7 +445,7 @@ export function HtmlApp({AcpClient, i18n}) {
     void run(()=>openBackground(jobToOpen));
   },[jobToOpen,data.client,data.busy,data.snapshot?.running,openBackground,run]);
   const follow=()=>{if(!scroll.current.follow)return;requestAnimationFrame(()=>{const el=document.querySelector('.conversation-scroll');if(el)el.scrollTo(0,el.scrollHeight);});};
-  const onEvent=raw=>{const frame=JSON.parse(raw);if(frame.method==='_wasm_agent/model_route'){const route=frame.params;const reason=route.demand?(' · '+tr('ui.routes.selection_reason',{minimum:route.demand.minimum,objective:tr('ui.routes.objective.'+route.demand.objective)})):'';update({status:tr(route.source==='fallback'?'ui.routes.fallback_turn':'ui.routes.turn',{profile:route.profileName,model:route.model,category:tr('ui.routes.category.'+route.category)})+reason});}else if(frame.method==='session/request_permission')update(x=>({pending:[...x.pending,frame]}));else if(frame.method==='session/update'&&frame.params.update.sessionUpdate==='agent_message_chunk'){update(x=>({stream:x.stream+frame.params.update.content.text}));follow();}else if(frame.method==='session/update'||frame.method==='_wasm_agent/state')refresh();};
+  const onEvent=raw=>{const frame=JSON.parse(raw);debugLog.frame(frame);if(frame.method==='_wasm_agent/model_route'){const route=frame.params;const reason=route.demand?(' · '+tr('ui.routes.selection_reason',{minimum:route.demand.minimum,objective:tr('ui.routes.objective.'+route.demand.objective)})):'';update({status:tr(route.source==='fallback'?'ui.routes.fallback_turn':'ui.routes.turn',{profile:route.profileName,model:route.model,category:tr('ui.routes.category.'+route.category)})+reason});}else if(frame.method==='session/request_permission')update(x=>({pending:[...x.pending,frame]}));else if(frame.method==='session/update'&&frame.params.update.sessionUpdate==='agent_message_chunk'){update(x=>({stream:x.stream+frame.params.update.content.text}));follow();}else if(frame.method==='session/update'||frame.method==='_wasm_agent/state')refresh();};
   const security=()=>update({passkeys:JSON.parse(ref.current.client.passkeys()),backupPending:ref.current.client.backupPending()});
   const profiles=()=>update({profiles:JSON.parse(ref.current.client.profiles())});
   const stopForMaintenance=async()=>{const c=ref.current.client;closeToolPanel();if(c){update({...initial,prefs:ref.current.prefs});await c.close();c.free();}};
@@ -452,18 +517,21 @@ export function HtmlApp({AcpClient, i18n}) {
         update({dialog:''});
         return apps.design(source,{draft,autoStart,mode:current.backend==='local'?current.mode||'smart':undefined});
       },
-      build:async({prompt,sessionId,files=[]})=>{
+      build:async({prompt,sessionId,files=[],designRequest})=>{
         const current=state();
         if(current.backend!=='local'||current.active!==sessionId||apps.id!==sessionId||
           current.mode==='chat'||apps.page!=='design'||!apps.current?.design||!prompt)
           throw Error('ui.project.changeFailed');
-        const answer=await sendTurn({client:ref.current.client,id:sessionId,text:prompt,files});
+        const answer=await sendTurn({client:ref.current.client,id:sessionId,text:prompt,files,designer:true,designRequest});
         if(!answer)throw Error('ui.project.changeFailed');
         return answer;
       },
     });
   }
   const send = () => run(() => {
+    // Enter and dialog actions can bypass the Send button. Never submit
+    // a partial draft or queue an automatic send while dictation is pending.
+    if (voiceJob.current?.lane === 'stt') return;
     // A visible Designer owns the same composer, but only its build handler
     // may submit a user turn. Never turn a Designer draft/attachment into an
     // ordinary or unscoped prompt, even during asynchronous session switches.
@@ -547,16 +615,18 @@ export function HtmlApp({AcpClient, i18n}) {
           blocks.push({ type: 'text', text: '/workspace/' + path });
         }
       }
-      const result = JSON.parse(
+      const component = task ? (task.designer ? 'designer' : 'runtime') : x.snapshot?.backend==='goose' ? 'acp' :
+        text.startsWith('/recipe ') ? 'recipe' : text.startsWith('/skill ') ? 'skill' : 'session';
+      const result = await debugLog.run(component,id,null,async()=>JSON.parse(
         await c.request(
           'session/prompt',
           JSON.stringify({
             sessionId: id,
             prompt: [...(text ? [{ type: 'text', text }] : []), ...blocks],
-            _meta: { wasm_agent: { attachments: files.length > 0 } },
+            _meta: { wasm_agent: { attachments: files.length > 0, design: task?.designer ? task.designRequest : undefined } },
           }),
         ),
-      );
+      ),true);
       if (ref.current.client !== c) return;
       if (files.length)
         setAttachments((all) => {
@@ -577,6 +647,7 @@ export function HtmlApp({AcpClient, i18n}) {
       update({ stream: '' });
       if (task) {
         const transcript = state().transcript || [];
+        if (task.designer) return completedDesignReply(result, transcript);
         const last = transcript.at(-1);
         if (
           result.stopReason !== 'end_turn' ||
@@ -591,8 +662,10 @@ export function HtmlApp({AcpClient, i18n}) {
     } catch (e) {
       if (task) throw e;
       if (ref.current.client === c) {
-        if (state().active === id) update({ prompt: text });
-        report(e);
+        const active = state().active === id;
+        const interrupted = active && !!ref.current.stream;
+        if (active) update({ prompt: text, stream: '' });
+        report(e, interrupted);
       }
     } finally {
       if (ref.current.client === c)
@@ -884,7 +957,7 @@ export function HtmlApp({AcpClient, i18n}) {
     'remote-session-items':{children:<Sessions {...sessionProps} sessions={(s.sessions||[]).filter(x=>x.backend==='goose')}/>,onScroll:e=>{const el=e.currentTarget;if(!ref.current.client||scroll.current.loading||!state().sessions_has_more||state().sessions_loading||el.scrollHeight-el.scrollTop-el.clientHeight>80)return;scroll.current.loading=true;run(async()=>{try{await request('_wasm_agent/sessions/more',{});refresh();}finally{scroll.current.loading=false;}});}},
     'history':{children:<Transcript openReport={openReport} key={s.active} client={s.backend==='local'?data.client:null} revise={active?appDraft:null} messages={showPending?[...transcript,[true,pendingMessage.text]]:transcript} activity={activityByMessage} routes={s.backend==='local'?s.transcript_systems:undefined} pendingActivity={pendingActivity} activityLabels={activityLabels} tr={tr} labels={{user:tr('ui.you.a0c77166'),assistant:tr('ui.agent.650a8d0f'),copy:tr('ui.copy_message.22a6fd0f'),copyCode:tr('ui.copy_code.7fd7e098')}} eventsFor={text=>JSON.parse(AcpClient.markdownEvents(text))} onCopy={copy}/>},
     'activity-items':{children:<Activity tr={tr} details={s.details||[]} labels={activityLabels}/>},
-    'permissions':{tabIndex:-1,hidden:!data.pending.length,children:<Permission tr={tr} frame={data.pending[0]} labels={{local:tr('ui.local.f64d1762'),plainExplain:tr('auth.plain_explain'),detailToggle:tr('auth.detail_toggle'),allow_once:tr('ui.allow_once.14c936b6'),allow_always:tr('ui.always_allow_in_this_chat.34712163'),allow_always_plugin:tr('ui.always_allow_plugin_in_this_chat'),allow_once_only:tr('ui.allow_once_only'),allow_and_remember_domain:tr('ui.allow_and_remember_domain'),reject_always:tr('ui.review.reject'),reject_once:tr('ui.deny.0f7e826a')}} onSelect={option=>run(()=>{const frame=ref.current.pending[0];ref.current.client.respond(JSON.stringify(frame.id),JSON.stringify({outcome:{outcome:'selected',optionId:option.optionId}}));update(x=>({pending:x.pending.slice(1)}));})}/>},
+    'permissions':{tabIndex:-1,hidden:!data.pending.length,children:<Permission tr={tr} frame={data.pending[0]} labels={{local:tr('ui.local.f64d1762'),plainExplain:tr('auth.plain_explain'),detailToggle:tr('auth.detail_toggle'),allow_once:tr('ui.allow_once.14c936b6'),allow_always:tr('ui.always_allow_in_this_chat.34712163'),allow_always_plugin:tr('ui.always_allow_plugin_in_this_chat'),allow_once_only:tr('ui.allow_once_only'),allow_and_remember_domain:tr('ui.allow_and_remember_domain'),reject_always:tr('ui.review.reject'),reject_once:tr('ui.deny.0f7e826a')}} onSelect={option=>run(()=>{const frame=ref.current.pending[0];ref.current.client.respond(JSON.stringify(frame.id),JSON.stringify({outcome:{outcome:'selected',optionId:option.optionId}}));const denied=String(option.kind||option.optionId).startsWith('reject');debugLog.event('permission',denied?'cancelled':'completed',denied?'warn':'info',frame.params.sessionId,approvalChild(frame.params),denied?'deny':'allow',denied?'denied':undefined);update(x=>({pending:x.pending.slice(1)}));})}/>},
     'stream':{children:appStream(data.stream)?tr('ui.app.building'):data.stream},'status':{children:tr(data.status)},'backend-status':{children:(s.backend==='goose'?(acpServer?.name||'ACP'):tr('Local'))+' · '+tr(s.backend==='goose'?'ui.history_is_stored_on_the_goose.ae946985':'ui.encrypted_local_storage.8efb3f85')},'storage-status':{hidden:true},
     'key':{ref:recoveryInput},'force-local':{checked:data.forceLocal,onChange:e=>setField('forceLocal',e.target.checked)},'recovery':{disabled:busy,onClick:()=>unlock(false)},'passkey':{disabled:busy,onClick:()=>unlock(true)},'create-vault':{disabled:busy,onClick:()=>providerOpen('setup')},
     'prompt':{
@@ -893,7 +966,7 @@ export function HtmlApp({AcpClient, i18n}) {
       onChange:event=>{setCommandReply('');update({prompt:event.target.value,compact:false});},
       onKeyDown:handlePromptKey,
     },
-    'send':{disabled:locked||busy||!!data.cloudClosing,onClick:send},'cancel':{disabled:locked||!busy,onClick:()=>data.client?.cancel()},'lock':{disabled:locked,onClick:()=>run(manualLock)},
+    'send':{disabled:locked||busy||!!data.cloudClosing||!!listening,onClick:send},'cancel':{disabled:locked||!busy,onClick:()=>data.client?.cancel()},'lock':{disabled:locked,onClick:()=>run(manualLock)},
     'new-session':{disabled:locked||busy,onClick:()=>{update({sidebar:false});setNewBackend('local');}},'new-server-session':{disabled:locked||busy||!s.remote_connected,onClick:()=>{update({sidebar:false});setNewBackend('goose');}},
     'mode':{disabled:locked||busy,value:s.mode||'smart',children:snapshotMode.map(m=><option value={m.id} key={m.id}>{tr(m.name)}</option>),onChange:e=>doSession('session/set_mode',{sessionId:s.active,modeId:e.target.value})},
     'effort':{disabled:s.backend==='goose'||busy,value:data.effort,onChange:e=>{const value=e.target.value;update({effort:value});if(ref.current.model.trim())applyModel(ref.current.model,value);}},
@@ -911,7 +984,7 @@ export function HtmlApp({AcpClient, i18n}) {
     'new-recovery':{children:data.recovery},'recovery-description':{children:tr(data.recoveryDescription)},'copy-recovery':{onClick:()=>copy(data.recovery)},'close-recovery':{onClick:()=>{const key=!ref.current.client?ref.current.recovery:'';update({recovery:'',dialog:''});if(key&&recoveryInput.current){recoveryInput.current.value=key;unlock(false);}}},
     'upload':{onChange:e=>{upload([...e.target.files]);e.target.value='';}},'upload-directory':{onChange:e=>{uploadDirectory([...e.target.files]);e.target.value='';}},
   };
-  function savePreferences(change){run(()=>{const prefs={...ref.current.prefs,...change};ref.current.client.savePreferences(JSON.stringify(prefs));update({prefs});});}
+  function savePreferences(change){run(()=>{const client=ref.current.client;const prefs={...JSON.parse(client.preferences()),...change};client.savePreferences(JSON.stringify(prefs));if(!prefs.debug_enabled)debugLog.detach();else if(prefs.debug_level!==ref.current.prefs.debug_level)debugLog.setLevel(prefs.debug_level);update({prefs});});}
   controls.profiles={children:data.profiles?.entries.map(entry=><div key={entry.id} aria-current={entry.id===data.profiles.active?'true':undefined}><span>{entry.name}{entry.id===data.profiles.active?<Icon name="check" size={14}/>:null}{entry.id===data.profiles.default?' ★':''}</span>{entry.id!==data.profiles.active&&<button onClick={()=>run(async()=>{data.client.selectProfile(entry.id,false);await noteProviderChange();await lock();})}>{tr('ui.use.cdfd0b34')}</button>}{entry.id!==data.profiles.default&&<button onClick={()=>run(async()=>{data.client.selectProfile(entry.id,true);await noteProviderChange();await lock();})}>{tr('ui.set_default.a02e4c13')}</button>}<button onClick={()=>providerOpen('edit',entry.id)}>{tr('ui.edit.34418049')}</button>{data.profiles.entries.length>1&&entry.id!==data.profiles.active&&<button onClick={()=>run(async()=>{if(confirm(tr('ui.confirm_deletion_of_profile_and_sign.7996f37c'))){await data.client.deleteProfile(entry.id);await noteProviderChange();profiles();}})}>{tr('ui.delete.3c8f5b36')}</button>}</div>)};
   controls.passkeys={children:data.passkeys.map(([credential,label])=><div key={credential}><span>Passkey · {label}…</span><button onClick={()=>run(()=>{if(!busy&&confirm(tr('ui.remove_this_passkey_s_access_to.25e041a6'))){data.client.removePasskey(credential);security();}})}>{tr('ui.remove.6135d415')}</button></div>)};
   const catalog=JSON.parse(AcpClient.providerCatalog());
@@ -1064,6 +1137,16 @@ export function HtmlApp({AcpClient, i18n}) {
         </Tabs.Panel>
         <Tabs.Panel value="app">
           <NetworkSettings tr={tr} packages={tools}/>
+          <section className="settings-block" id="debug-settings">
+            <Switch id="debug-enabled" label={tr('ui.debug.enabled')} checked={!!data.prefs.debug_enabled}
+              onChange={e=>savePreferences({debug_enabled:e.currentTarget.checked})}/>
+            <Select id="debug-level" label={tr('ui.debug.level')} value={data.prefs.debug_level || 'info'}
+              comboboxProps={{withinPortal:false}} allowDeselect={false}
+              data={levels.map(value=>({value,label:tr('ui.debug.'+value)}))}
+              onChange={value=>{if(value)savePreferences({debug_level:value});}}/>
+            <small>{tr('ui.debug.hint')}</small>
+            {debugFailed && <p role="alert">{tr('ui.debug.failed')}</p>}
+          </section>
           {language('language-settings')}{field('settings-appearance')}
           <section className="settings-block"><InfoHeading text={tr('ui.storage.title')} hint={tr('ui.storage.scope')}/>
             <StorageUsage client={data.client} tr={tr} locale={data.prefs.locale}/>
@@ -1101,7 +1184,7 @@ export function HtmlApp({AcpClient, i18n}) {
         const settings=conversation.find(child=>child?.props?.id==='settings');
         children=<>
           {settings&&decorate(settings)}
-          <AppWorkspace key={s.active} workspace={apps} invokeMiniApp={invokeMiniApp} client={data.client} tr={tr} remote={remote} target={target}
+          <AppWorkspace key={s.active} workspace={apps} invokeMiniApp={invokeMiniApp} client={data.client} tr={tr} remote={remote} target={target} snapshot={s} activityLabels={activityLabels}
             composer={options=>decorate(composer,options)}
             composerReady={draftOwner.current===apps.id}
             designerSubmit={designerSubmit}
@@ -1182,7 +1265,7 @@ export function HtmlApp({AcpClient, i18n}) {
       choose={()=>{apps.go('library',{backend:newBackend});setNewBackend(null);}}/>}
     {data.dialog==='capabilities'&&data.client&&s.backend==='local'&&<CapabilityDialog key={s.active} searchTerms={i18n.searchTerms}
       tr={tr} request={settingsRequest} plugins={tools} draft={data.prompt}
-      submit={attachments[s.active]?.length ? null : command=>{
+      submit={listening||attachments[s.active]?.length ? null : command=>{
         if(!canBrowse||ref.current.snapshot?.active!==s.active)return;
         update({prompt:command,dialog:''});
         send();

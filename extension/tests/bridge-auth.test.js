@@ -96,7 +96,7 @@ test('background authorizes before connected and silently drops other origins', 
   };
   try {
     await import('../background.js');
-    const attempt = async (origin, frameId = 0) => {
+    const attempt = async (origin, frameId = 0, diagnostics) => {
       const messages = [];
       let receive, disconnected = false;
       connect({name: 'wasm-agent-plan-v1',
@@ -104,7 +104,7 @@ test('background authorizes before connected and silently drops other origins', 
         onDisconnect: event(() => {}), onMessage: event(fn => { receive = fn; }),
         postMessage: message => messages.push(message),
         disconnect() { disconnected = true; }});
-      receive?.({type: 'probe', payload: {}});
+      receive?.({type: 'probe', payload: {}, diagnostics});
       await flush();
       return {messages, disconnected: () => disconnected};
     };
@@ -129,6 +129,13 @@ test('background authorizes before connected and silently drops other origins', 
       assert.equal(result.disconnected(), false, origin);
     }
 
+    // Only authorized, explicitly opted-in requests can return telemetry.
+    assert.deepEqual((await attempt('https://evil.example',0,1)).messages, []);
+    assert.deepEqual((await attempt('http://localhost:8080',1,1)).messages, []);
+    const traced=(await attempt('http://localhost:8080',0,1)).messages;
+    assert.deepEqual(traced.map(m=>m.type),['connected','diagnostic-v1','result']);
+    assert.deepEqual(traced[1],{type:'diagnostic-v1',stage:'identity-check'});
+    assert.deepEqual((await attempt('http://localhost:8080',0,true)).messages.map(m=>m.type),['connected','result']);
     // A custom loopback origin works only once listed in options.
     assert.deepEqual((await attempt('http://localhost:3000')).messages, []);
     local.appOrigins = ['http://localhost:3000', 'https://agent.example.com'];

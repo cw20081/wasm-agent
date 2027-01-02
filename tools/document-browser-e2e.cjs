@@ -59,7 +59,7 @@ module.exports = async function ({ browser, origin, ready }) {
   const real = process.env.DOCUMENT_REAL_BASE;
   const base = managed ? 'https://inference.example.org/team/v1' : real || 'http://127.0.0.1:18974/v1';
   const model = 'qwen-local';
-  const page = await browser.newPage();
+  const page = await browser.newPage({locale:'zh-TW'});
   const errors = [],
     calls = [];
   page.setDefaultTimeout(30000);
@@ -251,7 +251,7 @@ module.exports = async function ({ browser, origin, ready }) {
       tools: turn.tools?.length || 0,
     });
     if (!real && managed) {
-      const denied = await browser.newPage({ viewport: { width: 390, height: 780 } });
+      const denied = await browser.newPage({locale:'zh-TW', viewport: { width: 390, height: 780 } });
       await denied.goto(origin);
       await ready(denied);
       await denied.click('#create-vault');

@@ -1,7 +1,9 @@
-name: Build and deploy Pages
+name: Test, build and deploy Pages
 
 on:
   push:
+    branches: [main]
+  pull_request:
     branches: [main]
   workflow_dispatch:
 
@@ -9,8 +11,25 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  native-tests:
+    name: Rust native regression tests
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: native-tests
+      - name: Prepare pinned vendor dependencies
+        run: sh tools/setup-vendor.sh
+      - name: Run all native workspace tests
+        run: cargo test --locked --workspace
+
+  build:
+    name: WASM build and browser regression tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -34,31 +53,68 @@ jobs:
           sh tools/build-extension.sh
           python3 tools/build-companion-manifest.py --package-dir "$RUNNER_TEMP"
           python3 tools/build-companion-manifest.py --check
-          node --test extension/tests/bridge-auth.test.js extension/tests/companion-identity.test.js
+      - name: Run companion, frontend and tooling tests
+        run: |
+          node --test --test-concurrency=1 extension/tests/*.test.js tools/tests/*.test.cjs tools/tests/*.test.mjs
+          for test in tools/tests/*.test.py; do python3 "$test"; done
+          python3 tools/check-ui-i18n.py
           node tools/system-one-model-routing-e2e.mjs
-          node --test tools/tests/app-preview.test.mjs
       - name: Test shared Composer against actual WASM
         run: |
           npm install --prefix "$RUNNER_TEMP/composer-dom" --no-save --no-audit --no-fund jsdom@31.3.0
           JSDOM_PACKAGE="$RUNNER_TEMP/composer-dom/node_modules/jsdom/lib/api.js" node tools/app-composer-dom-e2e.mjs
+      - name: Build portable release for E2E
+        working-directory: app
+        run: trunk build --release --dist ./dist-release
+      - name: Install pinned Playwright and Chromium
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser-tests" --no-save --no-audit --no-fund playwright@1.62.1
+          "$RUNNER_TEMP/browser-tests/node_modules/.bin/playwright" install --with-deps chromium
+          echo "PLAYWRIGHT_PACKAGE=$RUNNER_TEMP/browser-tests/node_modules/playwright" >> "$GITHUB_ENV"
+      - name: Install pinned Firefox ESR for the real companion test
+        run: |
+          "$RUNNER_TEMP/browser-tests/node_modules/.bin/playwright" install-deps firefox
+          firefox_version=153.9.0esr
+          url="https://archive.mozilla.org/pub/firefox/releases/$firefox_version/linux-x86_64/en-US/firefox-$firefox_version.tar.xz"
+          curl --fail --location --retry 3 "$url" -o "$RUNNER_TEMP/firefox-esr.tar.xz"
+          echo "59d3245692ab4522bac50a8fe06d55e5783f95fe0bae9416bc93b113d3d8bc99  $RUNNER_TEMP/firefox-esr.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/firefox-esr.tar.xz" -C "$RUNNER_TEMP"
+          echo "FIREFOX_EXECUTABLE=$RUNNER_TEMP/firefox/firefox" >> "$GITHUB_ENV"
+          version=$(node -p 'require("./extension/manifest.json").version')
+          test -f "$RUNNER_TEMP/wasm-agent-companion-$version.xpi"
+          echo "COMPANION_XPI=$RUNNER_TEMP/wasm-agent-companion-$version.xpi" >> "$GITHUB_ENV"
+          echo "CI_REQUIRE_FIREFOX=1" >> "$GITHUB_ENV"
+      - name: Run browser regression tests against the real PWA
+        env:
+          DIST: ${{ github.workspace }}/app/dist-release
+          BACKGROUND_DIST: ${{ github.workspace }}/app/dist-release
+          CI_E2E_OUTPUT: ${{ runner.temp }}/browser-evidence
+        run: bash tools/ci-browser-tests.sh
+      - name: Save E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-regression-evidence
+          path: ${{ runner.temp }}/browser-evidence
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Configure Pages
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         id: pages
         uses: actions/configure-pages@v5
       - name: Build application
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         working-directory: app
         env:
           PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
         run: trunk build --release --public-url "${PAGES_BASE_PATH%/}/" --dist ./dist
       - name: Upload Pages artifact
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v4
         with:
           path: app/dist
-      - name: Build portable release
-        if: github.event_name == 'push'
-        working-directory: app
-        run: trunk build --release --dist ./dist-release
       - name: Package release files
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         # Static zip (web files only, allowlist-verified), Firefox .xpi,
         # Chrome .zip and userscript as separate assets. The script fails
         # if extension/userscript/examples/tools content would ship
@@ -69,15 +125,15 @@ jobs:
             --companion-dir "$RUNNER_TEMP" \
             --out "$RUNNER_TEMP/release-assets"
       - name: Upload release build
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
           name: release-build
           path: ${{ runner.temp }}/release-assets/*
           retention-days: 1
   release:
-    if: github.event_name == 'push'
-    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [build, native-tests]
     outputs:
       tag: ${{ steps.publish.outputs.tag }}
       sign_firefox: ${{ steps.extension.outputs.sign_firefox }}
@@ -124,7 +180,7 @@ jobs:
             gh release create "$tag" "${assets[@]}" --target "$COMMIT_SHA" --prerelease --title "$tag" --generate-notes --notes "$notes"
           fi
   firefox-sign:
-    if: github.event_name == 'push' && needs.release.outputs.sign_firefox == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release.outputs.sign_firefox == 'true'
     needs: [build, release]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -172,7 +228,8 @@ jobs:
           cp "$RUNNER_TEMP"/amo-sign-out/*.xpi "$signed_xpi"
           gh release upload "$RELEASE_TAG" "$signed_xpi" --clobber
   deploy:
-    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [build, native-tests]
     runs-on: ubuntu-latest
     concurrency:
       group: pages
@@ -188,8 +245,8 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v4
   cloudflare:
-    if: github.event_name == 'push'
-    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [build, native-tests]
     runs-on: ubuntu-latest
     permissions:
       contents: read

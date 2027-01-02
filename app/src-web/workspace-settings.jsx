@@ -56,7 +56,7 @@ function useOperation(tr) {
 // Backend validation errors that are not message IDs yet: map the known
 // raw strings (and detail-carrying prefixes) so notices follow the UI
 // language instead of leaking Rust/JS error text.
-function translateError(tr, error) {
+export function translateError(tr, error) {
   const raw = String(error?.message || error);
   const exact = {
     'skill frontmatter 名稱與目錄不符': 'ui.skill.name_mismatch',

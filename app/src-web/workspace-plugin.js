@@ -276,7 +276,7 @@ export async function mountWorkspacePlugin(frame,payload,signal,storage,launchCo
     }
     const guestNet=guestNetChannel && guestNetHandler(network.pkg,(message,transfer)=>{
       guestNetChannel.port1.postMessage(message,transfer || []);
-    });
+    },network.signal);
     const closeGuestNet=()=>{
       guestNet?.close();
       guestNetChannel?.port1.close();

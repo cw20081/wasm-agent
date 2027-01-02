@@ -1,3 +1,4 @@
+import {traceSignal} from './debug-log.mjs';
 // Explicit grants cover only requests issued through this broker. They are not
 // a security boundary for a same-origin, unsandboxed plugin.
 import {isProxySchemeUrl,proxyFetch} from './proxy-scheme.js';
@@ -163,7 +164,7 @@ export async function pluginNetworkFetch(pkg,request,signal,socketOrigins=[]){
   signal?.throwIfAborted();
   const guestId=available?.extensionGuestHttp?'auto':available?.userscriptGuestHttp?'userscript':null;
   if(method==='HEAD' && guestId && globalThis.wasmAgentPlan){
-    const call=globalThis.wasmAgentPlan(guestId,'http',JSON.stringify({route:'guest-http',url:url.href,method,headers:[]}));
+    const call=globalThis.wasmAgentPlan(guestId,'http',JSON.stringify({route:'guest-http',url:url.href,method,headers:[]}),undefined,undefined,traceSignal(signal));
     const cancel=()=>call.cancel?.();
     signal?.addEventListener('abort',cancel,{once:true});
     try {
@@ -176,7 +177,7 @@ export async function pluginNetworkFetch(pkg,request,signal,socketOrigins=[]){
   }
   const providerId=available?.extension?'auto':available?.userscript?'userscript':null;
   if(method!=='HEAD' && providerId && globalThis.wasmAgentPlan){
-    const pending=globalThis.wasmAgentPlan(providerId,'http',JSON.stringify({route:'provider',url:url.href,method,headers,body:body ?? '',stream:true,preserve_status:true}));
+    const pending=globalThis.wasmAgentPlan(providerId,'http',JSON.stringify({route:'provider',url:url.href,method,headers,body:body ?? '',stream:true,preserve_status:true}),undefined,undefined,traceSignal(signal));
     const cancel=()=>pending.cancel?.();signal?.addEventListener('abort',cancel,{once:true});
     try {
       const stream=await pending, chunks=[];let length=0;

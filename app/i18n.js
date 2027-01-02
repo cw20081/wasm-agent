@@ -1,11 +1,13 @@
 // Same gettext-style catalogs embedded by the Rust ui-i18n crate.
 const supported=['zh-Hant','en'];
+// Only the primary browser locale zh-TW selects Traditional Chinese.
+let locale=(navigator.language || '').toLowerCase()==='zh-tw'?'zh-Hant':'en';
+document.documentElement.lang=locale;
 const catalogs=Object.fromEntries(await Promise.all(supported.map(async locale=>{
  const response=await fetch(new URL(`runtime/locales/${locale}.json`,document.baseURI),{cache:'no-cache'});
  if(!response.ok)throw new Error(`Unable to load ${locale} translations: HTTP ${response.status}`);
  return[locale,await response.json()];
 })));
-let locale='zh-Hant';
 const textNodes=[],attributes=[];
 export function t(source,args={}){source=String(source);const catalog=catalogs[locale];const template=Object.hasOwn(catalog,source)?catalog[source]:source;let index=0;return template.replace(/\{([^{}]*)\}/g,(match,key)=>{key=key||String(index++);return Object.hasOwn(args,key)?String(args[key]):match;});}
 export function searchTerms(...keys) {

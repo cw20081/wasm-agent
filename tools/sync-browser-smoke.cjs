@@ -48,7 +48,7 @@ module.exports = async ({ browser, origin, ready, fixture }) => {
       approveIssue = false;
     const create = async () => {
       const fix = fixture(),
-        page = await browser.newPage();
+        page = await browser.newPage({locale:'zh-TW'});
       page.on('pageerror', (e) => console.error(e.message));
       page.on('dialog', (d) => {
         if (d.message().startsWith('GitHub · POST')) {

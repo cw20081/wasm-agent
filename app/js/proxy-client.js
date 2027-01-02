@@ -107,7 +107,7 @@ function warnCompanion(kind, status) {
 // preserves the original promise (including .cancel) when allowed.
 if (typeof globalThis.wasmAgentPlan === 'function' && !globalThis.wasmAgentPlan.__companionGate) {
   const plan = globalThis.wasmAgentPlan;
-  const authorize = (extensionId, operation, json, onDownloadProgress, beforeDispatch, checked = false) => {
+  const authorize = (extensionId, operation, json, onDownloadProgress, beforeDispatch, traceHandle, checked = false) => {
     const kind = extensionId === 'userscript' ? 'userscript' : 'extension';
     const status = companionStatus(kind);
     let capability = null;
@@ -145,7 +145,7 @@ if (typeof globalThis.wasmAgentPlan === 'function' && !globalThis.wasmAgentPlan.
           // Cancel during the probe must stop the operation, not just
           // the (not yet started) inner call.
           if (cancelled) throw Object.assign(new Error('cancelled'), {code:'CANCELLED'});
-          inner = authorize(extensionId, operation, json, onDownloadProgress, beforeDispatch, true);
+          inner = authorize(extensionId, operation, json, onDownloadProgress, beforeDispatch, traceHandle, true);
           return inner;
         });
       pending.cancel = () => { cancelled = true; inner?.cancel?.(); };
@@ -165,10 +165,10 @@ if (typeof globalThis.wasmAgentPlan === 'function' && !globalThis.wasmAgentPlan.
         !globalThis.wasmAgentLocalDevelopment() &&
         globalThis.wasmAgentCompanions?.[kind + 'Detected'])
       warnCompanion(kind, status);
-    return plan(extensionId, operation, json, onDownloadProgress, beforeDispatch);
+    return plan(extensionId, operation, json, onDownloadProgress, beforeDispatch, traceHandle);
   };
-  const gated = (extensionId, operation, json, onDownloadProgress, beforeDispatch) =>
-    authorize(extensionId, operation, json, onDownloadProgress, beforeDispatch);
+  const gated = (extensionId, operation, json, onDownloadProgress, beforeDispatch, traceHandle) =>
+    authorize(extensionId, operation, json, onDownloadProgress, beforeDispatch, traceHandle);
   gated.__companionGate = true;
   globalThis.wasmAgentPlan = gated;
 }
