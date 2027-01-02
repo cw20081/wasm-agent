@@ -195,7 +195,7 @@ try {
  assert.ok(guestMarkup,'real preview must contain the guarded guest');
  const guestSource=guestMarkup.getAttribute('srcdoc');
  const probeScript=new DOMParser().parseFromString(guestSource,'text/html').querySelector('script')?.textContent;
- const probeId=probeScript?.match(/\}\)\("([0-9a-f-]{36})"\)$/i)?.[1];
+ const probeId=probeScript?.match(/\}\)\("([0-9a-f-]{36})",true\)$/i)?.[1];
  assert.ok(probeId,'current preview startup probe');
  // jsdom's outer document is empty (srcdoc unsupported). Provide the
  // child browsing context, without executing or changing the app.

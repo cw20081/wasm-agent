@@ -8,6 +8,7 @@ const bytes = [0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127, 3, 2, 1, 0, 
 const wasm = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(bytes)));
 assert.deepEqual([wasm.exports.inc(), wasm.exports.inc()], [1, 2]);
 const diagnostics=process.env.PLUGIN_DIAGNOSTICS==='1';
+const traceCorrelation=process.env.PLUGIN_TRACE_CORRELATION==='1';
 const html = ('<!doctype html><html><meta charset="utf-8"><body style="font:18px system-ui;padding:18px"><h2>WASM 測試計數器</h2><p>每次按鈕與工具呼叫都增加同一個 WASM global。</p><button id="add">手動計數一次</button>　<output id="value"></output><script>const inst=new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(' + JSON.stringify(bytes) + ')));window.countOne=()=>{const tally=inst.exports.inc();document.getElementById("value").textContent=String(tally);return {tally}};document.getElementById("add").onclick=window.countOne;<\/script></html>').replace('return {tally}',diagnostics
   ? 'if(tally===1)return {tally,stopReason:"user_closed_dialog"};if(tally===2)return {tally:"invalid"};return new Promise(resolve=>setTimeout(()=>resolve({tally}),2000))'
   : 'return {tally}');
@@ -230,11 +231,39 @@ async function allowUntil(text, time = 9e4) {
       done = true;
       return;
     }
+    if(traceCorrelation){
+      await page.click('#settings-toggle');await page.getByRole('tab',{name:'應用程式',exact:true}).click();
+      await page.locator('label[for=debug-enabled]').click();
+      await page.waitForFunction(()=>document.querySelector('#debug-enabled').checked===true);
+      await page.click('#debug-level');await page.getByRole('option',{name:/Trace/}).click();
+      await page.waitForFunction(()=>document.querySelector('#debug-level').value.includes('Trace'));
+      await page.click('#settings-close');
+    }
     await page.fill("#prompt", "委派兩個獨立子任務，各自呼叫同一個 WASM 計數器兩次；主對話在委派前、後也各呼叫一次。只回報實際讀到的數字。");
     if (rec) await sleep(4300);
     await page.click("#send");
     await allowUntil("測試結束。");
     assert(done);
+    if(traceCorrelation){
+      await page.waitForSelector('#send:enabled');await sleep(600);
+      const rows=await page.evaluate(async()=>{
+        let dir=await navigator.storage.getDirectory();
+        for(const part of ['wasm-agent','workspace','.wasm-agent-debug'])dir=await dir.getDirectoryHandle(part);
+        const data=[];for await(const h of dir.values())data.push(...(await(await h.getFile()).text()).trim().split('\n').filter(Boolean).map(JSON.parse));return data;
+      });
+      fs.writeFileSync(out+'/trace-correlation.json',JSON.stringify(rows,null,2));
+      const parent=rows.find(r=>r.component==='session'&&r.operation==='turn'&&r.status==='started');
+      assert(parent);
+      const starts=rows.filter(r=>r.component==='plugin'&&r.status==='started'&&r.job&&r.span);
+      assert.equal(starts.length,4);
+      assert.equal(new Set(starts.map(r=>r.span)).size,4);
+      assert.equal(new Set(starts.map(r=>r.job)).size,2);
+      for(const start of starts){
+        assert.equal(start.correlation,parent.correlation);assert.equal(start.session,parent.session);
+        assert(rows.some(r=>r.component==='plugin'&&r.status==='completed'&&r.span===start.span&&r.job===start.job&&r.correlation===parent.correlation));
+      }
+      log('PASS child host plugin span correlation',starts.length);
+    }
     const three = [seq.A, seq.B, seq.P];
     assert(three.every((x) => x.length === 2));
     if (fixed) assert(three.every((x) => x.join(",") === "1,2"));

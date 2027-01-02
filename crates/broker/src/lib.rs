@@ -30,7 +30,7 @@ mod fetch;
 mod network;
 mod plan;
 #[cfg(target_arch = "wasm32")]
-pub use plan::{browser_bridge, browser_controller_transport};
+pub use plan::{browser_bridge, browser_bridge_traced, browser_controller_transport};
 mod profiles;
 mod remote;
 mod security;

@@ -50,6 +50,7 @@ pub use log::OpfsStore;
 pub use log::{BlobStore, Cipher, MemoryStore, SessionLog};
 pub use provider::{BrokerProvider, MODEL_OUTPUT_LIMIT};
 pub use session::{Agent, Turn, TurnCancelled};
+pub use tokio_util::sync::CancellationToken;
 pub use tools::{
     ApprovalRequest, Approver, AuditSink, BrowserOriginGrants, Decision, FileTools, JavaScript,
     JsToolCaller,

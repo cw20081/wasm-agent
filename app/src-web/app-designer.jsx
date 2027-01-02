@@ -13,7 +13,7 @@ import { draftPath, readDesignPlan } from './project-diagrams.mjs';
 import { stateScript } from './app-shelf.mjs';
 import { previewDocument, previewWrapper } from './preview.mjs';
 
-import { startupProbe, startupResult } from './design-validation.mjs';
+import { startupProbe, startupResult, startupLaunchAllowed } from './design-validation.mjs';
 import { instructions, prepareDesign } from './app-design.mjs';
 
 function visibleAnswer(answer, fallback) {
@@ -40,8 +40,12 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
   const [check, setCheck] = useState(null);
   const [attempt, setAttempt] = useState(0);
   const bootstrap = stateScript(null, false, true) + projectScript({ ...config, preview: true }, true);
-  const probe = React.useMemo(() => project && startupProbe(bootstrap), [project, bootstrap, attempt]);
+  const probe = React.useMemo(() => project && startupProbe(bootstrap, true), [project, bootstrap, attempt]);
   const result = probe && check?.probe === probe ? check : null;
+  const [testCheck, setTestCheck] = useState(null);
+  const [ack, setAck] = useState(null);
+  const revisionTest = testCheck?.files === project?.files ? testCheck : null;
+  const currentTest = revisionTest && { kind: revisionTest.probe === probe ? revisionTest.kind : null, failed: revisionTest.failed };
   const issue = result && result.kind !== 'ready' ? result : null;
   useLayoutEffect(() => {
     if (!probe) return;
@@ -214,7 +218,7 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
     consumeStart?.();
     sendDraft();
   },[startRequested,disabled,message]);
-  const canLaunch = !disabled && !!design.latest && (result?.kind === 'ready' || result?.kind === 'runtime');
+  const canLaunch = !disabled && !!design.latest && startupLaunchAllowed(result, currentTest, ack === probe);
   async function openRun() {
     if (!canLaunch) return;
     setLaunching(true);
@@ -257,7 +261,16 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
         <button
           className="design-test"
           disabled={disabled || !project}
-          onClick={() => setTesting({ test: true, project, origin: current?.path, client, config })}
+          onClick={() => {
+            setTestCheck(previous => ({ files: project.files, probe, kind: null,
+              failed: previous?.files === project.files && previous.failed }));
+            setTesting({ test: true, project, origin: current?.path, client, config,
+              startup: value => setTestCheck(previous => previous?.files !== project.files || previous?.probe !== probe
+                ? previous
+                : { files: project.files, probe, kind: value.kind, failed: value.kind === 'ready' ? false :
+                    value.kind === 'pending' ? previous.failed : true }),
+            });
+          }}
         >
           {t('test')}
         </button>
@@ -291,13 +304,17 @@ export function AppDesigner({ client, tr, design, persist, config, launch, close
             <MessageActivity details={activity.unassigned} labels={activityLabels} tr={tr}/>
             {busy && <p role="status">{t('discussing')}</p>}
             {error && <p role="alert">{error}</p>}
+            {!busy && project?.files === current?.files && currentTest?.failed && (
+              <p role="alert" className="design-test-error">{t('testStartupFailed')}</p>
+            )}
             {!busy && project?.files === current?.files && issue && (
               <div role="alert" className="design-script-error">
                 {issue.kind === 'timeout' ? <>
                   {t('checkTimeout')}{' '}
                   <button disabled={disabled} onClick={() => setAttempt(n => n + 1)}>{t('recheck')}</button>
                 </> : <>
-                  {issue.kind === 'syntax' ? t('syntaxError') : t('runtimeError')}{' '}
+                  {issue.kind === 'syntax' ? t('syntaxError') : issue.kind === 'unavailable' ? t('previewUnavailable') : t('runtimeError')}{' '}
+                  {issue.kind === 'unavailable' && <button disabled={disabled || currentTest?.failed || ack === probe} onClick={() => setAck(probe)}>{t('ackPreviewUnavailable')}</button>}{' '}
                   {!!issue.line && tr('ui.project.previewLine', {line: issue.line})}{' '}
                   <button disabled={disabled || !!message.trim()} onClick={() => {
                     if (message.trim()) return;

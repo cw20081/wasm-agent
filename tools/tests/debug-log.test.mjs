@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {createDebugLog,appendBatch,debugLog} from '../../app/src-web/debug-log.mjs';
+import {createDebugLog,appendBatch,debugLog,traceSignal,inheritTraceSignal} from '../../app/src-web/debug-log.mjs';
 import {createPluginCalls,runPluginRequest} from '../../app/src-web/plugin-calls.mjs';
 
 function files() {
@@ -205,4 +205,45 @@ test('plugin abort wins over a late successful guest result',async t=>{
   })),/cancelled/);
   await wait();
   assert.deepEqual(rows().filter(r=>r.component==='plugin').map(r=>r.status),['started','cancelled']);
+});
+
+
+test('host scopes join exact turn and separate child and voice invocations',async t=>{
+ const log=setup(t),{dir,rows}=files();
+ log.attach(()=>dir,()=>{},'trace');
+ const end=log.start('session','parent',null,true);
+ const turn=log.capture('parent'), ctl=new AbortController(), second=new AbortController();
+ const a=log.hostScope('plugin',turn,'child-a',ctl.signal);
+ const b=log.hostScope('plugin',turn,'child-b',second.signal);
+ const hop=inheritTraceSignal(new AbortController().signal,ctl.signal);
+ log.bridge('extension','http',traceSignal(hop))('completed');
+ const voice=new AbortController();
+ const finish=log.hostScope('tts',undefined,null,voice.signal);
+ log.bridge('userscript','http',traceSignal(voice.signal))('completed');
+ a();b();finish();end();await wait();
+ const result=rows();
+ const parent=result.find(r=>r.operation==='turn'&&r.status==='started');
+ const plugins=result.filter(r=>r.component==='plugin'&&r.status==='started');
+ assert.equal(plugins.length,2);assert.notEqual(plugins[0].span,plugins[1].span);
+ assert.notEqual(plugins[0].job,plugins[1].job);
+ assert(plugins.every(r=>r.session===parent.session&&r.correlation===parent.correlation));
+ const bridge=result.find(r=>r.component==='extension');
+ assert.equal(bridge.correlation,parent.correlation);assert.equal(bridge.job,plugins[0].job);
+ const tts=result.find(r=>r.component==='tts');
+ assert.notEqual(tts.correlation,parent.correlation);
+ assert.equal(result.find(r=>r.component==='userscript').correlation,tts.correlation);
+ assert(!JSON.stringify(result).includes(turn));
+});
+
+test('browser delayed handshake cannot adopt current or replacement turn',async t=>{
+ const log=setup(t),{dir,rows}=files();log.attach(()=>dir,()=>{},'trace');
+ const loose=log.bridge('extension','browser');
+ const old=log.start('session','one',null,true);
+ const exact=log.bridge('extension','browser',log.capture('one'));
+ old();const later=log.start('session','one',null,true);
+ loose.bindIds('one');loose('completed');exact.bindIds('one');exact('completed');later();await wait();
+ const r=rows(), turns=r.filter(x=>x.operation==='turn'&&x.status==='started');
+ const end=r.filter(x=>x.component==='extension'&&x.status==='completed');
+ assert(end[0].correlation!==turns[0].correlation&&end[0].correlation!==turns[1].correlation);
+ assert.equal(end[1].correlation,turns[0].correlation);
 });

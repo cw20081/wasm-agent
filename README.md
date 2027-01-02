@@ -45,7 +45,11 @@ or subscription is required. Per-scenario logs and screenshots are retained
 as an Actions artifact for seven days. A failed test blocks the workflow's
 release and deployment jobs; PR runs never publish releases or deploy Pages.
 Live model quality, physical microphone, signed-store installation and external
-service integration remain separate opt-in tests.
+service integration remain separate opt-in tests. CI also installs the actual
+candidate Firefox ESR extension; the userscript lane uses a GM-XHR shim.
+To prevent merging a failing PR, configure the repository's main branch ruleset
+with required checks `Rust native regression tests` and `WASM build and browser regression tests`;
+workflow deployment gating alone does not enforce a merge requirement.
 
 ## Get started
 

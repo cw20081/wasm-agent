@@ -34,7 +34,7 @@ extension 封包。完整清單見[限制](docs/wiki/limitations.md)。
 
 ## 自動化測試（CI）
 
-目標為 `main` 的 PR 會由 GitHub Actions 執行 Rust 原生測試、JS/Python 測試、語系檢查與實際 WASM/PWA 瀏覽器回歸測試。瀏覽器測試使用本機模擬供應商、虛擬音訊與 companion 測試環境，不會耗用 LLM 訂閱或付費 API 額度。各情境的記錄與截圖保留七天；測試失敗將阻止工作流程的發版及部署工作。PR 本身不會發版或部署 Pages。真實模型品質、實體麥克風、商店簽章安裝、外部服務整合仍需另外測試。
+目標為 `main` 的 PR 會由 GitHub Actions 執行 Rust 原生測試、JS/Python 測試、語系檢查與實際 WASM/PWA 瀏覽器回歸測試。瀏覽器測試使用本機模擬供應商、虛擬音訊與 companion 測試環境，不會耗用 LLM 訂閱或付費 API 額度。各情境的記錄與截圖保留七天；測試失敗將阻止工作流程的發版及部署工作。PR 本身不會發版或部署 Pages。真實模型品質、實體麥克風、商店簽章安裝、外部服務整合仍需另外測試。CI 也安裝實際 Firefox ESR 候選擴充套件；Userscript 測試則使用 GM-XHR 模擬介面。若要禁止合併測試失敗的 PR，應在 main 的 ruleset 將 `Rust native regression tests` 和 `WASM build and browser regression tests` 設為必要檢查；工作流程的部署門檻不會自動阻止合併。
 
 ## 開始使用
 

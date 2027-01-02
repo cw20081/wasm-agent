@@ -53,7 +53,7 @@ test('real userscript bundle and page bridge: stages across private request port
 test('workspace switch, level changes, repeated or foreign diagnostic codes never corrupt another request',async t=>{
   lock(t);const a=workspace(),b=workspace(),log=createDebugLog();log.attach(()=>a.root,()=>{},'trace');
   const end=log.start('session','private-session',null,true);
-  const req=log.bridge('extension','browser');req.bindIds('private-session');req('connected');
+  const req=log.bridge('extension','browser',log.capture('private-session'));req.bindIds('private-session');req('connected');
   req.step('http-response');req.step('private-stage');req.step('browser-dispatch');req.step('browser-dispatch');
   await pause();
   const rows=a.rows();const step=rows.filter(r=>r.operation==='browser-dispatch');

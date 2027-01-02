@@ -19,6 +19,12 @@ const reasons = new Set(['length','max_tokens','max_turns','cancelled','refusal'
 const limit = 65536;
 const signature = '{"schema":"wasm-agent.debug.1",';
 const noop = () => {};
+// Host-only association. Entries are never serialized, sent to guest code,
+// or inferred from a visible conversation.
+const signalScopes=new WeakMap();
+export function bindTraceSignal(signal,handle){if(signal && handle!==undefined)signalScopes.set(signal,handle);return signal;}
+export function traceSignal(signal){return signalScopes.get(signal);}
+export function inheritTraceSignal(signal,source){return bindTraceSignal(signal,traceSignal(source));}
 const uid = () => crypto.randomUUID();
 
 // Serialize across tabs as well as within one UI. Never enumerate or delete
@@ -58,7 +64,7 @@ export async function appendBatch(root, lines, current) {
 
 export function createDebugLog() {
   let owner, threshold, scheduled = false, dropped=0, droppedPriority=0;
-  const pending = [], sessions = new Map(), jobs = new Map(), turns = new Map(), recentTurns = new Map(), tools = new Map();
+  const pending = [], sessions = new Map(), jobs = new Map(), turns = new Map(), recentTurns = new Map(), tools = new Map(), scopes = new Map();
   function alias(ids, id) {
     if (typeof id !== 'string' || !id || id.length>512) return;
     if (!ids.has(id)) {
@@ -70,7 +76,7 @@ export function createDebugLog() {
   function detach() {
     owner = null;
     pending.length = 0; dropped=0; droppedPriority=0;
-    sessions.clear(); jobs.clear(); turns.clear(); recentTurns.clear(); tools.clear();
+    sessions.clear(); jobs.clear(); turns.clear(); recentTurns.clear(); tools.clear(); scopes.clear();
   }
   function attach(resolve, notify, level) {
     detach();
@@ -252,7 +258,29 @@ export function createDebugLog() {
   // this attached workspace can resolve it. Never guess the visible tab.
   function capture(session) { return turns.get(session)?.handle || ''; }
   function resolve(handle) {
-    if(owner && handle) for(const turn of turns.values()) if(turn.handle===handle)return turn;
+    if(owner && handle) {if(scopes.has(handle))return scopes.get(handle);for(const turn of turns.values()) if(turn.handle===handle)return turn;}
+  }
+  function hostScope(component,handle,job,signal) {
+    if(!owner){bindTraceSignal(signal,'');return noop;}
+    const turn=resolve(handle);
+    if(handle!==undefined && !turn){bindTraceSignal(signal,'');return noop;}
+    const ctx=turn?{...turn,start:performance.now(),job:alias(jobs,job)||turn.job}:context(job,job);
+    ctx.span=uid();
+    const token=uid();
+    if(scopes.size>=256)scopes.delete(scopes.keys().next().value);
+    scopes.set(token,ctx);bindTraceSignal(signal,token);
+    record(ctx,component,'started','debug',component);
+    let done=false;
+    return (status='completed',reason)=>{
+      if(done)return;done=true;scopes.delete(token);
+      record(ctx,component,status,status==='failed'?'error':status==='cancelled'?'warn':'info',component,reason);
+    };
+  }
+  async function hostRun(component,handle,job,signal,work){
+    const end=hostScope(component,handle,job,signal);
+    try{const result=await work();end();return result;}
+    catch(e){const message=String(e?.message||'');const cancelled=e?.name==='AbortError'||message==='ui.tools.cancelled';
+      end(cancelled?'cancelled':'failed',cancelled?'cancelled':message==='ui.tools.timeout'?'timeout':'error');throw e;}
   }
   function rpc(handle,operation) {
     const turn=resolve(handle);
@@ -285,8 +313,8 @@ export function createDebugLog() {
     emit.bindIds=(session,job)=>{
       if (!owner || owner!==ctx.owner) return;
       if (operation==='browser' && typeof session==='string') {
-        ctx.session=alias(sessions,session);
-        if (turns.has(session)) ctx.correlation=turns.get(session).correlation;
+        // Delayed browser handshakes must not adopt a newer turn.
+        if (!turn) ctx.session=alias(sessions,session);
       }
       if (operation==='background-job') ctx.job=alias(jobs,job);
     };
@@ -299,6 +327,6 @@ export function createDebugLog() {
     record(ctx,kind,'started','trace',op);
     return emit;
   }
-  return {attach,detach,setLevel,event,start,run,frame,bridge,capture,rpc};
+  return {attach,detach,setLevel,event,start,run,frame,bridge,capture,rpc,hostScope,hostRun};
 }
 export const debugLog = createDebugLog();

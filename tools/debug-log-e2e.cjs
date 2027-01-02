@@ -29,6 +29,7 @@ const server=http.createServer(async(req,res)=>{
   fs.createReadStream(file).pipe(res);
 });
 async function workspace(pad=false) {
+  return navigator.locks.request('wasm-agent/debug-log',async()=>{
   let dir=await navigator.storage.getDirectory();
   const files=[];
   try {
@@ -47,6 +48,7 @@ async function workspace(pad=false) {
     files.push({name,size:file.size,text});
   }
   return files.sort((a,b)=>a.name.localeCompare(b.name));
+  });
 }
 (async()=>{
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -154,6 +156,15 @@ async function workspace(pad=false) {
       return;
     }
     await send();
+    const beforeReadOnly=(await read()).length;
+    await page.click('#settings-toggle');
+    await page.getByRole('tab',{name:'代理',exact:true}).click();
+    await page.locator('label[for=read-only], label:has(#read-only)').first().click();
+    await page.waitForFunction(()=>document.querySelector('#read-only')?.checked===true);
+    await close();
+    await send();
+    assert((await read()).length>beforeReadOnly,'Opt-in host diagnostics remain active in an agent read-only session');
+    console.log('PASS agent readonly leaves opt-in host diagnostics enabled');
     await page.click('#new-session');await page.click('.session-ordinary');
     await page.waitForSelector('#mode:enabled');
     await page.waitForFunction(()=>!document.querySelector('#history')?.textContent.includes('PRIVATE_RESPONSE'));
@@ -200,4 +211,4 @@ async function workspace(pad=false) {
     console.log('PASS disabled keeps workspace bytes unchanged');
   }catch(e){if(safe)await shot('failure');throw e;}
   finally{await browser.close();}
-})().catch(e=>{console.error(e.message.slice(0,400));process.exitCode=1}).finally(()=>{server.close();server.closeAllConnections()});
+})().catch(e=>{console.error(e.stack||e.message);process.exitCode=1}).finally(()=>{server.close();server.closeAllConnections()});

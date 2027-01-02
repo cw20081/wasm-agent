@@ -597,6 +597,11 @@ pub async fn browser_bridge(
     transport: &str,
     payload: &serde_json::Value,
 ) -> Result<serde_json::Value, BrokerError> {
+    browser_bridge_traced(transport,payload,None).await
+}
+
+#[cfg(target_arch = "wasm32")]
+pub async fn browser_bridge_traced(transport: &str, payload: &serde_json::Value, trace: Option<&crate::RequestTrace>) -> Result<serde_json::Value,BrokerError> {
     let id = match transport {
         "extension" => "auto",
         "userscript" => "userscript",
@@ -620,7 +625,7 @@ pub async fn browser_bridge(
             object.insert("window_options".into(), settings);
         }
     }
-    let result = bridge(id, "browser", &payload).await?;
+    let result = bridge_traced(id, "browser", &payload, trace).await?;
     let text = result
         .as_string()
         .ok_or(BrokerError::Corrupt("browser result"))?;

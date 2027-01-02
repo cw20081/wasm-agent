@@ -8,9 +8,11 @@ import { stateScript, decodeState } from './app-shelf.mjs';
 import { AppSpeech } from './app-voice.jsx';
 import { appVoiceScript } from './app-voice.mjs';
 import { SaveSheet } from './app-shelf.jsx';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { appFrameMessage, previewDocument, previewWrapper } from './preview.mjs';
+
+import { startupProbe, startupResult } from './design-validation.mjs';
 
 function download(source, filename) {
   const url = URL.createObjectURL(new Blob([source], { type: 'text/html;charset=utf-8' }));
@@ -133,6 +135,25 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
   const bootstrap = stateScript(seed, !!run, sandboxEnabled) +
     (voiceEnabled ? appVoiceScript(sandboxEnabled, voiceToken) : '') +
     (interactive ? projectScript(app.config || {}, sandboxEnabled) : '');
+  const startup = React.useMemo(() => app.test && app.startup && source && sandboxEnabled && !output
+    ? startupProbe(bootstrap) : null, [app, source, bootstrap, version, sandboxEnabled, output]);
+  useLayoutEffect(() => {
+    if (!app.startup) return;
+    app.startup({kind:'pending'});
+    if (!startup) return;
+    let complete = false;
+    const finish = value => {
+      if (complete) return;
+      complete = true;
+      clearTimeout(timer);
+      window.removeEventListener('message', receive);
+      app.startup(value);
+    };
+    const receive = event => { const value = startupResult(event, frame.current, startup); if (value) finish(value); };
+    const timer = setTimeout(() => finish({kind:'timeout'}), 15000);
+    window.addEventListener('message', receive);
+    return () => { clearTimeout(timer); window.removeEventListener('message', receive); };
+  }, [startup, app]);
   useEffect(() => {
     if (!run || !source) return;
     const change = (event) => {
@@ -306,11 +327,11 @@ export function AppWindow({ app, title, tr, close, revise, edit, chat }) {
         <>
           <iframe
             ref={frame}
-            key={version + ':' + !!output + ':' + sandboxEnabled}
+            key={version + ':' + !!output + ':' + sandboxEnabled + ':' + (startup?.id || '')}
             referrerPolicy="no-referrer"
             title={title}
             hidden={code || plan}
-            srcDoc={sandboxEnabled ? previewWrapper(previewDocument(source, bootstrap),title) : previewDocument(source, bootstrap, false)}
+            srcDoc={sandboxEnabled ? previewWrapper(previewDocument(source, startup?.script || bootstrap),title) : previewDocument(source, bootstrap, false)}
           />
           {voiceEnabled && (
             <AppSpeech frame={frame} client={app.client} token={voiceToken} tr={tr} sandboxEnabled={sandboxEnabled}

@@ -7,7 +7,7 @@ import {guestRequest} from '../../extension/guest-http.js';
 
 const source=await fs.readFile(new URL('../../app/js/chatgpt-plan.js',import.meta.url),'utf8');
 function fixture({kind='extension',status='native',beforeConnect,probeHook}={}) {
-  const calls=[],connections=[],probes=[];
+  const calls=[],connections=[],probes=[],traceEvents=[];
   let cancelled=0;
   const portReply=kind==='userscript'?[{done:true,bytes:[0,255,11]}]:
     [{done:false,bytes:[0,255]},{done:false,bytes:[11]},{done:true,bytes:[]}];
@@ -15,6 +15,8 @@ function fixture({kind='extension',status='native',beforeConnect,probeHook}={}) 
     btoa,clearTimeout,clearInterval,setTimeout,setInterval,location:{origin:'https://host.invalid'},
     document:{documentElement:{lang:'en'}}};
   scope.window=scope;
+  scope.wasmAgentTraceSignal=()=>'private-voice-scope';
+  scope.wasmAgentDebugBridge=(kind,operation,trace)=>{traceEvents.push({kind,operation,trace});return ()=>{};};
   scope.wasmAgentCompanionAllows=()=>true;
   scope.wasmAgentProbeCompanion=async (k,fresh)=>{
     probes.push([k,fresh]);await probeHook?.();
@@ -33,7 +35,7 @@ function fixture({kind='extension',status='native',beforeConnect,probeHook}={}) 
   };
   vm.runInNewContext(source,scope);
   return {call:(req,signal,check=()=>true)=>scope.wasmAgentVoiceCompanionFetch(kind,req,signal,check),
-    calls,connections,probes,cancelled:()=>cancelled};
+    calls,connections,probes,traceEvents,cancelled:()=>cancelled};
 }
 function req(body,headers){return new Request('https://voice.invalid/recognize',{method:'POST',body,headers});}
 for(const kind of ['extension','userscript']) test(kind+' binary STT + last nonempty audio chunk',async()=>{
@@ -44,6 +46,8 @@ for(const kind of ['extension','userscript']) test(kind+' binary STT + last none
   assert.deepEqual([...new Uint8Array(await res.arrayBuffer())],[0,255,11]);
   assert.deepEqual(f.probes,[[kind,true]]);assert.equal(f.calls.length,1);
   assert.equal(f.connections[0].extensionId,kind==='extension'?'auto':'userscript');
+  assert(f.traceEvents.some(x=>x.operation==='http'&&x.trace==='private-voice-scope'));
+  assert(!JSON.stringify(f.calls).includes('private-voice-scope'));
   const payload=f.calls[0];assert.equal(payload.route,'guest-http');assert.equal(payload.registryRead,undefined);
   // Decode with the actual extension request validator, preserving FormData boundary.
   const converted=guestRequest(payload);assert.equal(converted.headers.get('authorization'),'Bearer fixture');

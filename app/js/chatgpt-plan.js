@@ -193,7 +193,7 @@ window.wasmAgentVoiceCompanionFetch = async (kind, request, signal, stillCurrent
   check();
   const call=window.wasmAgentPlan(kind==='extension'?'auto':kind,'http',JSON.stringify({
     route:'guest-http',url:request.url,method:'POST',headers:[...request.headers],bodyB64:btoa(binary)
-  }),undefined,check);
+  }),undefined,check,globalThis.wasmAgentTraceSignal?.(signal));
   const abort=()=>call.cancel?.();
   const close=()=>{signal.removeEventListener('abort',abort);abort();};
   signal.addEventListener('abort',abort,{once:true});

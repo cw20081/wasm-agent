@@ -136,16 +136,19 @@ module.exports = ({tc, tally, log, out}) => {
     assert(!/s-[a-f0-9]{32}/.test(serialized));
     fs.writeFileSync(path.join(out,'diagnostics.json'),JSON.stringify(rows,null,2));
     // Host plugin invocations, distinct from ACP tool spans.
-    const records=rows.filter(r=>r.component==='plugin' && !r.span);
+    const parent=rows.find(r=>r.component==='session'&&r.operation==='turn'&&r.status==='started');
+    assert(parent);
+    const records=rows.filter(r=>r.component==='plugin' && r.span && r.job);
     const starts=records.filter(r=>r.status==='started');
     log('child-plugin-log',{entries:records.length,starts:starts.length,
       withSession:starts.filter(r=>r.session).length,jobs:new Set(starts.map(r=>r.job).filter(Boolean)).size});
     assert.equal(starts.length,4);
-    assert(starts.every(r=>r.job),'Plugin dispatches need a stable anonymous child job ID');
+    assert(starts.every(r=>r.job && r.session===parent.session && r.correlation===parent.correlation),'Plugin dispatches need exact parent turn and stable anonymous child job ID');
+    assert.equal(new Set(starts.map(r=>r.span)).size,4);
     const jobs = new Set(starts.map(r=>r.job));
     assert.deepEqual([...jobs].map(job=>starts.filter(r=>r.job===job).length).sort(),[1,1,2]);
     for(const start of starts) {
-      const end=records.filter(r=>r.correlation===start.correlation&&r.status==='completed');
+      const end=records.filter(r=>r.span===start.span&&r.correlation===start.correlation&&r.status==='completed');
       assert.equal(end.length,1);
       assert.equal(end[0].job,start.job);
     }

@@ -1349,6 +1349,7 @@ impl Agent {
                     )));
                 }
                 Ok(rules) => {
+                if cancel.is_cancelled() { return Err(TurnCancelled.into()); }
                 // Dispatch constraints cover more rules than the context
                 // summary cap, so a 4th relevant rule still protects inputs.
                 let relevant = crate::optimize::constraint_rules(&rules, text, 20);
@@ -1375,7 +1376,14 @@ impl Agent {
                     } else if rule.has_script && self.tools.has_javascript() {
                         match crate::recipes::prepare_script(fs.as_ref(), &rule.path, "").await {
                             Ok(Some(script)) => {
-                                let outcome = self.run_javascript(&script.code, &script.input).await;
+                                let stop = std::pin::pin!(cancel.cancelled());
+                                let work = std::pin::pin!(self.run_javascript(&script.code, &script.input));
+                                let outcome = match futures::future::select(stop, work).await {
+                                    // No task-plan operation has started yet; drop the
+                                    // pending script immediately instead of awaiting cleanup.
+                                    futures::future::Either::Left(_) => return Err(TurnCancelled.into()),
+                                    futures::future::Either::Right((result, _)) => result,
+                                };
                                 note = Some(match outcome {
                                     Ok(result) => format!(
                                         "已定義規則 {} 高度符合本次請求（相關性 {score}），系統已自動執行其程式化步驟（每次工具呼叫仍走一般授權派發）。結果：{result}\n請依此結果回覆使用者，不要重做相同步驟。",
@@ -1404,6 +1412,7 @@ impl Agent {
             }
         }
 
+        if cancel.is_cancelled() { return Err(TurnCancelled.into()); }
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut router = crate::system_one::TurnProvider::new(
             self.provider.clone(), self.provider.backend(), text, &turn_id, !plan, self.tools.clone(), tx.clone(),
@@ -1411,6 +1420,7 @@ impl Agent {
         if let Some(scope)=preference_scope{
             router.preferences=self.services.preferences(text,scope).await.unwrap_or_default();
         }
+        if cancel.is_cancelled() { return Err(TurnCancelled.into()); }
         let router=Arc::new(router);
         if self.reviews_for_user() && preference_scope.is_some() && !plan {
             self.tools.set_reviewer(Some(Arc::new(crate::reviewer::Reviewer{
@@ -1429,9 +1439,16 @@ impl Agent {
         }
         self.delegations.plan.plan_events(Some(tx.clone()));
         let _plan_scope = PlanScope(&self.delegations.plan);
-        if !plan && router.decision.enabled().await {
-            self.tools.set_decision_run(Some(router.decision.clone()));
+        if !plan {
+            let stop = std::pin::pin!(cancel.cancelled());
+            let work = std::pin::pin!(router.decision.enabled());
+            match futures::future::select(stop, work).await {
+                futures::future::Either::Left(_) => return Err(TurnCancelled.into()),
+                futures::future::Either::Right((true, _)) => self.tools.set_decision_run(Some(router.decision.clone())),
+                futures::future::Either::Right((false, _)) => {}
+            }
         }
+        if cancel.is_cancelled() { return Err(TurnCancelled.into()); }
         let inference = InferenceRunner::<Session, Effect>::new(
             router.clone() as Arc<dyn Provider>,
             self.provider.effective_model_config(&self.model),
@@ -1668,6 +1685,60 @@ mod tests {
         });
         assert!(next.unwrap_err().downcast_ref::<TurnCancelled>().is_some());
     }
+    #[tokio::test]
+    async fn cancellation_drops_standing_rule_script_before_model_dispatch() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct WaitingJs {
+            started: Arc<tokio::sync::Notify>,
+            dropped: Arc<AtomicBool>,
+        }
+        struct Dropped(Arc<AtomicBool>);
+        impl Drop for Dropped {
+            fn drop(&mut self) { self.0.store(true, Ordering::SeqCst); }
+        }
+        #[async_trait]
+        impl crate::JavaScript for WaitingJs {
+            async fn run(&self, _: &str, _: &Value, _: Option<Arc<dyn crate::JsToolCaller>>) -> Result<String, String> {
+                let _dropped = Dropped(self.dropped.clone());
+                self.started.notify_one();
+                futures::future::pending().await
+            }
+        }
+        let mock = Mock::new();
+        let fs = Arc::new(crate::MemFs::default());
+        let phrase = "compare monthly prices calculate summary";
+        let yaml = "title: Price comparison\ndescription: compare\nprompt: |-\n  ```javascript\n  return {ok: true};\n  ```\n";
+        fs.write(".goose/recipes/auto-prices.yaml", yaml).await.unwrap();
+        fs.write(crate::optimize::ENABLED_PATH, &json!({
+            "auto-prices": {"sha256":crate::optimize::sha256_hex(yaml),"intents":[phrase]}
+        }).to_string()).await.unwrap();
+        let rules = crate::optimize::load_enabled_rules(fs.as_ref()).await.unwrap();
+        assert_eq!(rules.len(), 1);
+        assert!(rules[0].relevance(phrase) >= crate::optimize::STRONG_SCORE);
+        assert!(rules[0].auto_run_block(phrase).is_none());
+        let (agent, _) = Agent::open(mock.clone(), Arc::new(FakeCipher),
+            Arc::new(MemoryStore::default()), fs, "m", "cancel-rule").await;
+        agent.set_mode(crate::GooseMode::Auto);
+        let started = Arc::new(tokio::sync::Notify::new());
+        let dropped = Arc::new(AtomicBool::new(false));
+        agent.set_javascript(Arc::new(WaitingJs { started: started.clone(), dropped: dropped.clone() }));
+        let send = std::pin::pin!(agent.send(phrase));
+        let pending = std::pin::pin!(started.notified());
+        let result = match futures::future::select(send, pending).await {
+            futures::future::Either::Left((result, _)) => panic!("standing rule did not enter its script (success={})", result.is_ok()),
+            futures::future::Either::Right(((), remaining)) => {
+                assert!(agent.cancel());
+                remaining.await
+            }
+        };
+        assert!(result.unwrap_err().downcast_ref::<TurnCancelled>().is_some());
+        assert!(dropped.load(Ordering::SeqCst));
+        assert!(mock.seen.lock().unwrap().is_empty());
+        assert!(!agent.cancel());
+        agent.clear_javascript();
+        assert!(agent.send("hello").await.is_ok());
+    }
+
     use crate::LineStream;
     use crate::MemoryStore;
     use crate::log::test_support::FakeCipher;

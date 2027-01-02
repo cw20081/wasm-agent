@@ -1,6 +1,6 @@
 import {isModelOutputLimit} from './designer-activity.mjs';
 import {AppWorkspace,SessionChoice,useAppWorkspace} from './app-workspace.jsx';
-import {debugLog, levels} from './debug-log.mjs';
+import {debugLog, levels,traceSignal} from './debug-log.mjs';
 import {workspaceRoot} from './plugin-inspect.js';
 import {removeRun} from './app-session.mjs';
 import {taskPrompt} from './task-skills.js';
@@ -288,10 +288,12 @@ export function HtmlApp({AcpClient, i18n}) {
     globalThis.wasmAgentDebugBridge=debugLog.bridge;
     globalThis.wasmAgentTraceCapture=debugLog.capture;
     globalThis.wasmAgentTraceRpc=debugLog.rpc;
+    globalThis.wasmAgentTraceSignal=traceSignal;
     return ()=>{
       delete globalThis.wasmAgentDebugBridge;
       delete globalThis.wasmAgentTraceCapture;
       delete globalThis.wasmAgentTraceRpc;
+      delete globalThis.wasmAgentTraceSignal;
       detach();
     };
   },[data.client,data.workspaceEpoch,data.prefs.debug_enabled]);
@@ -366,9 +368,7 @@ export function HtmlApp({AcpClient, i18n}) {
     const text=lane==='tts'?stripMarkdown(raw):'';
     if(!client || lane==='tts'&&!text)return;
     const ctl=new AbortController(),job={lane,cancel:()=>ctl.abort()};
-    const finishVoice=debugLog.start(lane,id);
     const done=e=>{
-      finishVoice(!e?'completed':e.name==='AbortError'?'cancelled':'failed');
       if(voiceJob.current!==job)return;
       voiceJob.current=null;setListening(false);setSpeaking(false);
       if(!e||e.name==='AbortError'||ref.current.client!==client)return;

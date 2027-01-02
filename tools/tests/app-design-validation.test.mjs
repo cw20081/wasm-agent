@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
-import {startupProbe, startupResult} from '../../app/src-web/design-validation.mjs';
+import {startupProbe, startupResult, startupLaunchAllowed} from '../../app/src-web/design-validation.mjs';
 
 test('startup report is scoped to one opaque guest and carries no guest strings', t => {
   const previous = globalThis.location;
@@ -23,31 +23,59 @@ test('startup report is scoped to one opaque guest and carries no guest strings'
     assert.equal(startupResult({...event,data:{...data,...bad}},frame,probe),null);
 });
 
-function runProbe(failures) {
-  const probe = startupProbe('');
-  let observer, ready, result;
+function runProbe(failures, rejections = []) {
+  const probe = startupProbe('', true);
+  let ready, timer, result;
   class ErrorEvent {}
+  class PromiseRejectionEvent {}
+  const handlers = new Map();
   const window = {
-    addEventListener(name, handler) { assert.equal(name,'error'); observer=handler; },
-    removeEventListener(name, handler) { assert.equal(handler,observer); observer=null; },
+    addEventListener(name, handler) { handlers.set(name,handler); },
+    removeEventListener(name, handler) { assert.equal(handler,handlers.get(name)); handlers.delete(name); },
+    setTimeout(cb, ms) { assert.equal(ms,500); timer=cb; },
   };
   const document = {
     addEventListener(name, handler) { assert.equal(name,'DOMContentLoaded'); ready=handler; },
   };
   const parent = {parent:{postMessage(data){result=structuredClone(data);}}};
-  vm.runInNewContext(probe.script.slice(8,-9),{window,document,parent,ErrorEvent,SyntaxError});
+  vm.runInNewContext(probe.script.slice(8,-9),{window,document,parent,ErrorEvent,SyntaxError,PromiseRejectionEvent});
+  const mark = window.__wasmAgentPreviewUnavailable;
+  delete window.__wasmAgentPreviewUnavailable;
   for (const entry of failures)
-    observer(Object.assign(new ErrorEvent(),{isTrusted:true,lineno:42},entry));
+    handlers.get('error')(Object.assign(new ErrorEvent(),{isTrusted:true,lineno:42},entry));
   assert.equal(result,undefined);
   ready();
-  assert.equal(observer,null);
+  for (const entry of rejections) {
+    if (entry.mark) mark(entry.reason);
+    handlers.get('unhandledrejection')(Object.assign(new PromiseRejectionEvent(),{isTrusted:true},entry));
+  }
+  assert.equal(result,undefined);
+  timer();
+  assert.equal(handlers.size,0);
   assert.equal(result.id,probe.id);
   assert.deepEqual(Object.keys(result).sort(),['id','kind','line','type']);
   return result.kind;
 }
-test('only native startup errors count and a syntax failure cannot be masked by another error',()=>{
+test('startup captures only native failures and syntax takes precedence',()=>{
   assert.equal(runProbe([]),'ready');
   assert.equal(runProbe([{isTrusted:false,error:new SyntaxError()}]),'ready');
   assert.equal(runProbe([{error:new TypeError('private')}]),'runtime');
   assert.equal(runProbe([{error:Error()},{error:new SyntaxError('private')},{error:Error()}]),'syntax');
+  assert.equal(runProbe([],[{reason:Error('private')}]),'runtime');
+  assert.equal(runProbe([],[{isTrusted:false,reason:Error('private')}]),'ready');
+  assert.equal(runProbe([],[{reason:Error('host only'),mark:true}]),'unavailable');
+  assert.equal(runProbe([{error:Error('real')}],[{reason:Error('host only'),mark:true}]),'runtime');
+});
+test('launch rules distinguish genuine startup failure, preview limitation and failed Test', ()=>{
+  const verdict = kind => ({kind});
+  for (const kind of ['syntax','timeout']) {
+    assert.equal(startupLaunchAllowed(verdict(kind),verdict('ready'),true),false);
+  }
+  assert.equal(startupLaunchAllowed(verdict('runtime'),null,true),false);
+  assert.equal(startupLaunchAllowed(verdict('runtime'),verdict('ready')),true);
+  assert.equal(startupLaunchAllowed(verdict('unavailable'),null,false),false);
+  assert.equal(startupLaunchAllowed(verdict('unavailable'),null,true),true);
+  for (const kind of ['ready','runtime','unavailable'])
+    assert.equal(startupLaunchAllowed(verdict(kind),{failed:true,kind:'ready'},true),false);
+  assert.equal(startupLaunchAllowed(verdict('ready'),null),true);
 });

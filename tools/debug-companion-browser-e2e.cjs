@@ -58,7 +58,7 @@ const exercise=async ({lanes,fixture})=>{
     if(serveFiles[req.url]){res.writeHead(200,{'Content-Type':'text/javascript'}).end(fs.readFileSync(p.join(root,serveFiles[req.url])));return;}
     res.writeHead(404).end();
   });
-  let ctx,ff,timer,profile=fs.mkdtempSync(p.join(os.tmpdir(),'wasm-agent-companion-'));
+  let ctx,ff,timer,stderr='',profile=fs.mkdtempSync(p.join(os.tmpdir(),'wasm-agent-companion-'));
   try{
     if(realExt&&!fs.existsSync(p.join(ext,'runtime/agent_runtime.js')))throw Error('Build the real extension runtime with tools/build-extension.sh first');
     await new Promise((resolve,reject)=>server.once('error',reject).listen(8080,'127.0.0.1',resolve)); // built-in allowed app origin
@@ -75,9 +75,10 @@ const exercise=async ({lanes,fixture})=>{
         'user_pref("datareporting.policy.dataSubmissionEnabled", false);','user_pref("app.update.enabled", false);',
         'user_pref("toolkit.telemetry.enabled", false);','user_pref("browser.startup.homepage_override.mstone", "ignore");',
         'user_pref("network.proxy.type", 0);'].join('\n'));
-      ff=require('node:child_process').spawn(process.env.FIREFOX_EXECUTABLE||'firefox-esr',['--headless','--no-remote','--profile',profile,'http://127.0.0.1:8080/'],{stdio:['ignore','ignore','ignore']});
+      ff=require('node:child_process').spawn(process.env.FIREFOX_EXECUTABLE||'firefox-esr',['--headless','--no-remote','--profile',profile,'http://127.0.0.1:8080/'],{stdio:['ignore','ignore','pipe']});
+      ff.stderr.on('data',chunk=>{stderr=(stderr+chunk.toString()).slice(-8192);});
       const ended=new Promise((_,reject)=>{ff.once('error',reject);ff.once('exit',code=>reject(Error('Firefox exited: '+code)));});
-      summary=await Promise.race([result,ended,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Firefox fixture did not report')),45000);})]);
+      summary=await Promise.race([result,ended,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Firefox fixture did not report')),90000);})]);
       if(summary.error)throw Error(summary.error);
     }else{
     ctx=await chromium.launchPersistentContext(profile,{headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE,
@@ -104,5 +105,5 @@ const exercise=async ({lanes,fixture})=>{
     }
     assert(!/private-fixture|127\.0\.0\.1|\/sample/.test(JSON.stringify(summary.rows)));
     console.log('PASS real '+(firefox?'Firefox':'Chromium')+' OPFS + loopback: '+lanes.map(k=>k==='extension'?(firefox?'installed candidate XPI':'loaded unpacked extension'):'bundled userscript with GM-XHR shim').join(', '));
-  }finally{clearTimeout(timer);if(ff&&ff.exitCode===null){ff.kill();await new Promise(r=>{const t=setTimeout(r,3000);ff.once('exit',()=>{clearTimeout(t);r();});});}await ctx?.close();server.close();fs.rmSync(profile,{recursive:true,force:true});}
+  }catch(e){if(firefox&&stderr)console.error('Firefox stderr (last 8 KiB):',stderr);throw e;}finally{clearTimeout(timer);if(ff&&ff.exitCode===null){ff.kill();await new Promise(r=>{const t=setTimeout(r,3000);ff.once('exit',()=>{clearTimeout(t);r();});});}await ctx?.close();server.close();fs.rmSync(profile,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});

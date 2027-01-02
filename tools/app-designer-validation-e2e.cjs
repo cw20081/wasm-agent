@@ -105,7 +105,7 @@ const server=http.createServer((req,res)=>serve(req,res).catch(e=>{console.error
     start('English Shadowing App',['Choose chapter','Compare text','Show feedback'],shadow);
     await build('建立 TOEIC 和 IELTS 三章跟讀練習，只比對文字。');
     await preview.getByText('Listen',{exact:true}).waitFor();
-    await page.waitForTimeout(450);
+    await page.locator('.design-script-error').waitFor();
     const issue=page.locator('.design-script-error');
     await shot('01-shadowing');
     console.log('Qwen replay',JSON.stringify({launchEnabled:await launch.isEnabled(),

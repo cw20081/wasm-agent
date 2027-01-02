@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {openRequest} from '../../extension/transport.js';
+import {bindTraceSignal} from '../../app/src-web/debug-log.mjs';
 import {fetchPlugin} from '../../app/src-web/plugin-fetch.js';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -29,17 +30,20 @@ test('artifact route requests the next hop only after authorization',async()=>{
    steps.push('auth:'+url);
    if(url===dest&&!approved)throw Object.assign(Error('denied'),{code:'NETWORK_PERMISSION_DENIED'});
  };
- globalThis.wasmAgentPlan=async (transport,operation,json)=>{
+ const signal=bindTraceSignal(new AbortController().signal,'test-host-trace');
+ globalThis.wasmAgentPlan=async (transport,operation,json,_progress,_check,trace)=>{
+   assert.equal(trace,'test-host-trace');
+   assert(!json.includes(trace));
    const payload=JSON.parse(json);
    assert.equal(payload.route,'artifact-v2');steps.push('request:'+payload.url);
    const response=await openRequest(payload);
    return {url:response.url,status:response.status,headers:[...response.headers],reader:response.body?.getReader()??{read:async()=>({done:true})}};
  };
  try {
-   await assert.rejects(fetchPlugin(source),e=>e.code==='NETWORK_PERMISSION_DENIED');
+   await assert.rejects(fetchPlugin(source,{signal}),e=>e.code==='NETWORK_PERMISSION_DENIED');
    assert.deepEqual(hits,['source']);assert.deepEqual(steps,['auth:'+source,'request:'+source,'auth:'+dest]);
    approved=true;hits.length=steps.length=0;
-   assert.equal(await (await fetchPlugin(source)).text(),'package bytes');
+   assert.equal(await (await fetchPlugin(source,{signal})).text(),'package bytes');
    assert.deepEqual(hits,['source','target']);
    assert.deepEqual(steps,['auth:'+source,'request:'+source,'auth:'+dest,'request:'+dest]);
    // The legacy companion API never follows, even if an older app asks.
@@ -47,7 +51,7 @@ test('artifact route requests the next hop only after authorization',async()=>{
    assert.deepEqual(hits,['source']);
    // Direct/manual path preserves the same origin-before-hop check.
    approved=false;hits.length=0;delete globalThis.wasmAgentPlan;
-   await assert.rejects(fetchPlugin(source),e=>e.code==='NETWORK_PERMISSION_DENIED');
+   await assert.rejects(fetchPlugin(source,{signal}),e=>e.code==='NETWORK_PERMISSION_DENIED');
    assert.deepEqual(hits,['source']);
  } finally {
    delete globalThis.location;delete globalThis.wasmAgentCompanions;delete globalThis.wasmAgentAuthorizeNetwork;delete globalThis.wasmAgentPlan;

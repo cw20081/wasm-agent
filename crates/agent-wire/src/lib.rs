@@ -25,6 +25,7 @@ pub struct RpcError {
     pub message: String,
 }
 impl RpcError {
+    pub fn cancelled() -> Self { Self { code: -32800, message: "cancelled".into() } }
     pub fn invalid(message: impl Into<String>) -> Self {
         Self {
             code: -32602,

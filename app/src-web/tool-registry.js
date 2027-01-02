@@ -1,3 +1,4 @@
+import {bindTraceSignal,inheritTraceSignal,traceSignal} from './debug-log.mjs';
 import {runPluginRequest} from './plugin-calls.mjs';
 import {pluginScope} from './plugin-instances.mjs';
 import {applyPluginState} from './plugin-storage.mjs';
@@ -496,7 +497,7 @@ async function validateView(entry,revision,signal,payload) {
   // (network/proxy ports) must unregister with it, or a stale proxy frame
   // registration would swallow later routed requests.
   const mountAbort=new AbortController();
-  const mountSignal=AbortSignal.any([signal,mountAbort.signal]);
+  const mountSignal=inheritTraceSignal(AbortSignal.any([signal,mountAbort.signal]),signal);
   try {
     await new Promise((resolve,reject)=>{
       let settled=false;
@@ -550,7 +551,7 @@ async function validateView(entry,revision,signal,payload) {
 }
 
 export async function installPackage({url,file,binary,resolveBinary,workspaceManifest,update,signal,onProgress}) {
-  signal = signal ? AbortSignal.any([signal,AbortSignal.timeout(1200000)]) : AbortSignal.timeout(1200000);
+  signal = signal ? inheritTraceSignal(AbortSignal.any([signal,AbortSignal.timeout(1200000)]),signal) : AbortSignal.timeout(1200000);
   onProgress?.({phase:'manifest'});
   let value, source = null;
   if (file) {
@@ -691,7 +692,7 @@ export function setPackageSandbox(id, sandbox) {
 // Validate both the current package snapshot and every asset pinned by the new
 // manifest before publishing a new registry revision.
 export async function updateWorkspaceManifest(id,value,signal) {
-  signal=signal ? AbortSignal.any([signal,AbortSignal.timeout(1200000)]) : AbortSignal.timeout(1200000);
+  signal=signal ? inheritTraceSignal(AbortSignal.any([signal,AbortSignal.timeout(1200000)]),signal) : AbortSignal.timeout(1200000);
   const current=packages().find(row=>row.id===id && !row.builtin);
   if(!current?.workspaceManifest || current.runtime || value?.id!==id) throw invalid();
   if(Array.isArray(value.workspaceArchives) && value.workspaceArchives.length)
@@ -871,7 +872,8 @@ export function bindToolHost(dispatch,release) {
   }};
 }
 
-globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
+globalThis.wasmAgentUiTools = async (source,signal,activeFolder,hostTrace) => {
+  if(hostTrace!==undefined)bindTraceSignal(signal,hostTrace);
   const request = JSON.parse(source);
   const scope=pluginScope(request.childSession);
   if(request.action==='release'){
@@ -888,7 +890,7 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
       childLifetimes.set(scope,new AbortController());
     }
     // Bind queued and active calls to the host-issued lifetime.
-    signal=AbortSignal.any([signal,childLifetimes.get(scope).signal]);
+    signal=inheritTraceSignal(AbortSignal.any([signal,childLifetimes.get(scope).signal]),signal);
   }
   if(request.action==='preflight')return JSON.stringify(globalThis.wasmAgentPluginPreflight(request.specs));
   if (request.action === 'list') {
@@ -1141,7 +1143,7 @@ globalThis.wasmAgentUiTools = async (source,signal,activeFolder) => {
     const json = JSON.stringify(result);
     if (new TextEncoder().encode(json).length > resultLimit) throw Error('ui.tools.invalid_result');
     return json;
-  });
+  },signal);
 };
 
 // Background-ticket plugin provision: collect bundles for exactly the

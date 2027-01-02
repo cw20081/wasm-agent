@@ -71,6 +71,19 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/browser-tests" --no-save --no-audit --no-fund playwright@1.62.1
           "$RUNNER_TEMP/browser-tests/node_modules/.bin/playwright" install --with-deps chromium
           echo "PLAYWRIGHT_PACKAGE=$RUNNER_TEMP/browser-tests/node_modules/playwright" >> "$GITHUB_ENV"
+      - name: Install pinned Firefox ESR for the real companion test
+        run: |
+          "$RUNNER_TEMP/browser-tests/node_modules/.bin/playwright" install-deps firefox
+          firefox_version=153.9.0esr
+          url="https://archive.mozilla.org/pub/firefox/releases/$firefox_version/linux-x86_64/en-US/firefox-$firefox_version.tar.xz"
+          curl --fail --location --retry 3 "$url" -o "$RUNNER_TEMP/firefox-esr.tar.xz"
+          echo "59d3245692ab4522bac50a8fe06d55e5783f95fe0bae9416bc93b113d3d8bc99  $RUNNER_TEMP/firefox-esr.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/firefox-esr.tar.xz" -C "$RUNNER_TEMP"
+          echo "FIREFOX_EXECUTABLE=$RUNNER_TEMP/firefox/firefox" >> "$GITHUB_ENV"
+          version=$(node -p 'require("./extension/manifest.json").version')
+          test -f "$RUNNER_TEMP/wasm-agent-companion-$version.xpi"
+          echo "COMPANION_XPI=$RUNNER_TEMP/wasm-agent-companion-$version.xpi" >> "$GITHUB_ENV"
+          echo "CI_REQUIRE_FIREFOX=1" >> "$GITHUB_ENV"
       - name: Run browser regression tests against the real PWA
         env:
           DIST: ${{ github.workspace }}/app/dist-release

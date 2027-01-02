@@ -138,12 +138,12 @@ async function browserSpeechDoubles(page){
     const prompt=page.locator('#prompt:visible'),micro=page.locator('.composer .voice-button:visible').first(),speaker=page.locator('.composer .voice-button:visible').nth(1);
     const open=async(target=page)=>{
       const panel=target.locator('#voice-settings');
-      for(let i=0;i<4;i++){
-        if(!await panel.isVisible())await target.click('#settings-toggle');
-        try{await panel.waitFor({timeout:3000});return}catch(e){if(i===3)throw e}
-      }
+      if(!await target.locator('#settings[open]').count())await target.click('#settings-toggle');
+      await target.locator('#settings[open]').waitFor();
+      if(!await panel.isVisible())await target.getByRole('tab',{name:'模型',exact:true}).click();
+      await panel.waitFor();
     };
-    const close=()=>page.click('#settings-close');
+    const close=async()=>{await page.click('#settings-close');await page.locator('#settings[open]').waitFor({state:'hidden'});};
     const readyType=async text=>{await prompt.fill(text);await page.locator('#send:enabled').waitFor()};
     const expectValue=(selector,string)=>page.waitForFunction(([s,t])=>document.querySelector(s)?.value===t,[selector,string]);
     const lane=async(kind)=>{
@@ -164,6 +164,12 @@ async function browserSpeechDoubles(page){
     await page.click('#create-vault');await page.click('#private-inference');await page.fill('#provider-url',origin+'/v1');await page.fill('#provider-model','fixture');await page.fill('#provider-max','2048');await page.fill('#provider-context-limit','24576');await page.check('#vault-key-only');await page.click('#provider-form button[type=submit]');
     const key=await page.textContent('#new-recovery');await page.click('#close-recovery');
     await prompt.waitFor();await page.locator('#mode:enabled').waitFor();
+    await page.click('#settings-toggle');await page.getByRole('tab',{name:'應用程式',exact:true}).click();
+    await page.locator('label[for=debug-enabled]').click();
+    await page.waitForFunction(()=>document.querySelector('#debug-enabled').checked===true);
+    await page.click('#debug-level');await page.getByRole('option',{name:/Trace/}).click();
+    await page.waitForFunction(()=>document.querySelector('#debug-level').value.includes('Trace'));
+    await close();
     await open();check('First-run default is Browser API for both lanes',
       await page.inputValue('#voice-stt-kind')==='browser'&&await page.inputValue('#voice-tts-kind')==='browser');
     const localLabels=await page.locator('#voice-settings').innerText();
@@ -300,6 +306,22 @@ async function browserSpeechDoubles(page){
       check('Chat microphone used en-US TinyASR while UI stayed zh-Hant; no remote STT request',uploads.length===before);
       await shot('05-zh-hant-chat-english-tinyasr');
     }
+    await page.waitForTimeout(500);
+    const traces=await page.evaluate(async()=>{
+      let dir=await navigator.storage.getDirectory();
+      for(const part of ['wasm-agent','workspace','.wasm-agent-debug'])dir=await dir.getDirectoryHandle(part);
+      const records=[];
+      for await(const handle of dir.values())records.push(...(await(await handle.getFile()).text()).trim().split('\n').filter(Boolean).map(JSON.parse));
+      return records;
+    });
+    const voiceStarts=traces.filter(r=>['tts','stt'].includes(r.component)&&r.status==='started');
+    check('Chat and App speech use independent host diagnostic correlations with terminal outcomes',
+      voiceStarts.some(r=>r.component==='stt')&&voiceStarts.some(r=>r.component==='tts')&&
+      new Set(voiceStarts.map(r=>r.correlation)).size===voiceStarts.length&&
+      voiceStarts.every(r=>traces.some(t=>t.correlation===r.correlation&&t.component===r.component&&['completed','failed','cancelled'].includes(t.status))));
+    check('Installed TTS plugin span inherits the App voice correlation without leaking key or lesson text',
+      traces.some(r=>r.component==='plugin'&&r.status==='completed'&&voiceStarts.some(t=>t.component==='tts'&&t.correlation===r.correlation))&&
+      !/loopback-(?:stt|tts)-test|App voice check|Remote microphone verified|Default browser words/.test(JSON.stringify(traces)));
     check('Real browser issued cross-origin CORS preflight for the fixture provider',preflights>0);
     assert.deepEqual(errors,[]);console.log('ALL PASS',checks.length);
     fs.writeFileSync(path.join(output,'summary.json'),JSON.stringify({checks,modelCalls:modelCalls.length,uploads:uploads.map(({auth,...x})=>x),speeches:speeches.map(({auth,...x})=>x),scope:'actual release UI, vault, isolated App and microphone recording; local speech engine doubles/HTTP mocks, no live speech services or physical microphone'},null,2));

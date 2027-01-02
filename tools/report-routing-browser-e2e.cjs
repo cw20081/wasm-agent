@@ -20,6 +20,7 @@ const out=path.resolve(process.env.OUTPUT||fs.mkdtempSync(path.join(require('nod
 fs.mkdirSync(out,{recursive:true});
 const log=(...items)=>console.log(...items);
 const errors=[], calls=[];
+const routeCancel=process.env.REPORT_ROUTE_CANCEL==='1';
 const companion=process.env.REPORT_COMPANION;
 const dropStream=process.env.REPORT_STREAM_DROP==='1';
 const partial='正在核對退貨率資料…';
@@ -36,6 +37,12 @@ async function provider(url,body,res) {
   log('request',JSON.stringify(record));
   if(url==='/router/systemone') {
     assert.equal(model,'classify');
+    if(phase==='cancel-route'){
+      const timer=setTimeout(()=>res.writeHead(504).end(),15000);
+      res.on('close',()=>{clearTimeout(timer);record.closed=true});
+      notifyOpen();
+      return;
+    }
     const answers={};
     const high=phase==='report';
     const choices={task_demand:high?'reasoning_complex':'general_basic',priority:high?'quality':'cost',
@@ -54,7 +61,7 @@ async function provider(url,body,res) {
     notifyOpen();
     // Hold headers until the UI cancels. Keep the fixture bounded on failure.
     const timer=setTimeout(()=>res.writeHead(504).end(),15000);
-    res.on('close',()=>clearTimeout(timer));
+    res.on('close',()=>{clearTimeout(timer);record.closed=true});
     return;
   }
   const stream=text=>res.writeHead(200,{'content-type':'text/event-stream'}).end(text);
@@ -280,6 +287,36 @@ async function main(){
       if(name==='decline'||name==='nested')refusals.push(await page.locator('.workflow-error p').last().innerText());
       await shot(name+'-end');
     };
+    if(routeCancel){
+      for(const name of ['cancel-route','cancel']){
+        phase=name;step=0;
+        const start=calls.length;
+        const opened=new Promise(resolve=>{notifyOpen=resolve;});
+        await page.fill('#prompt','分析退貨率，等候取消，不要修改檔案。');
+        await page.click('#send');
+        let timer;
+        try{await Promise.race([opened,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('No pending request '+name)),30000)})]);}
+        finally{clearTimeout(timer);}
+        // Keep the provider deliberately pending. No new requests may start
+        // after the stop, including after the routing timeout has elapsed.
+        const before=calls.length;
+        assert.deepEqual(calls.slice(start,before).map(c=>c.model),name==='cancel-route'?['classify']:['classify','classify','brief-lite']);
+        await page.click('#cancel');
+        await page.waitForSelector('#send:enabled',{timeout:10000});
+        await page.waitForTimeout(4200);
+        assert.equal(calls.length,before,'late classifier, inference, or fallback after Stop');
+        assert.equal(calls.at(-1).closed,true,'pending transport was not aborted');
+        assert.deepEqual(await files(),{});
+        assert(!await page.locator('#permissions .approval-card').first().isVisible());
+        await shot(name);
+        log('PASS',name,'pending request aborted; no subsequent inference or fallback');
+      }
+      await turn('draft','載入 returns-review 技能並將退貨率草稿寫到 draft.md。',['allow_once','allow_once']);
+      assert.equal((await files())['draft.md'],rates);
+      assert.deepEqual(errors,[]);
+      log('PASS cancellation is prompt-scoped; next turn succeeds');
+      return;
+    }
     if(process.env.REPORT_429||dropStream){
       assert(!companion,'Use the direct HTTP fixture for delivery failures');
       assert(!(process.env.REPORT_429&&dropStream),'Select one delivery failure');
