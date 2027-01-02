@@ -144,6 +144,52 @@ async function browserSpeechDoubles(page){
       await panel.waitFor();
     };
     const close=async()=>{await page.click('#settings-close');await page.locator('#settings[open]').waitFor({state:'hidden'});};
+    // The production logger batches OPFS writes. Reading under the same Web
+    // Lock prevents observing a half-rotated slot; wait for exact terminal
+    // rows at the real playback/recording boundary before reloading the host.
+    // Never inject a diagnostic event, flush the logger, or ignore an orphan.
+    const traceSnapshot=()=>page.evaluate(()=>navigator.locks.request('wasm-agent/debug-log',{signal:AbortSignal.timeout(5000)},async()=>{
+      let dir=await navigator.storage.getDirectory();
+      try{
+        for(const part of ['wasm-agent','workspace','.wasm-agent-debug'])dir=await dir.getDirectoryHandle(part);
+      }catch(e){if(e.name==='NotFoundError')return [];throw e;}
+      const records=[];
+      for await(const handle of dir.values())records.push(...(await(await handle.getFile()).text()).trim().split('\n').filter(Boolean).map(JSON.parse));
+      return records;
+    }));
+    const voiceTraceState=traces=>{
+      const rows=traces.filter(r=>['tts','stt'].includes(r.component));
+      const starts=rows.filter(r=>r.status==='started'),terminals=rows.filter(r=>['completed','failed','cancelled'].includes(r.status));
+      const match=(a,b)=>a.component===b.component&&a.correlation===b.correlation&&a.span===b.span;
+      const unmatched=starts.filter(r=>terminals.filter(t=>match(r,t)).length!==1).length;
+      const orphaned=terminals.filter(r=>starts.filter(t=>match(r,t)).length!==1).length;
+      return {starts,summary:{
+        stt:starts.filter(r=>r.component==='stt').length,tts:starts.filter(r=>r.component==='tts').length,
+        completed:terminals.filter(r=>r.status==='completed').length,failed:terminals.filter(r=>r.status==='failed').length,
+        failedStt:terminals.filter(r=>r.component==='stt'&&r.status==='failed').length,
+        cancelled:terminals.filter(r=>r.status==='cancelled').length,terminals:terminals.length,
+        distinct:new Set(starts.map(r=>r.correlation)).size,spans:new Set(starts.map(r=>r.span)).size,
+        unmatched,orphaned,invalid:rows.length-starts.length-terminals.length,
+        missingIds:rows.filter(r=>!r.correlation||!r.span).length,
+      }};
+    };
+    const waitVoiceTrace=async(stage,{stt,tts,failed=0},previous=[])=>{
+      const deadline=Date.now()+15000,total=stt+tts;
+      const expected={stt,tts,completed:total-failed,failed,failedStt:failed,cancelled:0,terminals:total,
+        distinct:total,spans:total,unmatched:0,orphaned:0,invalid:0,missingIds:0};
+      let traces=[],state,retained;
+      do{
+        traces=await traceSnapshot();state=voiceTraceState(traces);
+        retained=previous.every(old=>state.starts.some(row=>row.correlation===old.correlation&&row.span===old.span&&row.component===old.component));
+        if(retained&&Object.keys(expected).every(k=>state.summary[k]===expected[k]))return {traces,starts:state.starts};
+        await page.waitForTimeout(100);
+      }while(Date.now()<deadline);
+      // Fixed count/status summary only; never print log payloads or keys.
+      console.error('Voice trace checkpoint '+stage,JSON.stringify({expected,actual:state.summary,retained}));
+      assert.deepEqual(state.summary,expected,'Exact diagnostic operation counts and terminal pairs: '+stage);
+      assert(retained,'Completed voice correlations survive reload: '+stage);
+      throw Error('Unreachable voice trace failure');
+    };
     const readyType=async text=>{await prompt.fill(text);await page.locator('#send:enabled').waitFor()};
     const expectValue=(selector,string)=>page.waitForFunction(([s,t])=>document.querySelector(s)?.value===t,[selector,string]);
     const lane=async(kind)=>{
@@ -179,12 +225,15 @@ async function browserSpeechDoubles(page){
     check('Browser recognition result reaches the real chat composer without an upload',uploads.length===0);
     await page.click('#send');await page.locator('#history article[data-user=false]').filter({hasText:textReply}).last().waitFor();await speaker.click();
     await page.waitForFunction(t=>fixtureBrowserSpeech.speaks.join('').includes(t),textReply);check('Default speech reads the assistant reply; remote endpoints not contacted',speeches.length===0);
+    await waitVoiceTrace('browser input and completed playback',{stt:1,tts:1});
     await open();await lane('tts');await close();await open();
     check('Changing TTS leaves STT set to Browser API',await page.inputValue('#voice-tts-kind')==='remote'&&await page.inputValue('#voice-stt-kind')==='browser');
     await close();await speaker.click();await page.waitForFunction(()=>fixtureBrowserSpeech.played>0);
     check('TTS actually POSTed selected model, voice and assistant text, then played returned audio',
       speeches.length===1&&speeches[0].model==='mock-tts'&&speeches[0].voice==='fixture-voice'&&speeches[0].input.includes(textReply)&&speeches[0].auth==='Bearer loopback-tts-test');
+    const preReload=await waitVoiceTrace('all operations before reload',{stt:1,tts:2});
     await open();await lane('stt');await close();await page.reload();await ready();await page.fill('#key',key);await page.click('#recovery');await prompt.waitFor();
+    await waitVoiceTrace('after reload',{stt:1,tts:2},preReload.starts);
     await open();
     check('Both saved endpoints, models and voice survive full release reload and vault unlock',
       await page.inputValue('#voice-stt-kind')==='remote'&&await page.inputValue('#voice-tts-kind')==='remote'&&
@@ -212,7 +261,7 @@ async function browserSpeechDoubles(page){
     check('Chat STT uploaded recorded mono 16-kHz PCM WAV with saved model, language and credential',
       uploads.length===1&&uploads[0].model==='mock-stt'&&uploads[0].lang==='zh'&&uploads[0].auth==='Bearer loopback-stt-test');
     failStt=true;await prompt.fill('Preserve my draft.');const failed=page.waitForResponse(r=>r.url().endsWith('/audio/transcriptions')&&r.status()===503);
-    await capture();await failed;await page.waitForTimeout(180);check('Service failure neither clobbers the draft nor falls back to browser recognition',
+    await capture();await failed;await waitVoiceTrace('remote recording success and failure',{stt:3,tts:2,failed:1},preReload.starts);check('Service failure neither clobbers the draft nor falls back to browser recognition',
       await prompt.inputValue()==='Preserve my draft.'&&await page.evaluate(()=>fixtureBrowserSpeech.listens===0));failStt=false;
     await readyType('/skill mini-app 建立語音驗收應用');await page.click('#send');await page.locator('.app-designer').waitFor();
     const deadline=Date.now()+90000;
@@ -306,19 +355,10 @@ async function browserSpeechDoubles(page){
       check('Chat microphone used en-US TinyASR while UI stayed zh-Hant; no remote STT request',uploads.length===before);
       await shot('05-zh-hant-chat-english-tinyasr');
     }
-    await page.waitForTimeout(500);
-    const traces=await page.evaluate(async()=>{
-      let dir=await navigator.storage.getDirectory();
-      for(const part of ['wasm-agent','workspace','.wasm-agent-debug'])dir=await dir.getDirectoryHandle(part);
-      const records=[];
-      for await(const handle of dir.values())records.push(...(await(await handle.getFile()).text()).trim().split('\n').filter(Boolean).map(JSON.parse));
-      return records;
-    });
-    const voiceStarts=traces.filter(r=>['tts','stt'].includes(r.component)&&r.status==='started');
-    check('Chat and App speech use independent host diagnostic correlations with terminal outcomes',
-      voiceStarts.some(r=>r.component==='stt')&&voiceStarts.some(r=>r.component==='tts')&&
-      new Set(voiceStarts.map(r=>r.correlation)).size===voiceStarts.length&&
-      voiceStarts.every(r=>traces.some(t=>t.correlation===r.correlation&&t.component===r.component&&['completed','failed','cancelled'].includes(t.status))));
+    const {traces,starts:voiceStarts}=await waitVoiceTrace('all chat and App operations',{
+      stt:tinyAssets?6:4,tts:5,failed:1,
+    },preReload.starts);
+    check('Chat and App speech use independent host diagnostic correlations with terminal outcomes');
     check('Installed TTS plugin span inherits the App voice correlation without leaking key or lesson text',
       traces.some(r=>r.component==='plugin'&&r.status==='completed'&&voiceStarts.some(t=>t.component==='tts'&&t.correlation===r.correlation))&&
       !/loopback-(?:stt|tts)-test|App voice check|Remote microphone verified|Default browser words/.test(JSON.stringify(traces)));
