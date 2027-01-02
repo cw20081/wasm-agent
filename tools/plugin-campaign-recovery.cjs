@@ -4,6 +4,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const {waitForDebugSnapshot,debugRows}=require('./debug-opfs-snapshot.cjs');
 
 module.exports = ({tc, tally, log, out}) => {
   const turns = {lead:0, ads:0, crm:0, review:0};
@@ -78,8 +79,10 @@ module.exports = ({tc, tally, log, out}) => {
     await page.click('#settings-toggle');
     await page.getByRole('tab',{name:'應用程式',exact:true}).click();
     await page.locator('label[for=debug-enabled]').click();
+    await page.waitForFunction(()=>document.querySelector('#debug-enabled').checked===true);
     await page.click('#debug-level');
     await page.getByRole('option',{name:/Trace/}).click();
+    await page.waitForFunction(()=>document.querySelector('#debug-level').value.includes('Trace'));
     await page.click('#settings-close');
     await page.fill('#prompt','週五中午舉辦辦公室換書活動。分派廣告與會員兩組審查素材。未核准的檔案不要寫入，交由獨立覆核組讀取核准摘要並確認版次。');
     await shot('01-request');
@@ -117,18 +120,22 @@ module.exports = ({tc, tally, log, out}) => {
     assert.equal(denied,1);
     assert.deepEqual(counts,{ads:[1,2],crm:[1],review:[1]});
     assert.equal(await page.locator('iframe[title="WASM 任務計數器"]').count(),0);
-    await page.waitForTimeout(600);
-    const {names,rows}=await page.evaluate(async()=>{
+    const names=await page.evaluate(async()=>{
       let dir=await navigator.storage.getDirectory();
       for(const part of ['wasm-agent','workspace'])dir=await dir.getDirectoryHandle(part);
-      const names=[],rows=[];
+      const names=[];
       for await(const name of (await dir.getDirectoryHandle('campaign')).keys())names.push(name);
-      for await(const handle of (await dir.getDirectoryHandle('.wasm-agent-debug')).values()){
-        const text=await (await handle.getFile()).text();
-        rows.push(...text.trim().split('\n').map(JSON.parse));
-      }
-      return {names,rows};
+      return names;
     });
+    const rows=debugRows(await waitForDebugSnapshot(page,snapshot=>{
+      const rows=debugRows(snapshot);
+      const plugin=rows.filter(r=>r.component==='plugin'&&r.span&&r.job);
+      const starts=plugin.filter(r=>r.status==='started');
+      const approvals=rows.filter(r=>r.component==='permission'&&r.job);
+      const parent=rows.find(r=>r.component==='session'&&r.operation==='turn'&&r.status==='started');
+      return parent&&rows.some(r=>r.component==='session'&&r.operation==='turn'&&r.status==='completed'&&r.correlation===parent.correlation)&&starts.length>=4&&starts.every(start=>plugin.some(r=>r.status==='completed'&&r.span===start.span&&r.job===start.job))&&
+        approvals.length>=childCards.length*2&&approvals.some(r=>r.operation==='deny'&&r.status==='cancelled');
+    },{allowMissing:true}));
     assert.deepEqual(names,['approved-brief.txt']);
     assert.equal(rows.filter(r=>r.component==='permission'&&r.operation==='deny').length,1);
     const serialized=JSON.stringify(rows);

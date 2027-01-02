@@ -15,6 +15,7 @@ const fs=require('node:fs');
 const http=require('node:http');
 const path=require('node:path');
 const {chromium}=require(process.env.PLAYWRIGHT_PACKAGE||'playwright');
+const {snapshotDebugOpfs,debugRows,waitForDebugSnapshot,assertDebugSnapshotStable}=require('./debug-opfs-snapshot.cjs');
 const dist=path.resolve(process.env.DIST||'app/dist');
 const out=path.resolve(process.env.OUTPUT||fs.mkdtempSync(path.join(require('node:os').tmpdir(),'report-route-')));
 fs.mkdirSync(out,{recursive:true});
@@ -386,30 +387,63 @@ async function main(){
         await page.click('#settings-toggle');
         await page.getByRole('tab',{name:'應用程式',exact:true}).click();
         await page.locator('label[for=debug-enabled]').click();
+        await page.waitForFunction(on=>document.querySelector('#debug-enabled').checked===on,on);
         if(on){
           await page.click('#debug-level');
           await page.getByRole('option',{name:/Trace/}).click();
+          await page.waitForFunction(()=>document.querySelector('#debug-level').value.includes('Trace'));
         }
         await page.click('#settings-close');
       };
-      const rows=()=>page.evaluate(async()=>{
-        let dir=await navigator.storage.getDirectory();
-        for(const part of ['wasm-agent','workspace','.wasm-agent-debug'])dir=await dir.getDirectoryHandle(part);
-        const rows=[];
-        for await(const file of dir.values())rows.push(...(await(await file.getFile()).text()).trim().split('\n').map(JSON.parse));
-        return rows;
-      });
+      // The model stream may close after [DONE] without pulling the bridge's EOF.
+      // Its bridge must have become ready; non-stream replies complete directly.
+      // Broker model-open spans still require a completed terminal for each open.
+      const paired=(rows,component,operation,status)=>{
+        const lane=rows.filter(r=>r.component===component&&r.operation===operation);
+        const starts=lane.filter(r=>r.status==='started');
+        return starts.length>0&&starts.every(start=>lane.some(r=>r.span===start.span&&status.includes(r.status)));
+      };
       await toggle(true);
       await turn('independent','載入 returns-review 技能並試寫 independent.md。',['allow_once','reject_once']);
       assert.deepEqual(await files(),{});
-      await page.waitForTimeout(800);
-      const records=await rows();
+      const records=debugRows(await waitForDebugSnapshot(page,snapshot=>{
+        const rows=debugRows(snapshot);
+        const active=rows.find(r=>r.component==='session'&&r.operation==='turn'&&r.status==='started');
+        const remote=rows.filter(r=>r.component===companion&&r.operation==='bridge-http'&&r.status==='started');
+        return active&&rows.some(r=>r.component==='session'&&r.operation==='turn'&&r.status==='completed'&&r.correlation===active.correlation)&&
+          remote.length>=calls.filter(c=>c.phase==='independent').length&&paired(rows,companion,'bridge-http',['ready','completed'])&&
+          rows.filter(r=>r.component==='broker'&&r.operation==='model-open'&&r.status==='completed').length>=3&&
+          paired(rows,'broker','model-open',['completed'])&&rows.some(r=>r.operation==='deny'&&r.correlation===active.correlation);
+      },{allowMissing:true}).catch(async error=>{
+        const rows=debugRows(await page.evaluate(snapshotDebugOpfs,{allowMissing:true}));
+        const summary=Object.create(null);
+        for(const row of rows){const key=[row.component,row.operation,row.status].join(':');summary[key]=(summary[key]||0)+1;}
+        console.error('Companion trace checkpoint counts',JSON.stringify(summary));
+        throw error;
+      }));
       fs.writeFileSync(path.join(out,'trace.json'),JSON.stringify(records,null,2));
       const active=records.find(r=>r.component==='session'&&r.operation==='turn'&&r.status==='started');
       const remote=records.filter(r=>r.component===companion&&r.operation==='bridge-http');
       const spans=records.filter(r=>r.component==='broker'&&r.operation==='model-open');
       log('companion',companion,'HTTP',remote.length,'broker',spans.length,'bound',remote.filter(r=>r.session).length);
       assert(active?.session && remote.length);
+      const expectedBridge=calls.filter(c=>c.phase==='independent');
+      const bridgeStarts=remote.filter(r=>r.status==='started');
+      assert.equal(bridgeStarts.length,expectedBridge.length);
+      assert.equal(new Set(bridgeStarts.map(r=>r.span)).size,expectedBridge.length);
+      let streamPairs=0,replyPairs=0;
+      for(const start of bridgeStarts){
+        assert(start.span);
+        const paired=remote.filter(r=>r.span===start.span);
+        assert.equal(paired.filter(r=>r.status==='connected').length,1);
+        const ready=paired.filter(r=>r.status==='ready').length;
+        const completed=paired.filter(r=>r.status==='completed').length;
+        assert(ready<=1&&completed<=1&&ready+completed>=1);
+        if(ready) streamPairs++; else replyPairs++;
+      }
+      assert.equal(streamPairs,expectedBridge.filter(c=>c.url!=='/router/systemone').length);
+      assert.equal(replyPairs,expectedBridge.filter(c=>c.url==='/router/systemone').length);
+      assert(remote.every(r=>bridgeStarts.some(start=>start.span===r.span)));
       assert([...remote,...spans].every(r=>r.session===active.session&&r.correlation===active.correlation));
       assert.equal(spans.filter(r=>r.status==='completed').length,3);
       assert(records.some(r=>r.operation==='deny'&&r.correlation===active.correlation));
@@ -426,8 +460,13 @@ async function main(){
         await page.click('#cancel');
         await page.waitForSelector('#send:enabled');
         await shot('cancelled');
-        await page.waitForTimeout(1000);
-        const after=await rows();
+        const after=debugRows(await waitForDebugSnapshot(page,snapshot=>{
+          const rows=debugRows(snapshot);
+          const last=rows.filter(r=>r.component==='session'&&r.operation==='turn'&&r.status==='started').at(-1);
+          if(!last||last.correlation===active.correlation)return false;
+          const cancelled=rows.filter(r=>r.correlation===last.correlation);
+          return ['turn','model-open','bridge-http'].every(op=>cancelled.some(r=>r.operation===op&&r.status==='cancelled'));
+        }));
         fs.writeFileSync(path.join(out,'cancel.json'),JSON.stringify(after,null,2));
         const last=after.filter(r=>r.operation==='turn'&&r.status==='started').at(-1);
         assert(last.session===active.session && last.correlation!==active.correlation);
@@ -437,11 +476,9 @@ async function main(){
           assert(cancelled.some(r=>r.operation===op&&r.status==='cancelled'),op);
       }
       await toggle(false);
-      await page.waitForTimeout(300);
-      const before=await rows();
+      const before=await page.evaluate(snapshotDebugOpfs);
       await turn('draft','載入 returns-review 技能並將退貨率草稿寫到 draft.md。',['allow_once','allow_once']);
-      await page.waitForTimeout(600);
-      assert.deepEqual(await rows(),before);
+      await assertDebugSnapshotStable(page,before);
       log('PASS bound broker, HTTP and denial. Disabled second turn appended zero records.');
       return;
     }

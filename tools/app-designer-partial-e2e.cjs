@@ -2,6 +2,7 @@
 // loopback fixture; no model-quality result is implied.
 const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),path=require('node:path');
 const {chromium}=require(process.env.PLAYWRIGHT_PACKAGE||'playwright');
+const {waitForDebugSnapshot,debugRows}=require('./debug-opfs-snapshot.cjs');
 const output=path.resolve(process.env.OUTPUT||'../designer-partial-e2e'),dist=path.resolve(process.env.DIST||'app/dist-release');
 const types={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.wasm':'application/wasm','.json':'application/json','.svg':'image/svg+xml','.png':'image/png'};
 const firstPrompt='建立多益與雅思英語跟讀應用',editPrompt='加上新的跟讀提示';
@@ -59,12 +60,6 @@ async function readFiles(paths){return Promise.all(paths.map(async name=>{
  try{const parts=['wasm-agent','workspace',...name.split('/')];for(const p of parts.slice(0,-1))dir=await dir.getDirectoryHandle(p);return await (await(await dir.getFileHandle(parts.at(-1))).getFile()).text()}
  catch(e){if(e.name==='NotFoundError')return null;throw e}
 }))}
-async function diagnostics(){
- let dir=await navigator.storage.getDirectory();
- try{for(const p of ['wasm-agent','workspace','.wasm-agent-debug'])dir=await dir.getDirectoryHandle(p);
-  const rows=[];for await(const [name,h] of dir.entries())if(/^events-[0-3]\.jsonl$/.test(name))rows.push(...(await(await h.getFile()).text()).split('\n').filter(Boolean).map(JSON.parse));return rows;
- }catch(e){if(e.name==='NotFoundError')return [];throw e}
-}
 let browser,ctx,page;
 (async()=>{
  fs.mkdirSync(output,{recursive:true});await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+server.address().port;
@@ -118,9 +113,11 @@ let browser,ctx,page;
  await build('final',undefined);await preview.getByRole('heading',{name:v2}).waitFor();await launch.click();
  const run=page.frameLocator('.app-run iframe').frameLocator('iframe[data-preview-guest]');await run.getByRole('heading',{name:v2}).waitFor();
  await run.getByRole('button',{name:'練習'}).click();assert.equal(await run.locator('output').innerText(),'完成');check('retry launches and works');await shot('05-launch');
- const deadline=Date.now()+4000;let rows=[];
  const reasons=['missing_manifest','missing_include','invalid_manifest'];
- do{rows=await page.evaluate(diagnostics);if(reasons.every(reason=>rows.some(r=>r.component==='designer'&&r.operation==='validate'&&r.status==='failed'&&r.reason===reason)))break;await page.waitForTimeout(200)}while(Date.now()<deadline);
+ const rows=debugRows(await waitForDebugSnapshot(page,snapshot=>{
+  const rows=debugRows(snapshot);
+  return reasons.every(reason=>rows.some(r=>r.component==='designer'&&r.operation==='validate'&&r.status==='failed'&&r.reason===reason));
+ },{allowMissing:true}));
  for(const reason of reasons)assert(rows.some(r=>r.component==='designer'&&r.operation==='validate'&&r.status==='failed'&&r.reason===reason),reason);
  const raw=JSON.stringify(rows);for(const text of ['APP.md','main.js','已完成這次練習修改。',firstPrompt,editPrompt,...turns.map(t=>t.dest)])assert(!raw.includes(text));
  check('Trace validation reasons present; no prompts, response or workspace paths');fs.writeFileSync(path.join(output,'diagnostics.json'),JSON.stringify(rows.filter(r=>r.component==='designer'&&r.operation==='validate'),null,2));assert.equal(faults.length,0);

@@ -8,6 +8,7 @@ const http = require('node:http');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { chromium } = require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
+const {snapshotDebugOpfs,debugRows}=require('./debug-opfs-snapshot.cjs');
 const dist = path.resolve(process.env.DIST || 'app/dist-release');
 const output = path.resolve(process.env.OUTPUT || '../voice-e2e');
 fs.mkdirSync(output, { recursive:true });
@@ -148,15 +149,7 @@ async function browserSpeechDoubles(page){
     // Lock prevents observing a half-rotated slot; wait for exact terminal
     // rows at the real playback/recording boundary before reloading the host.
     // Never inject a diagnostic event, flush the logger, or ignore an orphan.
-    const traceSnapshot=()=>page.evaluate(()=>navigator.locks.request('wasm-agent/debug-log',{signal:AbortSignal.timeout(5000)},async()=>{
-      let dir=await navigator.storage.getDirectory();
-      try{
-        for(const part of ['wasm-agent','workspace','.wasm-agent-debug'])dir=await dir.getDirectoryHandle(part);
-      }catch(e){if(e.name==='NotFoundError')return [];throw e;}
-      const records=[];
-      for await(const handle of dir.values())records.push(...(await(await handle.getFile()).text()).trim().split('\n').filter(Boolean).map(JSON.parse));
-      return records;
-    }));
+    const traceSnapshot=async()=>debugRows(await page.evaluate(snapshotDebugOpfs,{allowMissing:true}));
     const voiceTraceState=traces=>{
       const rows=traces.filter(r=>['tts','stt'].includes(r.component));
       const starts=rows.filter(r=>r.status==='started'),terminals=rows.filter(r=>['completed','failed','cancelled'].includes(r.status));

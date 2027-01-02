@@ -7,14 +7,20 @@
 //            COMPANION_XPI=/path/to/unsigned.xpi node tools/debug-companion-browser-e2e.cjs
 const fs=require('node:fs'),os=require('node:os'),p=require('node:path'),http=require('node:http'),assert=require('node:assert/strict');
 const {chromium}=require(process.env.PLAYWRIGHT_PACKAGE||'playwright');
+const {snapshotDebugOpfs}=require('./debug-opfs-snapshot.cjs');
 const exercise=async ({lanes,fixture})=>{
       const {createDebugLog}=await import('/logger.mjs');const log=createDebugLog();
+      const {snapshotDebugOpfs}=await import('/debug-snapshot.mjs');
       const base=await navigator.storage.getDirectory(),workspace=await base.getDirectoryHandle('test',{create:true});
-      const absent=async()=>{try{await workspace.getDirectoryHandle('.wasm-agent-debug');return false;}catch(e){return e.name==='NotFoundError';}};
+      const absent=()=>navigator.locks.request('wasm-agent/debug-log',{signal:AbortSignal.timeout(5000)},async()=>{
+        try{await workspace.getDirectoryHandle('.wasm-agent-debug');return false;}
+        catch(e){if(e.name==='NotFoundError')return true;throw e;}
+      });
+      let allowMissing=true;
       const read=async()=>{
-        const d=await workspace.getDirectoryHandle('.wasm-agent-debug'),rows=[];
-        for await(const [,h] of d.entries())for(const line of (await(await h.getFile()).text()).trim().split('\n').filter(Boolean))rows.push(JSON.parse(line));
-        return rows;
+        const files=await snapshotDebugOpfs({root:['test'],allowMissing});
+        if(files.length)allowMissing=false;
+        return files.flatMap(f=>f.text.trim().split('\n').filter(Boolean).map(JSON.parse));
       };
       const call=async (kind,handle)=>{
         const r=await window.wasmAgentPlan(kind==='extension'?'auto':'userscript','http',JSON.stringify({route:'guest-http',
@@ -37,8 +43,13 @@ const exercise=async ({lanes,fixture})=>{
       const end=log.start('session','private-fixture-session',null,true);
       await Promise.all(lanes.map(k=>call(k,log.capture('private-fixture-session'))));
       end();
-      const until=Date.now()+4000;let rows=[];
-      do{await new Promise(r=>setTimeout(r,75));try{rows=await read();}catch{}}while(Date.now()<until&&!lanes.every(k=>rows.some(r=>r.component===k&&r.status==='completed')));
+      const until=Date.now()+15000;let rows=[];
+      do{
+        rows=await read();
+        if(rows.some(r=>r.component==='session'&&r.operation==='turn'&&r.status==='completed')&&
+          lanes.every(k=>rows.some(r=>r.component===k&&r.operation==='bridge-http'&&r.status==='completed')))break;
+        await new Promise(r=>setTimeout(r,75));
+      }while(Date.now()<until);
       delete window.wasmAgentDebugBridge;log.detach();return {disabled,rows};
     };
 (async()=>{
@@ -54,6 +65,7 @@ const exercise=async ({lanes,fixture})=>{
       res.writeHead(200,{'Content-Type':'text/javascript'}).end('const exercise='+exercise.toString()+';const r=await exercise({lanes:["extension"],fixture:"/sample"}).catch(e=>({error:String(e)}));await fetch("/done",{method:"POST",body:JSON.stringify(r)});');return;
     }
     if(firefox&&req.url==='/done'&&req.method==='POST'){let body='';req.on('data',x=>{if(body.length<65536)body+=x;});req.on('end',()=>{accept(JSON.parse(body));res.end();});return;}
+    if(req.url==='/debug-snapshot.mjs'){res.writeHead(200,{'Content-Type':'text/javascript'}).end('export const snapshotDebugOpfs='+snapshotDebugOpfs.toString()+';');return;}
     if(req.url===fixture){hits.push(req.method);res.writeHead(200,{'Content-Type':'text/plain'}).end('private-fixture-response');return;}
     if(serveFiles[req.url]){res.writeHead(200,{'Content-Type':'text/javascript'}).end(fs.readFileSync(p.join(root,serveFiles[req.url])));return;}
     res.writeHead(404).end();
@@ -96,9 +108,12 @@ const exercise=async ({lanes,fixture})=>{
     assert(summary.disabled);assert.equal(hits.length,2*lanes.length);
     const turn=summary.rows.find(row=>row.operation==='turn'&&row.status==='started');
     assert(turn?.session && turn.correlation);
+    assert.equal(summary.rows.filter(r=>r.component==='session'&&r.operation==='turn'&&r.status==='completed'&&r.correlation===turn.correlation&&r.session===turn.session).length,1);
     for(const k of lanes){
       const rows=summary.rows.filter(r=>r.component===k);
-      assert(rows.some(r=>r.status==='completed'));
+      assert.equal(rows.filter(r=>r.operation==='bridge-http'&&r.status==='started').length,1);
+      assert.equal(rows.filter(r=>r.operation==='bridge-http'&&r.status==='completed').length,1);
+      assert(!rows.some(r=>['failed','timeout','cancelled'].includes(r.status)));
       assert(rows.every(row=>row.session===turn.session && row.correlation===turn.correlation));
       assert.deepEqual(rows.flatMap(r=>r.operation?.startsWith('http-')?[r.operation]:[]),['http-dispatch','http-response']);
       assert.equal(new Set(rows.map(r=>r.span)).size,1);

@@ -1,6 +1,7 @@
 // Full Trunk UI, real agent/delegates and persistent WASM counter; only the loopback LLM is a deterministic fixture.
 const fs = require("node:fs"), http = require("node:http"), path = require("node:path"), crypto = require("node:crypto"), assert = require("node:assert/strict");
 const { chromium } = require(process.env.PLAYWRIGHT_PACKAGE || "playwright");
+const {waitForDebugSnapshot,debugRows}=require("./debug-opfs-snapshot.cjs");
 const dist = path.resolve(process.env.DIST || path.join(__dirname, "../app/dist-release")), out = process.env.OUTPUT ? path.resolve(process.env.OUTPUT) : fs.mkdtempSync(path.join(require("os").tmpdir(), "wasm-owner-e2e-")), fixed = process.env.EXPECT !== "baseline";
 fs.mkdirSync(out, { recursive: true });
 console.log("Evidence directory:", out);
@@ -198,11 +199,13 @@ async function allowUntil(text, time = 9e4) {
       await page.click('#settings-toggle');
       await page.getByRole('tab',{name:'應用程式',exact:true}).click();
       await page.locator('label[for=debug-enabled]').click();
+      await page.waitForFunction(()=>document.querySelector('#debug-enabled').checked===true);
       await page.click('#debug-level');
       await page.getByRole('option',{name:/Trace/}).click();
+      await page.waitForFunction(()=>document.querySelector('#debug-level').value.includes('Trace'));
       await page.screenshot({path:out+'/trace.png'});
       await page.click('#settings-close');
-      const result=await page.evaluate(async ({name,revision})=>{
+      const results=await page.evaluate(async ({name,revision})=>{
         const call=signal=>wasmAgentUiTools(JSON.stringify({action:'call',name,revision,arguments:{}}),signal);
         const result=[];
         for(let i=0;i<3;i++){
@@ -211,17 +214,21 @@ async function allowUntil(text, time = 9e4) {
           try{result.push(JSON.parse(await call(c.signal)).tally)}
           catch(e){result.push(c.signal.aborted?'aborted':e.message)}
         }
-        await new Promise(resolve=>setTimeout(resolve,700));
-        let dir=await navigator.storage.getDirectory();
-        for(const part of ['wasm-agent','workspace','.wasm-agent-debug'])dir=await dir.getDirectoryHandle(part);
-        const rows=[];
-        for await(const file of dir.values())rows.push(...(await(await file.getFile()).text()).trim().split('\n').map(JSON.parse));
-        return {result,rows:rows.filter(r=>r.component==='plugin')};
+        return result;
       },plugin);
+      const snapshot=await waitForDebugSnapshot(page,s=>{
+        const rows=debugRows(s).filter(r=>r.component==='plugin');
+        return ['completed','failed','cancelled'].every(status=>rows.some(r=>r.status===status))&&rows.filter(r=>r.status==='started').length>=3;
+      },{allowMissing:true});
+      const result={result:results,rows:debugRows(snapshot).filter(r=>r.component==='plugin')};
       fs.writeFileSync(out+'/host.json',JSON.stringify(result,null,2));
       log('diagnostics',[result.result,result.rows.map(r=>r.status)]);
       assert.deepEqual(result.result,[1,'ui.tools.invalid_result','aborted']);
       assert.deepEqual(result.rows.map(r=>r.status),['started','completed','started','failed','started','cancelled']);
+      for(let i=0;i<result.rows.length;i+=2){
+        const [start,end]=result.rows.slice(i,i+2);
+        assert(start.span&&start.correlation);assert.equal(end.span,start.span);assert.equal(end.correlation,start.correlation);
+      }
       assert(!JSON.stringify(result.rows).includes('user_closed_dialog'));
       done=true;
       return;
@@ -245,12 +252,14 @@ async function allowUntil(text, time = 9e4) {
     await allowUntil("測試結束。");
     assert(done);
     if(traceCorrelation){
-      await page.waitForSelector('#send:enabled');await sleep(600);
-      const rows=await page.evaluate(async()=>{
-        let dir=await navigator.storage.getDirectory();
-        for(const part of ['wasm-agent','workspace','.wasm-agent-debug'])dir=await dir.getDirectoryHandle(part);
-        const data=[];for await(const h of dir.values())data.push(...(await(await h.getFile()).text()).trim().split('\n').filter(Boolean).map(JSON.parse));return data;
-      });
+      await page.waitForSelector('#send:enabled');
+      const rows=debugRows(await waitForDebugSnapshot(page,snapshot=>{
+        const rows=debugRows(snapshot);
+        const parent=rows.find(r=>r.component==='session'&&r.operation==='turn'&&r.status==='started');
+        const starts=rows.filter(r=>r.component==='plugin'&&r.status==='started'&&r.job&&r.span);
+        return parent&&starts.length>=4&&starts.every(start=>rows.some(r=>r.component==='plugin'&&r.status==='completed'&&r.span===start.span&&r.job===start.job&&r.correlation===parent.correlation))&&
+          rows.some(r=>r.component==='session'&&r.operation==='turn'&&r.status==='completed'&&r.correlation===parent.correlation);
+      },{allowMissing:true}));
       fs.writeFileSync(out+'/trace-correlation.json',JSON.stringify(rows,null,2));
       const parent=rows.find(r=>r.component==='session'&&r.operation==='turn'&&r.status==='started');
       assert(parent);
@@ -260,7 +269,7 @@ async function allowUntil(text, time = 9e4) {
       assert.equal(new Set(starts.map(r=>r.job)).size,2);
       for(const start of starts){
         assert.equal(start.correlation,parent.correlation);assert.equal(start.session,parent.session);
-        assert(rows.some(r=>r.component==='plugin'&&r.status==='completed'&&r.span===start.span&&r.job===start.job&&r.correlation===parent.correlation));
+        assert.equal(rows.filter(r=>r.component==='plugin'&&r.status==='completed'&&r.span===start.span&&r.job===start.job&&r.correlation===parent.correlation).length,1);
       }
       log('PASS child host plugin span correlation',starts.length);
     }

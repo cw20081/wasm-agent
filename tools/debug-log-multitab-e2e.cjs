@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
+const {snapshotDebugOpfs,debugRows,waitForDebugSnapshot,assertDebugSnapshotStable}=require('./debug-opfs-snapshot.cjs');
 const {chromium} = require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
 const dist = path.resolve(process.env.DIST || 'app/dist');
 const output = path.resolve(process.env.OUTPUT || '../debug-multitab-e2e');
@@ -26,17 +27,6 @@ const server = http.createServer(async (req,res) => {
     'Cross-Origin-Opener-Policy':'same-origin','Cross-Origin-Embedder-Policy':'require-corp','Cross-Origin-Resource-Policy':'same-origin'});
   fs.createReadStream(file).pipe(res);
 });
-async function readDisk(){
-  let dir=await navigator.storage.getDirectory();
-  try {for(const s of ['wasm-agent','workspace','.wasm-agent-debug'])dir=await dir.getDirectoryHandle(s)}
-  catch(e){if(e.name==='NotFoundError')return [];throw e}
-  const items=[];
-  for await(const [name,handle] of dir.entries()){
-    const f=await handle.getFile();
-    items.push({name,bytes:f.size,modified:f.lastModified,text:await f.text()});
-  }
-  return items.sort((a,b)=>a.name.localeCompare(b.name));
-}
 async function openSettings(page){
   await page.click('#settings-toggle');await page.getByRole('tab',{name:'應用程式',exact:true}).click();
   await page.locator('#debug-settings').scrollIntoViewIfNeeded();
@@ -82,26 +72,26 @@ let browser;
   await pageB.locator('#debug-settings').screenshot({path:path.join(output,'01-peer-enabled-trace.png')});
   console.log('PASS tab B reflects enable and Trace from tab A without reload');
   await pageB.click('#settings-close');await send(pageB,'B');
-  const until=Date.now()+6000;
-  let disk=[];
-  do {
-    disk=await pageA.evaluate(readDisk);
-    if(disk.some(f=>f.text.split('\n').filter(Boolean).map(JSON.parse).some(r=>r.component==='session'&&r.status==='completed')))break;
-    await pageA.waitForTimeout(100);
-  }while(Date.now()<until);
-  const rows=disk.flatMap(f=>f.text.split('\n').filter(Boolean).map(JSON.parse));
-  assert(rows.some(r=>r.component==='session'&&r.status==='completed'),'B actually recorded to shared workspace');
+  const disk=await waitForDebugSnapshot(pageA,files=>{
+    const rows=debugRows(files);
+    return rows.some(r=>r.component==='session'&&r.operation==='turn'&&r.status==='completed')&&
+      rows.some(r=>r.level==='trace');
+  },{allowMissing:true});
+  const rows=debugRows(disk);
+  const finished=rows.filter(r=>r.component==='session'&&r.operation==='turn'&&r.status==='completed');
+  assert.equal(finished.length,1,'B actually recorded its real turn to shared workspace');
+  assert(rows.some(r=>r.component==='session'&&r.operation==='turn'&&r.status==='started'&&r.correlation===finished[0].correlation));
   assert(rows.some(r=>r.level==='trace'),'B actually ran using Trace');
   await openSettings(pageB);await pageB.locator('label[for=debug-enabled]').click();
   await waitSetting(pageA,false);await waitSetting(pageB,false);
   await pageA.locator('#debug-settings').screenshot({path:path.join(output,'02-peer-disabled.png')});
   // After disable, force a complete release turn in both tabs and prove the files are byte- and mtime-identical.
-  const before=await pageB.evaluate(readDisk);assert(before.length);
+  const before=await pageB.evaluate(snapshotDebugOpfs);assert(before.length);
+  assert.deepEqual(await pageA.evaluate(snapshotDebugOpfs),before);
   await pageA.click('#settings-close');await pageB.click('#settings-close');
   await send(pageA,'A');await send(pageB,'B');
-  await pageB.waitForTimeout(650);
-  assert.deepEqual(await pageA.evaluate(readDisk),before);assert.deepEqual(await pageB.evaluate(readDisk),before);
+  await Promise.all([assertDebugSnapshotStable(pageA,before),assertDebugSnapshotStable(pageB,before)]);
   console.log('PASS tab A sees disable from tab B; after both real turns, shared OPFS bytes and mtimes unchanged');
   fs.writeFileSync(path.join(output,'multitab-result.json'),JSON.stringify({checks:3,turns,files:before.length,rows:rows.length},null,2));
-})().catch(e=>{console.error(e.message.slice(0,800));process.exitCode=1})
+})().catch(e=>{console.error(e.stack||e.message);process.exitCode=1})
   .finally(async()=>{await browser?.close();server.close();server.closeAllConnections();});

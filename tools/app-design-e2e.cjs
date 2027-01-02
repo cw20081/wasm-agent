@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const {waitForDebugSnapshot,debugRows}=require('./debug-opfs-snapshot.cjs');
 
 // Only the model stream is simulated. The Agent, file tools, approval UI,
 // sandbox, run snapshots and session navigation use the production build.
@@ -268,20 +269,13 @@ module.exports = async ({ chromium, origin, ready, fix }) => {
       await preview.getByText('40 W',{exact:true}).waitFor();
       assert.equal(limitedRequests,1); assert.equal(version,1);
       if (process.env.APP_DESIGN_TRACE_TEST) {
-        await page.waitForFunction(async()=>{
-          let root=await navigator.storage.getDirectory();
-          try { for (const name of ['wasm-agent','workspace','.wasm-agent-debug']) root=await root.getDirectoryHandle(name); }
-          catch(e){ if (e.name==='NotFoundError') return false; throw e; }
-          let found=false;
-          try { for await(const handle of root.values()){
-            const data=await (await handle.getFile()).text();
-            if (/TOEIC|IELTS|designer-replay|WASM_AGENT_MODEL_OUTPUT_LIMIT|reasoning_content|DESIGN-/.test(data))
+        await waitForDebugSnapshot(page,snapshot=>{
+          for(const {text} of snapshot){
+            if (/TOEIC|IELTS|designer-replay|WASM_AGENT_MODEL_OUTPUT_LIMIT|reasoning_content|DESIGN-/.test(text))
               throw Error('debug log exposed provider or prompt content');
-            const rows=data.trim().split('\n').filter(Boolean).map(JSON.parse);
-            found ||= rows.some(r=>r.component==='designer' && r.operation==='turn' && r.status==='failed' && r.reason==='length' && r.level==='error');
-          }} catch(e){ if (e.name==='NotFoundError') return false; throw e; }
-          return found;
-        },null,{timeout:10000});
+          }
+          return debugRows(snapshot).some(r=>r.component==='designer'&&r.operation==='turn'&&r.status==='failed'&&r.reason==='length'&&r.level==='error');
+        },{allowMissing:true});
         console.log('PASS exact Designer failed turn, reason=length, on-disk trace without model content');
       }
       assert.equal(await page.locator('.design-reply').count(),1,'no fabricated success after a failed request');
